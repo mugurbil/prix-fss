@@ -202,13 +202,9 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
 
         @functools.wraps(f)
         def wrapper(*args, **kwargs):
-            if (
-                eager_aes
-                and (_use_aes_fss() or _use_metal_fss())
-                and not _has_tracer(args, kwargs)
-            ):
+            if eager_aes and _use_aes_fss() and not _has_tracer(args, kwargs):
                 return f(*args, **kwargs)
-            tag = (fss_prg_tag(), prng_tag(), _use_metal_fss())
+            tag = (fss_prg_tag(), prng_tag(), metal_active())
             with cache_lock:
                 jf = cache.get(tag)
                 if jf is None:
@@ -562,7 +558,15 @@ def _aes128_dpf_eval_lt_jax(
 ):
     orig_shape = x.shape
     cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
-    if x.ndim == 2 and s_init.ndim == 3 and s_init.shape[1] == 1:
+    if (
+        x.ndim == 2
+        and s_init.ndim == 3
+        and s_init.shape[1] == 1
+        and s_init.shape[2] == x.shape[1]
+        and cw_all.ndim == 4
+        and cw_all.shape[2] == 1
+        and cw_all.shape[3] == x.shape[1]
+    ):
         m_queries = int(x.shape[0])
         n_elems = int(x.shape[1])
         x_in = x
@@ -1209,7 +1213,15 @@ def _metal_chacha_dpf_eval_lt_jax(
     orig_shape = x.shape
     cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
     rounds = _chacha_rounds()
-    if x.ndim == 2 and s_init.ndim == 3 and s_init.shape[1] == 1:
+    if (
+        x.ndim == 2
+        and s_init.ndim == 3
+        and s_init.shape[1] == 1
+        and s_init.shape[2] == x.shape[1]
+        and cw_all.ndim == 4
+        and cw_all.shape[2] == 1
+        and cw_all.shape[3] == x.shape[1]
+    ):
         m_queries = int(x.shape[0])
         n_elems = int(x.shape[1])
         x_in = x

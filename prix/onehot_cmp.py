@@ -63,10 +63,13 @@ def _build_layout(
         curr += w
     chunk_words = tuple(max(1, (1 << w) // 64) for w in widths)
     total_words = sum(chunk_words)
+    max_vars = 62 if f2_monos else 63
+    nvars = (2 * n_c - 1) if kind == "ltz" else n_c
+    if nvars > max_vars or n_c > 20:
+        raise ValueError("too many comparison chunks; raise mpc.cmp_chunk_bits")
     if kind == "ltz":
         lt_var = tuple(range(n_c))
         eq_var = (-1,) + tuple(n_c + i - 1 for i in range(1, n_c))
-        nvars = 2 * n_c - 1
         monos = [0, 1 << lt_var[0]]
         for i in range(1, n_c):
             eq_bit = 1 << eq_var[i]
@@ -74,14 +77,10 @@ def _build_layout(
     else:
         lt_var = ()
         eq_var = tuple(range(n_c))
-        nvars = n_c
         monos = [0]
         for i in range(n_c):
             eq_bit = 1 << eq_var[i]
             monos = monos + [t | eq_bit for t in monos]
-    max_vars = 62 if f2_monos else 63
-    if nvars > max_vars:
-        raise ValueError("too many comparison chunks; raise mpc.cmp_chunk_bits")
     return Layout(
         kind=kind,
         nbits=nbits,
@@ -201,7 +200,10 @@ def mode_k_and_neg(mode: str) -> tuple[int, bool]:
     if mode_s == "ltz_abs_lt_neg":
         return 3, True
     if mode_s.startswith("multi_"):
-        return int(mode_s[6:]), False
+        k = int(mode_s[6:])
+        if k < 1:
+            raise ValueError(f"Unknown onehot_cmp mode: {mode!r}")
+        return k, False
     raise ValueError(f"Unknown onehot_cmp mode: {mode!r}")
 
 

@@ -207,7 +207,7 @@ def _cuda_gpu_env(gpu_id):
     }
 
 
-_CPU_ENV = {"JAX_PLATFORMS": "cpu"}
+_CPU_ENV = {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
 _METAL_ENV = {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": "metal"}
 
 
@@ -656,12 +656,15 @@ class MultiProcessLauncher:
             )
             self.devices = None
         self.helper_env = helper_env
+        from prix.runtime.metal_loader import _metal_env_requested
+
         uses_metal = (
             any((e or {}).get("PRIX_DEVICE") == "metal" for _, e in party_plan)
             or (helper_env or {}).get("PRIX_DEVICE") == "metal"
+            or (device is None and _metal_env_requested())
         )
         if uses_metal and (
-            start_method is None
+            start_method in (None, "auto")
             and os.environ.get("PRIX_START_METHOD", "auto") == "auto"
         ):
             # Apple Metal / Objective-C frameworks are not fork-safe.

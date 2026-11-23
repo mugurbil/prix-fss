@@ -161,10 +161,13 @@ class Int8Linear(Module):
     def make_private(self, mode=True, src=0):
         """Secret-shares (or opens) parameters, buffers, and int8 weights."""
         out = super().make_private(mode=mode, src=src)
-        if (
-            mode
-            and self.private_weights
-            and isinstance(getattr(self, "weight_q", None), prix.Array)
+        if not mode:
+            if isinstance(getattr(self, "w_scale", None), prix.Array):
+                plain_scale = self.w_scale.get_plain_text().astype(jnp.float32)
+                object.__setattr__(self, "w_scale", plain_scale)
+            return out
+        if self.private_weights and isinstance(
+            getattr(self, "weight_q", None), prix.Array
         ):
             # Re-encode `weight_q` at precision=0 (exact integer shares in
             # [-127, 127]) and secret-share per-channel scales so they are
@@ -178,8 +181,9 @@ class Int8Linear(Module):
             if prix.comm.get().get_rank() == src:
                 enc_q._plain_encoded = self.w_int8.astype(DATATYPE)
             self.set_parameter("weight_q", enc_q)
-            enc_scale = prix.array(self.w_scale, src=src)
-            object.__setattr__(self, "w_scale", enc_scale)
+            if not isinstance(self.w_scale, prix.Array):
+                enc_scale = prix.array(self.w_scale, src=src)
+                object.__setattr__(self, "w_scale", enc_scale)
         return out
 
     def forward(self, x):

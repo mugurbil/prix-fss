@@ -537,11 +537,15 @@ def init(
         if device is None and os.environ.get("PRIX_DEVICE"):
             device = os.environ["PRIX_DEVICE"]
         dealer.check_dealer_security(comm.get().get_world_size())
-        _rnd_set_session_device(device)
-        _setup_prng()
-        LookupTables(device=device)
-        if mode_name == "online" and comm.get().get_world_size() > 1:
-            OnlineDealerClient._init(device=device)
+        try:
+            _rnd_set_session_device(device)
+            _setup_prng()
+            LookupTables(device=device)
+            if mode_name == "online" and comm.get().get_world_size() > 1:
+                OnlineDealerClient._init(device=device)
+        except Exception:
+            uninit()
+            raise
 
 
 def uninit():

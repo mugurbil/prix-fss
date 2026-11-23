@@ -4358,3 +4358,128 @@ def test_make_tables_ignores_stale_cpu_online_file(tmp_path, monkeypatch):
         mt._load_matching_online(main_doc, "fss_modes_cpu_online.json")
         == matched
     )
+
+
+def test_llm_specs_baseline_imports_examples_models(monkeypatch):
+    """_llm_specs(is_prix=False) imports Curl models with head_dim."""
+    import types
+
+    import benchmark_prix_vs_crypten as bpvc
+
+    seen = {}
+
+    def _rec(name):
+        def _ctor(*args, **kwargs):
+            seen[name] = kwargs
+            return (name, kwargs)
+
+        return _ctor
+
+    pkg_ex = types.ModuleType("examples")
+    pkg_llms = types.ModuleType("examples.llms")
+    pkg_models = types.ModuleType("examples.llms.models")
+    m_bert = types.ModuleType("examples.llms.models.bert")
+    m_bert.BertTiny = _rec("BertTiny")
+    m_bert.BertModel = _rec("BertModel")
+    m_gpt2 = types.ModuleType("examples.llms.models.gpt2")
+    m_gpt2.GPT = _rec("GPT")
+    m_llama = types.ModuleType("examples.llms.models.llama")
+    m_llama.Llama = _rec("Llama")
+    m_mb = types.ModuleType("examples.llms.models.modern_bert")
+    m_mb.ModernBertModel = _rec("ModernBertModel")
+
+    for mod_name, mod_obj in (
+        ("examples", pkg_ex),
+        ("examples.llms", pkg_llms),
+        ("examples.llms.models", pkg_models),
+        ("examples.llms.models.bert", m_bert),
+        ("examples.llms.models.gpt2", m_gpt2),
+        ("examples.llms.models.llama", m_llama),
+        ("examples.llms.models.modern_bert", m_mb),
+    ):
+        monkeypatch.setitem(sys.modules, mod_name, mod_obj)
+
+    specs = bpvc._llm_specs(is_prix=False)
+    assert len(specs) == bpvc.N_LLM_SPECS
+    for _, builder, _ in specs:
+        builder()
+    assert seen["Llama"]["head_dim"] == 12
+    assert "n_heads" not in seen["Llama"]
+
+
+def test_plot_paper_load_gpu_crypten_skips_partial(tmp_path, monkeypatch):
+    """_load_gpu_crypten skips partial GPU files missing non-FSS modes."""
+    import json
+    import time
+
+    import make_tables as mt
+    import plot_paper as pp
+
+    monkeypatch.setattr(pp, "RESULTS", str(tmp_path))
+
+    def _gpu_doc(name, modes):
+        return {
+            "metadata": {"gpu_model": name, "timestamp": "2026-11-23"},
+            "crypten": {m: {"llm": {}} for m in modes},
+            "prix": {m: {"llm": {}} for m in modes},
+        }
+
+    p_full = tmp_path / "gpu_a100_full.json"
+    p_part = tmp_path / "gpu_t4_partial.json"
+    p_full.write_text(json.dumps(_gpu_doc("NVIDIA A100", mt.CRYPTEN_MODES)))
+    time.sleep(0.01)
+    p_part.write_text(json.dumps(_gpu_doc("NVIDIA Tesla T4", ("curl",))))
+
+    doc, label = pp._load_gpu_crypten()
+    assert doc is not None
+    assert label == "A100 GPU"
+
+
+def test_fss_tables_supports_crypten_preset(tmp_path, monkeypatch):
+    """fss_tables handles 'crypten' in MAIN_VARIANTS without KeyError."""
+    import make_tables as mt
+
+    monkeypatch.setattr(mt, "TABLES", str(tmp_path))
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "guard", lambda *a, **kw: True)
+
+    env = {
+        "git": {"commit": "abc1234", "dirty": False},
+        "cpu": "Test CPU",
+        "prng": "aes128-ni",
+        "fss_prg": "aes128-ni",
+    }
+    prim = {
+        "rounds": 10,
+        "online_bytes_per_elem": 80.0,
+        "key_bytes_per_elem_l128": 160.0,
+        "time_ms": 1.0,
+        "mae": 1e-3,
+    }
+    bb = {
+        "block_rounds": 100,
+        "total_rounds": 1200,
+        "online_bytes_1p": 1e6,
+        "total_online_gb_1p": 0.012,
+        "key_bytes_1p_l128": 2e6,
+        "total_key_gb_1p_l128": 0.024,
+        "block_time_s": 0.5,
+        "total_time_s": 6.0,
+        "mae": 1e-3,
+    }
+    entry = {
+        "_env": env,
+        "primitives": {
+            fn: dict(prim)
+            for fn in ("gelu", "silu", "exp", "reciprocal", "inv_sqrt")
+        },
+        "sublayers": {},
+        "models": {"bert_base": dict(bb)},
+    }
+    doc = {"_env": env, "spline": entry, "crypten": entry}
+    md = mt.fss_tables(doc, None)
+    assert md is not None
+    assert "`crypten`" in md
+    assert "CrypTen" in (tmp_path / "fss_bert_base.tex").read_text()

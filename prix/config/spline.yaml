@@ -3,10 +3,10 @@
 # spline gates (24 intervals; SiLU and exp 32) that index and evaluate the
 # full-precision opened input (spline_frac_bits = spline_poly_bits = f), so no
 # opened value is shifted locally and every output is independent of the
-# masks. Degree 1 keeps the vector DCF payload at two words and the gate's
-# scale at 2^(f+12) (exp 2^(f+16)), within the deferred 2^(f+14) at full
-# precision, so each gate returns its output in 1 round (8 B/elem online) and
-# the next product's ARS removes the 14 extra bits (spline_defer_shift); the
+# masks. Degree 1 keeps the vector DCF payload at two words and fits the
+# deferred 2^(f+14) target scale (spline_scale_bits: 14) at full precision, so
+# each gate returns its output in 1 round (8 B/elem online) and the next
+# product's ARS removes the 14 extra bits (spline_defer_shift); the
 # degree-2 gates of variant spline_deg2 have lower per-gate error, which does
 # not change released models' predictions, but need their own ARS (2 rounds)
 # and larger keys. Variant spline_egk adds what Curl's cutoff-revealing

@@ -29,9 +29,17 @@
 #define PRIX_USE_PTHREADS 1
 #endif
 
+static void prix_secure_zero(void* ptr, size_t len) {
+    volatile unsigned char* p = (volatile unsigned char*)ptr;
+    while (len--) *p++ = 0;
+}
+
 static int g_prix_threads = 1;
 
-void prix_aes_set_threads(int threads) { g_prix_threads = threads > 0 ? threads : 1; }
+void prix_aes_set_threads(int threads) {
+    int v = threads > 0 ? threads : 1;
+    __atomic_store_n(&g_prix_threads, v, __ATOMIC_RELAXED);
+}
 
 int prix_aes_openmp(void) {
 #ifdef _OPENMP
@@ -65,13 +73,14 @@ static void* prix_pfor_worker(void* raw) {
 // Ephemeral pthread range-parallel launcher (joins all threads before returning,
 // leaving no persistent pool so fork() remains safe between calls).
 static void prix_pfor(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t)) {
-    int nt = (cond && g_prix_threads > 1 && total > 1) ? g_prix_threads : 1;
-    if (nt > (int)total) nt = (int)total;
+    int t_cfg = __atomic_load_n(&g_prix_threads, __ATOMIC_RELAXED);
+    int nt = (cond && t_cfg > 1 && total > 1) ? t_cfg : 1;
+    if (nt > 64) nt = 64;
+    if ((ptrdiff_t)nt > total) nt = (int)total;
     if (nt <= 1) {
         fn(0, total);
         return;
     }
-    if (nt > 64) nt = 64;
     pthread_t threads[64];
     prix_pfor_arg_t args[64];
     ptrdiff_t base = total / nt;
@@ -340,6 +349,7 @@ static void aes128_ctr_range_vaes(const __m128i rk[11], uint64_t start_offset_u6
     if (pos < n_u64) {
         aes128_ctr_range(rk, blk_idx << 1, out + pos, n_u64 - pos);
     }
+    prix_secure_zero(rk512, sizeof(rk512));
 }
 #endif
 
@@ -367,6 +377,7 @@ void prix_aes128_ctr_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t start_offs
         aes128_ctr_range(rk_p, start_offset_u64 + (uint64_t)begin, out + begin, len);
     }
     } PRIX_PARALLEL_RANGE_END;
+    prix_secure_zero(rk, sizeof(rk));
 }
 
 // ------------------------------------------------------------------------------------------

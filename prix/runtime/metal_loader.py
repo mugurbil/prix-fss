@@ -13,6 +13,7 @@ import hashlib
 import logging
 import os
 import platform
+import stat
 import subprocess
 import sys
 import tempfile
@@ -27,8 +28,21 @@ _METAL_INFO = {}
 _METAL_GPU_OK = False
 _METAL_LOCK = threading.Lock()
 
-# Active session accelerator ("metal" or None), set by set_session_device.
-_SESSION_METAL = [False]
+# Active session accelerator: True (Metal), False (non-Metal), None (use env).
+_SESSION_METAL = [None]
+
+
+def _after_fork_in_child():
+    """Discard inherited parent Metal/ObjC handles after os.fork()."""
+    global _METAL_LIB, _METAL_ERROR, _METAL_GPU_OK
+    _METAL_LIB = None
+    _METAL_ERROR = None
+    _METAL_GPU_OK = False
+    _METAL_INFO.clear()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def is_apple_silicon() -> bool:
@@ -48,14 +62,16 @@ def _metal_env_requested() -> bool:
     )
 
 
-def set_metal_session(active: bool) -> None:
+def set_metal_session(active: bool | None) -> None:
     """Sets whether the active PriX session offloads compute to Metal."""
-    _SESSION_METAL[0] = bool(active)
+    _SESSION_METAL[0] = None if active is None else bool(active)
 
 
 def metal_session_requested() -> bool:
     """Returns True if Metal offload is requested via session device or env."""
-    return bool(_SESSION_METAL[0] or _metal_env_requested())
+    if _SESSION_METAL[0] is not None:
+        return bool(_SESSION_METAL[0])
+    return _metal_env_requested()
 
 
 def metal_fork_unsafe() -> bool:
@@ -301,9 +317,6 @@ def _get_metal_lib(init_gpu: bool = True):
                 h = hashlib.sha256()
                 with open(mm_path, "rb") as f:
                     h.update(f.read())
-                with open(msl_path, "rb") as f:
-                    msl_bytes = f.read()
-                    h.update(msl_bytes)
                 digest = h.hexdigest()[:16]
                 arch = platform.machine().lower()
                 so_name = f"libprix_metal-{sys.platform}-{arch}-{digest}.dylib"
@@ -313,10 +326,23 @@ def _get_metal_lib(init_gpu: bool = True):
                         os.makedirs(d, mode=0o700, exist_ok=True)
                         _check_safe_path(d, expect_dir=True)
                         lock_path = os.path.join(d, ".libprix_metal.lock")
-                        lock_fd = os.open(
-                            lock_path, os.O_CREAT | os.O_RDWR, 0o600
+                        lock_flags = (
+                            os.O_CREAT
+                            | os.O_RDWR
+                            | getattr(os, "O_NOFOLLOW", 0)
+                            | getattr(os, "O_CLOEXEC", 0)
                         )
+                        lock_fd = os.open(lock_path, lock_flags, 0o600)
                         try:
+                            fst = os.fstat(lock_fd)
+                            uid = os.getuid() if hasattr(os, "getuid") else 0
+                            if (
+                                not stat.S_ISREG(fst.st_mode)
+                                or fst.st_uid != uid
+                            ):
+                                raise PermissionError(
+                                    f"unsafe lockfile {lock_path!r}"
+                                )
                             fcntl.flock(lock_fd, fcntl.LOCK_EX)
                             if not os.path.exists(so_path):
                                 if not os.access(d, os.W_OK):
@@ -360,7 +386,6 @@ def _get_metal_lib(init_gpu: bool = True):
                 msl_bytes = f.read()
             rc = _METAL_LIB.prix_metal_init(msl_bytes)
             if rc == 0 and _METAL_LIB.prix_metal_available():
-                _METAL_GPU_OK = True
                 name = _METAL_LIB.prix_metal_device_name()
                 _METAL_INFO["device"] = (
                     name.decode("utf-8", errors="replace") if name else "Metal"
@@ -372,6 +397,7 @@ def _get_metal_lib(init_gpu: bool = True):
                     _METAL_LIB.prix_metal_working_set_bytes()
                 )
                 _METAL_INFO["gpu"] = True
+                _METAL_GPU_OK = True
             else:
                 err_b = _METAL_LIB.prix_metal_last_error()
                 _METAL_ERROR = (

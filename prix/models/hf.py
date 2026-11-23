@@ -357,12 +357,27 @@ def _safetensors_dtype(code):
 
 def _range_get(url, start, end, token=None):
     """Fetch inclusive byte range ``[start, end]`` from ``url``."""
+    expected = int(end) - int(start) + 1
+    if expected <= 0:
+        raise ValueError(f"invalid byte range [{start}, {end}]")
     hdrs = {"Range": f"bytes={start}-{end}"}
     if token:
         hdrs["Authorization"] = f"Bearer {token}"
     req = urllib.request.Request(url, headers=hdrs)
     with urllib.request.urlopen(req, timeout=300) as resp:
-        return resp.read()
+        status = getattr(resp, "status", 206)
+        raw = resp.read()
+    if status != 206 and not (status == 200 and start == 0):
+        raise OSError(
+            f"HTTP Range request to {url!r} returned status {status} "
+            f"(expected 206)"
+        )
+    if len(raw) != expected:
+        raise OSError(
+            f"HTTP Range request [{start}, {end}] returned {len(raw)} bytes "
+            f"(expected {expected})"
+        )
+    return raw
 
 
 def _safetensors_header(repo, filename, cache_dir, token=None):
@@ -441,9 +456,14 @@ def fetch_safetensors_slices(
         else:
             raw = _range_get(url, base + start, base + end - 1, token=token)
             tmp = f"{cpath}.tmp.{os.getpid()}.{secrets.token_hex(4)}"
-            with open(tmp, "wb") as f:
-                f.write(raw)
-            os.replace(tmp, cpath)
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(raw)
+                os.replace(tmp, cpath)
+            except Exception:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
         files[k] = {
             "safetensors": False,
             "path": cpath,

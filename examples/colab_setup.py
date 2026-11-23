@@ -16,8 +16,8 @@ the CrypTen baseline:
 Colab preinstalls JAX with one CUDA plugin; a plugin whose version differs from
 jaxlib's is silently ignored and leaves JAX on the CPU, so all JAX CUDA plugins
 are removed and the one for the driver's CUDA major version is installed.
-``--crypten`` clones jimouris/curl, the PyTorch Curl / CrypTen baseline, and
-installs its dependencies.
+``--crypten`` clones jimouris/curl and andeskyl/SHAFT (the PyTorch Curl /
+SHAFT / CrypTen baselines) and installs their dependencies.
 """
 
 import glob

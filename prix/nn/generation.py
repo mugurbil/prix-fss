@@ -105,16 +105,22 @@ def _apply_rope_offset(x, cos, sin, start_pos=0):
         from prix.encoder import encode
 
         f = int(prix.cfg.encoder.precision_bits)
+        if x.precision > f and x.precision + f > 52:
+            x = x.trunc_pr(62, x.precision - f)
+            x.precision = f
+            x1, x2 = x[..., : d // 2], x[..., d // 2 :]
         c_enc = encode(c, precision=f, device=x.device)
         s_enc = encode(s, precision=f, device=x.device)
         r1 = x1.share * c_enc - x2.share * s_enc
         r2 = x2.share * c_enc + x1.share * s_enc
+        shift = x.precision if x.precision > f else f
+        out_prec = f if (x.precision > f and f > 0) else x.precision
         out = prix.Array.from_shares(
             jnp.concatenate([r1, r2], axis=-1),
-            precision=x.precision,
+            precision=out_prec,
             device=x.device,
         )
-        return out.trunc_pr(62, f) if f > 0 else out
+        return out.trunc_pr(62, shift) if shift > 0 else out
     return _cat([x1 * c - x2 * s, x2 * c + x1 * s], axis=-1)
 
 

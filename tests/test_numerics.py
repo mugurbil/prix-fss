@@ -143,8 +143,8 @@ class TestPresetConfigs(unittest.TestCase):
             )
             spline_defer = (
                 bool(preset["encoder"].get("spline_defer_shift"))
-                and "spline" in methods
-            )
+                or bool(preset["encoder"].get("power_defer_shift"))
+            ) and "spline" in methods
             gate_input = bool(
                 preset["encoder"].get("matmul_defer_shift")
             ) and bool(methods & {"spline", "fusefss"})
@@ -316,6 +316,8 @@ class TestPresetConfigs(unittest.TestCase):
             "wave_egk",
             "fusefss_egk",
             "grotto_egk",
+            "curl_gmw",
+            "curl_2r",
         }
         self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -884,7 +886,11 @@ class TestMPCNumerics(unittest.TestCase):
             groups.setdefault(mode, []).append(name)
         tol = {"gelu": 0.06, "softmax": 0.06, "layernorm": 0.06}
         # Variants with documented limits: "<variant>.<fn>": (tol, input mask).
-        known = {}
+        # curl's exp table has 32 bins of width 2 on [-64, 0] (coarse near 0).
+        known = {
+            "curl_gmw.softmax": (0.15, None),
+            "curl_2r.softmax": (0.15, None),
+        }
         bad = []
         for mode, names in groups.items():
             res = _run(functools.partial(_party_variants, names), mode)

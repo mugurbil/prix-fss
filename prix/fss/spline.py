@@ -1268,12 +1268,7 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
         )
     shape = x.size()
     flat = x.share.reshape(-1)
-    if int(flat.size) == 0:
-        out = x.clone()
-        out.precision = scale if defer else (f_out + s_out)
-        return out
     s_args = spec_args(fn_name, params, f, target_scale)
-    W, W_lo, W_hi, a_last = _tables_cached(*s_args, out_scale=float(out_scale))
     shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
     if (shift > 0 or poly_shift > 0) and cfg.encoder.truncation != "egk":
         raise ValueError(
@@ -1284,6 +1279,16 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
             f"spline_frac_bits=spline_poly_bits={f}."
         )
     selector = cfg.encoder.spline_selector
+    if selector not in ("vdcf", "grotto"):
+        raise ValueError(
+            "encoder.spline_selector must be 'vdcf' or 'grotto', got "
+            f"{selector!r}"
+        )
+    if int(flat.size) == 0:
+        out = x.clone()
+        out.precision = scale if defer else (f_out + s_out)
+        return out
+    W, W_lo, W_hi, a_last = _tables_cached(*s_args, out_scale=float(out_scale))
     if selector == "grotto":
         from prix.fss import grotto
 

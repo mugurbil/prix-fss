@@ -371,6 +371,19 @@ class TestOneHotComparison(unittest.TestCase):
             )
             self.assertEqual(rds, 3)
 
+    def test_layout_validation_guards(self):
+        import prix.onehot_cmp as oh
+
+        # Must reject tiny chunk sizes before allocating exponential monomials.
+        with self.assertRaises(ValueError):
+            oh.fixed_layout("ltz", 48, 1, f2_monos=True)
+        with self.assertRaises(ValueError):
+            oh.fixed_layout("eqz", 48, 1, f2_monos=False)
+        with self.assertRaises(ValueError):
+            oh.mode_k_and_neg("multi_0")
+        with self.assertRaises(ValueError):
+            oh.mode_k_and_neg("multi_-2")
+
 
 if __name__ == "__main__":
     unittest.main()

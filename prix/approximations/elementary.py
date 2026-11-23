@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
+from prix import protocols
 from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
 from prix.approximations.dispatch import _LUT_METHODS
 from prix.approximations.dispatch import _eval_bior_lut
@@ -488,6 +489,8 @@ def _range_ext_inv_sqrt(self, kind):
         ys = evaluate(xs, tables, truncation)
         if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
             lt = fss.fss_lt_multi_const(self, cmp_thresholds)
+        elif protocols._onehot_active():
+            lt = protocols._onehot_lt_multi(self, cmp_thresholds)
         else:
             cmp = [self - t for t in cmp_thresholds]
             lt = prix.stack(cmp) < 0

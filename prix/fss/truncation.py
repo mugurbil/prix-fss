@@ -38,7 +38,7 @@ from prix.random import _prg_raw
 _MAX_DCF_BITS = 64
 
 
-@_fss_jit()
+@_fss_jit(eager_aes=False)
 def _dcf_gen_arith_xla_jit(
     alpha: jnp.ndarray,
     k0_0: jnp.ndarray,
@@ -173,7 +173,7 @@ def _dcf_eval_arith_aes_jit(
     )
 
 
-@_fss_jit()
+@_fss_jit(eager_aes=False)
 def _dcf_eval_arith_xla_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -445,7 +445,7 @@ def _sigma_tr_eval_aes_jit(
     return -r_hi_sh - carry_sh
 
 
-@_fss_jit()
+@_fss_jit(eager_aes=False)
 def _sigma_tr_eval_xla_jit(
     x_hat: jnp.ndarray,
     r_hi_sh: jnp.ndarray,
@@ -592,7 +592,7 @@ def _sigma_ars_eval_aes_jit(
     return out
 
 
-@_fss_jit()
+@_fss_jit(eager_aes=False)
 def _sigma_ars_eval_xla_jit(
     x_hat,
     r_hi_sh,

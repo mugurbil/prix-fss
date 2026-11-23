@@ -133,7 +133,48 @@ def _matmul_promoting_1d(a, b, fn):
     return out
 
 
-@locked_jit
+def _matmul_jit(fn):
+    """`locked_jit` keyed on the active ring-matmul backend settings."""
+    import functools
+    import threading
+
+    from prix.ring import _matmul_impl
+    from prix.runtime.metal_loader import metal_active
+    from prix.runtime.metal_loader import metal_matmul_impl_code
+
+    cache = {}
+    lock = threading.Lock()
+
+    def _key():
+        return (metal_active(), _matmul_impl(), metal_matmul_impl_code())
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        key = _key()
+        with lock:
+            jf = cache.get(key)
+            if jf is None:
+                jf = locked_jit(fn)
+                cache[key] = jf
+        return jf(*args, **kwargs)
+
+    def _cache_size():
+        with lock:
+            jf = cache.get(_key())
+        return 0 if jf is None else jf._cache_size()
+
+    def _clear_cache():
+        with lock:
+            for jf in cache.values():
+                jf.clear_cache()
+            cache.clear()
+
+    wrapper._cache_size = _cache_size
+    wrapper.clear_cache = _clear_cache
+    return wrapper
+
+
+@_matmul_jit
 def _beaver_matmul_combine_ed(c_share, ed, a_share, b_share, is_rank0: bool):
     eps = ed[0]
     delta = ed[1]
@@ -144,7 +185,7 @@ def _beaver_matmul_combine_ed(c_share, ed, a_share, b_share, is_rank0: bool):
     return c_share + prods[0] + prods[1]
 
 
-@locked_jit
+@_matmul_jit
 def _beaver_matmul_combine(
     c_share, eps, delta, a_share, b_share, is_rank0: bool
 ):
@@ -168,7 +209,7 @@ def _linear_mul_combine(c_share, eps, y_share):
     return c_share + eps * y_share
 
 
-@jax.jit
+@_matmul_jit
 def _linear_matmul_combine(c_share, eps, y_share):
     if eps.ndim > y_share.ndim:
         pad = (1,) * (eps.ndim - y_share.ndim)
@@ -1364,6 +1405,7 @@ def _onehot_cmp(x, kind, nbits=None, widen=False):
     lay, chunk_bits, f2_monos, shape, n = _onehot_setup(
         x, kind, nbits=nbits, widen=widen
     )
+    ringprobe.record("cmp", x.share)
     if n == 0:
         return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE),

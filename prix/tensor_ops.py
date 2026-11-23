@@ -328,11 +328,29 @@ class TensorOpsMixin:
             assert value.dim() == 0, (
                 "Private values used for padding must be 0-dimensional"
             )
+            if value.ptype != result.ptype:
+                raise TypeError(
+                    f"Cannot pad {result.ptype} Array with {value.ptype} Array"
+                )
+            from prix.ptype import Ptype
+
+            pad_val = value
+            if result.ptype == Ptype.arithmetic and (
+                pad_val.precision != result.precision
+            ):
+                pad_val = pad_val.clone()
+                if pad_val.precision < result.precision:
+                    pad_val.encode_(result.precision)
+                else:
+                    pad_val = pad_val.trunc_pr(
+                        62, pad_val.precision - result.precision
+                    )
+                    pad_val.precision = result.precision
             result.share = jnp.pad(
                 result.share,
                 pad_width,
                 mode="constant",
-                constant_values=value.share,
+                constant_values=pad_val.share,
             )
         else:
             raise TypeError(f"Cannot pad Array with {type(value)}")

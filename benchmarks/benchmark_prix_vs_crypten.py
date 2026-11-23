@@ -719,12 +719,23 @@ def _micro_refs(plain):
 N_LLM_SPECS = 5
 
 
-def _llm_specs():
-    from prix.models.bert import BertModel
-    from prix.models.bert import BertTiny
-    from prix.models.gpt import GPT
-    from prix.models.llama import Llama
-    from prix.models.modern_bert import ModernBertModel
+def _llm_specs(is_prix=True):
+    if is_prix:
+        from prix.models.bert import BertModel
+        from prix.models.bert import BertTiny
+        from prix.models.gpt import GPT
+        from prix.models.llama import Llama
+        from prix.models.modern_bert import ModernBertModel
+
+        llama_head_kw = {"n_heads": 12}
+    else:
+        from examples.llms.models.bert import BertModel
+        from examples.llms.models.bert import BertTiny
+        from examples.llms.models.gpt2 import GPT
+        from examples.llms.models.llama import Llama
+        from examples.llms.models.modern_bert import ModernBertModel
+
+        llama_head_kw = {"head_dim": 12}
 
     specs = [
         (
@@ -760,7 +771,7 @@ def _llm_specs():
             "Llama (1-Block, d=768, seq=16)",
             lambda: Llama(
                 embed_dim=768,
-                n_heads=12,
+                **llama_head_kw,
                 n_layers=1,
                 n_kv_heads=4,
                 vocab_size=32000,
@@ -959,7 +970,7 @@ def _run_workload(
                         out["accuracy"]["micro"][name] = {"error": str(e)}
                 del last_out
 
-        llm_specs = _llm_specs()
+        llm_specs = _llm_specs(is_prix=fw.startswith("prix"))
         if part not in (None, "micro"):
             llm_specs = [llm_specs[part]]
         if part != "micro" and a.get("llm_repeats", 0) > 0:

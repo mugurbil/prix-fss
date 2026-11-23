@@ -52,7 +52,7 @@ kernel void split_i64_to_8xf32(
 
     uint src_r = p.transpose_slice ? (p.k_start + r) : r;
     uint src_c = p.transpose_slice ? c : (p.k_start + c);
-    uint src_idx = (b * p.rows + src_r) * p.full_cols + src_c;
+    uint64_t src_idx = (uint64_t(b) * uint64_t(p.rows) + uint64_t(src_r)) * uint64_t(p.full_cols) + uint64_t(src_c);
 
     uint64_t u = src[src_idx];
     int32_t carry = 0;
@@ -61,7 +61,7 @@ kernel void split_i64_to_8xf32(
         bool hi = byte_val >= 128;
         int32_t digit = hi ? (byte_val - 256) : byte_val;
         carry = hi ? 1 : 0;
-        dst[d * plane_elems + gid] = float(digit);
+        dst[uint64_t(d) * uint64_t(plane_elems) + uint64_t(gid)] = float(digit);
     }
 }
 
@@ -83,7 +83,7 @@ kernel void accum_diag_f32_to_i64(
     if (gid >= p.total_elems) return;
     uint64_t diag_sum = 0;
     for (uint t = 0; t < p.n_terms; ++t) {
-        float val = prods[t * p.total_elems + gid];
+        float val = prods[uint64_t(t) * uint64_t(p.total_elems) + uint64_t(gid)];
         int64_t iv = int64_t(val);
         diag_sum += uint64_t(iv);
     }
@@ -117,21 +117,21 @@ kernel void ring_gemv_u64(
     uint b = gid.z;
     if (n >= p.N || m >= p.M || b >= p.B) return;
 
-    device const uint64_t* a_row = A + b * p.a_batch_stride + m * p.K;
-    device const uint64_t* b_mat = B + b * p.b_batch_stride;
+    device const uint64_t* a_row = A + uint64_t(b) * uint64_t(p.a_batch_stride) + uint64_t(m) * uint64_t(p.K);
+    device const uint64_t* b_mat = B + uint64_t(b) * uint64_t(p.b_batch_stride);
 
     uint64_t acc = 0;
     uint k = 0;
     for (; k + 4 <= p.K; k += 4) {
-        acc += a_row[k + 0] * b_mat[(k + 0) * p.N + n];
-        acc += a_row[k + 1] * b_mat[(k + 1) * p.N + n];
-        acc += a_row[k + 2] * b_mat[(k + 2) * p.N + n];
-        acc += a_row[k + 3] * b_mat[(k + 3) * p.N + n];
+        acc += a_row[k + 0] * b_mat[uint64_t(k + 0) * uint64_t(p.N) + n];
+        acc += a_row[k + 1] * b_mat[uint64_t(k + 1) * uint64_t(p.N) + n];
+        acc += a_row[k + 2] * b_mat[uint64_t(k + 2) * uint64_t(p.N) + n];
+        acc += a_row[k + 3] * b_mat[uint64_t(k + 3) * uint64_t(p.N) + n];
     }
     for (; k < p.K; ++k) {
-        acc += a_row[k] * b_mat[k * p.N + n];
+        acc += a_row[k] * b_mat[uint64_t(k) * uint64_t(p.N) + n];
     }
-    C[(b * p.M + m) * p.N + n] = acc;
+    C[(uint64_t(b) * uint64_t(p.M) + uint64_t(m)) * uint64_t(p.N) + n] = acc;
 }
 
 // 16x16 tiled native uint64_t GEMM mod 2^64.
@@ -153,15 +153,15 @@ kernel void ring_gemm_tiled_u64(
     threadgroup uint64_t As[TILE_U64][TILE_U64];
     threadgroup uint64_t Bs[TILE_U64][TILE_U64];
 
-    device const uint64_t* a_mat = A + b * p.a_batch_stride;
-    device const uint64_t* b_mat = B + b * p.b_batch_stride;
+    device const uint64_t* a_mat = A + uint64_t(b) * uint64_t(p.a_batch_stride);
+    device const uint64_t* b_mat = B + uint64_t(b) * uint64_t(p.b_batch_stride);
 
     uint64_t acc = 0;
     for (uint k0 = 0; k0 < p.K; k0 += TILE_U64) {
         uint ak = k0 + tid.x;
         uint bk = k0 + tid.y;
-        As[tid.y][tid.x] = (m < p.M && ak < p.K) ? a_mat[m * p.K + ak] : 0ull;
-        Bs[tid.y][tid.x] = (bk < p.K && n < p.N) ? b_mat[bk * p.N + n] : 0ull;
+        As[tid.y][tid.x] = (m < p.M && ak < p.K) ? a_mat[uint64_t(m) * uint64_t(p.K) + ak] : 0ull;
+        Bs[tid.y][tid.x] = (bk < p.K && n < p.N) ? b_mat[uint64_t(bk) * uint64_t(p.N) + n] : 0ull;
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint t = 0; t < TILE_U64; ++t) {
             acc += As[tid.y][t] * Bs[t][tid.x];
@@ -169,7 +169,7 @@ kernel void ring_gemm_tiled_u64(
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
     if (m < p.M && n < p.N) {
-        C[(b * p.M + m) * p.N + n] = acc;
+        C[(uint64_t(b) * uint64_t(p.M) + uint64_t(m)) * uint64_t(p.N) + n] = acc;
     }
 }
 
@@ -1003,11 +1003,11 @@ kernel void grotto_parities_walk(
     constant GrottoParams& p [[buffer(4)]],
     uint gid [[thread_position_in_grid]]
 ) {
-    uint two_J = 1u << p.J;
-    uint total = two_J * p.n_elems;
-    if (gid >= total) return;
-    uint m = gid / p.n_elems;
-    uint j = gid % p.n_elems;
+    uint64_t two_J = 1ull << p.J;
+    uint64_t total = two_J * uint64_t(p.n_elems);
+    if (uint64_t(gid) >= total) return;
+    uint m = uint(uint64_t(gid) / uint64_t(p.n_elems));
+    uint j = uint(uint64_t(gid) % uint64_t(p.n_elems));
 
     uint64_t s_lo = s_init[j] & ~3ull;
     uint64_t s_hi = s_init[p.n_elems + j];
@@ -1067,18 +1067,18 @@ kernel void grotto_parities_shift(
 ) {
     uint two_J = 1u << p.J;
     uint mask_J = two_J - 1u;
-    uint total = two_J * p.n_elems;
-    if (gid >= total) return;
-    uint i = gid / p.n_elems;
-    uint j = gid % p.n_elems;
+    uint64_t total = uint64_t(two_J) * uint64_t(p.n_elems);
+    if (uint64_t(gid) >= total) return;
+    uint i = uint(uint64_t(gid) / uint64_t(p.n_elems));
+    uint j = uint(uint64_t(gid) % uint64_t(p.n_elems));
 
     uint xj = uint(x_J[j]) & mask_J;
     uint m = (i + xj) & mask_J;
-    uint8_t s_m = scratch[m * p.n_elems + j];
+    uint8_t s_m = scratch[uint64_t(m) * uint64_t(p.n_elems) + j];
     uint8_t q_val;
     if (p.j_depth > 0u) {
         uint m_next = (m + 1u) & mask_J;
-        uint8_t s_next = scratch[m_next * p.n_elems + j];
+        uint8_t s_next = scratch[uint64_t(m_next) * uint64_t(p.n_elems) + j];
         q_val = ((s_m >> 1) ^ (s_m & 1u) ^ (s_next & 1u)) & 1u;
     } else {
         q_val = (s_m >> 1) & 1u;
@@ -1169,10 +1169,10 @@ kernel void dpf_one_hot_eval_chacha(
     constant OneHotParams& p [[buffer(5)]],
     uint gid [[thread_position_in_grid]]
 ) {
-    uint total = p.n_elems * p.vocab_size;
-    if (gid >= total) return;
-    uint j = gid / p.vocab_size;
-    uint i = gid % p.vocab_size;
+    uint64_t total = uint64_t(p.n_elems) * uint64_t(p.vocab_size);
+    if (uint64_t(gid) >= total) return;
+    uint j = uint(uint64_t(gid) / uint64_t(p.vocab_size));
+    uint i = uint(uint64_t(gid) % uint64_t(p.vocab_size));
 
     uint mask_J = (1u << p.J) - 1u;
     uint m = (i + (uint(x_J[j]) & mask_J)) & mask_J;

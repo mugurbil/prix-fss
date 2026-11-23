@@ -71,7 +71,7 @@ class OnlineDealer(Dealer):
         else:
             if op == "mul":
                 c_shape = jnp.broadcast_shapes(tuple(size0), tuple(size1))
-            elif op == "matmul":
+            elif op == "matmul" and len(size0) >= 2 and len(size1) >= 2:
                 c_shape = (
                     *jnp.broadcast_shapes(tuple(size0)[:-2], tuple(size1)[:-2]),
                     size0[-2],
@@ -442,7 +442,7 @@ class OnlineDealer(Dealer):
             d_shape = tuple(delta_view.shape)
             if op == "mul":
                 c_shape = jnp.broadcast_shapes(s0, d_shape)
-            elif op == "matmul":
+            elif op == "matmul" and len(s0) >= 2 and len(d_shape) >= 2:
                 c_shape = (
                     *jnp.broadcast_shapes(s0[:-2], d_shape[:-2]),
                     s0[-2],

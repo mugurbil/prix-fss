@@ -53,7 +53,7 @@ def _grotto_segment_parities_aes_jit(
     )
 
 
-@_fss_jit(static_argnames=("J",))
+@_fss_jit(static_argnames=("J",), eager_aes=False)
 def _grotto_segment_parities_xla_jit(
     x_J: jnp.ndarray,
     z_lo: jnp.ndarray,
@@ -160,7 +160,11 @@ def grotto_segment_parities_jit(
         return _grotto_segment_parities_aes_jit(
             x_J, z_lo, s_init, cw_all, int(party_id), int(J), int(j_depth)
         )
-    if _use_metal_fss() and (1 << int(J)) * x_J.size >= metal_min_elems():
+    if (
+        _use_metal_fss()
+        and int(J) <= 24
+        and (1 << int(J)) * x_J.size >= metal_min_elems()
+    ):
         return _metal_chacha_grotto_parities_jax(
             x_J, z_lo, s_init, cw_all, int(party_id), int(J), int(j_depth)
         )

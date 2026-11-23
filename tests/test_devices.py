@@ -47,18 +47,22 @@ class TestPlanDevices(unittest.TestCase):
             self.assertEqual(e["TPU_CHIPS_PER_PROCESS_BOUNDS"], "1,1,1")
             self.assertEqual(e["ALLOW_MULTIPLE_LIBTPU_LOAD"], "1")
         self.assertEqual(
-            helper_env, {"JAX_PLATFORMS": "cpu"}
+            helper_env, {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
         )  # dealer never takes a chip
 
     def test_fewer_chips_than_parties(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "1"}):
             plan, _ = launcher._plan_devices("tpu", 3)
         self.assertEqual([d for d, _ in plan], ["tpu:0", "cpu", "cpu"])
-        self.assertEqual(plan[1][1], {"JAX_PLATFORMS": "cpu"})
+        self.assertEqual(
+            plan[1][1], {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
+        )
 
     def test_explicit_lists(self):
         plan, _ = launcher._plan_devices(["cpu", "tpu:3"], 2)
-        self.assertEqual(plan[0], ("cpu", {"JAX_PLATFORMS": "cpu"}))
+        self.assertEqual(
+            plan[0], ("cpu", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""})
+        )
         self.assertEqual(plan[1][1]["TPU_VISIBLE_CHIPS"], "3")
         plan, _ = launcher._plan_devices(
             ["tpu:0", "tpu"], 2
@@ -79,8 +83,12 @@ class TestPlanDevices(unittest.TestCase):
 
     def test_force_cpu(self):
         plan, helper_env = launcher._plan_devices("cpu", 2)
-        self.assertEqual(plan, [("cpu", {"JAX_PLATFORMS": "cpu"})] * 2)
-        self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})
+        self.assertEqual(
+            plan, [("cpu", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""})] * 2
+        )
+        self.assertEqual(
+            helper_env, {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
+        )
 
     def test_cuda_auto_and_list_placement(self):
         with mock.patch.dict(
@@ -94,7 +102,9 @@ class TestPlanDevices(unittest.TestCase):
         self.assertEqual(
             [e["JAX_PLATFORMS"] for _, e in plan], ["cuda,cpu", "cuda,cpu"]
         )
-        self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})
+        self.assertEqual(
+            helper_env, {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
+        )
 
         with mock.patch.dict(
             os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": "0"}
@@ -127,7 +137,9 @@ class TestPlanDevices(unittest.TestCase):
 
         plan, _ = launcher._plan_devices(["cuda:0", "cpu"], 2)
         self.assertEqual([d for d, _ in plan], ["cuda:0", "cpu"])
-        self.assertEqual(plan[1], ("cpu", {"JAX_PLATFORMS": "cpu"}))
+        self.assertEqual(
+            plan[1], ("cpu", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""})
+        )
 
         with self.assertRaises(ValueError):
             launcher._plan_devices(["cuda:1", "cuda:1"], 2)
@@ -204,7 +216,8 @@ class TestHelperPlacement(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("PRIX_HELPER_PLATFORMS", None)
             self.assertEqual(
-                launcher._default_helper_env(), {"JAX_PLATFORMS": "cpu"}
+                launcher._default_helper_env(),
+                {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""},
             )
         with mock.patch.dict(os.environ, {"PRIX_HELPER_PLATFORMS": "cuda,cpu"}):
             self.assertEqual(
@@ -219,7 +232,8 @@ class TestHelperPlacement(unittest.TestCase):
             try:
                 self.assertIsNone(mpc_launcher.devices)
                 self.assertEqual(
-                    mpc_launcher.helper_env, {"JAX_PLATFORMS": "cpu"}
+                    mpc_launcher.helper_env,
+                    {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""},
                 )
             finally:
                 _close_launcher_pipes(mpc_launcher)

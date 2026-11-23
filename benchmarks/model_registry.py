@@ -822,9 +822,16 @@ def load_inkling_layer(name, layer, seq_len=16, text=None, lazy_experts=False):
             lkeys.append(f"model.llm.attn_res.mlp_queries.{i}")
             if i > 0:
                 lkeys.append(f"model.llm.attn_res.attn_queries.{i - 1}")
-            raw_sd, raw_files = fetch_safetensors_slices(
-                repo, shard, lkeys, return_files=True
-            )
+            by_shard: dict[str, list[str]] = {}
+            for k in lkeys:
+                by_shard.setdefault(wm[k], []).append(k)
+            raw_sd, raw_files = {}, {}
+            for sh_name, skeys in by_shard.items():
+                sd_part, files_part = fetch_safetensors_slices(
+                    repo, sh_name, skeys, return_files=True
+                )
+                raw_sd.update(sd_part)
+                raw_files.update(files_part)
             hf_sd = inkling.checkpoint_layer_to_hf(raw_sd, c, i)
             del raw_sd
 

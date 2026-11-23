@@ -267,8 +267,20 @@ def _get_aes_lib():
                     os.makedirs(d, mode=0o700, exist_ok=True)
                     _check_safe_path(d, expect_dir=True)
                     lock_path = os.path.join(d, ".libprix_aes.lock")
-                    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                    lock_flags = (
+                        os.O_CREAT
+                        | os.O_RDWR
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0)
+                    )
+                    lock_fd = os.open(lock_path, lock_flags, 0o600)
                     try:
+                        fst = os.fstat(lock_fd)
+                        uid = os.getuid() if hasattr(os, "getuid") else 0
+                        if not stat.S_ISREG(fst.st_mode) or fst.st_uid != uid:
+                            raise PermissionError(
+                                f"unsafe lockfile {lock_path!r}"
+                            )
                         fcntl.flock(lock_fd, fcntl.LOCK_EX)
                         if not os.path.exists(so_path):
                             if not os.access(d, os.W_OK):

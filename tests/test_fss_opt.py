@@ -545,7 +545,6 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         import prix.fss as fss
         import prix.fss.comparisons as cmp_mod
         import prix.fss.fusefss as fusefss_mod
-        from prix.fss.primitives import _use_metal_fss
         import prix.fss.truncation as trunc
         import prix.fss.wave as wave
         import prix.protocols as protocols
@@ -554,6 +553,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         with prix.cfg.temp_override(
             {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
         ):
+            from prix.runtime.metal_loader import metal_active
 
             def _csz(fn):
                 if hasattr(fn, "_cache"):
@@ -562,13 +562,17 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         (
                             fss.fss_prg_tag(),
                             prix.random.prng_tag(),
-                            _use_metal_fss(),
+                            metal_active(),
                         )
                     )
                     return 0 if jf is None else jf._cache_size()
                 if hasattr(fn, "_prng_jit_cache"):
                     jf = fn._prng_jit_cache.get(
-                        (prix.random.prng_tag(), fss.fss_prg_tag())
+                        (
+                            prix.random.prng_tag(),
+                            fss.fss_prg_tag(),
+                            metal_active(),
+                        )
                     )
                     return 0 if jf is None else jf._cache_size()
                 return fn._cache_size()

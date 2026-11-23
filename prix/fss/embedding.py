@@ -44,7 +44,7 @@ def embed_dpf_bits(vocab_size: int) -> int:
     return j
 
 
-@_fss_jit()
+@_fss_jit(eager_aes=False)
 def _dpf_one_hot_gen_xla_jit(
     alpha: jnp.ndarray,
     k0_0: jnp.ndarray,
@@ -90,7 +90,7 @@ def dpf_one_hot_gen_jit(
     return cw_buf[:nb], g_cw
 
 
-@_fss_jit(static_argnames=("J", "vocab_size"))
+@_fss_jit(static_argnames=("J", "vocab_size"), eager_aes=False)
 def _dpf_one_hot_eval_xla_jit(
     x_J: jnp.ndarray,
     s_init: jnp.ndarray,

@@ -579,10 +579,17 @@ def max_pool2d(
     return_indices=False,
 ):
     """Applies a 2D max pooling over an input signal."""
+    from prix import protocols
+
     max_input = self.clone()
+    cmp_bound = (
+        int(getattr(cfg.mpc, "cmp_bits", 48))
+        if protocols._onehot_active()
+        else int(getattr(cfg.mpc, "fss_bits", 64))
+    )
     pad_shift = builtins.min(
         24 + builtins.max(0, builtins.min(int(self.precision), 30)),
-        int(getattr(cfg.mpc, "fss_bits", 64)) - 2,
+        builtins.max(0, cmp_bound - 2),
     )
     max_input.share, output_size = _pool2d_reshape(
         self.share,

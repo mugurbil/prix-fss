@@ -40,8 +40,9 @@ def sync_prng_mode():
     a PRG that is no longer selected.
     """
     from prix.random import prng_tag
+    from prix.runtime.metal_loader import metal_active
 
-    cur = (prng_tag(), _fss_tag_or_none())
+    cur = (prng_tag(), _fss_tag_or_none(), metal_active())
     if _TRACED_PRNG[0] is not None and _TRACED_PRNG[0] != cur:
         jax.clear_caches()
     _TRACED_PRNG[0] = cur
@@ -52,6 +53,22 @@ _DEV_SCALAR_LOCK = threading.Lock()
 _COMPILE_LOCK_THREAD = threading.RLock()
 _COMPILE_LOCK_TLS = threading.local()
 _COMPILE_LOCK_FD = None
+
+
+def _reset_compile_lock_after_fork():
+    """Close inherited compile-lock fd in forked child so flock is per-proc."""
+    global _COMPILE_LOCK_FD
+    fd = _COMPILE_LOCK_FD
+    _COMPILE_LOCK_FD = None
+    if fd is not None and fd >= 0:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_compile_lock_after_fork)
 
 
 def _contains_tracer(x):
@@ -368,8 +385,9 @@ def _locked_jit_call(jf, state, static_spec, args, kwargs):
 
 
 def prng_jit(fn=None, *, static_argnames=()):
-    """`jax.jit` with one compiled variant per `(stream_prg, fss_prg)` pair."""
+    """`jax.jit` keyed by `(stream_prg, fss_prg, metal)`."""
     from prix.random import prng_tag
+    from prix.runtime.metal_loader import metal_active
 
     def deco(f):
         cache = {}
@@ -379,7 +397,7 @@ def prng_jit(fn=None, *, static_argnames=()):
 
         @functools.wraps(f)
         def wrapper(*args, **kwargs):
-            key = (prng_tag(), _fss_tag_or_none())
+            key = (prng_tag(), _fss_tag_or_none(), metal_active())
             with cache_lock:
                 jf = cache.get(key)
                 if jf is None:

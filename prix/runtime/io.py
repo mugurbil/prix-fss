@@ -20,7 +20,6 @@ unpickled on load (`allow_pickle=False`).
 import json
 import os
 import tempfile
-import zipfile
 
 import numpy as np
 
@@ -85,13 +84,20 @@ def _write(f, desc, leaves, mode=None):
         fd, tmp = tempfile.mkstemp(
             prefix=".prix_io-", suffix=".tmp", dir=parent
         )
+        fd_owned = True
         try:
             if mode is not None:
                 os.fchmod(fd, mode)
+            fd_owned = False
             with os.fdopen(fd, "wb") as fh:
                 np.savez(fh, **arrays)
             os.replace(tmp, path)
         except Exception:
+            if fd_owned:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
             if os.path.exists(tmp):
                 os.unlink(tmp)
             raise
@@ -100,14 +106,14 @@ def _write(f, desc, leaves, mode=None):
 
 
 def _read(f):
-    if isinstance(f, (str, os.PathLike)):
-        with zipfile.ZipFile(f, "r") as zf:
+    with np.load(f, allow_pickle=False) as z:
+        zf = getattr(z, "zip", None)
+        if zf is not None:
             total = sum(info.file_size for info in zf.infolist())
             if total > _MAX_NPZ_UNCOMPRESSED_BYTES:
                 raise ValueError(
                     f"Archive uncompressed size ({total} B) exceeds safety cap"
                 )
-    with np.load(f, allow_pickle=False) as z:
         desc = json.loads(bytes(z["__prix_meta__"]).decode("utf-8"))
         leaves = {k: z[k] for k in z.files if k.startswith("leaf_")}
     return desc, leaves

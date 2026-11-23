@@ -894,7 +894,7 @@ Since every step composes standard semi-honest Beaver/AND multiplications and lo
 \end{proof}
 
 At $n = 48$ with balanced widths $(9, 9, 9, 10, 10)$, Proposition~\ref{prop:dealerless} requires $57$ daBits, $3{,}532$ Boolean AND triples, and $46$ ring Beaver triples per comparison (plus $47$ ring triples for fused $\operatorname{ReLU}$), all generated completely input-independently offline.
-For the 3-round $\Ftwo$+daBit variant $\Pi_{\mathsf{OneHot\text{-}3R}}$ ($C = 8$, widths $(5, 6^7)$), the ring monomial multiplications are replaced by $382$ Boolean AND triples over $\Ftwo$ (zero ring Beaver triples for standalone comparison, and only \textbf{1} ring Beaver triple for $\share{r \cdot d}$ in 3-round Beaver-free $\operatorname{ReLU}$, alongside $49$ daBits and $426$ CDF Boolean AND triples).
+For the 3-round $\Ftwo$+daBit variant $\Pi_{\mathsf{OneHot\text{-}3R}}$ ($C = 8$, widths $(5, 6^7)$), the ring monomial multiplications are replaced by $367$ Boolean AND triples over $\Ftwo$ ($|\mathcal{M}_7| - 1 - 15$, since the $15$ singleton monomials need no AND; zero ring Beaver triples for standalone comparison, and only \textbf{1} ring Beaver triple for $\share{r \cdot d}$ in 3-round Beaver-free $\operatorname{ReLU}$, alongside $49$ daBits and $425$ CDF Boolean AND triples).
 
 \begin{remark}[Extending to active security]
 Our formal security guarantee holds in the semi-honest model.

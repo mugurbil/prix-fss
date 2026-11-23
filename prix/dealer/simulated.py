@@ -104,7 +104,7 @@ class SimulatedDealer(Dealer):
                 )
             )
 
-        if op == "matmul":
+        if op == "matmul" and len(s0) >= 2 and len(s1) >= 2:
             c_shape = jnp.broadcast_shapes(s0[:-2], s1[:-2]) + (s0[-2], s1[-1])
             n0 = int(np.prod(s0)) if len(s0) > 0 else 1
             n1 = int(np.prod(s1)) if len(s1) > 0 else 1
@@ -521,7 +521,7 @@ class SimulatedDealer(Dealer):
         is_rank0 = self.rank == int(_w_src or 0)
         dev_a = device[0] if isinstance(device, (tuple, list)) else device
         dev_b = _dev_b if _dev_b is not None else dev_a
-        if op == "matmul":
+        if op == "matmul" and len(s0) >= 2 and len(s1) >= 2:
             c_shape = jnp.broadcast_shapes(s0[:-2], s1[:-2]) + (s0[-2], s1[-1])
             n0 = int(np.prod(s0)) if len(s0) > 0 else 1
             n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1

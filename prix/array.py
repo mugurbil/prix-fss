@@ -257,6 +257,7 @@ class Array(TensorOpsMixin):
         if g0 is not None and g1 is not None:
             if use_fused_kernels():
                 from prix.random import prng_tag
+                from prix.runtime.metal_loader import metal_active
 
                 shape = tuple(size)
                 n = int(np.prod(shape)) if len(shape) > 0 else 1
@@ -270,6 +271,7 @@ class Array(TensorOpsMixin):
                     shape,
                     ptype == Ptype.binary,
                     prg=prng_tag(),
+                    metal=metal_active(),
                 )
                 result.share = to_jax(diff, device=device, dtype=DATATYPE)
             else:
@@ -577,11 +579,13 @@ class Array(TensorOpsMixin):
             # with `encoder.lut_defer_shift`) multiplies a public value encoded
             # at f, and the truncation below removes f + s bits.
             enc_prec = result.precision
-            if (
-                not additive_func
-                and result.precision > cfg.encoder.precision_bits
-            ):
-                enc_prec = cfg.encoder.precision_bits
+            if not additive_func:
+                f = int(cfg.encoder.precision_bits)
+                if result.precision > f:
+                    enc_prec = f
+                    if result.precision + enc_prec > 52:
+                        reduced = result.trunc_pr(62, result.precision - f)
+                        result.share, result.precision = reduced.share, f
             y_enc = encode(y, precision=enc_prec, device=self.device)
 
             if additive_func:
@@ -908,6 +912,10 @@ class Array(TensorOpsMixin):
         f = int(cfg.encoder.precision_bits)
         deferred = result.precision > f
         enc_prec = f if deferred else result.precision
+        if deferred and result.precision + enc_prec > 52:
+            reduced = result.trunc_pr(62, result.precision - f)
+            result.share, result.precision = reduced.share, f
+            deferred = False
         other_enc = encode(other, precision=enc_prec, device=self.device)
         result.share = _int64_matmul(other_enc, result.share)
         if self.precision > 0 and _defer_gemm_shift(

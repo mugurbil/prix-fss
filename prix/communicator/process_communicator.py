@@ -568,13 +568,27 @@ class InProcessCommunicator(Communicator):
     def broadcast(self, array, src, group=None, async_op=False):
         """Broadcasts the array to all parties in `group`."""
         dev = self._get_device(array)
-        targets = range(self.world_size) if group is None else group
-        seq_id = self._next_seq_id()
+        if group is None:
+            targets = tuple(range(self.world_size))
+            tag = self._next_seq_id()
+        else:
+            targets = tuple(dict.fromkeys(int(r) for r in group))
+            if self.rank != src and self.rank not in targets:
+                if async_op:
+                    return AsyncCommHandle(lambda: array, lambda: True)
+                return array
+            gseqs = getattr(self, "_group_seq_ids", None)
+            if gseqs is None:
+                gseqs = self._group_seq_ids = {}
+            key = (int(src), tuple(sorted(set(targets) | {int(src)})))
+            sub_seq = gseqs.get(key, 0) + 1
+            gseqs[key] = sub_seq
+            tag = f"bcast:{key[0]}:{','.join(map(str, key[1]))}:{sub_seq}"
         if self.rank == src:
             payload = self._to_transport(array)
             for i in targets:
                 if i != self.rank:
-                    self._put_to_mailbox(i, payload, tag=seq_id)
+                    self._put_to_mailbox(i, payload, tag=tag)
             if async_op:
                 return AsyncCommHandle(
                     lambda: self._from_transport(payload, device=dev),
@@ -584,7 +598,7 @@ class InProcessCommunicator(Communicator):
         else:
 
             def _do_wait():
-                _, payload = self._get_from_mailbox(src=src, tag=seq_id)
+                _, payload = self._get_from_mailbox(src=src, tag=tag)
                 return self._from_transport(payload, device=dev)
 
             if async_op:

@@ -289,7 +289,6 @@ class BFVLinearServer:
         self.ctx = BFVContext(
             self.params, RandomSource(insecure_test_seed, "server")
         )
-        self._weight_cache_id = None
         self._pk_ntt = None
         if pk is not None:
             self.set_public_key(pk)
@@ -307,11 +306,7 @@ class BFVLinearServer:
 
     def _weight_ntt(self, plan: MatmulPlan) -> np.ndarray:
         """NTT of packed weight polynomials (bounded LRU cache)."""
-        w_key = (
-            self._weight_cache_id
-            if self._weight_cache_id is not None
-            else hashlib.sha256(self.W.tobytes()).digest()
-        )
+        w_key = hashlib.sha256(self.W.tobytes()).digest()
         key = (
             w_key,
             self.W.shape,
@@ -713,8 +708,6 @@ def evaluate_he_linear_layer(
                 "HE server has no public key for this client session"
             )
         server = BFVLinearServer(W_int, he_params, weight_bits=weight_bits)
-        if plain_w is not None:
-            server._weight_cache_id = ("plain_w", id(plain_w), int(f_w))
         server.set_public_key_ntt(cache[query["fp"]][1])
         reply, share_t = server.evaluate(query, x1_mod_t=x_mod_t, plan=plan)
         c.send_obj(reply, dst=0)

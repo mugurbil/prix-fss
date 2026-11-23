@@ -137,11 +137,9 @@ _SPLINE_EGK = {
     "encoder.power_defer_shift": True,
     "encoder.matmul_defer_shift": True,
     "functions.exp.spline_frac_bits": 6,
-    "functions.exp.spline_poly_bits": 12,
 }
 for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
     _SPLINE_EGK[f"functions.{_fn}.spline_frac_bits"] = 6
-    _SPLINE_EGK[f"functions.{_fn}.spline_poly_bits"] = 11
 
 # fusefss_egk: FuseFSS's fused GEMM truncation and reduced polynomial
 # precision, under TruncPr.
@@ -296,7 +294,8 @@ ABLATION_VARIANTS = {
         "curl",
         {"mpc.cmp": "gmw"},
         "curl with 8-round GMW carry-lookahead comparisons instead of 3-round "
-        "Pi_OneHot-3R (identical protocol math to upstream jimouris/curl)",
+        "Pi_OneHot-3R (same nonlinearities, GMW comparisons, and TruncPr as "
+        "upstream jimouris/curl; keeps PriX masked-weight linear layers)",
     ),
     "curl_2r": (
         "curl",

@@ -48,7 +48,9 @@ class RotaryEmbedding(nn.Module):
         self.rope_theta = rope_theta
         self.max_seq_len = max_seq_len
         self.head_dim = head_dim
-        self.register_buffer("freqs_cis", self.calculate_rope_frequencies())
+        # Sinusoidal RoPE frequencies are public; keep out of _buffers so
+        # make_private() does not secret-share them into interactive products.
+        self.freqs_cis = self.calculate_rope_frequencies()
 
     def calculate_rope_frequencies(self):
         """Precompute cosine and sine RoPE frequency table."""
@@ -69,6 +71,11 @@ class RotaryEmbedding(nn.Module):
         """Apply rotary position embeddings starting at ``start_pos``."""
         seq_len = q.shape[1]
         end_pos = start_pos + seq_len
+        if start_pos < 0 or end_pos > self.max_seq_len:
+            raise ValueError(
+                f"RoPE range [{start_pos}, {end_pos}) exceeds "
+                f"max_seq_len={self.max_seq_len}"
+            )
         c = self.freqs_cis[start_pos:end_pos, None, :, 0]
         d = self.freqs_cis[start_pos:end_pos, None, :, 1]
         if _is_private(q):

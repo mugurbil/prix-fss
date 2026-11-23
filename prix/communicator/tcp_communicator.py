@@ -605,6 +605,7 @@ class TCPCommunicator(PeerCommunicator):
         )
         self._peers = {}
         self._seq_id = 0
+        self._group_seq_ids = {}
         self._connect_all(total)
 
     # ------------------------------------------------------------------ setup
@@ -616,15 +617,27 @@ class TCPCommunicator(PeerCommunicator):
         )
         host, port = self.addresses[self.rank]
         bind_host = self._bind_host if self._bind_host is not None else host
-        family = socket.AF_INET
-        try:
-            if ipaddress.ip_address(bind_host).version == 6:
-                family = socket.AF_INET6
-        except ValueError:
-            pass
-        listener = socket.create_server(
-            (bind_host, port), family=family, reuse_port=False, backlog=total
+        infos = socket.getaddrinfo(
+            bind_host,
+            port,
+            type=socket.SOCK_STREAM,
+            flags=socket.AI_PASSIVE,
         )
+        af, socktype, proto, _, sockaddr = infos[0]
+        listener = socket.socket(af, socktype, proto)
+        try:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if (
+                af == socket.AF_INET6
+                and bind_host in ("::", "")
+                and socket.has_dualstack_ipv6()
+            ):
+                listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            listener.bind(sockaddr)
+            listener.listen(total)
+        except Exception:
+            listener.close()
+            raise
         listener.settimeout(1.0)
         deadline = time.monotonic() + self._CONNECT_TIMEOUT_S
         expected_accepts = set(range(self.rank + 1, total))
@@ -771,6 +784,34 @@ class TCPCommunicator(PeerCommunicator):
         self._selector.register(sock, selectors.EVENT_READ, peer)
 
     # --------------------------------------------------------------- transport
+    def _sync_selector(self, allow_write=True):
+        """Synchronize registered selector events, unregistering EOF peers."""
+        for peer in self._peers.values():
+            events = 0
+            if not peer.eof:
+                events |= selectors.EVENT_READ
+            if allow_write and peer.wants_write():
+                events |= selectors.EVENT_WRITE
+            if events == peer._registered_events:
+                continue
+            if events == 0:
+                if peer._registered_events != 0:
+                    try:
+                        self._selector.unregister(peer.sock)
+                    except (KeyError, ValueError):
+                        pass
+            elif peer._registered_events == 0:
+                self._selector.register(peer.sock, events, peer)
+            else:
+                self._selector.modify(peer.sock, events, peer)
+            peer._registered_events = events
+
+    def _select_wait(self, timeout):
+        if self._selector.get_map():
+            self._selector.select(timeout)
+        elif timeout > 0:
+            time.sleep(timeout)
+
     def _progress(self, until, timeout):
         """Moves data in both directions until `until()` is true."""
         deadline = time.monotonic() + timeout
@@ -780,13 +821,7 @@ class TCPCommunicator(PeerCommunicator):
                 peer.read_some()
             if until():
                 return
-            for peer in self._peers.values():
-                events = selectors.EVENT_READ | (
-                    selectors.EVENT_WRITE if peer.wants_write() else 0
-                )
-                if events != peer._registered_events:
-                    self._selector.modify(peer.sock, events, peer)
-                    peer._registered_events = events
+            self._sync_selector(allow_write=True)
             if any(p.pending_tls() for p in self._peers.values()):
                 continue
             remaining = deadline - time.monotonic()
@@ -794,7 +829,7 @@ class TCPCommunicator(PeerCommunicator):
                 raise TimeoutError(
                     f"PriX TCP: rank {self.rank} timed out waiting for peers"
                 )
-            self._selector.select(min(remaining, 1.0))
+            self._select_wait(min(remaining, 1.0))
 
     def _pump_once(self):
         for peer in self._peers.values():
@@ -887,14 +922,8 @@ class TCPCommunicator(PeerCommunicator):
                 rem = t_deliver - time.monotonic()
                 if rem <= 0:
                     break
-                for p in self._peers.values():
-                    ev = selectors.EVENT_READ | (
-                        selectors.EVENT_WRITE if p.wants_write() else 0
-                    )
-                    if ev != p._registered_events:
-                        self._selector.modify(p.sock, ev, p)
-                        p._registered_events = ev
-                self._selector.select(min(rem, 0.05))
+                self._sync_selector(allow_write=True)
+                self._select_wait(min(rem, 0.05))
         self._account_wait(src)
         return payload
 
@@ -1068,14 +1097,25 @@ class TCPCommunicator(PeerCommunicator):
     @_logging
     def broadcast(self, array, src, group=None, async_op=False):
         """Broadcast an array from `src` to all parties in `group`."""
-        targets = range(self.world_size) if group is None else tuple(group)
-        seq_id = self._next_seq_id()
         device = self._get_device(array)
+        if group is None:
+            targets = tuple(range(self.world_size))
+            tag = self._next_seq_id()
+        else:
+            targets = tuple(dict.fromkeys(int(r) for r in group))
+            if self.rank != src and self.rank not in targets:
+                if async_op:
+                    return AsyncCommHandle(lambda: array, lambda: True)
+                return array
+            key = (int(src), tuple(sorted(set(targets) | {int(src)})))
+            sub_seq = self._group_seq_ids.get(key, 0) + 1
+            self._group_seq_ids[key] = sub_seq
+            tag = f"bcast:{key[0]}:{','.join(map(str, key[1]))}:{sub_seq}"
         if self.rank == src:
             payload = self._host_payload(array, batched=False)
             for dst in targets:
                 if dst != self.rank:
-                    self._send_msg(self.rank, dst, payload, tag=seq_id)
+                    self._send_msg(self.rank, dst, payload, tag=tag)
             out = self._device_put(payload, device)
             if async_op:
                 return AsyncCommHandle(lambda: out, lambda: True)
@@ -1083,12 +1123,12 @@ class TCPCommunicator(PeerCommunicator):
         else:
 
             def _do_wait():
-                recv_payload = self._recv_msg(src, self.rank, tag=seq_id)
+                recv_payload = self._recv_msg(src, self.rank, tag=tag)
                 return self._device_put(recv_payload, device)
 
             def _is_ready():
                 self._pump_once()
-                return self._peer(src).has_tag(seq_id)
+                return self._peer(src).has_tag(tag)
 
             if async_op:
                 return AsyncCommHandle(_do_wait, _is_ready)
@@ -1169,6 +1209,8 @@ class TCPCommunicator(PeerCommunicator):
             p.eof for p in self._peers.values()
         ):
             for peer in self._peers.values():
+                if peer.eof:
+                    continue
                 try:
                     peer.read_some()
                 except (
@@ -1179,7 +1221,10 @@ class TCPCommunicator(PeerCommunicator):
                     TypeError,
                 ):
                     peer.eof = True
-            self._selector.select(0.05)
+            if all(p.eof for p in self._peers.values()):
+                break
+            self._sync_selector(allow_write=False)
+            self._select_wait(0.05)
         for peer in self._peers.values():
             try:
                 self._selector.unregister(peer.sock)

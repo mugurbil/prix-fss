@@ -150,7 +150,14 @@ class ModernBertAttention(nn.Module):
             keep = jnp.abs(rows - rows.T) <= self.local_attention // 2
         if attention_mask is not None:
             am = jnp.asarray(attention_mask)
-            pad_keep = (am > 0)[:, None, None, :] if am.ndim == 2 else am > 0
+            if am.dtype == jnp.bool_:
+                pad_keep = am
+            elif jnp.issubdtype(am.dtype, jnp.integer):
+                pad_keep = am > 0
+            else:
+                pad_keep = am > -1e3
+            if pad_keep.ndim == 2:
+                pad_keep = pad_keep[:, None, None, :]
             keep = pad_keep if keep is None else (keep & pad_keep)
 
         if is_private:
@@ -164,7 +171,7 @@ class ModernBertAttention(nn.Module):
         else:
             attn = jnp.matmul(query, jnp.swapaxes(key, 2, 3)) * scale
             if keep is not None:
-                attn = jnp.where(keep, attn, -jnp.inf)
+                attn = jnp.where(keep, attn, -1e9)
             attn = jax.nn.softmax(attn, axis=-1)
             emb_rich = jnp.reshape(
                 jnp.swapaxes(jnp.matmul(attn, value), 1, 2),

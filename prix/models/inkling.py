@@ -305,7 +305,8 @@ class L2Clip(nn.Module):
         if _private(x):
             d = int(x.shape[-1])
             ms = x.square().mean(dim=-1, keepdim=True)
-            inv_rms = (ms + self.eps * self.eps).inv_sqrt()
+            eps_sq = max(self.eps * self.eps, float(2.0 ** (-int(x.precision))))
+            inv_rms = (ms + eps_sq).inv_sqrt()
             ratio = inv_rms * (self.threshold / math.sqrt(d))
             scale = 1.0 - (1.0 - ratio).relu()
             return x * scale
@@ -461,9 +462,13 @@ class RelativePositionBias(nn.Module):
         eff = min(t, self.rel_extent)
         proj_eff = self.proj[:, :eff]
         rel_logits = _tp(rel_states @ proj_eff, 1, 2)  # (b, h, t, eff)
-        pos = np.arange(t, dtype=np.int32)
+        if pos_ids is None:
+            pos = np.arange(t, dtype=np.int32)
+        else:
+            p_arr = np.asarray(pos_ids, dtype=np.int32)
+            pos = p_arr if p_arr.ndim == 1 else p_arr[0]
         rel_dist = pos[:, None] - pos[None, :]
-        valid = (rel_dist >= 0) & (rel_dist < self.rel_extent)
+        valid = (rel_dist >= 0) & (rel_dist < eff)
         idx = np.clip(rel_dist, 0, eff - 1)
         return _gather_rel_bias(rel_logits, idx, valid)
 
@@ -1240,6 +1245,7 @@ class DiskExpertLoader:
         self._private = False
         self._src = 0
         self._peer_keys = {}
+        self._wids = {}
 
     def _read_slice(self, name, lo, hi, slice_axis0=True):
         import torch
@@ -1264,7 +1270,11 @@ class DiskExpertLoader:
         mm = np.memmap(
             desc["path"], dtype=np_dt, mode="r", shape=tuple(desc["shape"])
         )
-        arr = np.array(mm[lo:hi] if slice_axis0 else mm, copy=True)
+        try:
+            arr = np.array(mm[lo:hi] if slice_axis0 else mm, copy=True)
+        finally:
+            if getattr(mm, "_mmap", None) is not None:
+                mm._mmap.close()
         t = torch.from_numpy(arr)
         if dt_code == "F8_E4M3":
             t = t.view(torch.float8_e4m3fn)
@@ -1329,12 +1339,14 @@ class DiskExpertLoader:
         if not mode:
             self._private = False
             self._peer_keys = {}
+            self._wids = {}
             return self
         c = prix.comm.get()
         rank = c.get_rank()
         ws = c.get_world_size()
         self._src = int(src)
         self._peer_keys = {}
+        self._wids = {}
         if rank == self._src:
             for r in range(ws):
                 if r == self._src:
@@ -1370,6 +1382,8 @@ class DiskExpertLoader:
         offs = (base_off, base_off + n_e * d * f, base_off + 2 * n_e * d * f)
 
         plains = self._dequant_chunk(lo, hi) if rank == self._src else None
+        use_masked = bool(getattr(prix.get_dealer(), "MASKED_WEIGHTS", False))
+        wreg = prix.dealer._weight_registry() if use_masked else None
         out = []
         for idx, (sh, off) in enumerate(zip(shapes, offs, strict=True)):
             if rank == self._src:
@@ -1391,5 +1405,13 @@ class DiskExpertLoader:
                 arr._plain_encoded = None
             arr._is_parameter = True
             arr._w_src = self._src
+            if use_masked:
+                wkey = (int(lo), int(hi), idx)
+                wid = self._wids.get(wkey)
+                if wid is None or wid not in wreg:
+                    wid = prix.dealer.register_weight(arr)
+                    self._wids[wkey] = wid
+                else:
+                    arr._wview = (wid, ())
             out.append(arr)
         return tuple(out)

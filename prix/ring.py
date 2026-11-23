@@ -88,6 +88,10 @@ def _prep_matmul_batch(a, b):
 def _native_int64_matmul(a, b, backend: str):
     """Exact mod-2^64 matmul via Metal/MPS (`'metal'`) or Accelerate AMX."""
     a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape = _prep_matmul_batch(a, b)
+    if ba_c == 0 or bb_c == 0 or m == 0 or n == 0:
+        return jnp.zeros(out_shape, dtype=jnp.int64)
+    if k == 0:
+        return jnp.zeros(out_shape, dtype=jnp.int64)
     impl_code = metal_matmul_impl_code() if backend == "metal" else 0
 
     def _cb(a_np, b_np):
@@ -486,8 +490,15 @@ def _metal_ring_conv(a, b, conv_kwargs):
     is_2d = dims == ("NCHW", "OIHW", "NCHW")
     if not (is_1d or is_2d):
         return None
+    if int(conv_kwargs.get("batch_group_count", 1)) != 1:
+        return None
+    lhs_dil = conv_kwargs.get("lhs_dilation")
+    if lhs_dil is not None and any(int(d) != 1 for d in lhs_dil):
+        return None
     padding = conv_kwargs.get("padding", [(0, 0)] * (1 if is_1d else 2))
-    if any(lo != hi for lo, hi in padding):
+    if isinstance(padding, str) or any(
+        lo != hi or int(lo) < 0 for lo, hi in padding
+    ):
         return None
     strides = conv_kwargs.get("window_strides", (1,) * (1 if is_1d else 2))
     dilations = conv_kwargs.get("rhs_dilation", (1,) * (1 if is_1d else 2))
@@ -507,10 +518,27 @@ def _metal_ring_conv(a, b, conv_kwargs):
 
     n_b, c_in, h_in, w_in = (int(s) for s in x4.shape)
     c_out, _, kh, kw = (int(s) for s in w4.shape)
+    if (
+        groups <= 0
+        or sh <= 0
+        or sw <= 0
+        or dh <= 0
+        or dw <= 0
+        or kh <= 0
+        or kw <= 0
+        or c_in == 0
+        or n_b == 0
+        or c_out == 0
+    ):
+        return None
     eff_kh = (kh - 1) * dh + 1
     eff_kw = (kw - 1) * dw + 1
+    if h_in + 2 * ph < eff_kh or w_in + 2 * pw < eff_kw:
+        return None
     h_out = (h_in + 2 * ph - eff_kh) // sh + 1
     w_out = (w_in + 2 * pw - eff_kw) // sw + 1
+    if h_out <= 0 or w_out <= 0:
+        return None
     ops = n_b * h_out * w_out * c_out * (c_in // groups) * kh * kw
     if _matmul_impl() != "metal" and ops < metal_matmul_min_ops():
         return None

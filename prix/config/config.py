@@ -239,23 +239,35 @@ def _validate_mpc_entry(key, value):
             )
         return norm
     if key == "cmp_rounds":
-        if isinstance(value, bool) or int(value) not in (2, 3):
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value not in (2, 3)
+        ):
             raise ValueError(
                 f"cfg.mpc.cmp_rounds must be 2 or 3, got {value!r}"
             )
-        return int(value)
+        return value
     if key == "cmp_bits":
-        if isinstance(value, bool) or not 2 <= int(value) <= 64:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 2 <= value <= 64
+        ):
             raise ValueError(
                 f"cfg.mpc.cmp_bits must be in [2, 64], got {value!r}"
             )
-        return int(value)
+        return value
     if key == "cmp_chunk_bits":
-        if isinstance(value, bool) or not 0 <= int(value) <= 16:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 0 <= value <= 16
+        ):
             raise ValueError(
                 f"cfg.mpc.cmp_chunk_bits must be in [0, 16], got {value!r}"
             )
-        return int(value)
+        return value
     return value
 
 
@@ -272,6 +284,17 @@ def _validate_encoder_entry(key, value):
                 f"Unknown encoder.lut_indexing {value!r}; expected one of "
                 f"{', '.join(_LUT_INDEXING_MODES)}."
             )
+    elif key == "spline_scale_bits":
+        if value is not None:
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+            ):
+                raise ValueError(
+                    "encoder.spline_scale_bits must be None or a non-negative "
+                    f"integer, got {value!r}."
+                )
     return value
 
 

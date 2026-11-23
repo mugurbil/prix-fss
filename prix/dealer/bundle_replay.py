@@ -251,7 +251,9 @@ def _fused_store(name, args, kwargs, out):
     if name == "egk_rng_and_pre":
         x = args[0] if args else kwargs["x_share"]
         bitlen = int(
-            args[1] if len(args) > 1 else kwargs.get("l_bits", kwargs["l"])
+            args[1]
+            if len(args) > 1
+            else (kwargs["l_bits"] if "l_bits" in kwargs else kwargs["l"])
         )
         # enc_c = 2^(63-l) * (x [+ 2^(l-1)] + 2^l b + r''): linear in x, so
         # store enc_c - 2^(63-l) x.
@@ -275,7 +277,9 @@ def _fused_replay(name, args, kwargs, payload):
     if name == "egk_rng_and_pre":
         x = args[0] if args else kwargs["x_share"]
         bitlen = int(
-            args[1] if len(args) > 1 else kwargs.get("l_bits", kwargs["l"])
+            args[1]
+            if len(args) > 1
+            else (kwargs["l_bits"] if "l_bits" in kwargs else kwargs["l"])
         )
         base, r_sh, b_sh = payload
         return _egk_pre(base, x, jnp.int64(64 - bitlen - 1)), r_sh, b_sh

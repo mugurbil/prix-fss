@@ -867,7 +867,6 @@ class TestSplinePreset(unittest.TestCase):
                     self.assertEqual((rounds, nbytes, prec), cost, name)
                     self.assertLess(np.abs(y - ref).max(), 2e-3, name)
                 np.testing.assert_array_equal(got["poly"][4], got["spline"][4])
-                self.assertLess(np.abs(y - ref).max(), 2e-3)
 
     def test_fss_activation_gates_beyond_narrow_domain(self):
         """spline's GeLU gate covers real activations; 7-bit gates wrap."""

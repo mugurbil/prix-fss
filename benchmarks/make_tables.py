@@ -1126,6 +1126,7 @@ def fss_tables(d, d_online=None):
         "curl",
         "shaft",
         "poly",
+        "crypten",
     ):
         if _bb(m):
             macro(
@@ -1163,6 +1164,7 @@ def fss_tables(d, d_online=None):
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
+        ("crypten", "CrypTen"),
     ]
     tex_rows = []
     sys_tex_rows = []
@@ -1226,6 +1228,7 @@ def fss_tables(d, d_online=None):
         "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
         "poly": "PUMA / Nimbus-style piecewise polynomials",
+        "crypten": "CrypTen Taylor / Newton-Raphson approximations",
     }
     cfgname = {
         "spline": "`spline`",
@@ -1236,6 +1239,7 @@ def fss_tables(d, d_online=None):
         "curl": "`curl`",
         "shaft": "`shaft`",
         "poly": "`poly`",
+        "crypten": "`crypten`",
     }
     P = {k: d[k]["models"].get("bert_base") for k in keys}
     P = {k: p for k, p in P.items() if p}
@@ -1982,6 +1986,7 @@ NET_VARIANTS = [
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
+    ("crypten", "CrypTen"),
 ]
 NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
@@ -3446,8 +3451,8 @@ def main(argv=None):
             _LOADED_FROM[id(obj)] = os.path.relpath(path, HERE)
 
     crypten_tables(cpu, "cpu", "CPU")
-    crypten_tables(gpu, "gpu", "GPU")
-    if gpu:
+    gpu_ok = crypten_tables(gpu, "gpu", "GPU")
+    if gpu and gpu_ok:
         macro("CryptenGpuName", gpu_label(gpu, "gpu_model"))
     acc_md = accuracy_table(load("accuracy_sweep.json"))
     fss_cpu = load("fss_modes_cpu.json")

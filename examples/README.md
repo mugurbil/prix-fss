@@ -19,7 +19,7 @@ These notebooks are intended to be opened in Google Colab with a GPU or TPU runt
 | Notebook | Runtime | Topic |
 |---|---|---|
 | [06_colab_protocols_gpu.ipynb](06_colab_protocols_gpu.ipynb) | Colab GPU (T4 / L4 / A100) | Online latency, rounds, communication, key size, and MAE across all presets on a BERT-base block |
-| [07_colab_prix_vs_crypten_gpu.ipynb](07_colab_prix_vs_crypten_gpu.ipynb) | Colab GPU (T4 / L4 / A100) | Head-to-head GPU comparison of PriX vs. PyTorch Curl / CrypTen |
+| [07_colab_prix_vs_crypten_gpu.ipynb](07_colab_prix_vs_crypten_gpu.ipynb) | Colab GPU (T4 / L4 / A100) | Head-to-head GPU comparison of PriX vs. PyTorch Curl / SHAFT / CrypTen |
 | [08_colab_tpu.ipynb](08_colab_tpu.ipynb) | Colab TPU (v5e-1 / v6e-1 / v2-8) | Bit-exact int8-digit ring kernels, per-party TPU chip placement, and profiling |
 
 ## Scripts

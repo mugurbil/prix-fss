@@ -136,18 +136,25 @@ def _load_gpu_crypten():
     """Load the newest GPU Curl/CrypTen results and a label naming the GPU."""
     import make_tables
 
+    modes = ("curl", "shaft", "poly", "crypten")
     paths = sorted(
         glob.glob(os.path.join(RESULTS, "gpu_*.json")),
         key=make_tables._cand_rank,
+        reverse=True,
     )
-    if not paths:
-        return None, "GPU"
-    d = load_json(os.path.basename(paths[-1]))
-    env = (d or {}).get("metadata") or (d or {}).get("_env") or {}
-    name = str(env.get("gpu_model") or "").strip()
-    for prefix in ("NVIDIA ", "Tesla "):
-        name = name.removeprefix(prefix)
-    return d, f"{name or 'GPU'} GPU"
+    for path in paths:
+        d = load_json(os.path.basename(path))
+        if d is None:
+            continue
+        px_d = d.get("prix_online") or d.get("prix", {})
+        if not all(m in d.get("crypten", {}) and m in px_d for m in modes):
+            continue
+        env = d.get("metadata") or d.get("_env") or {}
+        name = str(env.get("gpu_model") or "").strip()
+        for prefix in ("NVIDIA ", "Tesla "):
+            name = name.removeprefix(prefix)
+        return d, f"{name or 'GPU'} GPU"
+    return None, "GPU"
 
 
 def plot_fig3_crypten_speedup():

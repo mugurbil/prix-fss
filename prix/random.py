@@ -150,6 +150,9 @@ def set_session_device(device):
     uses AES-NI.
     """
     _SESSION_PLATFORM.clear()
+    if device is None:
+        set_metal_session(None)
+        return
     platform_name = _device_platform(device)
     set_metal_session(platform_name == "metal")
     if platform_name is not None:
@@ -638,8 +641,12 @@ def _prg_raw(seed, offset_u64, shape, prg=None):
 _PRG_CHUNK_U64 = 1 << 22
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "bitlength", "prg"))
-def _generate_kbit_jit(offset_u64, seed, shape, bitlength, prg=None):
+@functools.partial(
+    jax.jit, static_argnames=("shape", "bitlength", "prg", "metal")
+)
+def _generate_kbit_jit(
+    offset_u64, seed, shape, bitlength, prg=None, metal=False
+):
     n = _numel(shape)
     chunk = _PRG_CHUNK_U64
     if n <= chunk:
@@ -673,8 +680,10 @@ def _generate_kbit_jit(offset_u64, seed, shape, bitlength, prg=None):
     return buf.reshape(shape)
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "is_binary", "prg"))
-def _przs_jit(c0, c1, s0, s1, shape, is_binary, prg=None):
+@functools.partial(
+    jax.jit, static_argnames=("shape", "is_binary", "prg", "metal")
+)
+def _przs_jit(c0, c1, s0, s1, shape, is_binary, prg=None, metal=False):
     u0 = _prg_raw(s0, c0, shape, prg=prg)
     u1 = _prg_raw(s1, c1, shape, prg=prg)
     return (u0 ^ u1) if is_binary else (u0 - u1)
@@ -755,7 +764,14 @@ def generate_random_ring_element(
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         key, offset_u64 = gen.next_offset(n)
         return to_jax(
-            _generate_kbit_jit(offset_u64, key, shape, None, prg=prng_tag()),
+            _generate_kbit_jit(
+                offset_u64,
+                key,
+                shape,
+                None,
+                prg=prng_tag(),
+                metal=metal_active(),
+            ),
             device=device,
             dtype=DATATYPE,
         )
@@ -776,7 +792,14 @@ def generate_kbit_random_tensor(
         key, offset_u64 = gen.next_offset(n)
         bl = None if (bitlength is None or bitlength >= 64) else int(bitlength)
         return to_jax(
-            _generate_kbit_jit(offset_u64, key, shape, bl, prg=prng_tag()),
+            _generate_kbit_jit(
+                offset_u64,
+                key,
+                shape,
+                bl,
+                prg=prng_tag(),
+                metal=metal_active(),
+            ),
             device=device,
             dtype=DATATYPE,
         )

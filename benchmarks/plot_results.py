@@ -269,19 +269,32 @@ def main():
     )
     import make_tables
 
+    def _pick_complete(paths, fallback=None):
+        modes = tuple(k for k, _, _ in MODES)
+        for path in reversed(paths):
+            try:
+                with open(path) as f:
+                    d = json.load(f)
+            except (OSError, ValueError):
+                continue
+            px_d = d.get("prix_online") or d.get("prix", {})
+            if all(m in d.get("crypten", {}) and m in px_d for m in modes):
+                return path
+        return paths[-1] if paths else fallback
+
     cpus = sorted(
         glob.glob(os.path.join(HERE, "results", "cpu_*.json")),
         key=make_tables._cand_rank,
     )
-    default_cpu = (
-        cpus[-1] if cpus else os.path.join(HERE, "results", "cpu.json")
+    default_cpu = _pick_complete(
+        cpus, fallback=os.path.join(HERE, "results", "cpu.json")
     )
     ap.add_argument("--cpu", default=default_cpu)
     gpus = sorted(
         glob.glob(os.path.join(HERE, "results", "gpu_*.json")),
         key=make_tables._cand_rank,
     )
-    ap.add_argument("--gpu", default=gpus[-1] if gpus else None)
+    ap.add_argument("--gpu", default=_pick_complete(gpus))
     ap.add_argument("--out", default=os.path.join(ROOT, "docs", "figures"))
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)

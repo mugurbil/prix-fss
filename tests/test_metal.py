@@ -118,14 +118,16 @@ class TestMetalPlacementAndConfig(unittest.TestCase):
                     ("metal", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": "metal"}),
                 ],
             )
-            self.assertEqual(helper_env, {"JAX_PLATFORMS": "cpu"})
+            self.assertEqual(
+                helper_env, {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
+            )
 
             plan_mix, _ = launcher._plan_devices(["metal", "cpu"], 2)
             self.assertEqual(
                 plan_mix,
                 [
                     ("metal", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": "metal"}),
-                    ("cpu", {"JAX_PLATFORMS": "cpu"}),
+                    ("cpu", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}),
                 ],
             )
 
@@ -713,6 +715,67 @@ class TestMetalEndToEndMpc(unittest.TestCase):
             )
         self.assertEqual(out.shape, (2, 8, 32))
         self.assertTrue(np.all(np.isfinite(out)))
+
+
+class TestMetalRuntimeGuards(unittest.TestCase):
+    """Regression tests for Metal env/device override, empty shapes, & JIT."""
+
+    def test_session_cpu_overrides_prix_device_metal_env(self):
+        from prix.random import set_session_device
+        from prix.runtime.launcher import _CPU_ENV
+        from prix.runtime.metal_loader import metal_session_requested
+
+        self.assertEqual(_CPU_ENV.get("PRIX_DEVICE"), "")
+        with mock.patch.dict(os.environ, {"PRIX_DEVICE": "metal"}):
+            try:
+                set_session_device(None)
+                self.assertTrue(metal_session_requested())
+                set_session_device("cpu")
+                self.assertFalse(metal_session_requested())
+            finally:
+                set_session_device(None)
+
+    def test_empty_batch_matmul_and_conv_guards(self):
+        import jax.numpy as jnp
+
+        from prix.ring import _metal_ring_conv
+        from prix.ring import _native_int64_matmul
+
+        empty_a = jnp.zeros((0, 4, 8), dtype=jnp.int64)
+        w = jnp.zeros((8, 5), dtype=jnp.int64)
+        out = _native_int64_matmul(empty_a, w, "accelerate")
+        self.assertEqual(out.shape, (0, 4, 5))
+
+        # Unsupported conv kwargs / zero-channel inputs must decline Metal.
+        x = jnp.zeros((1, 2, 4, 4), dtype=jnp.int64)
+        k = jnp.zeros((2, 2, 3, 3), dtype=jnp.int64)
+        self.assertIsNone(
+            _metal_ring_conv(
+                x,
+                k,
+                {
+                    "dimension_numbers": ("NCHW", "OIHW", "NCHW"),
+                    "padding": "SAME",
+                },
+            )
+        )
+        self.assertIsNone(
+            _metal_ring_conv(
+                x,
+                k,
+                {
+                    "dimension_numbers": ("NCHW", "OIHW", "NCHW"),
+                    "lhs_dilation": (2, 2),
+                },
+            )
+        )
+        self.assertIsNone(
+            _metal_ring_conv(
+                jnp.zeros((1, 0, 4, 4), dtype=jnp.int64),
+                jnp.zeros((2, 0, 3, 3), dtype=jnp.int64),
+                {"dimension_numbers": ("NCHW", "OIHW", "NCHW")},
+            )
+        )
 
 
 if __name__ == "__main__":

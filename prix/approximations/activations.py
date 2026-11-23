@@ -241,10 +241,13 @@ def sigmoid(self):
             truncation,
         )
     elif method == "reciprocal":
-        ltz = self._ltz()
-        sgn = 1 - 2 * ltz
-
-        pos_input = self.mul(sgn)
+        if protocols._onehot_active():
+            relu_x, ltz = protocols._onehot_relu(self, return_ltz=True)
+            pos_input = 2 * relu_x - self
+        else:
+            ltz = self._ltz()
+            sgn = 1 - 2 * ltz
+            pos_input = self.mul(sgn)
         with cfg.temp_override(
             {
                 "functions.exp.method": "limit",

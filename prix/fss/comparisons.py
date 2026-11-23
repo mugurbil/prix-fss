@@ -54,7 +54,7 @@ def dpf_cw_levels(nbits: int, early_term: bool = True) -> int:
 _MAX_DPF_GEN_BITS = 64
 
 
-@_fss_jit(static_argnames=("use_et",))
+@_fss_jit(static_argnames=("use_et",), eager_aes=False)
 def _dpf_gen_xla_jit(
     alpha: jnp.ndarray,
     k0_0: jnp.ndarray,
