@@ -1,0 +1,1295 @@
+// Copyright (c) Mehmet Ugurbil.
+//
+// This source code is licensed under the MIT license found in the
+// LICENSE file in the root directory of this source tree.
+//
+// Native Apple Silicon Metal / MPS + Accelerate (AMX) backend for PriX.
+// Compiled on first use into ~/.cache/prix/libprix_metal-*.dylib with:
+//   clang++ -O3 -std=c++17 -fPIC -shared -fobjc-arc -ObjC++
+//     -framework Metal -framework MetalPerformanceShaders
+//     -framework Foundation -framework Accelerate
+
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <MetalPerformanceShaders/MetalPerformanceShaders.h>
+
+#define ACCELERATE_NEW_LAPACK 1
+#include <Accelerate/Accelerate.h>
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+
+constexpr uint32_t kMatmulMaxKFp32 = 512;  // 512 * 128^2 = 2^23 < 2^24 exact FP32
+constexpr uint32_t kMatmulMaxK22 = 1u << 9;
+constexpr uint32_t kMatmulMaxK16 = 1u << 21;
+constexpr uint32_t kSplineTileBudget = 1u << 19;
+
+struct SplitParams {
+    uint32_t batch;
+    uint32_t rows;
+    uint32_t full_cols;
+    uint32_t k_start;
+    uint32_t k_len;
+    uint32_t transpose_slice;
+};
+
+struct RecombineParams {
+    uint32_t total_elems;
+    uint32_t n_terms;
+    uint32_t shift_bits;
+    uint32_t accumulate;
+};
+
+struct GemmU64Params {
+    uint32_t B;
+    uint32_t M;
+    uint32_t K;
+    uint32_t N;
+    uint32_t a_batch_stride;
+    uint32_t b_batch_stride;
+};
+
+struct Im2Col2DParams {
+    uint32_t N;
+    uint32_t C_in;
+    uint32_t H_in;
+    uint32_t W_in;
+    uint32_t K_h;
+    uint32_t K_w;
+    uint32_t H_out;
+    uint32_t W_out;
+    uint32_t stride_h;
+    uint32_t stride_w;
+    uint32_t pad_h;
+    uint32_t pad_w;
+    uint32_t dil_h;
+    uint32_t dil_w;
+    uint32_t groups;
+};
+
+struct Col2Out2DParams {
+    uint32_t N;
+    uint32_t C_out;
+    uint32_t H_out;
+    uint32_t W_out;
+    uint32_t groups;
+};
+
+struct ChaChaStreamParams {
+    uint64_t k0;
+    uint64_t k1;
+    uint64_t offset;
+    uint64_t n_u64;
+};
+
+struct DpfGenParams {
+    uint32_t n;
+    uint32_t nbits;
+    uint32_t early_term;
+    uint32_t rounds;
+};
+
+struct DpfEvalParams {
+    uint32_t m_queries;
+    uint32_t n_elems;
+    uint32_t party_id;
+    uint32_t nbits;
+    uint32_t early_term;
+    uint32_t rounds;
+};
+
+struct DcfParams {
+    uint32_t n;
+    uint32_t nbits;
+    uint32_t party_id;
+    uint32_t rounds;
+};
+
+struct VdcfParams {
+    uint32_t m_queries;
+    uint32_t n_elems;
+    uint32_t p_width;
+    uint32_t party_id;
+    uint32_t nbits;
+    uint32_t rounds;
+};
+
+struct SplineParams {
+    uint32_t m_starts;
+    uint32_t n_elems;
+    uint32_t tile_offset;
+    uint32_t tile_elems;
+    uint32_t p_width;
+    uint32_t party_id;
+    uint32_t nbits;
+    uint32_t index_shift;
+    uint32_t poly_shift;
+    uint32_t poly_nbits;
+    uint32_t rounds;
+};
+
+struct GrottoParams {
+    uint32_t n_elems;
+    uint32_t party_id;
+    uint32_t J;
+    uint32_t j_depth;
+    uint32_t out_is_u8;
+    uint32_t rounds;
+};
+
+struct OneHotParams {
+    uint32_t n_elems;
+    uint32_t party_id;
+    uint32_t J;
+    uint32_t vocab_size;
+    uint32_t rounds;
+};
+
+struct MetalContext {
+    std::mutex mu;
+    bool initialized = false;
+    bool ok = false;
+    std::string init_error;
+    std::string device_name;
+    uint64_t recommended_max_working_set = 0;
+    uint64_t max_buffer_length = 0;
+    int unified_memory = 0;
+
+    id<MTLDevice> device = nil;
+    id<MTLCommandQueue> queue = nil;
+    id<MTLLibrary> library = nil;
+    std::unordered_map<std::string, id<MTLComputePipelineState>> pipelines;
+
+    // Small reusable scratch buffer pool keyed by slot name.
+    std::unordered_map<std::string, id<MTLBuffer>> scratch;
+
+    id<MTLComputePipelineState> pipeline(const char* name) {
+        auto it = pipelines.find(name);
+        if (it != pipelines.end()) return it->second;
+        NSString* fnName = [NSString stringWithUTF8String:name];
+        id<MTLFunction> fn = [library newFunctionWithName:fnName];
+        if (!fn) return nil;
+        NSError* err = nil;
+        id<MTLComputePipelineState> pso = [device newComputePipelineStateWithFunction:fn error:&err];
+        if (!pso) return nil;
+        pipelines[name] = pso;
+        return pso;
+    }
+
+    id<MTLBuffer> get_scratch(const char* slot, size_t bytes) {
+        size_t need = bytes > 0 ? bytes : 16;
+        auto it = scratch.find(slot);
+        if (it != scratch.end() && [it->second length] >= need) {
+            return it->second;
+        }
+        // Round up to 4 KiB page boundary for reuse.
+        size_t alloc_sz = (need + 4095) & ~size_t(4095);
+        id<MTLBuffer> buf = [device newBufferWithLength:alloc_sz options:MTLResourceStorageModeShared];
+        if (buf) scratch[slot] = buf;
+        return buf;
+    }
+
+    id<MTLBuffer> upload(const char* slot, const void* src, size_t bytes) {
+        id<MTLBuffer> buf = get_scratch(slot, bytes);
+        if (!buf) return nil;
+        if (bytes > 0 && src != nullptr) {
+            memcpy([buf contents], src, bytes);
+        }
+        return buf;
+    }
+};
+
+MetalContext& ctx() {
+    static MetalContext g_ctx;
+    return g_ctx;
+}
+
+inline void dispatch_1d(id<MTLComputeCommandEncoder> enc,
+                        id<MTLComputePipelineState> pso,
+                        size_t n_threads) {
+    if (n_threads == 0) return;
+    [enc setComputePipelineState:pso];
+    NSUInteger w = [pso threadExecutionWidth];
+    NSUInteger max_t = [pso maxTotalThreadsPerThreadgroup];
+    NSUInteger tg = w * 8;
+    if (tg > max_t) tg = max_t;
+    if (tg == 0) tg = 64;
+    if (tg > n_threads) tg = n_threads;
+    MTLSize grid = MTLSizeMake(n_threads, 1, 1);
+    MTLSize group = MTLSizeMake(tg, 1, 1);
+    [enc dispatchThreads:grid threadsPerThreadgroup:group];
+}
+
+int commit_and_wait(id<MTLCommandBuffer> cmd) {
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    return ([cmd status] == MTLCommandBufferStatusCompleted) ? 0 : -10;
+}
+
+// Encodes exact mod-2^64 matmul C = A @ B on GPU buffers inside `cmd`.
+// A: (B, M, K) uint64, B_mat: (B, K, N) uint64, C: (B, M, N) uint64.
+// `impl`: 0 = auto, 1 = mps_f32, 2 = msl_u64.
+int encode_ring_matmul(MetalContext& c,
+                       id<MTLCommandBuffer> cmd,
+                       id<MTLBuffer> bufA,
+                       id<MTLBuffer> bufB,
+                       id<MTLBuffer> bufC,
+                       uint32_t B,
+                       uint32_t M,
+                       uint32_t K,
+                       uint32_t N,
+                       int impl) {
+    // `impl`: 0 = auto (native tiled uint64 MSL GEMM/GEMV is ~2x faster than
+    // 36x FP32 MPS limbs on Apple Silicon with zero scratch expansion),
+    // 1 = mps_f32, 2 = msl_u64.
+    const bool use_u64 = (impl != 1);
+    if (use_u64) {
+        GemmU64Params gp{B, M, K, N, M * K, K * N};
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (M <= 8) {
+            id<MTLComputePipelineState> pso = c.pipeline("ring_gemv_u64");
+            if (!pso) { [enc endEncoding]; return -5; }
+            [enc setComputePipelineState:pso];
+            [enc setBuffer:bufA offset:0 atIndex:0];
+            [enc setBuffer:bufB offset:0 atIndex:1];
+            [enc setBuffer:bufC offset:0 atIndex:2];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+            NSUInteger tgx = 64;
+            if (tgx > N) tgx = N;
+            MTLSize grid = MTLSizeMake(N, M, B);
+            MTLSize group = MTLSizeMake(tgx > 0 ? tgx : 1, 1, 1);
+            [enc dispatchThreads:grid threadsPerThreadgroup:group];
+        } else {
+            id<MTLComputePipelineState> pso = c.pipeline("ring_gemm_tiled_u64");
+            if (!pso) { [enc endEncoding]; return -5; }
+            [enc setComputePipelineState:pso];
+            [enc setBuffer:bufA offset:0 atIndex:0];
+            [enc setBuffer:bufB offset:0 atIndex:1];
+            [enc setBuffer:bufC offset:0 atIndex:2];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+            MTLSize groups = MTLSizeMake((N + 15) / 16, (M + 15) / 16, B);
+            MTLSize group = MTLSizeMake(16, 16, 1);
+            [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
+        }
+        [enc endEncoding];
+        return 0;
+    }
+
+    // Batched 8-bit balanced signed FP32 MPS path (exact for kc <= 512).
+    id<MTLComputePipelineState> pso_split = c.pipeline("split_i64_to_8xf32");
+    id<MTLComputePipelineState> pso_accum = c.pipeline("accum_diag_f32_to_i64");
+    if (!pso_split || !pso_accum) return -5;
+
+    const uint32_t max_kc = (K < kMatmulMaxKFp32) ? K : kMatmulMaxKFp32;
+    const size_t a_plane_elems = size_t(B) * M * max_kc;
+    const size_t b_plane_elems = size_t(B) * max_kc * N;
+    const size_t c_plane_elems = size_t(B) * M * N;
+
+    id<MTLBuffer> bufAf = c.get_scratch("mm_af", 8 * a_plane_elems * sizeof(float));
+    id<MTLBuffer> bufBf = c.get_scratch("mm_bf", 8 * b_plane_elems * sizeof(float));
+    id<MTLBuffer> bufPf = c.get_scratch("mm_pf", 8 * c_plane_elems * sizeof(float));
+    if (!bufAf || !bufBf || !bufPf) return -3;
+
+    for (uint32_t k0 = 0; k0 < K; k0 += kMatmulMaxKFp32) {
+        const uint32_t kc = (k0 + kMatmulMaxKFp32 <= K) ? kMatmulMaxKFp32 : (K - k0);
+        const size_t cur_a_plane = size_t(B) * M * kc;
+        const size_t cur_b_plane = size_t(B) * kc * N;
+
+        // 1. Split A slice and B slice into 8 balanced FP32 digit planes.
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            SplitParams spA{B, M, K, k0, kc, 0};
+            [enc setBuffer:bufA offset:0 atIndex:0];
+            [enc setBuffer:bufAf offset:0 atIndex:1];
+            [enc setBytes:&spA length:sizeof(spA) atIndex:2];
+            dispatch_1d(enc, pso_split, cur_a_plane);
+
+            SplitParams spB{B, K, N, k0, kc, 1};
+            [enc setBuffer:bufB offset:0 atIndex:0];
+            [enc setBuffer:bufBf offset:0 atIndex:1];
+            [enc setBytes:&spB length:sizeof(spB) atIndex:2];
+            dispatch_1d(enc, pso_split, cur_b_plane);
+            [enc endEncoding];
+        }
+
+        // 2. Diagonal-by-diagonal MPSMatrixMultiplication (at most 8 FP32 matrices in flight).
+        MPSMatrixDescriptor* descA = [MPSMatrixDescriptor
+            matrixDescriptorWithRows:M
+                             columns:kc
+                            matrices:B
+                            rowBytes:kc * sizeof(float)
+                         matrixBytes:size_t(M) * kc * sizeof(float)
+                            dataType:MPSDataTypeFloat32];
+        MPSMatrixDescriptor* descB = [MPSMatrixDescriptor
+            matrixDescriptorWithRows:kc
+                             columns:N
+                            matrices:B
+                            rowBytes:N * sizeof(float)
+                         matrixBytes:size_t(kc) * N * sizeof(float)
+                            dataType:MPSDataTypeFloat32];
+        MPSMatrixDescriptor* descC = [MPSMatrixDescriptor
+            matrixDescriptorWithRows:M
+                             columns:N
+                            matrices:B
+                            rowBytes:N * sizeof(float)
+                         matrixBytes:size_t(M) * N * sizeof(float)
+                            dataType:MPSDataTypeFloat32];
+
+        MPSMatrixMultiplication* mm = [[MPSMatrixMultiplication alloc]
+            initWithDevice:c.device
+             transposeLeft:NO
+            transposeRight:NO
+                resultRows:M
+             resultColumns:N
+           interiorColumns:kc
+                     alpha:1.0
+                      beta:0.0];
+        mm.batchStart = 0;
+        mm.batchSize = B;
+
+        const size_t a_plane_bytes = cur_a_plane * sizeof(float);
+        const size_t b_plane_bytes = cur_b_plane * sizeof(float);
+        const size_t c_plane_bytes = c_plane_elems * sizeof(float);
+
+        for (uint32_t s = 0; s < 8; ++s) {
+            for (uint32_t i = 0; i <= s; ++i) {
+                uint32_t j = s - i;
+                MPSMatrix* matA = [[MPSMatrix alloc] initWithBuffer:bufAf
+                                                             offset:i * a_plane_bytes
+                                                         descriptor:descA];
+                MPSMatrix* matB = [[MPSMatrix alloc] initWithBuffer:bufBf
+                                                             offset:j * b_plane_bytes
+                                                         descriptor:descB];
+                MPSMatrix* matP = [[MPSMatrix alloc] initWithBuffer:bufPf
+                                                             offset:i * c_plane_bytes
+                                                         descriptor:descC];
+                [mm encodeToCommandBuffer:cmd
+                               leftMatrix:matA
+                              rightMatrix:matB
+                             resultMatrix:matP];
+            }
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            RecombineParams rp{
+                uint32_t(c_plane_elems),
+                s + 1u,
+                8u * s,
+                (k0 == 0 && s == 0) ? 0u : 1u,
+            };
+            [enc setBuffer:bufPf offset:0 atIndex:0];
+            [enc setBuffer:bufC offset:0 atIndex:1];
+            [enc setBytes:&rp length:sizeof(rp) atIndex:2];
+            dispatch_1d(enc, pso_accum, c_plane_elems);
+            [enc endEncoding];
+        }
+    }
+    return 0;
+}
+
+// CPU Accelerate (AMX) exact 64-bit ring matmul helper for 2D (M, K) @ (K, N).
+void accelerate_matmul_2d(const uint64_t* a, const uint64_t* b, uint64_t* out,
+                          size_t M, size_t K, size_t N) {
+    const size_t mn = M * N;
+    memset(out, 0, mn * sizeof(uint64_t));
+    if (M == 0 || K == 0 || N == 0) return;
+
+    if (K <= kMatmulMaxK22) {
+        const size_t mk = M * K;
+        const size_t kn = K * N;
+        std::vector<double> a0(mk), a1(mk), a2(mk);
+        std::vector<double> b0(kn), b1(kn), b2(kn);
+        std::vector<double> p(mn);
+        const uint64_t mask22 = (1ull << 22) - 1ull;
+        for (size_t i = 0; i < mk; ++i) {
+            uint64_t u = a[i];
+            a0[i] = double(u & mask22);
+            a1[i] = double((u >> 22) & mask22);
+            a2[i] = double(u >> 44);
+        }
+        for (size_t i = 0; i < kn; ++i) {
+            uint64_t u = b[i];
+            b0[i] = double(u & mask22);
+            b1[i] = double((u >> 22) & mask22);
+            b2[i] = double(u >> 44);
+        }
+        const double* A[3] = {a0.data(), a1.data(), a2.data()};
+        const double* B[3] = {b0.data(), b1.data(), b2.data()};
+        for (int s = 0; s < 3; ++s) {
+            const uint32_t sh = uint32_t(22 * s);
+            for (int i = 0; i <= s; ++i) {
+                cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                            int(M), int(N), int(K),
+                            1.0, A[i], int(K), B[s - i], int(N), 0.0, p.data(), int(N));
+                for (size_t idx = 0; idx < mn; ++idx) {
+                    out[idx] += uint64_t(p[idx]) << sh;
+                }
+            }
+        }
+        return;
+    }
+
+    // 4 limbs of 16 bits, chunked at K <= 2^21.
+    std::vector<double> p(mn);
+    const uint64_t mask16 = 0xFFFFull;
+    for (size_t k0 = 0; k0 < K; k0 += kMatmulMaxK16) {
+        const size_t kc = (k0 + kMatmulMaxK16 <= K) ? kMatmulMaxK16 : (K - k0);
+        const size_t mk = M * kc;
+        const size_t kn = kc * N;
+        std::vector<double> a_limbs[4], b_limbs[4];
+        for (int d = 0; d < 4; ++d) {
+            a_limbs[d].resize(mk);
+            b_limbs[d].resize(kn);
+        }
+        for (size_t m = 0; m < M; ++m) {
+            const uint64_t* a_row = a + m * K + k0;
+            for (size_t k = 0; k < kc; ++k) {
+                uint64_t u = a_row[k];
+                size_t idx = m * kc + k;
+                a_limbs[0][idx] = double(u & mask16);
+                a_limbs[1][idx] = double((u >> 16) & mask16);
+                a_limbs[2][idx] = double((u >> 32) & mask16);
+                a_limbs[3][idx] = double(u >> 48);
+            }
+        }
+        for (size_t k = 0; k < kc; ++k) {
+            const uint64_t* b_row = b + (k0 + k) * N;
+            for (size_t n = 0; n < N; ++n) {
+                uint64_t u = b_row[n];
+                size_t idx = k * N + n;
+                b_limbs[0][idx] = double(u & mask16);
+                b_limbs[1][idx] = double((u >> 16) & mask16);
+                b_limbs[2][idx] = double((u >> 32) & mask16);
+                b_limbs[3][idx] = double(u >> 48);
+            }
+        }
+        for (int s = 0; s < 4; ++s) {
+            const uint32_t sh = uint32_t(16 * s);
+            for (int i = 0; i <= s; ++i) {
+                cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
+                            int(M), int(N), int(kc),
+                            1.0, a_limbs[i].data(), int(kc),
+                            b_limbs[s - i].data(), int(N),
+                            0.0, p.data(), int(N));
+                for (size_t idx = 0; idx < mn; ++idx) {
+                    out[idx] += uint64_t(p[idx]) << sh;
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
+extern "C" {
+
+int prix_metal_init(const char* metal_source_utf8) {
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (c.initialized) return c.ok ? 0 : -1;
+        c.initialized = true;
+        c.ok = false;
+
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) {
+            c.init_error = "no Metal GPU device available";
+            return -1;
+        }
+        id<MTLCommandQueue> q = [dev newCommandQueue];
+        if (!q) {
+            c.init_error = "failed to create Metal command queue";
+            return -2;
+        }
+        if (!metal_source_utf8 || !metal_source_utf8[0]) {
+            c.init_error = "empty Metal shader source";
+            return -3;
+        }
+        NSString* src = [NSString stringWithUTF8String:metal_source_utf8];
+        MTLCompileOptions* opts = [[MTLCompileOptions alloc] init];
+        NSError* err = nil;
+        id<MTLLibrary> lib = [dev newLibraryWithSource:src options:opts error:&err];
+        if (!lib) {
+            c.init_error = err ? [[err localizedDescription] UTF8String] : "MSL compile failed";
+            return -4;
+        }
+
+        c.device = dev;
+        c.queue = q;
+        c.library = lib;
+        c.device_name = [[dev name] UTF8String];
+        c.recommended_max_working_set = uint64_t([dev recommendedMaxWorkingSetSize]);
+        c.max_buffer_length = uint64_t([dev maxBufferLength]);
+        c.unified_memory = [dev hasUnifiedMemory] ? 1 : 0;
+        c.ok = true;
+        return 0;
+    }
+}
+
+int prix_metal_available(void) {
+    MetalContext& c = ctx();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return c.ok ? 1 : 0;
+}
+
+const char* prix_metal_last_error(void) {
+    MetalContext& c = ctx();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return c.init_error.c_str();
+}
+
+const char* prix_metal_device_name(void) {
+    MetalContext& c = ctx();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return c.device_name.c_str();
+}
+
+uint64_t prix_metal_working_set_bytes(void) {
+    MetalContext& c = ctx();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return c.recommended_max_working_set;
+}
+
+int prix_metal_unified_memory(void) {
+    MetalContext& c = ctx();
+    std::lock_guard<std::mutex> lk(c.mu);
+    return c.unified_memory;
+}
+
+int prix_accelerate_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
+                                 size_t B_a, size_t B_b, size_t M, size_t K, size_t N) {
+    if (!a || !b || !out) return -2;
+    if (B_a == 0 || B_b == 0) return -1;
+    if (M == 0 || N == 0) return 0;
+    if (K == 0) {
+        size_t B_out = (B_a > B_b) ? B_a : B_b;
+        memset(out, 0, B_out * M * N * sizeof(int64_t));
+        return 0;
+    }
+    const uint64_t* ua = reinterpret_cast<const uint64_t*>(a);
+    const uint64_t* ub = reinterpret_cast<const uint64_t*>(b);
+    uint64_t* uo = reinterpret_cast<uint64_t*>(out);
+    if (B_b == 1) {
+        accelerate_matmul_2d(ua, ub, uo, B_a * M, K, N);
+        return 0;
+    }
+    if (B_a != B_b && B_a != 1) return -1;
+    const size_t B_out = B_b;
+    for (size_t bi = 0; bi < B_out; ++bi) {
+        const uint64_t* ai = (B_a == 1) ? ua : (ua + bi * M * K);
+        const uint64_t* bi_p = ub + bi * K * N;
+        accelerate_matmul_2d(ai, bi_p, uo + bi * M * N, M, K, N);
+    }
+    return 0;
+}
+
+int prix_metal_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
+                            size_t B_a, size_t B_b, size_t M, size_t K, size_t N,
+                            int impl) {
+    if (!a || !b || !out) return -2;
+    if (B_a == 0 || B_b == 0) return -1;
+    if (M == 0 || N == 0) return 0;
+    if (K == 0) {
+        size_t B_out = (B_a > B_b) ? B_a : B_b;
+        memset(out, 0, B_out * M * N * sizeof(int64_t));
+        return 0;
+    }
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+
+        size_t eff_B = B_a;
+        size_t eff_M = M;
+        if (B_b == 1) {
+            eff_B = 1;
+            eff_M = B_a * M;
+        } else if (B_a != B_b) {
+            return -1;
+        }
+
+        const size_t a_bytes = eff_B * eff_M * K * sizeof(int64_t);
+        const size_t b_bytes = eff_B * K * N * sizeof(int64_t);
+        const size_t c_bytes = eff_B * eff_M * N * sizeof(int64_t);
+        if (a_bytes > c.max_buffer_length || b_bytes > c.max_buffer_length ||
+            c_bytes > c.max_buffer_length) {
+            return -3;
+        }
+
+        id<MTLBuffer> bufA = c.upload("mm_in_a", a, a_bytes);
+        id<MTLBuffer> bufB = c.upload("mm_in_b", b, b_bytes);
+        id<MTLBuffer> bufC = c.get_scratch("mm_out_c", c_bytes);
+        if (!bufA || !bufB || !bufC) return -3;
+
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        int rc = encode_ring_matmul(c, cmd, bufA, bufB, bufC,
+                                    uint32_t(eff_B), uint32_t(eff_M),
+                                    uint32_t(K), uint32_t(N), impl);
+        if (rc != 0) return rc;
+        rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out, [bufC contents], c_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_int64_conv2d(const int64_t* x, const int64_t* w, int64_t* out,
+                            size_t N, size_t C_in, size_t H_in, size_t W_in,
+                            size_t C_out, size_t K_h, size_t K_w,
+                            size_t stride_h, size_t stride_w,
+                            size_t pad_h, size_t pad_w,
+                            size_t dil_h, size_t dil_w,
+                            size_t groups, int impl) {
+    if (!x || !w || !out) return -2;
+    if (groups == 0 || C_in % groups != 0 || C_out % groups != 0) return -1;
+    if (stride_h == 0 || stride_w == 0 || dil_h == 0 || dil_w == 0) return -1;
+
+    const size_t eff_kh = (K_h - 1) * dil_h + 1;
+    const size_t eff_kw = (K_w - 1) * dil_w + 1;
+    if (H_in + 2 * pad_h < eff_kh || W_in + 2 * pad_w < eff_kw) return -1;
+    const size_t H_out = (H_in + 2 * pad_h - eff_kh) / stride_h + 1;
+    const size_t W_out = (W_in + 2 * pad_w - eff_kw) / stride_w + 1;
+    if (N == 0 || C_out == 0 || H_out == 0 || W_out == 0) return 0;
+
+    const size_t cin_g = C_in / groups;
+    const size_t cout_g = C_out / groups;
+    const size_t k_dim = cin_g * K_h * K_w;
+    const size_t m_dim = N * H_out * W_out;
+
+    // Transpose W from (groups, cout_g, k_dim) to (groups, k_dim, cout_g) for matmul.
+    std::vector<int64_t> w_t(groups * k_dim * cout_g);
+    for (size_t g = 0; g < groups; ++g) {
+        const int64_t* wg = w + g * cout_g * k_dim;
+        int64_t* wtg = w_t.data() + g * k_dim * cout_g;
+        for (size_t co = 0; co < cout_g; ++co) {
+            for (size_t k = 0; k < k_dim; ++k) {
+                wtg[k * cout_g + co] = wg[co * k_dim + k];
+            }
+        }
+    }
+
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+
+        id<MTLComputePipelineState> pso_im2col = c.pipeline("im2col_i64");
+        id<MTLComputePipelineState> pso_col2out = c.pipeline("col2out_i64");
+        if (!pso_im2col || !pso_col2out) return -5;
+
+        const size_t x_bytes = N * C_in * H_in * W_in * sizeof(int64_t);
+        const size_t col_bytes = groups * m_dim * k_dim * sizeof(int64_t);
+        const size_t wt_bytes = groups * k_dim * cout_g * sizeof(int64_t);
+        const size_t mat_bytes = groups * m_dim * cout_g * sizeof(int64_t);
+        const size_t out_bytes = N * C_out * H_out * W_out * sizeof(int64_t);
+
+        id<MTLBuffer> bufX = c.upload("conv_x", x, x_bytes);
+        id<MTLBuffer> bufCol = c.get_scratch("conv_col", col_bytes);
+        id<MTLBuffer> bufWt = c.upload("conv_wt", w_t.data(), wt_bytes);
+        id<MTLBuffer> bufMat = c.get_scratch("conv_mat", mat_bytes);
+        id<MTLBuffer> bufOut = c.get_scratch("conv_out", out_bytes);
+        if (!bufX || !bufCol || !bufWt || !bufMat || !bufOut) return -3;
+
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            Im2Col2DParams ip{
+                uint32_t(N), uint32_t(C_in), uint32_t(H_in), uint32_t(W_in),
+                uint32_t(K_h), uint32_t(K_w), uint32_t(H_out), uint32_t(W_out),
+                uint32_t(stride_h), uint32_t(stride_w),
+                uint32_t(pad_h), uint32_t(pad_w),
+                uint32_t(dil_h), uint32_t(dil_w),
+                uint32_t(groups),
+            };
+            [enc setBuffer:bufX offset:0 atIndex:0];
+            [enc setBuffer:bufCol offset:0 atIndex:1];
+            [enc setBytes:&ip length:sizeof(ip) atIndex:2];
+            dispatch_1d(enc, pso_im2col, groups * m_dim * k_dim);
+            [enc endEncoding];
+        }
+
+        int rc = encode_ring_matmul(c, cmd, bufCol, bufWt, bufMat,
+                                    uint32_t(groups), uint32_t(m_dim),
+                                    uint32_t(k_dim), uint32_t(cout_g), impl);
+        if (rc != 0) return rc;
+
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            Col2Out2DParams cp{
+                uint32_t(N), uint32_t(C_out), uint32_t(H_out), uint32_t(W_out),
+                uint32_t(groups),
+            };
+            [enc setBuffer:bufMat offset:0 atIndex:0];
+            [enc setBuffer:bufOut offset:0 atIndex:1];
+            [enc setBytes:&cp length:sizeof(cp) atIndex:2];
+            dispatch_1d(enc, pso_col2out, N * C_out * H_out * W_out);
+            [enc endEncoding];
+        }
+
+        rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out, [bufOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha12_u64(uint64_t k0, uint64_t k1, uint64_t offset,
+                            uint64_t* out, size_t n_u64) {
+    if (n_u64 == 0) return 0;
+    if (!out) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("chacha12_ctr_u64");
+        if (!pso) return -5;
+
+        const size_t out_bytes = n_u64 * sizeof(uint64_t);
+        id<MTLBuffer> bufOut = c.get_scratch("prng_out", out_bytes);
+        if (!bufOut) return -3;
+
+        ChaChaStreamParams sp{k0, k1, offset, uint64_t(n_u64)};
+        uint64_t start = offset & 7ull;
+        size_t n_blocks = size_t((start + uint64_t(n_u64) + 7ull) >> 3);
+
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bufOut offset:0 atIndex:0];
+        [enc setBytes:&sp length:sizeof(sp) atIndex:1];
+        dispatch_1d(enc, pso, n_blocks);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out, [bufOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_dpf_gen(const uint64_t* alpha, const uint64_t* k0_in,
+                              const uint64_t* k1_in, uint64_t* cw_out,
+                              size_t n, int nbits, int early_term, int rounds) {
+    if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !k0_in || !k1_in || !cw_out) return -2;
+    const size_t cw_levels = (early_term && nbits >= 8) ? size_t(nbits - 6) : size_t(nbits);
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("dpf_gen_chacha");
+        if (!pso) return -5;
+
+        id<MTLBuffer> bA = c.upload("fss_a", alpha, n * sizeof(uint64_t));
+        id<MTLBuffer> bK0 = c.upload("fss_k0", k0_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bK1 = c.upload("fss_k1", k1_in, 2 * n * sizeof(uint64_t));
+        const size_t cw_bytes = cw_levels * 2 * n * sizeof(uint64_t);
+        id<MTLBuffer> bCW = c.get_scratch("fss_cw", cw_bytes);
+        if (!bA || !bK0 || !bK1 || !bCW) return -3;
+
+        DpfGenParams gp{uint32_t(n), uint32_t(nbits), uint32_t(early_term ? 1 : 0), uint32_t(rounds)};
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bA offset:0 atIndex:0];
+        [enc setBuffer:bK0 offset:0 atIndex:1];
+        [enc setBuffer:bK1 offset:0 atIndex:2];
+        [enc setBuffer:bCW offset:0 atIndex:3];
+        [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+        dispatch_1d(enc, pso, n);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(cw_out, [bCW contents], cw_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_dpf_eval_lt(const uint64_t* x, const uint64_t* s_init,
+                                  const uint64_t* cw_all, uint64_t* out,
+                                  size_t m_queries, size_t n_elems,
+                                  int party_id, int nbits, int early_term, int rounds) {
+    if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
+    if (m_queries == 0 || n_elems == 0) return 0;
+    if (!x || !s_init || !cw_all || !out) return -2;
+    const size_t cw_levels = (early_term && nbits >= 8) ? size_t(nbits - 6) : size_t(nbits);
+    const size_t total = m_queries * n_elems;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("dpf_eval_lt_chacha");
+        if (!pso) return -5;
+
+        id<MTLBuffer> bX = c.upload("fss_x", x, total * sizeof(uint64_t));
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_levels * 2 * n_elems * sizeof(uint64_t));
+        const size_t out_bytes = total * sizeof(uint64_t);
+        id<MTLBuffer> bOut = c.get_scratch("fss_out", out_bytes);
+        if (!bX || !bS || !bCW || !bOut) return -3;
+
+        DpfEvalParams ep{
+            uint32_t(m_queries), uint32_t(n_elems), uint32_t(party_id),
+            uint32_t(nbits), uint32_t(early_term ? 1 : 0), uint32_t(rounds),
+        };
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bX offset:0 atIndex:0];
+        [enc setBuffer:bS offset:0 atIndex:1];
+        [enc setBuffer:bCW offset:0 atIndex:2];
+        [enc setBuffer:bOut offset:0 atIndex:3];
+        [enc setBytes:&ep length:sizeof(ep) atIndex:4];
+        dispatch_1d(enc, pso, total);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out, [bOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in,
+                                    const uint64_t* k1_in, uint64_t* cw_out,
+                                    int64_t* v_cw_out, int64_t* g_cw_out,
+                                    size_t n, int nbits, int rounds) {
+    if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !k0_in || !k1_in || !cw_out || !v_cw_out || !g_cw_out) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("dcf_gen_arith_chacha");
+        if (!pso) return -5;
+
+        const size_t cw_bytes = size_t(nbits) * 2 * n * sizeof(uint64_t);
+        const size_t vcw_bytes = size_t(nbits) * n * sizeof(int64_t);
+        const size_t gcw_bytes = n * sizeof(int64_t);
+
+        id<MTLBuffer> bA = c.upload("fss_a", alpha, n * sizeof(uint64_t));
+        id<MTLBuffer> bK0 = c.upload("fss_k0", k0_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bK1 = c.upload("fss_k1", k1_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.get_scratch("fss_cw", cw_bytes);
+        id<MTLBuffer> bVCW = c.get_scratch("fss_vcw", vcw_bytes);
+        id<MTLBuffer> bGCW = c.get_scratch("fss_gcw", gcw_bytes);
+        if (!bA || !bK0 || !bK1 || !bCW || !bVCW || !bGCW) return -3;
+
+        DcfParams dp{uint32_t(n), uint32_t(nbits), 0u, uint32_t(rounds)};
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bA offset:0 atIndex:0];
+        [enc setBuffer:bK0 offset:0 atIndex:1];
+        [enc setBuffer:bK1 offset:0 atIndex:2];
+        [enc setBuffer:bCW offset:0 atIndex:3];
+        [enc setBuffer:bVCW offset:0 atIndex:4];
+        [enc setBuffer:bGCW offset:0 atIndex:5];
+        [enc setBytes:&dp length:sizeof(dp) atIndex:6];
+        dispatch_1d(enc, pso, n);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(cw_out, [bCW contents], cw_bytes);
+        memcpy(v_cw_out, [bVCW contents], vcw_bytes);
+        memcpy(g_cw_out, [bGCW contents], gcw_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
+                                     const uint64_t* cw_all, const int64_t* v_cw_all,
+                                     const int64_t* g_cw, int64_t* out,
+                                     size_t n_elems, int party_id, int nbits, int rounds) {
+    if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
+    if (n_elems == 0) return 0;
+    if (!x || !s_init || !cw_all || !v_cw_all || !g_cw || !out) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("dcf_eval_arith_chacha");
+        if (!pso) return -5;
+
+        const size_t out_bytes = n_elems * sizeof(int64_t);
+        id<MTLBuffer> bX = c.upload("fss_x", x, n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, size_t(nbits) * 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bVCW = c.upload("fss_vcw", v_cw_all, size_t(nbits) * n_elems * sizeof(int64_t));
+        id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, n_elems * sizeof(int64_t));
+        id<MTLBuffer> bOut = c.get_scratch("fss_out", out_bytes);
+        if (!bX || !bS || !bCW || !bVCW || !bGCW || !bOut) return -3;
+
+        DcfParams dp{uint32_t(n_elems), uint32_t(nbits), uint32_t(party_id), uint32_t(rounds)};
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bX offset:0 atIndex:0];
+        [enc setBuffer:bS offset:0 atIndex:1];
+        [enc setBuffer:bCW offset:0 atIndex:2];
+        [enc setBuffer:bVCW offset:0 atIndex:3];
+        [enc setBuffer:bGCW offset:0 atIndex:4];
+        [enc setBuffer:bOut offset:0 atIndex:5];
+        [enc setBytes:&dp length:sizeof(dp) atIndex:6];
+        dispatch_1d(enc, pso, n_elems);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out, [bOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_vdcf_gen(const uint64_t* alpha, const int64_t* beta,
+                               const uint64_t* k0_in, const uint64_t* k1_in,
+                               uint64_t* cw_out, int64_t* v_cw_out, int64_t* g_cw_out,
+                               size_t n, int nbits, int p, int rounds) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || (rounds != 12 && rounds != 20)) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !beta || !k0_in || !k1_in || !g_cw_out) return -2;
+    if (nbits > 1 && (!cw_out || !v_cw_out)) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("vdcf_gen_chacha");
+        if (!pso) return -5;
+
+        const size_t cw_lvls = size_t(nbits - 1);
+        const size_t cw_bytes = cw_lvls * 2 * n * sizeof(uint64_t);
+        const size_t vcw_bytes = cw_lvls * n * size_t(p) * sizeof(int64_t);
+        const size_t gcw_bytes = n * 2 * size_t(p) * sizeof(int64_t);
+
+        id<MTLBuffer> bA = c.upload("fss_a", alpha, n * sizeof(uint64_t));
+        id<MTLBuffer> bB = c.upload("fss_b", beta, n * size_t(p) * sizeof(int64_t));
+        id<MTLBuffer> bK0 = c.upload("fss_k0", k0_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bK1 = c.upload("fss_k1", k1_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.get_scratch("fss_cw", cw_bytes);
+        id<MTLBuffer> bVCW = c.get_scratch("fss_vcw", vcw_bytes);
+        id<MTLBuffer> bGCW = c.get_scratch("fss_gcw", gcw_bytes);
+        if (!bA || !bB || !bK0 || !bK1 || !bCW || !bVCW || !bGCW) return -3;
+
+        VdcfParams vp{1u, uint32_t(n), uint32_t(p), 0u, uint32_t(nbits), uint32_t(rounds)};
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bA offset:0 atIndex:0];
+        [enc setBuffer:bB offset:0 atIndex:1];
+        [enc setBuffer:bK0 offset:0 atIndex:2];
+        [enc setBuffer:bK1 offset:0 atIndex:3];
+        [enc setBuffer:bCW offset:0 atIndex:4];
+        [enc setBuffer:bVCW offset:0 atIndex:5];
+        [enc setBuffer:bGCW offset:0 atIndex:6];
+        [enc setBytes:&vp length:sizeof(vp) atIndex:7];
+        dispatch_1d(enc, pso, n);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        if (cw_bytes) memcpy(cw_out, [bCW contents], cw_bytes);
+        if (vcw_bytes) memcpy(v_cw_out, [bVCW contents], vcw_bytes);
+        memcpy(g_cw_out, [bGCW contents], gcw_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_vdcf_eval(const uint64_t* x, const uint64_t* s_init,
+                                const uint64_t* cw_all, const int64_t* v_cw_all,
+                                const int64_t* g_cw, int64_t* out,
+                                size_t m_queries, size_t n_elems,
+                                int p, int party_id, int nbits, int rounds) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || (rounds != 12 && rounds != 20)) return -1;
+    if (m_queries == 0 || n_elems == 0) return 0;
+    if (!x || !s_init || !g_cw || !out) return -2;
+    if (nbits > 1 && (!cw_all || !v_cw_all)) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("vdcf_eval_chacha");
+        if (!pso) return -5;
+
+        const size_t total = m_queries * n_elems;
+        const size_t cw_lvls = size_t(nbits - 1);
+        const size_t out_bytes = total * size_t(p) * sizeof(int64_t);
+
+        id<MTLBuffer> bX = c.upload("fss_x", x, total * sizeof(uint64_t));
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_lvls * 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bVCW = c.upload("fss_vcw", v_cw_all, cw_lvls * n_elems * size_t(p) * sizeof(int64_t));
+        id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, n_elems * 2 * size_t(p) * sizeof(int64_t));
+        id<MTLBuffer> bOut = c.get_scratch("fss_out", out_bytes);
+        if (!bX || !bS || !bCW || !bVCW || !bGCW || !bOut) return -3;
+
+        VdcfParams vp{
+            uint32_t(m_queries), uint32_t(n_elems), uint32_t(p),
+            uint32_t(party_id), uint32_t(nbits), uint32_t(rounds),
+        };
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bX offset:0 atIndex:0];
+        [enc setBuffer:bS offset:0 atIndex:1];
+        [enc setBuffer:bCW offset:0 atIndex:2];
+        [enc setBuffer:bVCW offset:0 atIndex:3];
+        [enc setBuffer:bGCW offset:0 atIndex:4];
+        [enc setBuffer:bOut offset:0 atIndex:5];
+        [enc setBytes:&vp length:sizeof(vp) atIndex:6];
+        dispatch_1d(enc, pso, total);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out, [bOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_spline_eval(const int64_t* x_hat, const int64_t* rho_sh,
+                                  const uint64_t* s_init, const uint64_t* cw_all,
+                                  const int64_t* v_cw_all, const int64_t* g_cw,
+                                  const uint64_t* starts, const int64_t* W,
+                                  const int64_t* W_lo, const int64_t* W_hi,
+                                  const int64_t* a_last, int64_t* out_y,
+                                  size_t m_starts, size_t n_elems, int p,
+                                  int party_id, int nbits, int index_shift,
+                                  int poly_shift, int poly_nbits, int rounds) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || index_shift < 0 || index_shift > 63 ||
+        poly_shift < 0 || poly_shift > 63 || poly_nbits < 1 || poly_nbits > 64 ||
+        (poly_shift > 0 && poly_shift + poly_nbits > 64) ||
+        (rounds != 12 && rounds != 20)) return -1;
+    if (n_elems == 0) return 0;
+    if (!x_hat || !rho_sh || !s_init || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
+        return -2;
+    if (nbits > 1 && (!cw_all || !v_cw_all)) return -2;
+    if (poly_shift > 0 && (!W_lo || !W_hi)) return -2;
+
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso_vdcf = c.pipeline("spline_vdcf_stage");
+        id<MTLComputePipelineState> pso_horner = c.pipeline("spline_horner_stage");
+        if (!pso_vdcf || !pso_horner) return -5;
+
+        const size_t cw_lvls = size_t(nbits - 1);
+        const size_t w_bytes = m_starts * size_t(p) * size_t(p) * sizeof(int64_t);
+        const size_t al_bytes = size_t(p) * size_t(p) * sizeof(int64_t);
+        const size_t out_bytes = n_elems * sizeof(int64_t);
+
+        id<MTLBuffer> bXh = c.upload("sp_xh", x_hat, n_elems * sizeof(int64_t));
+        id<MTLBuffer> bRho = c.upload("sp_rho", rho_sh, n_elems * size_t(p) * sizeof(int64_t));
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_lvls * 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bVCW = c.upload("fss_vcw", v_cw_all, cw_lvls * n_elems * size_t(p) * sizeof(int64_t));
+        id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, n_elems * 2 * size_t(p) * sizeof(int64_t));
+        id<MTLBuffer> bSt = c.upload("sp_starts", starts, m_starts * sizeof(uint64_t));
+        id<MTLBuffer> bW = c.upload("sp_W", W, w_bytes);
+        id<MTLBuffer> bWlo = c.upload("sp_Wlo", poly_shift > 0 ? W_lo : W, w_bytes);
+        id<MTLBuffer> bWhi = c.upload("sp_Whi", poly_shift > 0 ? W_hi : W, w_bytes);
+        id<MTLBuffer> bAl = c.upload("sp_al", a_last, al_bytes);
+        id<MTLBuffer> bOut = c.get_scratch("sp_out", out_bytes);
+
+        size_t tile_n = kSplineTileBudget / (m_starts > 0 ? m_starts : 1);
+        if (tile_n < 1) tile_n = 1;
+        if (tile_n > n_elems) tile_n = n_elems;
+        id<MTLBuffer> bD = c.get_scratch("sp_d", m_starts * tile_n * size_t(p) * sizeof(int64_t));
+
+        if (!bXh || !bRho || !bS || !bCW || !bVCW || !bGCW || !bSt ||
+            !bW || !bWlo || !bWhi || !bAl || !bOut || !bD) return -3;
+
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        for (size_t off = 0; off < n_elems; off += tile_n) {
+            size_t cur_n = (off + tile_n <= n_elems) ? tile_n : (n_elems - off);
+            SplineParams sp{
+                uint32_t(m_starts), uint32_t(n_elems),
+                uint32_t(off), uint32_t(cur_n),
+                uint32_t(p), uint32_t(party_id),
+                uint32_t(nbits), uint32_t(index_shift),
+                uint32_t(poly_shift), uint32_t(poly_nbits),
+                uint32_t(rounds),
+            };
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:bXh offset:0 atIndex:0];
+                [enc setBuffer:bS offset:0 atIndex:1];
+                [enc setBuffer:bCW offset:0 atIndex:2];
+                [enc setBuffer:bVCW offset:0 atIndex:3];
+                [enc setBuffer:bGCW offset:0 atIndex:4];
+                [enc setBuffer:bSt offset:0 atIndex:5];
+                [enc setBuffer:bD offset:0 atIndex:6];
+                [enc setBytes:&sp length:sizeof(sp) atIndex:7];
+                dispatch_1d(enc, pso_vdcf, m_starts * cur_n);
+                [enc endEncoding];
+            }
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                [enc setBuffer:bXh offset:0 atIndex:0];
+                [enc setBuffer:bRho offset:0 atIndex:1];
+                [enc setBuffer:bSt offset:0 atIndex:2];
+                [enc setBuffer:bW offset:0 atIndex:3];
+                [enc setBuffer:bWlo offset:0 atIndex:4];
+                [enc setBuffer:bWhi offset:0 atIndex:5];
+                [enc setBuffer:bAl offset:0 atIndex:6];
+                [enc setBuffer:bD offset:0 atIndex:7];
+                [enc setBuffer:bOut offset:0 atIndex:8];
+                [enc setBytes:&sp length:sizeof(sp) atIndex:9];
+                dispatch_1d(enc, pso_horner, cur_n);
+                [enc endEncoding];
+            }
+        }
+
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out_y, [bOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo,
+                                      const uint64_t* s_init, const uint64_t* cw_all,
+                                      void* out_buf, size_t n_elems, int party_id,
+                                      int J, int j_depth, int out_is_u8, int rounds) {
+    if (J < 0 || J > 24 || j_depth < 0 || J + j_depth > 64 || J + j_depth < 1 ||
+        (rounds != 12 && rounds != 20)) return -1;
+    if (n_elems == 0) return 0;
+    if (!x_J || !z_lo || !s_init || !cw_all || !out_buf) return -2;
+    const size_t two_J = size_t(1) << J;
+    const size_t total = two_J * n_elems;
+    const size_t out_bytes = total * (out_is_u8 ? sizeof(uint8_t) : sizeof(uint64_t));
+
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso_walk = c.pipeline("grotto_parities_walk");
+        id<MTLComputePipelineState> pso_shift = c.pipeline("grotto_parities_shift");
+        if (!pso_walk || !pso_shift) return -5;
+
+        id<MTLBuffer> bXJ = c.upload("gr_xj", x_J, n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bZ = c.upload("gr_z", z_lo, n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, size_t(J + j_depth) * 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bScr = c.get_scratch("gr_scr", total * sizeof(uint8_t));
+        id<MTLBuffer> bOut = c.get_scratch("gr_out", out_bytes);
+        if (!bXJ || !bZ || !bS || !bCW || !bScr || !bOut) return -3;
+
+        GrottoParams gp{
+            uint32_t(n_elems), uint32_t(party_id), uint32_t(J), uint32_t(j_depth),
+            uint32_t(out_is_u8 ? 1 : 0), uint32_t(rounds),
+        };
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setBuffer:bZ offset:0 atIndex:0];
+            [enc setBuffer:bS offset:0 atIndex:1];
+            [enc setBuffer:bCW offset:0 atIndex:2];
+            [enc setBuffer:bScr offset:0 atIndex:3];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+            dispatch_1d(enc, pso_walk, total);
+            [enc endEncoding];
+        }
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            [enc setBuffer:bXJ offset:0 atIndex:0];
+            [enc setBuffer:bScr offset:0 atIndex:1];
+            [enc setBuffer:bOut offset:0 atIndex:2];
+            [enc setBuffer:bOut offset:0 atIndex:3];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+            dispatch_1d(enc, pso_shift, total);
+            [enc endEncoding];
+        }
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out_buf, [bOut contents], out_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_dpf_one_hot_gen(const uint64_t* alpha, const uint64_t* k0_in,
+                                      const uint64_t* k1_in, uint64_t* cw_out,
+                                      int64_t* g_cw_out, size_t n, int J, int rounds) {
+    if (J < 1 || J > 30 || (rounds != 12 && rounds != 20)) return -1;
+    if (n == 0) return 0;
+    if (!alpha || !k0_in || !k1_in || !cw_out || !g_cw_out) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("dpf_one_hot_gen_chacha");
+        if (!pso) return -5;
+
+        const size_t cw_bytes = size_t(J) * 2 * n * sizeof(uint64_t);
+        const size_t gcw_bytes = n * sizeof(int64_t);
+
+        id<MTLBuffer> bA = c.upload("fss_a", alpha, n * sizeof(uint64_t));
+        id<MTLBuffer> bK0 = c.upload("fss_k0", k0_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bK1 = c.upload("fss_k1", k1_in, 2 * n * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.get_scratch("fss_cw", cw_bytes);
+        id<MTLBuffer> bGCW = c.get_scratch("fss_gcw", gcw_bytes);
+        if (!bA || !bK0 || !bK1 || !bCW || !bGCW) return -3;
+
+        OneHotParams op{uint32_t(n), 0u, uint32_t(J), 0u, uint32_t(rounds)};
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bA offset:0 atIndex:0];
+        [enc setBuffer:bK0 offset:0 atIndex:1];
+        [enc setBuffer:bK1 offset:0 atIndex:2];
+        [enc setBuffer:bCW offset:0 atIndex:3];
+        [enc setBuffer:bGCW offset:0 atIndex:4];
+        [enc setBytes:&op length:sizeof(op) atIndex:5];
+        dispatch_1d(enc, pso, n);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(cw_out, [bCW contents], cw_bytes);
+        memcpy(g_cw_out, [bGCW contents], gcw_bytes);
+        return 0;
+    }
+}
+
+int prix_metal_chacha_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init,
+                                       const uint64_t* cw_all, const int64_t* g_cw,
+                                       int64_t* out_i64, size_t n_elems, int party_id,
+                                       int J, size_t vocab_size, int rounds) {
+    if (J < 1 || J > 30 || (rounds != 12 && rounds != 20)) return -1;
+    const size_t two_J = size_t(1) << J;
+    if (vocab_size == 0 || vocab_size > two_J) return -1;
+    if (n_elems == 0) return 0;
+    if (!x_J || !s_init || !cw_all || !g_cw || !out_i64) return -2;
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso = c.pipeline("dpf_one_hot_eval_chacha");
+        if (!pso) return -5;
+
+        const size_t total = n_elems * vocab_size;
+        const size_t out_bytes = total * sizeof(int64_t);
+
+        id<MTLBuffer> bXJ = c.upload("oh_xj", x_J, n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, size_t(J) * 2 * n_elems * sizeof(uint64_t));
+        id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, n_elems * sizeof(int64_t));
+        id<MTLBuffer> bOut = c.get_scratch("oh_out", out_bytes);
+        if (!bXJ || !bS || !bCW || !bGCW || !bOut) return -3;
+
+        OneHotParams op{
+            uint32_t(n_elems), uint32_t(party_id), uint32_t(J),
+            uint32_t(vocab_size), uint32_t(rounds),
+        };
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setBuffer:bXJ offset:0 atIndex:0];
+        [enc setBuffer:bS offset:0 atIndex:1];
+        [enc setBuffer:bCW offset:0 atIndex:2];
+        [enc setBuffer:bGCW offset:0 atIndex:3];
+        [enc setBuffer:bOut offset:0 atIndex:4];
+        [enc setBytes:&op length:sizeof(op) atIndex:5];
+        dispatch_1d(enc, pso, total);
+        [enc endEncoding];
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out_i64, [bOut contents], out_bytes);
+        return 0;
+    }
+}
+
+}  // extern "C"

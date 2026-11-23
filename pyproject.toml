@@ -69,7 +69,7 @@ include = ["prix*"]
 
 [tool.setuptools.package-data]
 "prix.config" = ["*.yaml"]
-"prix" = ["csrc/*.c"]  # AES-NI PRG, compiled on first use
+"prix" = ["csrc/*.c", "csrc/*.mm", "csrc/*.metal", "csrc/*.h"]  # native AES & Metal kernels
 
 # Google Python Style Guide (https://google.github.io/styleguide/pyguide.html):
 # Black-style formatting at 80 columns, Google docstrings, one import per line.

@@ -24,6 +24,9 @@
 
 #ifdef _OPENMP
 #include <omp.h>
+#elif defined(__APPLE__) && defined(__BLOCKS__)
+#include <pthread.h>
+#define PRIX_USE_PTHREADS 1
 #endif
 
 static int g_prix_threads = 1;
@@ -37,6 +40,95 @@ int prix_aes_openmp(void) {
     return 0;
 #endif
 }
+
+int prix_aes_pthreads(void) {
+#ifdef PRIX_USE_PTHREADS
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+#ifdef PRIX_USE_PTHREADS
+typedef struct {
+    void (^fn)(ptrdiff_t, ptrdiff_t);
+    ptrdiff_t start;
+    ptrdiff_t end;
+} prix_pfor_arg_t;
+
+static void* prix_pfor_worker(void* raw) {
+    prix_pfor_arg_t* a = (prix_pfor_arg_t*)raw;
+    a->fn(a->start, a->end);
+    return NULL;
+}
+
+// Ephemeral pthread range-parallel launcher (joins all threads before returning,
+// leaving no persistent pool so fork() remains safe between calls).
+static void prix_pfor(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t)) {
+    int nt = (cond && g_prix_threads > 1 && total > 1) ? g_prix_threads : 1;
+    if (nt > (int)total) nt = (int)total;
+    if (nt <= 1) {
+        fn(0, total);
+        return;
+    }
+    if (nt > 64) nt = 64;
+    pthread_t threads[64];
+    prix_pfor_arg_t args[64];
+    ptrdiff_t base = total / nt;
+    ptrdiff_t rem = total % nt;
+    ptrdiff_t cur = 0;
+    int spawned = 0;
+    for (int t = 0; t < nt; ++t) {
+        ptrdiff_t len = base + (t < rem ? 1 : 0);
+        args[t].fn = fn;
+        args[t].start = cur;
+        args[t].end = cur + len;
+        cur += len;
+        if (t < nt - 1) {
+            if (pthread_create(&threads[t], NULL, prix_pfor_worker, &args[t]) == 0) {
+                spawned = t + 1;
+            } else {
+                fn(args[t].start, total);
+                break;
+            }
+        } else {
+            fn(args[t].start, args[t].end);
+        }
+    }
+    for (int t = 0; t < spawned; ++t) {
+        pthread_join(threads[t], NULL);
+    }
+}
+#endif
+
+#if defined(_OPENMP)
+#define PRIX_PARALLEL_RANGE_BEGIN(BEG, END, TOTAL, COND)                                             \
+    do {                                                                                             \
+        const ptrdiff_t _prix_tot = (TOTAL);                                                         \
+        const int _prix_nt = ((COND) && g_prix_threads > 1 && _prix_tot > 1) ? g_prix_threads : 1;   \
+        _Pragma("omp parallel num_threads(_prix_nt) if (_prix_nt > 1)")                              \
+        {                                                                                            \
+            int _prix_tid = omp_get_thread_num();                                                    \
+            int _prix_n = omp_get_num_threads();                                                     \
+            ptrdiff_t _prix_base = _prix_tot / _prix_n;                                              \
+            ptrdiff_t _prix_rem = _prix_tot % _prix_n;                                               \
+            ptrdiff_t BEG = _prix_tid * _prix_base + (_prix_tid < _prix_rem ? _prix_tid : _prix_rem); \
+            ptrdiff_t END = BEG + _prix_base + (_prix_tid < _prix_rem ? 1 : 0);
+#define PRIX_PARALLEL_RANGE_END                                                                      \
+        }                                                                                            \
+    } while (0)
+#elif defined(PRIX_USE_PTHREADS)
+#define PRIX_PARALLEL_RANGE_BEGIN(BEG, END, TOTAL, COND)                                             \
+    prix_pfor((TOTAL), (COND), ^(ptrdiff_t BEG, ptrdiff_t END) {
+#define PRIX_PARALLEL_RANGE_END                                                                      \
+    })
+#else
+#define PRIX_PARALLEL_RANGE_BEGIN(BEG, END, TOTAL, COND)                                             \
+    do {                                                                                             \
+        ptrdiff_t BEG = 0, END = (TOTAL);
+#define PRIX_PARALLEL_RANGE_END                                                                      \
+    } while (0)
+#endif
 
 // Runtime CPUID / HWCAP check: calling the kernels on a CPU without hardware AES would raise SIGILL.
 #if defined(__aarch64__) && defined(__linux__)
@@ -118,8 +210,11 @@ static inline __m128i _mm_set_epi64x(long long hi, long long lo) {
     uint64_t v[2] = {(uint64_t)lo, (uint64_t)hi};
     return vreinterpretq_u8_u64(vld1q_u64(v));
 }
+static inline __m128i _mm_set1_epi64x(long long a) { return _mm_set_epi64x(a, a); }
+static inline __m128i _mm_setzero_si128(void) { return vdupq_n_u8(0); }
 static inline __m128i _mm_xor_si128(__m128i a, __m128i b) { return veorq_u8(a, b); }
 static inline __m128i _mm_and_si128(__m128i a, __m128i b) { return vandq_u8(a, b); }
+static inline __m128i _mm_loadu_si128(const __m128i* src) { return vld1q_u8((const uint8_t*)src); }
 static inline void _mm_storeu_si128(__m128i* dst, __m128i v) { vst1q_u8((uint8_t*)dst, v); }
 static inline __m128i _mm_aesenc_si128(__m128i b, __m128i k) {
     return veorq_u8(vaesmcq_u8(vaeseq_u8(b, vdupq_n_u8(0))), k);
@@ -132,8 +227,9 @@ static inline uint64_t hi64(__m128i v) { return vgetq_lane_u64(vreinterpretq_u64
 
 static inline __m128i aes128_key_step(__m128i k, uint8_t rcon) {
     __m128i s = vaeseq_u8(k, vdupq_n_u8(0));
-    uint32_t rot = ((uint32_t)vgetq_lane_u8(s, 9)) | ((uint32_t)vgetq_lane_u8(s, 6) << 8) |
-                   ((uint32_t)vgetq_lane_u8(s, 3) << 16) | ((uint32_t)vgetq_lane_u8(s, 12) << 24) ^
+    // RotWord(SubWord(w3)) ^ rcon; vaeseq_u8 applies ShiftRows, hence lanes 9, 6, 3, 12.
+    uint32_t rot = (((uint32_t)vgetq_lane_u8(s, 9)) | ((uint32_t)vgetq_lane_u8(s, 6) << 8) |
+                    ((uint32_t)vgetq_lane_u8(s, 3) << 16) | ((uint32_t)vgetq_lane_u8(s, 12) << 24)) ^
                    (uint32_t)rcon;
     uint32x4_t w = vreinterpretq_u32_u8(k);
     uint32_t w0 = vgetq_lane_u32(w, 0) ^ rot;
@@ -255,32 +351,51 @@ void prix_aes128_ctr_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t start_offs
     const int use_vaes = prix_aes_vaes();
     const size_t chunk = (size_t)1 << 16;  // words per parallel task (even: chunks stay block-aligned)
     const ptrdiff_t n_chunks = (ptrdiff_t)((n_u64 + chunk - 1) / chunk);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (n_chunks > 1 && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t c = 0; c < n_chunks; ++c) {
+    const __m128i* rk_p = rk;
+    PRIX_PARALLEL_RANGE_BEGIN(_c_beg, _c_end, n_chunks, n_chunks > 1) {
+    for (ptrdiff_t c = _c_beg; c < _c_end; ++c) {
         size_t begin = (size_t)c * chunk;
         size_t len = (begin + chunk <= n_u64) ? chunk : (n_u64 - begin);
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
         if (use_vaes) {
-            aes128_ctr_range_vaes(rk, start_offset_u64 + (uint64_t)begin, out + begin, len);
+            aes128_ctr_range_vaes(rk_p, start_offset_u64 + (uint64_t)begin, out + begin, len);
             continue;
         }
 #else
         (void)use_vaes;
 #endif
-        aes128_ctr_range(rk, start_offset_u64 + (uint64_t)begin, out + begin, len);
+        aes128_ctr_range(rk_p, start_offset_u64 + (uint64_t)begin, out + begin, len);
     }
+    } PRIX_PARALLEL_RANGE_END;
 }
 
 // ------------------------------------------------------------------------------------------
 // Fixed-key AES-128 MMO tree PRG (lambda = 128): MMO_K(x) = AES_K(x) ^ x
 // ------------------------------------------------------------------------------------------
 
+// Cached CPUID + pre-expanded FSS round keys, initialized once via prix_aes_init() before any
+// OpenMP parallel region runs (avoiding concurrent writes to globals or __cpu_model).
+static int g_fss_vaes = -1;
+static int g_fss_keys_ready = 0;
+static __m128i g_rkL[11], g_rkR[11], g_rkV[11];
+
+void prix_aes_init(void) {
+    if (g_fss_vaes < 0) g_fss_vaes = prix_aes_vaes();
+    if (!g_fss_keys_ready) {
+        aes128_expand_key(_mm_set_epi64x((long long)0x6A09E667F3BCC908ULL, (long long)0x9E3779B97F4A7C15ULL), g_rkL);
+        aes128_expand_key(_mm_set_epi64x((long long)0xBB67AE8584CAA73BULL, (long long)0xBF58476D1CE4E5B9ULL), g_rkR);
+        aes128_expand_key(_mm_set_epi64x((long long)0x3C6EF372FE94F82AULL, (long long)0x94D049BB133111EBULL), g_rkV);
+        g_fss_keys_ready = 1;
+    }
+}
+
 static inline void get_fss_round_keys(__m128i rkL[11], __m128i rkR[11], __m128i rkV[11]) {
-    aes128_expand_key(_mm_set_epi64x((long long)0x6A09E667F3BCC908ULL, (long long)0x9E3779B97F4A7C15ULL), rkL);
-    aes128_expand_key(_mm_set_epi64x((long long)0xBB67AE8584CAA73BULL, (long long)0xBF58476D1CE4E5B9ULL), rkR);
-    aes128_expand_key(_mm_set_epi64x((long long)0x3C6EF372FE94F82AULL, (long long)0x94D049BB133111EBULL), rkV);
+    if (!g_fss_keys_ready || g_fss_vaes < 0) prix_aes_init();
+    for (int r = 0; r < 11; ++r) {
+        rkL[r] = g_rkL[r];
+        rkR[r] = g_rkR[r];
+        rkV[r] = g_rkV[r];
+    }
 }
 
 static inline __m128i aes128_mmo(__m128i x, const __m128i rk[11]) {
@@ -321,11 +436,8 @@ static inline void aes128_mmo4_same_key(__m128i x0, __m128i x1, __m128i x2, __m1
     *y3 = _mm_xor_si128(_mm_aesenclast_si128(b3, k10), x3);
 }
 
-// CPUID result cached for the per-batch dispatch (a benign race: every writer stores the same value).
-static int g_fss_vaes = -1;
 static inline int fss_use_vaes(void) {
-    if (g_fss_vaes < 0) g_fss_vaes = prix_aes_vaes();
-    return g_fss_vaes;
+    return g_fss_vaes > 0 ? 1 : 0;
 }
 
 // 8 independent blocks, one key (x and y must not alias). Written out so the 8 states stay
@@ -359,10 +471,14 @@ static inline void aes128_mmo8_same_key(const __m128i x[8], const __m128i rk[11]
         return;
     }
 #endif
-    __m128i b0 = _mm_xor_si128(x[0], rk[0]), b1 = _mm_xor_si128(x[1], rk[0]);
-    __m128i b2 = _mm_xor_si128(x[2], rk[0]), b3 = _mm_xor_si128(x[3], rk[0]);
-    __m128i b4 = _mm_xor_si128(x[4], rk[0]), b5 = _mm_xor_si128(x[5], rk[0]);
-    __m128i b6 = _mm_xor_si128(x[6], rk[0]), b7 = _mm_xor_si128(x[7], rk[0]);
+    __m128i x0 = _mm_loadu_si128(&x[0]), x1 = _mm_loadu_si128(&x[1]);
+    __m128i x2 = _mm_loadu_si128(&x[2]), x3 = _mm_loadu_si128(&x[3]);
+    __m128i x4 = _mm_loadu_si128(&x[4]), x5 = _mm_loadu_si128(&x[5]);
+    __m128i x6 = _mm_loadu_si128(&x[6]), x7 = _mm_loadu_si128(&x[7]);
+    __m128i b0 = _mm_xor_si128(x0, rk[0]), b1 = _mm_xor_si128(x1, rk[0]);
+    __m128i b2 = _mm_xor_si128(x2, rk[0]), b3 = _mm_xor_si128(x3, rk[0]);
+    __m128i b4 = _mm_xor_si128(x4, rk[0]), b5 = _mm_xor_si128(x5, rk[0]);
+    __m128i b6 = _mm_xor_si128(x6, rk[0]), b7 = _mm_xor_si128(x7, rk[0]);
     PRIX_MMO8_ROUND(rk[1], _mm_aesenc_si128);
     PRIX_MMO8_ROUND(rk[2], _mm_aesenc_si128);
     PRIX_MMO8_ROUND(rk[3], _mm_aesenc_si128);
@@ -373,10 +489,10 @@ static inline void aes128_mmo8_same_key(const __m128i x[8], const __m128i rk[11]
     PRIX_MMO8_ROUND(rk[8], _mm_aesenc_si128);
     PRIX_MMO8_ROUND(rk[9], _mm_aesenc_si128);
     PRIX_MMO8_ROUND(rk[10], _mm_aesenclast_si128);
-    y[0] = _mm_xor_si128(b0, x[0]); y[1] = _mm_xor_si128(b1, x[1]);
-    y[2] = _mm_xor_si128(b2, x[2]); y[3] = _mm_xor_si128(b3, x[3]);
-    y[4] = _mm_xor_si128(b4, x[4]); y[5] = _mm_xor_si128(b5, x[5]);
-    y[6] = _mm_xor_si128(b6, x[6]); y[7] = _mm_xor_si128(b7, x[7]);
+    _mm_storeu_si128(&y[0], _mm_xor_si128(b0, x0)); _mm_storeu_si128(&y[1], _mm_xor_si128(b1, x1));
+    _mm_storeu_si128(&y[2], _mm_xor_si128(b2, x2)); _mm_storeu_si128(&y[3], _mm_xor_si128(b3, x3));
+    _mm_storeu_si128(&y[4], _mm_xor_si128(b4, x4)); _mm_storeu_si128(&y[5], _mm_xor_si128(b5, x5));
+    _mm_storeu_si128(&y[6], _mm_xor_si128(b6, x6)); _mm_storeu_si128(&y[7], _mm_xor_si128(b7, x7));
 }
 
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
@@ -491,18 +607,17 @@ void prix_aes128_prg2(const uint64_t* seed, uint64_t* sL_out, uint64_t* tL_out, 
     const uint64_t* s_lo = seed;
     const uint64_t* s_hi = seed + n;
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= 4 * PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= 4 * PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         __m128i x[4], yL[4], yR[4];
         for (int u = 0; u < 4; ++u) {
             size_t j = clamp_idx(j0 + u, n);
             x[u] = _mm_set_epi64x((long long)s_hi[j], (long long)(s_lo[j] & ~3ULL));
         }
-        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkL, &yL[0], &yL[1], &yL[2], &yL[3]);
-        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkR, &yR[0], &yR[1], &yR[2], &yR[3]);
+        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkL_p, &yL[0], &yL[1], &yL[2], &yL[3]);
+        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkR_p, &yR[0], &yR[1], &yR[2], &yR[3]);
         for (int u = 0; u < 4; ++u) {
             size_t j = j0 + u;
             if (j >= n) break;
@@ -515,6 +630,7 @@ void prix_aes128_prg2(const uint64_t* seed, uint64_t* sL_out, uint64_t* tL_out, 
             tR_out[j] = r & 1ULL;
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
 }
 
 void prix_aes128_prg4(const uint64_t* seed, uint64_t* sL_out, uint64_t* tL_out, int64_t* vL_out, uint64_t* sR_out,
@@ -525,19 +641,18 @@ void prix_aes128_prg4(const uint64_t* seed, uint64_t* sL_out, uint64_t* tL_out, 
     const uint64_t* s_lo = seed;
     const uint64_t* s_hi = seed + n;
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= 4 * PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= 4 * PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         __m128i x[4], yL[4], yR[4], yV[4];
         for (int u = 0; u < 4; ++u) {
             size_t j = clamp_idx(j0 + u, n);
             x[u] = _mm_set_epi64x((long long)s_hi[j], (long long)(s_lo[j] & ~3ULL));
         }
-        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkL, &yL[0], &yL[1], &yL[2], &yL[3]);
-        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkR, &yR[0], &yR[1], &yR[2], &yR[3]);
-        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkV, &yV[0], &yV[1], &yV[2], &yV[3]);
+        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkL_p, &yL[0], &yL[1], &yL[2], &yL[3]);
+        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkR_p, &yR[0], &yR[1], &yR[2], &yR[3]);
+        aes128_mmo4_same_key(x[0], x[1], x[2], x[3], rkV_p, &yV[0], &yV[1], &yV[2], &yV[3]);
         for (int u = 0; u < 4; ++u) {
             size_t j = j0 + u;
             if (j >= n) break;
@@ -552,6 +667,7 @@ void prix_aes128_prg4(const uint64_t* seed, uint64_t* sL_out, uint64_t* tL_out, 
             vR_out[j] = (int64_t)hi64(yV[u]);
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
 }
 
 static inline void dpf_gen_step4(const uint64_t a[4], uint64_t s_lo[8], uint64_t s_hi[8], uint64_t t[8],
@@ -596,10 +712,9 @@ int prix_aes128_dpf_gen(const uint64_t* alpha, const uint64_t* k0_in, const uint
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         uint64_t a[4], s_lo[8], s_hi[8], t[8];  // seed 2u: party 0, seed 2u + 1: party 1 (element u)
         for (int u = 0; u < 4; ++u) {
@@ -613,9 +728,10 @@ int prix_aes128_dpf_gen(const uint64_t* alpha, const uint64_t* k0_in, const uint
             t[2 * u + 1] = 1ULL;
         }
         for (int lvl = 0; lvl < nbits; ++lvl) {
-            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL, rkR);
+            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL_p, rkR_p);
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -631,10 +747,9 @@ int prix_aes128_dpf_eval_lt(const uint64_t* x, const uint64_t* s_init, const uin
     const uint64_t* s0_hi_in = s_init + n_elems;
     const size_t nb = (n_elems + 3) / 4;
     const ptrdiff_t total = (ptrdiff_t)(m_queries * nb);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (total >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t it = 0; it < total; ++it) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
+    PRIX_PARALLEL_RANGE_BEGIN(_it_beg, _it_end, total, total >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t it = _it_beg; it < _it_end; ++it) {
         size_t q = (size_t)it / nb;
         size_t j0 = ((size_t)it % nb) * 4;
         const uint64_t* x_q = x + q * n_elems;
@@ -659,7 +774,7 @@ int prix_aes128_dpf_eval_lt(const uint64_t* x, const uint64_t* s_init, const uin
                 bi[u] = (xv[u] >> shift) & 1ULL;
                 v[u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
             }
-            const __m128i* k[4] = {bi[0] ? rkR : rkL, bi[1] ? rkR : rkL, bi[2] ? rkR : rkL, bi[3] ? rkR : rkL};
+            const __m128i* k[4] = {bi[0] ? rkR_p : rkL_p, bi[1] ? rkR_p : rkL_p, bi[2] ? rkR_p : rkL_p, bi[3] ? rkR_p : rkL_p};
             for (int u = 0; u < 4; ++u) c[u] = _mm_xor_si128(v[u], k[u][0]);
             for (int r = 1; r < 10; ++r) {
                 for (int u = 0; u < 4; ++u) c[u] = _mm_aesenc_si128(c[u], k[u][r]);
@@ -680,6 +795,7 @@ int prix_aes128_dpf_eval_lt(const uint64_t* x, const uint64_t* s_init, const uin
             if (j0 + u < n_elems) out_q[j0 + u] = acc[u] & 1ULL;
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -704,22 +820,15 @@ int prix_aes128_dpf_eval_lt_shared(const uint64_t* x, const uint64_t* s_init, co
     const uint64_t t_init = (uint64_t)(party_id & 1);
     const uint64_t vmask = nbits == 64 ? ~0ULL : ((1ULL << nbits) - 1ULL);
     int failed = 0;
-#ifdef _OPENMP
-#pragma omp parallel num_threads(g_prix_threads) if (n_elems >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    {
+    int* failed_p = &failed;
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n_elems, n_elems >= PRIX_OMP_MIN_BATCHES) {
         uint64_t* pts = (uint64_t*)malloc(2 * m_queries * sizeof(uint64_t));
         if (!pts) {
-#ifdef _OPENMP
-#pragma omp atomic write
-#endif
-            failed = 1;
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
         }
         uint64_t s_lo[65], s_hi[65], t[65], acc[65];
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for (ptrdiff_t jj = 0; jj < (ptrdiff_t)n_elems; ++jj) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
             if (!pts) continue;
             size_t j = (size_t)jj;
             for (size_t q = 0; q < m_queries; ++q) {
@@ -743,7 +852,7 @@ int prix_aes128_dpf_eval_lt_shared(const uint64_t* x, const uint64_t* s_init, co
                     int shift = nbits - 1 - lvl;
                     uint64_t bi = (xv >> shift) & 1ULL;
                     const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
-                    const __m128i* kk = bi ? rkR : rkL;
+                    const __m128i* kk = bi ? rkR_p : rkL_p;
                     __m128i v = _mm_set_epi64x((long long)s_hi[lvl], (long long)s_lo[lvl]);
                     __m128i c = _mm_xor_si128(v, kk[0]);
                     for (int r = 1; r < 10; ++r) c = _mm_aesenc_si128(c, kk[r]);
@@ -762,7 +871,7 @@ int prix_aes128_dpf_eval_lt_shared(const uint64_t* x, const uint64_t* s_init, co
             }
         }
         free(pts);
-    }
+    } PRIX_PARALLEL_RANGE_END;
     return failed ? -3 : 0;
 }
 
@@ -777,10 +886,9 @@ int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const u
     get_fss_round_keys(rkL, rkR, rkV);
     const int d = nbits - 7;
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         uint64_t a[4], s_lo[8], s_hi[8], t[8];  // seed 2u: party 0, seed 2u + 1: party 1 (element u)
         for (int u = 0; u < 4; ++u) {
@@ -794,12 +902,12 @@ int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const u
             t[2 * u + 1] = 1ULL;
         }
         for (int lvl = 0; lvl < d; ++lvl) {
-            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL, rkR);
+            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL_p, rkR_p);
         }
         // Leaf level d: expand s^(d) with rkV into 128-bit leaf PRG and mask with 128-bit CDF step.
         __m128i x_leaf[8], yV[8];
         for (int v = 0; v < 8; ++v) x_leaf[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
-        aes128_mmo8_same_key(x_leaf, rkV, yV);
+        aes128_mmo8_same_key(x_leaf, rkV_p, yV);
         uint64_t* cw_leaf = cw_out + (size_t)d * 2 * n;
         for (int u = 0; u < 4; ++u) {
             const int p = 2 * u, q = 2 * u + 1;
@@ -812,6 +920,7 @@ int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const u
             }
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -830,10 +939,9 @@ int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const 
     const uint64_t* s0_hi_in = s_init + n_elems;
     const size_t nb = (n_elems + 3) / 4;
     const ptrdiff_t total = (ptrdiff_t)(m_queries * nb);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (total >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t it = 0; it < total; ++it) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_it_beg, _it_end, total, total >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t it = _it_beg; it < _it_end; ++it) {
         size_t q = (size_t)it / nb;
         size_t j0 = ((size_t)it % nb) * 4;
         const uint64_t* x_q = x + q * n_elems;
@@ -858,7 +966,7 @@ int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const 
                 bi[u] = (xv[u] >> shift) & 1ULL;
                 v[u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
             }
-            const __m128i* k[4] = {bi[0] ? rkR : rkL, bi[1] ? rkR : rkL, bi[2] ? rkR : rkL, bi[3] ? rkR : rkL};
+            const __m128i* k[4] = {bi[0] ? rkR_p : rkL_p, bi[1] ? rkR_p : rkL_p, bi[2] ? rkR_p : rkL_p, bi[3] ? rkR_p : rkL_p};
             for (int u = 0; u < 4; ++u) c[u] = _mm_xor_si128(v[u], k[u][0]);
             for (int r = 1; r < 10; ++r) {
                 for (int u = 0; u < 4; ++u) c[u] = _mm_aesenc_si128(c[u], k[u][r]);
@@ -878,7 +986,7 @@ int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const 
         // Leaf level d: expand s^(d) with rkV into 128-bit PRG, unmask with cw_leaf, and select bit x_lo.
         __m128i v_leaf[4], yV[4];
         for (int u = 0; u < 4; ++u) v_leaf[u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
-        aes128_mmo4_same_key(v_leaf[0], v_leaf[1], v_leaf[2], v_leaf[3], rkV, &yV[0], &yV[1], &yV[2], &yV[3]);
+        aes128_mmo4_same_key(v_leaf[0], v_leaf[1], v_leaf[2], v_leaf[3], rkV_p, &yV[0], &yV[1], &yV[2], &yV[3]);
         const uint64_t* cw_leaf = cw_all + (size_t)d * 2 * n_elems;
         for (int u = 0; u < 4; ++u) {
             uint64_t x_lo = xv[u] & 127ULL;
@@ -890,6 +998,7 @@ int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const 
             if (j0 + u < n_elems) out_q[j0 + u] = (acc[u] ^ leaf_bit) & 1ULL;
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -902,10 +1011,9 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         uint64_t a[4], s_lo[8], s_hi[8], t[8], V[4];
         for (int u = 0; u < 4; ++u) {
@@ -923,9 +1031,9 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
             int shift = nbits - 1 - lvl;
             __m128i x[8], yL[8], yR[8], yV[8];
             for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
-            aes128_mmo8_same_key(x, rkL, yL);
-            aes128_mmo8_same_key(x, rkR, yR);
-            aes128_mmo8_same_key(x, rkV, yV);
+            aes128_mmo8_same_key(x, rkL_p, yL);
+            aes128_mmo8_same_key(x, rkR_p, yR);
+            aes128_mmo8_same_key(x, rkV_p, yV);
             uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
             for (int u = 0; u < 4; ++u) {
                 const int p = 2 * u, q = 2 * u + 1;
@@ -967,6 +1075,7 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
             }
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -982,10 +1091,9 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
     const uint64_t* s0_lo_in = s_init;
     const uint64_t* s0_hi_in = s_init + n_elems;
     const ptrdiff_t nb = (ptrdiff_t)((n_elems + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         uint64_t xv[4], s_lo[4], s_hi[4], t[4], acc[4];
         size_t idx[4];
@@ -1010,8 +1118,8 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
                 __m128i v = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
                 xin[2 * u] = v;      // seed PRG (left / right key by the input bit)
                 xin[2 * u + 1] = v;  // payload PRG
-                ks[2 * u] = bi[u] ? rkR : rkL;
-                ks[2 * u + 1] = rkV;
+                ks[2 * u] = bi[u] ? rkR_p : rkL_p;
+                ks[2 * u + 1] = rkV_p;
             }
             aes128_mmo8_keys(xin, ks, y);
             for (int u = 0; u < 4; ++u) {
@@ -1036,6 +1144,7 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
             }
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -1072,12 +1181,12 @@ static inline void dpf_expand_full_tree(uint64_t s0_lo, uint64_t s0_hi, uint8_t 
                     uint8_t tR = (uint8_t)(lo64(yR[u]) & 1ULL);
                     __m128i sL = _mm_and_si128(yL[u], mask_vec);
                     __m128i sR = _mm_and_si128(yR[u], mask_vec);
-                    if (t_in[u]) {
-                        sL = _mm_xor_si128(sL, cw_vec);
-                        sR = _mm_xor_si128(sR, cw_vec);
-                        tL ^= t_cw_L;
-                        tR ^= t_cw_R;
-                    }
+                    __m128i m_vec = _mm_set1_epi64x(-(long long)t_in[u]);
+                    __m128i cw_m = _mm_and_si128(cw_vec, m_vec);
+                    sL = _mm_xor_si128(sL, cw_m);
+                    sR = _mm_xor_si128(sR, cw_m);
+                    tL ^= (uint8_t)(t_cw_L & (0U - (unsigned)t_in[u]));
+                    tR ^= (uint8_t)(t_cw_R & (0U - (unsigned)t_in[u]));
                     size_t dst = 2 * (m0 + (size_t)u);
                     tree_s[dst] = sL;
                     tree_s[dst + 1] = sR;
@@ -1101,12 +1210,12 @@ static inline void dpf_expand_full_tree(uint64_t s0_lo, uint64_t s0_hi, uint8_t 
                     uint8_t tR = (uint8_t)(lo64(yR[u]) & 1ULL);
                     __m128i sL = _mm_and_si128(yL[u], mask_vec);
                     __m128i sR = _mm_and_si128(yR[u], mask_vec);
-                    if (t_in[u]) {
-                        sL = _mm_xor_si128(sL, cw_vec);
-                        sR = _mm_xor_si128(sR, cw_vec);
-                        tL ^= t_cw_L;
-                        tR ^= t_cw_R;
-                    }
+                    __m128i m_vec = _mm_set1_epi64x(-(long long)t_in[u]);
+                    __m128i cw_m = _mm_and_si128(cw_vec, m_vec);
+                    sL = _mm_xor_si128(sL, cw_m);
+                    sR = _mm_xor_si128(sR, cw_m);
+                    tL ^= (uint8_t)(t_cw_L & (0U - (unsigned)t_in[u]));
+                    tR ^= (uint8_t)(t_cw_R & (0U - (unsigned)t_in[u]));
                     size_t dst = 2 * (m0 + (size_t)u);
                     tree_s[dst] = sL;
                     tree_s[dst + 1] = sR;
@@ -1124,12 +1233,12 @@ static inline void dpf_expand_full_tree(uint64_t s0_lo, uint64_t s0_hi, uint8_t 
                 uint8_t tR = (uint8_t)(lo64(yR) & 1ULL);
                 yL = _mm_and_si128(yL, mask_vec);
                 yR = _mm_and_si128(yR, mask_vec);
-                if (t_in) {
-                    yL = _mm_xor_si128(yL, cw_vec);
-                    yR = _mm_xor_si128(yR, cw_vec);
-                    tL ^= t_cw_L;
-                    tR ^= t_cw_R;
-                }
+                __m128i m_vec = _mm_set1_epi64x(-(long long)t_in);
+                __m128i cw_m = _mm_and_si128(cw_vec, m_vec);
+                yL = _mm_xor_si128(yL, cw_m);
+                yR = _mm_xor_si128(yR, cw_m);
+                tL ^= (uint8_t)(t_cw_L & (0U - (unsigned)t_in));
+                tR ^= (uint8_t)(t_cw_R & (0U - (unsigned)t_in));
                 tree_s[2 * m] = yL;
                 tree_s[2 * m + 1] = yR;
                 tree_t[2 * m] = tL;
@@ -1154,11 +1263,10 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
     const uint64_t* s0_hi_in = s_init + n_elems;
     const int total_levels = J + j_depth;
     int failed = 0;
+    int* failed_p = &failed;
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
 
-#ifdef _OPENMP
-#pragma omp parallel num_threads(g_prix_threads) if (n_elems >= 4 * PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    {
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n_elems, n_elems >= 4 * PRIX_OMP_MIN_BATCHES) {
         // Per-thread scratch: the 2^J tree level (seeds, control bits) and the parities.
         __m128i* tree_s = (__m128i*)malloc(two_J * sizeof(__m128i));
         uint8_t* tree_t = (uint8_t*)malloc(two_J * sizeof(uint8_t));
@@ -1167,16 +1275,10 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
         uint64_t cw_hi_local[64];
         int ok = tree_s && tree_t && beta;
         if (!ok) {
-#ifdef _OPENMP
-#pragma omp atomic write
-#endif
-            failed = 1;
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
         }
 
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for (ptrdiff_t jj = 0; jj < (ptrdiff_t)n_elems; ++jj) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
             if (!ok) continue;
             size_t j = (size_t)jj;
             for (int lvl = 0; lvl < total_levels; ++lvl) {
@@ -1185,8 +1287,8 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                 cw_hi_local[lvl] = cw_lvl[n_elems + j];
             }
 
-            dpf_expand_full_tree(s0_lo_in[j], s0_hi_in[j], (uint8_t)t_init, cw_lo_local, cw_hi_local, J, rkL,
-                                 rkR, tree_s, tree_t);
+            dpf_expand_full_tree(s0_lo_in[j], s0_hi_in[j], (uint8_t)t_init, cw_lo_local, cw_hi_local, J, rkL_p,
+                                 rkR_p, tree_s, tree_t);
 
             if (j_depth > 0) {
                 for (size_t m = 0; m < two_J; ++m) {
@@ -1198,7 +1300,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                 for (int k = 0; k < j_depth; ++k) {
                     int shift = j_depth - 1 - k;
                     uint64_t z_k = (z_val >> shift) & 1ULL;
-                    const __m128i* rk = z_k ? rkR : rkL;
+                    const __m128i* rk = z_k ? rkR_p : rkL_p;
                     uint64_t cw_lo = cw_lo_local[J + k];
                     uint64_t cw_hi = cw_hi_local[J + k];
                     __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
@@ -1213,7 +1315,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                             uint8_t t_cur = tree_t[m + u];
                             uint8_t t_nr = (uint8_t)(lo64(ys[u]) & 1ULL);
                             __m128i s_next = _mm_and_si128(ys[u], clear_low2);
-                            if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
+                            s_next = _mm_xor_si128(s_next, _mm_and_si128(cw_vec, _mm_set1_epi64x(-(long long)t_cur)));
                             uint8_t t_next = t_nr ^ (t_cur & t_cw);
                             beta[m + u] ^= (uint8_t)(one_minus_zk & (t_cur ^ t_next));
                             tree_s[m + u] = s_next;
@@ -1228,7 +1330,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                             uint8_t t_cur = tree_t[m + u];
                             uint8_t t_nr = (uint8_t)(lo64(ys[u]) & 1ULL);
                             __m128i s_next = _mm_and_si128(ys[u], clear_low2);
-                            if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
+                            s_next = _mm_xor_si128(s_next, _mm_and_si128(cw_vec, _mm_set1_epi64x(-(long long)t_cur)));
                             uint8_t t_next = t_nr ^ (t_cur & t_cw);
                             beta[m + u] ^= (uint8_t)(one_minus_zk & (t_cur ^ t_next));
                             tree_s[m + u] = s_next;
@@ -1240,7 +1342,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
                         __m128i y = aes128_mmo(tree_s[m], rk);
                         uint8_t t_nr = (uint8_t)(lo64(y) & 1ULL);
                         __m128i s_next = _mm_and_si128(y, clear_low2);
-                        if (t_cur) s_next = _mm_xor_si128(s_next, cw_vec);
+                        s_next = _mm_xor_si128(s_next, _mm_and_si128(cw_vec, _mm_set1_epi64x(-(long long)t_cur)));
                         uint8_t t_next = t_nr ^ (t_cur & t_cw);
                         beta[m] ^= (uint8_t)(one_minus_zk & (t_cur ^ t_next));
                         tree_s[m] = s_next;
@@ -1267,7 +1369,7 @@ int prix_aes128_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo, const
         free(tree_s);
         free(tree_t);
         free(beta);
-    }
+    } PRIX_PARALLEL_RANGE_END;
     return failed ? -3 : 0;
 }
 
@@ -1284,10 +1386,9 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= (PRIX_OMP_MIN_BATCHES / 2) && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= (PRIX_OMP_MIN_BATCHES / 2)) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         uint64_t a[4], s_lo[8], s_hi[8], t[8], V[4][3];
         uint64_t b_u[4][3];
@@ -1316,12 +1417,12 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
                     x_v3[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 3ULL));
                 }
             }
-            aes128_mmo8_same_key(x_tree, rkL, yL);
-            aes128_mmo8_same_key(x_tree, rkR, yR);
-            aes128_mmo8_same_key(x_v1, rkV, yVL);
-            aes128_mmo8_same_key(x_v2, rkV, yVR);
+            aes128_mmo8_same_key(x_tree, rkL_p, yL);
+            aes128_mmo8_same_key(x_tree, rkR_p, yR);
+            aes128_mmo8_same_key(x_v1, rkV_p, yVL);
+            aes128_mmo8_same_key(x_v2, rkV_p, yVR);
             if (p == 3) {
-                aes128_mmo8_same_key(x_v3, rkV, yV3);
+                aes128_mmo8_same_key(x_v3, rkV_p, yV3);
             }
             uint64_t* cw_lvl = cw_out + (size_t)lvl * 2 * n;
             for (int u = 0; u < 4; ++u) {
@@ -1375,10 +1476,10 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
                 x_v3[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 3ULL));
             }
         }
-        aes128_mmo8_same_key(x_v1, rkV, yVL);
-        aes128_mmo8_same_key(x_v2, rkV, yVR);
+        aes128_mmo8_same_key(x_v1, rkV_p, yVL);
+        aes128_mmo8_same_key(x_v2, rkV_p, yVR);
         if (p == 3) {
-            aes128_mmo8_same_key(x_v3, rkV, yV3);
+            aes128_mmo8_same_key(x_v3, rkV_p, yV3);
         }
         for (int u = 0; u < 4; ++u) {
             if (j0 + u < n) {
@@ -1400,6 +1501,7 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
             }
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -1450,8 +1552,14 @@ static inline void vdcf_frontier_sort(vdcf_frontier_t* F, const uint64_t* zv, si
     for (size_t i = 1; i < m_q; ++i) {
         const uint64_t d = F->uz[i - 1] ^ F->uz[i];
         // Equal queries never split (255 exceeds every level).
-        F->split[i] = d ? (uint8_t)(nbits - 64 + __builtin_clzll(d)) : (uint8_t)255;
-        if (d) F->split_lvls |= 1ULL << F->split[i];
+        if (d) {
+            int sp = nbits - 64 + __builtin_clzll(d);
+            if (sp < 0) sp = 0;
+            F->split[i] = (uint8_t)sp;
+            F->split_lvls |= 1ULL << sp;
+        } else {
+            F->split[i] = (uint8_t)255;
+        }
         F->node[i] = 0;
     }
 }
@@ -1472,7 +1580,7 @@ static void vdcf_eval_frontier_tile(
     enum { CAP = 8 * 64 + 8 };
     vdcf_frontier_t fr[8];
     // AES blocks as (lo, hi) word pairs: children by branch bit, then values.
-    uint64_t xC[2][2 * CAP], yC[2][2 * CAP], xV[4 * CAP], yV[4 * CAP];
+    _Alignas(16) uint64_t xC[2][2 * CAP], yC[2][2 * CAP], xV[4 * CAP], yV[4 * CAP];
     size_t v_base[8];
     const size_t vb = (p == 3) ? 2 : 1;
     const uint64_t neg = (party_id == 1) ? ~0ULL : 0ULL;
@@ -1591,12 +1699,11 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
     const uint64_t* s0_lo_in = s_init;
     const uint64_t* s0_hi_in = s_init + n_elems;
 
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
     if (m_queries == 1) {
         const ptrdiff_t nb = (ptrdiff_t)((n_elems + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-        for (ptrdiff_t b = 0; b < nb; ++b) {
+        PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+        for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
             size_t j0 = (size_t)b * 4;
             uint64_t xv[4], s_lo[4], s_hi[4], t[4], acc[4][3];
             size_t idx[4];
@@ -1619,9 +1726,9 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                 for (int u = 0; u < 4; ++u) {
                     bi[u] = (xv[u] >> shift) & 1ULL;
                     xin[2 * u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
-                    ks[2 * u] = bi[u] ? rkR : rkL;
+                    ks[2 * u] = bi[u] ? rkR_p : rkL_p;
                     xin[2 * u + 1] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
-                    ks[2 * u + 1] = rkV;
+                    ks[2 * u + 1] = rkV_p;
                 }
                 aes128_mmo8_keys(xin, ks, yout);
                 __m128i yv3[4];
@@ -1630,7 +1737,7 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                     for (int u = 0; u < 4; ++u) {
                         xv3[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | 3ULL));
                     }
-                    aes128_mmo4_same_key(xv3[0], xv3[1], xv3[2], xv3[3], rkV, &yv3[0], &yv3[1], &yv3[2], &yv3[3]);
+                    aes128_mmo4_same_key(xv3[0], xv3[1], xv3[2], xv3[3], rkV_p, &yv3[0], &yv3[1], &yv3[2], &yv3[3]);
                 }
                 for (int u = 0; u < 4; ++u) {
                     __m128i y_s = yout[2 * u];
@@ -1658,13 +1765,13 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                     xin[2 * u + 0] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
                     xin[2 * u + 1] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | 3ULL));
                 }
-                aes128_mmo8_same_key(xin, rkV, yout);
+                aes128_mmo8_same_key(xin, rkV_p, yout);
             } else {
                 for (int u = 0; u < 4; ++u) {
                     bi[u] = xv[u] & 1ULL;
                     xin[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
                 }
-                aes128_mmo4_same_key(xin[0], xin[1], xin[2], xin[3], rkV, &yout[0], &yout[1], &yout[2], &yout[3]);
+                aes128_mmo4_same_key(xin[0], xin[1], xin[2], xin[3], rkV_p, &yout[0], &yout[1], &yout[2], &yout[3]);
             }
             for (int u = 0; u < 4; ++u) {
                 if (j0 + u < n_elems) {
@@ -1681,15 +1788,15 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                 }
             }
         }
+        } PRIX_PARALLEL_RANGE_END;
         return 0;
     }
 
     // m_queries >= 2
+    const uint64_t vmask = (nbits < 64) ? ((1ULL << nbits) - 1ULL) : ~0ULL;
     const ptrdiff_t n_tiles = (ptrdiff_t)((n_elems + 7) / 8);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (n_tiles * (ptrdiff_t)m_queries >= 32 && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t t_idx = 0; t_idx < n_tiles; ++t_idx) {
+    PRIX_PARALLEL_RANGE_BEGIN(_t_beg, _t_end, n_tiles, n_tiles * (ptrdiff_t)m_queries >= 32) {
+    for (ptrdiff_t t_idx = _t_beg; t_idx < _t_end; ++t_idx) {
         size_t j0 = (size_t)t_idx * 8;
         size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
         uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
@@ -1712,13 +1819,13 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
             uint64_t out_acc[8][64][3];
             for (size_t u = 0; u < tile_len; ++u) {
                 for (size_t k = 0; k < rem; ++k) {
-                    zv[u][k] = x[(q0 + k) * n_elems + j0 + u];
+                    zv[u][k] = x[(q0 + k) * n_elems + j0 + u] & vmask;
                 }
             }
             vdcf_eval_frontier_tile(
                 zv, rem, tile_len, s0_lo_in + j0, s0_hi_in + j0, t_init,
                 cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * 2 * (size_t)p,
-                p, party_id, nbits, rkL, rkR, rkV, out_acc);
+                p, party_id, nbits, rkL_p, rkR_p, rkV_p, out_acc);
             for (size_t u = 0; u < tile_len; ++u) {
                 for (size_t k = 0; k < rem; ++k) {
                     size_t q = q0 + k;
@@ -1729,6 +1836,7 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
             }
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -1739,7 +1847,8 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
                             size_t m_starts, size_t n_elems, int p, int party_id,
                             int nbits, int index_shift, int poly_shift, int poly_nbits) {
     if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || index_shift < 0 || index_shift > 63 ||
-        poly_shift < 0 || poly_shift > 63 || poly_nbits < 1 || poly_nbits > 64) return -1;
+        poly_shift < 0 || poly_shift > 63 || poly_nbits < 1 || poly_nbits > 64 ||
+        (poly_shift > 0 && poly_shift + poly_nbits > 64)) return -1;
     if (n_elems == 0) return 0;
     if (!x_hat || !rho_sh || !s_init || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
         return -2;
@@ -1755,10 +1864,9 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
     const uint64_t bias_u64 = (poly_shift > 0) ? (1ULL << (poly_shift + poly_nbits - 1)) : 0ULL;
 
     const ptrdiff_t n_tiles = (ptrdiff_t)((n_elems + 7) / 8);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (n_tiles >= 8 && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t t_idx = 0; t_idx < n_tiles; ++t_idx) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+    PRIX_PARALLEL_RANGE_BEGIN(_t_beg, _t_end, n_tiles, n_tiles >= 8) {
+    for (ptrdiff_t t_idx = _t_beg; t_idx < _t_end; ++t_idx) {
         size_t j0 = (size_t)t_idx * 8;
         size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
         uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
@@ -1814,7 +1922,7 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
             vdcf_eval_frontier_tile(
                 zv, rem, tile_len, s0_lo_in + j0, s0_hi_in + j0, t_init,
                 cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * 2 * (size_t)p,
-                p, party_id, nbits, rkL, rkR, rkV, out_acc);
+                p, party_id, nbits, rkL_p, rkR_p, rkV_p, out_acc);
 
             for (size_t u = 0; u < tile_len; ++u) {
                 const int64_t* rho_j = rho_sh + (j0 + u) * (size_t)p;
@@ -1845,6 +1953,7 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
             out_y[j0 + u] = (int64_t)y;
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -1860,10 +1969,9 @@ int prix_aes128_dpf_one_hot_gen(const uint64_t* alpha, const uint64_t* k0_in, co
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(g_prix_threads) if (nb >= PRIX_OMP_MIN_BATCHES && g_prix_threads > 1)
-#endif
-    for (ptrdiff_t b = 0; b < nb; ++b) {
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
+    PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+    for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
         uint64_t a[4], s_lo[8], s_hi[8], t[8];
         for (int u = 0; u < 4; ++u) {
@@ -1877,7 +1985,7 @@ int prix_aes128_dpf_one_hot_gen(const uint64_t* alpha, const uint64_t* k0_in, co
             t[2 * u + 1] = 1ULL;
         }
         for (int lvl = 0; lvl < nbits; ++lvl) {
-            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL, rkR);
+            dpf_gen_step4(a, s_lo, s_hi, t, cw_out + (size_t)lvl * 2 * n, j0, n, nbits - 1 - lvl, rkL_p, rkR_p);
         }
         for (int u = 0; u < 4; ++u) {
             if (j0 + u < n) {
@@ -1888,6 +1996,7 @@ int prix_aes128_dpf_one_hot_gen(const uint64_t* alpha, const uint64_t* k0_in, co
             }
         }
     }
+    } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
 
@@ -1906,27 +2015,20 @@ int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, co
     const uint64_t* s0_lo_in = s_init;
     const uint64_t* s0_hi_in = s_init + n_elems;
     int failed = 0;
+    int* failed_p = &failed;
+    const __m128i *rkL_p = rkL, *rkR_p = rkR;
 
-#ifdef _OPENMP
-#pragma omp parallel num_threads(g_prix_threads) if (n_elems * two_J >= 4096 && n_elems >= 2 && g_prix_threads > 1)
-#endif
-    {
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n_elems, n_elems * two_J >= 4096 && n_elems >= 2) {
         __m128i* tree_s = (__m128i*)malloc(two_J * sizeof(__m128i));
         uint8_t* tree_t = (uint8_t*)malloc(two_J * sizeof(uint8_t));
         uint64_t cw_lo_local[30];
         uint64_t cw_hi_local[30];
         int ok = tree_s && tree_t;
         if (!ok) {
-#ifdef _OPENMP
-#pragma omp atomic write
-#endif
-            failed = 1;
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
         }
 
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-        for (ptrdiff_t jj = 0; jj < (ptrdiff_t)n_elems; ++jj) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
             if (!ok) continue;
             size_t j = (size_t)jj;
             for (int lvl = 0; lvl < J; ++lvl) {
@@ -1935,7 +2037,7 @@ int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, co
                 cw_hi_local[lvl] = cw_lvl[n_elems + j];
             }
 
-            dpf_expand_full_tree(s0_lo_in[j], s0_hi_in[j], t_init, cw_lo_local, cw_hi_local, J, rkL, rkR, tree_s,
+            dpf_expand_full_tree(s0_lo_in[j], s0_hi_in[j], t_init, cw_lo_local, cw_hi_local, J, rkL_p, rkR_p, tree_s,
                                  tree_t);
 
             size_t xj = (size_t)(x_J[j] & mask_J);
@@ -1957,7 +2059,7 @@ int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, co
         }
         free(tree_s);
         free(tree_t);
-    }
+    } PRIX_PARALLEL_RANGE_END;
     return failed ? -3 : 0;
 }
 
