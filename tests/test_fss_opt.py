@@ -545,6 +545,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         import prix.fss as fss
         import prix.fss.comparisons as cmp_mod
         import prix.fss.fusefss as fusefss_mod
+        from prix.fss.primitives import _use_metal_fss
         import prix.fss.truncation as trunc
         import prix.fss.wave as wave
         import prix.protocols as protocols
@@ -556,8 +557,13 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
 
             def _csz(fn):
                 if hasattr(fn, "_cache"):
+                    # `_fss_jit` keys its variants by (fss_prg, prng, metal).
                     jf = fn._cache.get(
-                        (fss.fss_prg_tag(), prix.random.prng_tag())
+                        (
+                            fss.fss_prg_tag(),
+                            prix.random.prng_tag(),
+                            _use_metal_fss(),
+                        )
                     )
                     return 0 if jf is None else jf._cache_size()
                 if hasattr(fn, "_prng_jit_cache"):
