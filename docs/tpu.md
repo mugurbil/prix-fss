@@ -1,7 +1,7 @@
 # PriX on TPU
 
 PriX runs on Cloud TPUs (and Colab TPU runtimes) with bit-exact $\mathbb{Z}_{2^{64}}$ arithmetic.
-Try it: [`examples/07_tpu.ipynb`](../examples/07_tpu.ipynb).
+Try it: [`examples/08_colab_tpu.ipynb`](../examples/08_colab_tpu.ipynb).
 
 ## Ring kernels
 
@@ -52,17 +52,17 @@ that owns a whole VM uses its TPU automatically.
 
 ## Profiling
 
-`prix.profiling` splits each party's wall-clock time into communication wait, correlated-randomness
+`prix.diagnostics.profiling` splits each party's wall-clock time into communication wait, correlated-randomness
 generation and local compute (plus rounds and bytes), which shows whether an accelerator party is
 actually on the critical path:
 
 ```python
-import prix.profiling
+import prix.diagnostics.profiling as profiling
 
 
 def party():
     ...
-    with prix.profiling.profile() as prof:
+    with profiling.profile() as prof:
         y = model(x).reconstruct()
     return [
         p.row() for p in prof.gather()

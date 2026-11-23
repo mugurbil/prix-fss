@@ -297,7 +297,7 @@ Parties that share one host compete for the same cores. `prix.run(..., pin_cores
 `PRIX_PIN_CORES=1`) splits the CPUs this process may use evenly into disjoint sets, one per local
 process in rank order (parties, then dealer), pins each process and sizes its XLA /
 OpenMP / BLAS thread pools to its set. `PRIX_PIN_CORES_PER_PROCESS` caps the set size, and
-`pin_cores` also accepts an explicit list of CPU lists. `prix.launcher.runtime_env()` reports the
+`pin_cores` also accepts an explicit list of CPU lists. `prix.runtime.runtime_env()` reports the
 placement actually in force (`pinned`, `pinned_cpus`, `affinity`, `n_cpus`, `intra_op_threads`,
 `XLA_FLAGS`, `OMP_NUM_THREADS`, `transport`, `net_latency_ms`, `net_bandwidth_mbps`); it is also
 part of `prix.security_profile()`.
@@ -395,12 +395,12 @@ if not handle.is_completed():
 revealed_tensor = handle.wait()
 ```
 
-### Micro-Batch Pipelining (`prix.pipeline`)
+### Micro-Batch Pipelining (`prix.distributed.pipeline`)
 
-For multi-layer networks and Transformer blocks, `prix.pipeline.MicroBatchPipeline` and `prix.pipeline.pipelined_linear` double-buffer intermediate activations across micro-batches:
+For multi-layer networks and Transformer blocks, `prix.distributed.pipeline.MicroBatchPipeline` and `prix.distributed.pipeline.pipelined_linear` double-buffer intermediate activations across micro-batches:
 
 ```python
-from prix.pipeline import MicroBatchPipeline, pipelined_linear
+from prix.distributed.pipeline import MicroBatchPipeline, pipelined_linear
 
 # 1. Automatic micro-batch scheduling across modules:
 pipeline = MicroBatchPipeline(num_microbatches=4)

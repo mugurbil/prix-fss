@@ -25,10 +25,10 @@
 
   | Tag | Construction |
   |---|---|
-  | `aes128-ni` | Stream: AES-128 in counter mode. FSS: fixed-key AES-128 in Matyas-Meyer-Oseas mode, $\mathrm{AES}_K(x) \oplus x$ (a correlation-robust hash; not Davies-Meyer). x86-64 AES-NI + AVX-512 VAES and ARM64 NEON Crypto kernels (`csrc/aes_prng.c`), OpenMP-parallel (`PRIX_AES_THREADS`, default `min(8, cores)`); in-`jit` draws call the same C kernel, so host and device streams agree. |
-  | `chacha12` (FSS also `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy and XLA versions. |
+  | `aes128-ni` | Stream: AES-128 in counter mode. FSS: fixed-key AES-128 in Matyas-Meyer-Oseas mode, $\mathrm{AES}_K(x) \oplus x$ (a correlation-robust hash; not Davies-Meyer). x86-64 AES-NI + AVX-512 VAES and ARM64 NEON Crypto kernels (`csrc/aes_prng.c`), parallelized with OpenMP on Linux/x86 and ephemeral `pthreads` on macOS Apple Silicon (`PRIX_AES_THREADS`, default `min(8, cores)`); in-`jit` draws call the same C kernel, so host and device streams agree. |
+  | `chacha12` (FSS also `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy, XLA, and Apple Silicon Metal (`csrc/metal_kernels.metal`) versions. |
   | `siphash24` | SipHash-2-4 as a counter-mode PRF with the full 128-bit key (stream PRG only). |
-  | `auto` (default) | `aes128-ni` when the session computes on CPU (the `prix.init(device=...)` platform, else JAX's default backend) and AES-NI is available, otherwise ChaCha12 (e.g. on GPU/TPU). |
+  | `auto` (default) | `aes128-ni` when the session computes on CPU (the `prix.init(device=...)` platform, else JAX's default backend) and AES-NI is available, otherwise ChaCha12 (e.g. on GPU/TPU/Metal). |
 
 - Only these tags are accepted. `prix.init`, `prix.set_mode`, the dealer server and `prix.dealer.generate` reject any other name, and a tag agreed with peers must be on the same allowlist.
 - An **explicit** AES request without AES-NI raises; there is no silent fallback.
@@ -61,13 +61,17 @@ Returns the security-relevant settings of the running session as a plain dict (b
 | `dealer` | `"online"`, `"offline"`, `"files"`, or `"simulated"` |
 | `simulated_dealer` | `True` if the insecure simulated dealer (`mpc.dealer: "simulated"`) provides the randomness |
 | `plaintext_transport` | `True` if TCP runs between hosts without TLS (`tls=False`) |
-| `secure` | `False` if the simulated dealer or plaintext multi-host TCP is in use |
+| `tls_verify_rank` | `False` if mutual-TLS rank binding was disabled (`verify_rank=False`) |
+| `he_linear`, `he_insecure_toy` | whether RNS-BFV HE linear layers are active and whether insecure toy HE parameters are enabled |
+| `ring_probe`, `range_probe`, `debug_mode` | `True` if any debug/calibration probe that reconstructs secrets is enabled |
+| `secure` | `False` if the simulated dealer, plaintext multi-host TCP, disabled TLS rank verification, insecure toy HE parameters, or any secret-reconstructing debug/range probe is active |
 | `prng`, `prng_effective` | requested `cfg.mpc.prng` and its resolved tag |
 | `fss_prg`, `fss_prg_effective`, `fss_prg_rounds` | requested `cfg.mpc.fss_prg`, its resolved tag, and the ChaCha rounds (or `None`) |
 | `seed_bits` | PRG key size (128) |
 | `world_size` | number of computing parties |
-| `aes` | AES-NI library info |
-| `runtime` | `prix.launcher.runtime_env()`: core pinning, thread pools, transport, network emulation |
+| `aes` | AES-NI / ARMv8 Crypto library info (OpenMP/pthreads, threads) |
+| `metal` | Apple Silicon Metal/Accelerate library and GPU device info (`{}` when not loaded) |
+| `runtime` | `prix.runtime.runtime_env()`: core pinning, thread pools, transport, network emulation, active accelerator |
 
 ## Reproduced protocols that are weaker than PriX's defaults
 
@@ -78,5 +82,5 @@ Returns the security-relevant settings of the running session as a plain dict (b
 
 - **Transport.** Peer-to-peer TCP with a pickle-free wire format. Single-host exemptions apply strictly to loopback interfaces (`127.0.0.0/8`, `::1`, `localhost`), so non-loopback local NIC/LAN addresses and wildcard `PRIX_BIND_HOST` cannot bypass multi-host checks. Multi-host runs require a session secret of at least 16 characters, which authenticates every connection with a mutual HMAC-SHA256 handshake. Mutual TLS binds each certificate to its rank (CN/SAN `prix-rank-{rank}` or pinned fingerprints); the dealer is a rank too and needs its own certificate. Multi-host runs require TLS; `tls=False` opts in to plaintext for cost measurements on a trusted isolated network and is reported by `prix.security_profile()` ([Transports](transports.md#certificates--mutual-tls-reference)).
 - **Hybrid HE linear layers** (`mpc.he_linear: True` on a 2-party preset, `prix.he`). Secure RNS-BFV backend: $N = 8192$, six 31-bit NTT primes ($\log_2 q \approx 186$), plaintext modulus $t = 2^l$ ($l = 45$ under FSS, 52 otherwise), every returned coefficient masked and flooded with 80 bits of statistical noise, keys/noise/masks from the OS CSPRNG. The server is rank 1, so the model must be secret-shared with `.make_private(src=1)`. Each layer costs one HE round trip for all rows plus one secure comparison (the $\mathbb{Z}_t \to \mathbb{Z}_{2^{64}}$ lift), so the dealer is still needed for those comparison keys. Settings: the `mpc.he_*` keys in [`prix/config/default.yaml`](../prix/config/default.yaml).
-- **`prix.security.malicious_audit()` / `TranscriptAuditor`** is a transcript *consistency/debug check*. It offers **no protection against a malicious party**.
+- **`prix.diagnostics.security.malicious_audit()` / `TranscriptAuditor`** is a transcript *consistency/debug check*. It offers **no protection against a malicious party**.
 - **Input ranges.** LUT modes are exact only on their configured domains. The `spline` preset sizes the softmax reciprocal from the sequence length and its `inv_sqrt` gate is accurate on $[2^{-16}, 2^{16})$ and saturates above, and `sigma`'s 13-bit floating-point `inv_sqrt` table covers every positive input, but every other function's range is documented in [Modes & Configuration](modes_and_configuration.md#5-accuracy-and-valid-input-ranges) and is **not** checked at run time.

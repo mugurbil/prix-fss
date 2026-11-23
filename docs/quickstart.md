@@ -199,7 +199,7 @@ if __name__ == "__main__":
     print(timed())
 ```
 
-`prix.profiling.offline_online(step)` returns both phases' per-party profiles, and `benchmarks/benchmark_fss_modes.py --online-only` reports online-only latencies. `record` runs `step` once and stores *fresh* randomness that this dry run never used; a recording can be replayed only once, and every party must replay the same one (`bundle_id`).
+`prix.diagnostics.profiling.offline_online(step)` returns both phases' per-party profiles, and `benchmarks/benchmark_fss_modes.py --online-only` reports online-only latencies. `record` runs `step` once and stores *fresh* randomness that this dry run never used; a recording can be replayed only once, and every party must replay the same one (`bundle_id`).
 
 ## Next steps
 

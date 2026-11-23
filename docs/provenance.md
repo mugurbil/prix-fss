@@ -18,7 +18,7 @@ Results store `benchmarks/provenance.py: variant_env()` inside **each variant re
 | `prg` | the PRG that actually ran, from `prix.security_profile()` (`verified: True`); without it, the configured values plus the FSS kernel tag, marked `verified: False` |
 | `simulated_dealer` | `True` when the insecure simulated dealer (TFP) produced the randomness: a cost measurement, not a secure execution. Drivers opt in explicitly with `use_simulated_dealer()` |
 | `security_profile` | `prix.security_profile()` of the session (provider, PRG tags, seed bits, runtime) |
-| `runtime_env` | `prix.launcher.runtime_env()`: core pinning, thread pools, transport, network emulation |
+| `runtime_env` | `prix.runtime.launcher.runtime_env()`: core pinning, thread pools, transport, network emulation |
 | `host` | CPU model (`/proc/cpuinfo`), nproc, load average, core affinity, `PRIX_PIN_CORES`, `XLA_FLAGS`, UTC timestamp, JAX backend/version |
 
 `check_load()` aborts a timing run when the 1-minute load average exceeds `--max-load` (default 2) unless `--ignore-load`. Default output files are named `<stem>_cpu_<cpu>.json` and are found by `make_tables.py` automatically.

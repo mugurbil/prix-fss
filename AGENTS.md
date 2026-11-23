@@ -28,18 +28,18 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | Path | Purpose |
 |---|---|
 | `prix/__init__.py` | Public API, session lifecycle (`init`, `uninit`, `serve`, `set_mode`), PRG agreement, `security_profile()` |
-| `prix/launcher.py` | `prix.run` / `run_multiprocess`: spawns parties and dealer; start method, core pinning, device planning |
+| `prix/runtime/` | `launcher.py` (`prix.run` / `run_multiprocess`), `io.py` (pickle-free share/weight I/O), `jit.py` (`prng_jit`, `locked_jit`, compile lock), `csrc_loader.py` (hardened AES C library build/load), `metal_loader.py` (Apple Silicon Metal/Accelerate build/load) |
 | `prix/array.py`, `prix/tensor_ops.py`, `prix/protocols.py`, `prix/circuit.py` | `prix.Array`: secret-shared tensor, tensor views/reductions, arithmetic ring protocols/truncation, and binary/A2B/B2A circuits |
-| `prix/approximations/`, `prix/luts.py` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`) dispatched on `cfg.functions.<fn>.method`; table construction |
-| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`, `spline`, `fusefss`): SIGMA comparisons and truncation, Wave LUTs, single-DCF spline gates (`method: spline`), FuseFSS DMPF gates (`method: fusefss`) |
-| `prix/dealer/` | Correlated randomness (`base`, `kernels`, `simulated`, `online`, `bundles`, `offline`): `Dealer`, `OnlineDealerServer`/`Client`, `SimulatedDealer`, `OfflineDealerServer`, `Job`, `Trace`/`Bundle`, interceptors, weight registry |
+| `prix/approximations/` | Nonlinearities (`dispatch`, `elementary`, `activations`, `reductions`, `luts`) dispatched on `cfg.functions.<fn>.method`; table construction |
+| `prix/fss/` | DPF/DCF protocols (`primitives`, `comparisons`, `truncation`, `wave`, `wave_gated`, `wave_full`, `spline`, `fusefss`, `grotto`, `embedding`) |
+| `prix/dealer/` | Correlated randomness (`base`, `kernels`, `fss_kernels`, `simulated`, `online_client`, `online_server`, `offline`, `staging`, `codec`, `bundle_replay`, `bundle_gen`) |
 | `prix/ring.py` | 64-bit fixed-point ring matmul kernels (int8-digit exact matmul for TPU/GPU) |
-| `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use, so `gcc` is needed for AES |
+| `prix/random.py`, `prix/csrc/aes_prng.c` | PRGs (AES-NI, ChaCha, SipHash); the C library is compiled on first use into `~/.cache/prix`, so `gcc` is needed for AES |
 | `prix/communicator/` | Transports: `process` (shared memory), `tcp` (HMAC auth, mTLS required between hosts) on the `peer_communicator` base; `wire.py` is the pickle-free format |
-| `prix/nn/`, `prix/optim/`, `prix/autograd.py`, `prix/gradients.py` | Modules, PyTorch/JAX converters, generation, sharding, training |
-| `prix/he/` | RNS-BFV linear layers (`mpc.he_linear`) |
-| `prix/pipeline.py`, `prix/sharding.py`, `prix/profiling.py`, `prix/ringprobe.py` | Micro-batch pipelining, device sharding, profiling, ring-width probes |
-| `prix/security.py` | Transcript audit and Beaver sacrifice check (debug only) |
+| `prix/nn/` | Split layers (`base`, `linear`, `attention`, `norm`, `conv`, `activations`, `losses`, `moe`, `generation`, `sharded`, `from_pytorch`, `from_jax`), plus `experimental/` (`lora`, `quantized`, `flash_attention`, `rag`) |
+| `prix/autograd/`, `prix/optim/` | Reverse-mode autograd (`engine`, `rules`) and private optimizers |
+| `prix/he/` | RNS-BFV linear layers (`ntt`, `bfv`, `linear`; enabled via `mpc.he_linear`) |
+| `prix/distributed/`, `prix/diagnostics/` | Micro-batch pipelining (`pipeline`), device sharding (`sharding`), profiling (`profiling`), ring-width probes (`ringprobe`), transcript/Beaver audit (`security`) |
 | `prix/config/` | Preset YAML files and the config loader |
 | `benchmarks/` | Study drivers, `provenance.py`, `make_tables.py`, committed `results/` |
 | `baselines/` | External comparisons (SIGMA, FuseFSS, SPU/PUMA, SHAFT); see its README |
@@ -52,7 +52,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 2. `prix.init` sets up the communicator, exchanges resolved PRG tags and seeds, and refuses insecure settings.
 3. `Array` ops call `prix.get_dealer()` for correlated randomness, then communicate. Nonlinearities pick their protocol from `prix.cfg`.
 4. Protocols run as fused XLA kernels over whole tensors, not per-element Python. Keep new work in that shape: `@jit` kernels, no Python loops over elements.
-5. `prix.dealer` (`bundles.py` / `offline.py`) intercepts dealer calls to separate the offline and online phases, so a new dealer method must work under record/replay and under `OnlineDealerServer`.
+5. `prix.dealer` (`bundle_replay.py` / `offline.py`) intercepts dealer calls to separate the offline and online phases, so a new dealer method must work under record/replay and under `OnlineDealerServer`.
 
 ## Configuration
 

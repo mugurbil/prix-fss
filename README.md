@@ -6,14 +6,14 @@
 [![Contributing](https://img.shields.io/badge/contributing-guide-brightgreen.svg)](https://github.com/mugurbil/prix/blob/main/CONTRIBUTING.md)
 --------------------------------------------------------------------------------
 
-**Fast private Transformer inference in JAX: every major MPC method, one API, CPU or GPU.**
+**Fast private Transformer inference in JAX: every major MPC method, one API, CPU, GPU or TPU.**
 
-PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3, ModernBERT and mixture-of-experts models with Kimi K2's architecture together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
+PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3, ModernBERT and sparse mixture-of-experts models (Kimi K2 / Moonlight, Inkling-2-Mini) together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
 
 ## Why PriX?
 
-- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore or FP64 4-limb GEMM), AES-NI FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), and asynchronous micro-batch software pipelining (`prix.pipeline`). No per-operation Python overhead.
-- **Every method, one API.** [Wave](https://doi.org/10.56553/popets-2025-0083), [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/) and [CrypTen](https://arxiv.org/abs/2109.00984) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
+- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore / TPU MXU or FP64 4-limb GEMM), AES-NI / ARM64 Crypto FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), asynchronous micro-batch software pipelining (`prix.distributed.pipeline`), and intra-party multi-device sharding (`prix.distributed.sharding`). No per-operation Python overhead.
+- **Every method, one API.** PriX's default single-DCF `spline` gates plus [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Wave](https://doi.org/10.56553/popets-2025-0083), [Grotto](https://doi.org/10.1145/3576915.3623147), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/) and [CrypTen](https://arxiv.org/abs/2109.00984) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:fss_claim:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_claim:end -->
@@ -37,14 +37,14 @@ if __name__ == "__main__":  # prix.run spawns processes that re-import this file
 ```
 
 > [!WARNING]
-> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real online dealer process (`mpc.dealer: "online"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`mpc.dealer: "simulated"`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing (`mpc.dealer: "offline"` or `"files"`) is available through `prix.dealer`. Multi-host runs need `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and, on untrusted networks, mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints). `prix.security.malicious_audit()` is a transcript *consistency check* for debugging; it does not protect against a malicious party. The hybrid HE linear layers (`mpc.he_linear: True`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
+> **Research prototype, not for real secrets.** PriX is secure against semi-honest (honest-but-curious) parties only, with a trusted, non-colluding dealer. By default `prix.run` starts a real online dealer process (`mpc.dealer: "online"`), and all PRGs are cryptographic (`mpc.prng` / `mpc.fss_prg: "auto"`: AES-128 with AES-NI / ARM64 Crypto on CPU, otherwise ChaCha12; 128-bit seeds). The simulated dealer (`mpc.dealer: "simulated"`, which gives every party the other's randomness) is **insecure** and only runs after an explicit opt-in (`mpc.simulated_dealer: true` or `PRIX_SIMULATED_DEALER=1`, for cost benchmarks); `prix.security_profile()` reports what a session uses. Offline dealing (`mpc.dealer: "offline"` or `"files"`) is available through `prix.dealer`. Multi-host runs require `transport="tcp"` with a shared random `session` secret (≥ 16 characters) and mutual TLS (one certificate per rank, including the dealer, `CN=prix-rank-<r>`, or pinned fingerprints; `tls=False` is an explicit, recorded opt-in for isolated networks). `prix.diagnostics.security.malicious_audit()` is a transcript *consistency check* for debugging and `cfg.mpc.active_security` is a Beaver-consistency check; neither protects against a malicious party. The hybrid HE linear layers (`mpc.he_linear: True`, `prix.he`) use a 128-bit RNS-BFV backend but are not yet evaluated. See [Security](docs/security.md).
 
 ## Installation
 
 ```bash
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
-Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-exact int8 ring kernels, one chip per party; see [PriX on TPU](docs/tpu.md)).
+Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-exact int8 ring kernels, one chip per party; see [PriX on TPU](docs/tpu.md)). Optional extras: `pip install -e ".[torch,test,lint]"` for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc`) builds the AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
 
 ## Quickstart
 
@@ -122,7 +122,7 @@ loss = nn.CrossEntropyLoss()(
 loss.backward()
 opt.step()
 ```
-**Private mixture of experts (Kimi K2 / Moonlight / DeepSeek-V3)**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed); `examples/llms/models/moe.py` loads real Moonlight layers.
+**Private mixture of experts & modern Transformers**: `prix.nn.MLAttention` and `prix.nn.MoE` with secret top-k routing (no expert choice is revealed), private FSS embeddings (`prix.nn.Embedding`), and KV-cached decoding (`prix.nn.generate_cached`); `examples/llms/models/` includes BERT, ModernBERT, GPT-2, LLaMA, Gemma 2/3, Qwen3, ViT, Kimi K2 / Moonlight (`moe.py`), and Inkling-2-Mini (`inkling.py`).
 
 PyTorch models convert with `prix.nn.from_pytorch(net)` and JAX models (Flax, Equinox, Haiku) with `prix.nn.from_jax(apply_fn, params, x)`; see the [PyTorch](docs/migrate_pytorch.md) and [JAX](docs/migrate_jax.md) guides. `prix.dealer` (`record` / `replay`) separates the offline and online phases ([quickstart](docs/quickstart.md#8-offline--online-timing-prixdealer)).
 
@@ -132,33 +132,35 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 
 | | |
 |---|---|
-| [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Private Machine Learning Accelerated with XLA* |
+| [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Accurate Private Transformers with Piece-Independent Spline Gates* |
 | [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
 | Migrating from [PyTorch](docs/migrate_pytorch.md) · [JAX](docs/migrate_jax.md) · [CrypTen](docs/migrate_crypten.md) | Converting models, API equivalents, and what changes under MPC. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
 | [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes (not yet regenerated with the current code). Reproduce with `benchmarks/run_studies.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
-| [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and optional rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |
+| [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |
+| [Multi-device & GCP](docs/gcp_multidevice.md) | Intra-party multi-GPU/TPU sharding (`prix.distributed.sharding`, `prix.nn.sharded`) and multi-instance GCP deployments. |
 | [Dealers (online, offline, files)](docs/dealer.md) | Online dealer vs. offline dealer vs. bundle files vs. simulated dealer; public traces, single-use bundles shipped as files or over TCP, masked static weights, offline costs. |
-| [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.profiling`, [TPU Colab](examples/07_tpu.ipynb). |
+| [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.diagnostics.profiling`, [TPU Colab](examples/08_colab_tpu.ipynb). |
 | [Security](docs/security.md) | Threat model, dealer sources, PRGs, `prix.security_profile()`, transport, HE and input-range caveats. |
-| [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`. |
-| Colab notebooks | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Private training](examples/04_private_training.ipynb) · [05 PriX vs. CrypTen on GPU](examples/05_prix_vs_crypten_gpu.ipynb) · [06 Protocols on GPU](examples/06_protocols_gpu.ipynb) · [07 TPU](examples/07_tpu.ipynb) · [08 Real Hugging Face model](examples/08_real_model_accuracy.ipynb) |
+| [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`, `prix.distributed.pipeline`. |
+| [Tutorials](examples/README.md) *(local CPU or Colab)* | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Real Hugging Face model](examples/04_real_model_accuracy.ipynb) · [05 Private training](examples/05_private_training.ipynb) |
+| Colab GPU & TPU demos | [06 Protocols on GPU](examples/06_colab_protocols_gpu.ipynb) · [07 PriX vs. CrypTen on GPU](examples/07_colab_prix_vs_crypten_gpu.ipynb) · [08 TPU](examples/08_colab_tpu.ipynb) |
 
-Tests: `make test-changed` (relevant to your diff), `make test-quick` or `make test-full`; see `CONTRIBUTING.md`.
+Tests & lint: `make test-changed` (relevant to your diff), `make test-quick`, `make test-full`, `make lint` / `make format`; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citing PriX
 
 ```bibtex
 @misc{ugurbil2026prix,
   author       = {Mehmet Ugurbil},
-  title        = {{PriX}: Private Machine Learning Accelerated with {XLA}},
+  title        = {{PriX}: Accurate Private Transformers with Piece-Independent Spline Gates},
   howpublished = {Cryptology ePrint Archive},
   year         = {2026},
   url          = {https://github.com/mugurbil/prix}
 }
 ```
 
-PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), SIGMA (Gupta et al., PoPETs 2024), FuseFSS (Ma et al., ICML 2026), Wave (Reis et al., PoPETs 2025), Curl (Santos et al., CAMLIS 2024), PUMA (Dong et al., 2023), SHAFT (Kei & Chow, NDSS 2025) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
+PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), Grotto (Storrier et al., CCS 2023), SIGMA (Gupta et al., PoPETs 2024), Curl (Santos et al., CAMLIS 2024), Wave (Reis et al., PoPETs 2025), SHAFT (Kei & Chow, NDSS 2025), FuseFSS (Ma et al., ICML 2026), PUMA (Dong et al., 2023) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
 

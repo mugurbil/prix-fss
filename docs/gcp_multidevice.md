@@ -5,7 +5,7 @@ PriX supports **orthogonal 2-tier parallelism** for secure multi-party computati
 1. **Inter-Party MPC Communication (Over the Network):**
    Each MPC party runs as a separate OS process on its own Google Cloud VM instance, communicating secret shares over TCP sockets (`prix.init(..., transport="tcp", peers=[...], session=...)` / `TCPCommunicator`) with configurable multi-stream TCP sockets (`num_streams`, `PRIX_TCP_STREAMS`). Multi-host runs need a shared session secret of at least 16 characters (`session=` or `PRIX_SESSION`) and, on untrusted networks, mutual TLS with one certificate per rank ([Transports](transports.md)).
 2. **Intra-Party Multi-Accelerator Parallelism (Within Each Party's Instance):**
-   Each party independently shards its own secret shares $[x]_p, [W]_p \in \mathbb{Z}_{2^{64}}$ across all local accelerators (`K` GPUs, `K` TPU cores, or `K` CPU devices) using JAX `Mesh`, `NamedSharding`, and XLA GSPMD (`prix.sharding` and `prix.nn.sharded`).
+   Each party independently shards its own secret shares $[x]_p, [W]_p \in \mathbb{Z}_{2^{64}}$ across all local accelerators (`K` GPUs, `K` TPU cores, or `K` CPU devices) using JAX `Mesh`, `NamedSharding`, and XLA GSPMD (`prix.distributed.sharding` and `prix.nn.sharded`).
 
 ```
 +---------------------------------------+         TCP / gVNIC          +---------------------------------------+
@@ -24,12 +24,12 @@ PriX supports **orthogonal 2-tier parallelism** for secure multi-party computati
 
 ## 1. Quick Start: Python API
 
-Inside each party's process, initialize the intra-party device mesh via `prix.sharding.init_device_mesh` and use drop-in tensor-parallel modules from `prix.nn`:
+Inside each party's process, initialize the intra-party device mesh via `prix.distributed.sharding.init_device_mesh` and use drop-in tensor-parallel modules from `prix.nn`:
 
 ```python
 import prix
 import prix.nn as nn
-from prix.sharding import init_device_mesh, replicated, shard_array
+from prix.distributed.sharding import init_device_mesh, replicated, shard_array
 
 # 1. Initialize party's local accelerator mesh (e.g. K=2 GPUs or TPU cores)
 mesh = init_device_mesh(tp_degree=2)
