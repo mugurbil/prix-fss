@@ -54,7 +54,7 @@ import provenance as _prov  # noqa: E402
 REFUSED = []  # (table, reason)
 _LOADED_FROM = {}  # id(results dict) -> path relative to benchmarks/
 
-CRYPTEN_MODES = ["curl"]
+CRYPTEN_MODES = ["curl", "shaft", "poly", "crypten"]
 _CRYPTEN_TAG_FILES = {"cpu": "cpu_intel_xeon.json"}
 MODE_TITLES = {
     "crypten": "CrypTen Approx.",
@@ -96,6 +96,7 @@ FSS_COLS = [
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
     ("poly", "Poly", r'\texttt{mode="poly"}'),
+    ("crypten", "CrypTen", r'\texttt{mode="crypten"}'),
 ]
 EXISTING_PRESETS = (
     "fusefss",
@@ -1333,6 +1334,19 @@ def fss_ablation_table(d):
         ),
         ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
+        (
+            "curl_gmw",
+            r"\texttt{curl} with 8-round GMW (\texttt{curl\_gmw})",
+        ),
+        (
+            "curl",
+            r"\texttt{curl} with 3-round $\Pi_{\mathsf{OneHot\text{-}3R}}$",
+        ),
+        (
+            "curl_2r",
+            r"\texttt{curl} with 2-round $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ "
+            r"(\texttt{curl\_2r})",
+        ),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]
 

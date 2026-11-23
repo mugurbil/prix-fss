@@ -548,6 +548,7 @@ Table~\ref{tab:ablation} changes one component at a time and reports cost and th
 From \texttt{spline} itself: activation gates five bits narrower, valid only for $|x| < 2^7$ (\texttt{spline\_narrow}), degree-2 gates with their own 2-round truncation (\texttt{spline\_deg2}), Grotto's piece selection in place of the vector DCF (\texttt{spline\_grotto}: one DPF evaluated by prefix parity at the same public points, then a sign-corrected product; bit-identical outputs, one more round and $8(1 + p)$~B/elem per gate), Curl's cutoff-revealing functionality in place of the standard one (\texttt{spline\_egk}), and first-order tables in place of the spline gates (\texttt{table}).
 From \texttt{table}: $\text{bior}(5,3)$ wavelet filter-bank coefficients in place of Chebyshev-node minimax line fits at identical table sizes, rounds, and bytes (\texttt{table\_bior}), 0th-order tables of the same size (\texttt{table\_haar}), no range extension of $x^{-1/2}$ (\texttt{table\_norange}), and no tail gating (\texttt{table\_lutonly}).
 On the truncation axis: $\mathsf{TruncPr}$ in place of $\Pi^{\text{ARS}}$ in every FSS preset (\texttt{spline\_egk}, \texttt{sigma\_egk}, \texttt{wave\_egk}, \texttt{fusefss\_egk}, \texttt{grotto\_egk}); for \texttt{sigma}, \texttt{wave} and \texttt{grotto} only the truncation changes (the same online rounds and bytes, smaller keys), while \texttt{spline\_egk} and \texttt{fusefss\_egk} also take the local shifts that functionality permits (\S\ref{sec:spline_gate}): coarse 1-round gates and gates that read the untruncated matrix product, as FuseFSS's fused gates do. From \texttt{sigma}: midpoint-sampled tables (\texttt{sigma\_mid}), SIGMA's published precision and comparison width (\texttt{sigma\_paper}), and tables eight times larger (\texttt{sigma\_big}), the size at which SIGMA's GeLU reaches the error of the \texttt{spline} gate, for a cost comparison at similar accuracy.
+On the non-FSS comparison axis, \texttt{curl\_gmw} (8-round GMW), \texttt{curl} (3-round $\Pi_{\mathsf{OneHot\text{-}3R}}$), and \texttt{curl\_2r} (2-round $\Pi_{\mathsf{OneHot\text{-}Cmp}}$~\cite{ugurbil2026onehot}) isolate the round, bandwidth, and key-size trade-off across comparison protocols on the same wavelet-LUT block.
 Giving up the standard functionality (\texttt{spline\_egk}: \res{SplineEgkBlockRounds} rounds, \res{SplineEgkBlockKeyGB}~GB keys, \res{SplineEgkBlockTimeS}~s) measures what the cutoff-revealing functionality buys: \res{SplineEgkVsSigmaRoundsPct}\% fewer rounds, \res{SplineEgkVsSigmaOnlinePct}\% less online traffic and \res{SplineEgkVsSigmaKeyCmp} keys than \texttt{sigma} (\res{SplineEgkVsSigmaEgkKeyPct}\% of key size over \texttt{sigma\_egk}, \res{SplineEgkVsSigmaTimeX}$\times$ faster on CPU).
 At equal accuracy, \texttt{sigma\_big} requires \res{SigmaBigBlockRounds} rounds, \res{SigmaBigBlockOnlineMB}~MB online, \res{SigmaBigBlockKeyGB}~GB of keys, and \res{SigmaBigBlockTimeS}~s per block (1-layer MAE $\res{SigmaBigBlockMAE}$), so \texttt{spline} saves \res{SplineVsSigmaBigRoundsPct}\% of rounds, \res{SplineVsSigmaBigOnlinePct}\% of online traffic, and \res{SigmaBigOverSplineKeyX}$\times$ in key size (\res{SplineVsSigmaBigTimeX}$\times$ faster).
 
@@ -655,10 +656,12 @@ This adds a round and widens the 32-bit openings to $\Zring$, so the first facto
 Moving from upstream's ChaCha20 scalar DCFs to PriX's leaf-folded AES-NI DMPF keys (\texttt{fusefss}) and then to one shared vector DCF across all boundaries (\texttt{spline}) changes unreused gate keys by \res{DecompFuseImplKeyX}$\times$ and \res{DecompFuseProtKeyX}$\times$ (\res{DecompFuseTotKeyX}$\times$ in total) and CPU gate time by \res{DecompFuseImplCpuX}$\times$ (\res{DecompFuseImplCpuOfflineX}$\times$ offline, \res{DecompFuseImplCpuOnlineX}$\times$ online; \res{DecompFuseTotCpuX}$\times$ in total). Appendix~\ref{app:fss_artifacts} gives all five scalar gates in Table~\ref{tab:baselines_fss}.
 
 \paragraph{Curl and SHAFT (PyTorch vs.\ JAX/XLA).}
-On 1-block BERT-base ($L=16$), PriX's \texttt{curl} keeps Curl's wavelet LUTs and $\mathsf{TruncPr}$ while replacing GMW comparisons with $\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot} (or \texttt{mpc.cmp: "gmw"} for equal-round GMW isolation), changing rounds and online traffic by factors of \res{DecompCurlImplRoundsX} and \res{DecompCurlImplOnlineX} relative to the artifact and runtime by \res{DecompCurlImplCpuX}$\times$ on CPU and \res{DecompCurlImplGpuX}$\times$ on GPU, with randomness generated inline on both sides.
-PriX can also generate that randomness ahead of time, which the artifact cannot: against PriX's online phase alone, the artifact's run is \res{DecompCurlImplCpuOnlineX}$\times$ longer on CPU for \texttt{curl} and \res{DecompCurlTotCpuOnlineX}$\times$ for \texttt{spline}.
-From \texttt{curl} to \texttt{spline}, the protocol factors are \res{DecompCurlProtRoundsX}$\times$ on rounds, \res{DecompCurlProtOnlineX}$\times$ on online traffic, \res{DecompCurlProtKeyX}$\times$ on key size, and \res{DecompCurlProtMaeX}$\times$ on block error, for totals of \res{DecompCurlTotRoundsX}$\times$ on rounds, \res{DecompCurlTotOnlineX}$\times$ on online traffic, and \res{DecompCurlTotCpuX}$\times$ on CPU time (Appendix~\ref{app:crypten} details five architectures).
-Against PyTorch SHAFT, PriX's \texttt{shaft} replaces the artifact's 0-round local share truncation by interactive $\mathsf{TruncPr}$ (for the cutoff-revealing functionality of \S\ref{sec:background}), so the first factor on rounds (\res{DecompShaftImplRoundsX}$\times$) reflects that truncation difference; masked-weight linear layers change online traffic by \res{DecompShaftImplOnlineX}$\times$.
+On 1-block BERT-base ($L=16$), we decompose Curl in three steps:
+(i)~official PyTorch Curl (8-round GMW) to PriX's equal-protocol \texttt{curl\_gmw} (same wavelet LUTs, GMW comparisons, and $\mathsf{TruncPr}$), isolating pure compilation and transport (\res{DecompCurlImplRoundsX}$\times$ on rounds, \res{DecompCurlImplOnlineX}$\times$ on online traffic, \res{DecompCurlImplCpuX}$\times$ on CPU time and \res{DecompCurlImplGpuX}$\times$ on GPU, inline to inline);
+(ii)~\texttt{curl\_gmw} to PriX's default \texttt{curl} ($\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot}), isolating the comparison protocol (\res{DecompCurlCmpRoundsX}$\times$ on rounds, \res{DecompCurlCmpOnlineX}$\times$ on online traffic, \res{DecompCurlCmpCpuX}$\times$ on CPU time); and
+(iii)~\texttt{curl} to \texttt{spline}, isolating the full protocol move (\res{DecompCurlProtRoundsX}$\times$ on rounds, \res{DecompCurlProtOnlineX}$\times$ on online traffic, \res{DecompCurlProtKeyX}$\times$ on key size, and \res{DecompCurlProtMaeX}$\times$ on block error), for totals of \res{DecompCurlTotRoundsX}$\times$ on rounds, \res{DecompCurlTotOnlineX}$\times$ on online traffic, and \res{DecompCurlTotCpuX}$\times$ on CPU time.
+PriX can also generate that randomness ahead of time, which the PyTorch artifacts cannot: against PriX's online phase alone, official Curl is \res{DecompCurlImplCpuOnlineX}$\times$ slower than \texttt{curl\_gmw} and \res{DecompCurlTotCpuOnlineX}$\times$ slower than \texttt{spline} on CPU (Appendix~\ref{app:crypten} compares all four non-FSS presets against PyTorch CrypTen across five architectures).
+Against PyTorch SHAFT, PriX's \texttt{shaft} replaces 0-round local share truncation with interactive $\mathsf{TruncPr}$ and 8-round GMW with $\Pi_{\mathsf{OneHot\text{-}3R}}$ (plus $\bmod P$ Fourier masking), so the first factor on rounds (\res{DecompShaftImplRoundsX}$\times$) reflects those protocol differences; masked-weight linear layers change online traffic by \res{DecompShaftImplOnlineX}$\times$.
 From \texttt{shaft} to \texttt{spline}, the protocol factors are \res{DecompShaftProtRoundsX}$\times$ on rounds and \res{DecompShaftProtOnlineX}$\times$ on online bytes, for totals of \res{DecompShaftTotRoundsX}$\times$ on rounds, \res{DecompShaftTotOnlineX}$\times$ on online traffic, and \res{DecompShaftTotCpuX}$\times$ on CPU time (\res{DecompShaftTotCpuOnlineX}$\times$ against PriX's online phase alone).
 
 %======================================================================
@@ -944,33 +947,36 @@ def train_step(x_b, y_b):
 \restable{\textwidth}{real_weights}
 \end{table*}
 
-\subsection{PriX and PyTorch Curl at Identical Protocol Mathematics}
+\subsection{PriX vs.\ PyTorch CrypTen Across Non-FSS Protocols}
 \label{app:crypten}
-Supplementing the BERT-base decomposition in Table~\ref{tab:decomp}, Table~\ref{tab:crypten_llm} and Figure~\ref{fig:crypten} compare PyTorch Curl and PriX \texttt{curl} across five transformer architectures at identical protocol mathematics. Here PriX's online phase replays recorded correlated randomness while PyTorch Curl generates it inline (\texttt{TFP}), so these timings set PriX's online phase against Curl's whole run, unlike the inline-to-inline timings of Table~\ref{tab:decomp}.
+Supplementing the BERT-base decomposition in Table~\ref{tab:decomp}, Table~\ref{tab:crypten_llm} and Figure~\ref{fig:crypten} compare PriX against PyTorch CrypTen across all four non-FSS presets (\texttt{curl} via official \texttt{jimouris/curl}, \texttt{shaft} via official \texttt{andeskyl/SHAFT}, \texttt{poly} via an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}, and \texttt{crypten} via \texttt{jimouris/curl}'s shipped \texttt{approximations.yaml}) on five transformer architectures.
+Here PriX runs its default 3-round $\Pi_{\mathsf{OneHot\text{-}3R}}$ comparisons~\cite{ugurbil2026onehot} and replays recorded correlated randomness in the online phase while PyTorch CrypTen/Curl/SHAFT runs 8-round GMW comparisons and generates randomness inline (\texttt{TFP}); Table~\ref{tab:decomp} separately isolates equal-round, inline-to-inline execution via \texttt{curl\_gmw}.
 
-\begin{table}[t]
+\begin{table*}[t]
 \centering
-\caption{Transformer blocks in \texttt{curl} mode ($L = 16$, 2 parties): PyTorch Curl and PriX online (speedup).}
+\caption{Transformer blocks across all four non-FSS presets ($L = 16$, 2 parties): PyTorch CrypTen/Curl/SHAFT (ms, inline \texttt{TFP}) and PriX online (ms, speedup). $^*$PyTorch \texttt{poly} uses an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}; PyTorch \texttt{crypten} uses \texttt{jimouris/curl}'s shipped \texttt{approximations.yaml}.}
 \label{tab:crypten_llm}
-\resizebox{\columnwidth}{!}{%
-\begin{tabular}{@{}lrr@{}}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
-\textbf{Model} & \textbf{PyTorch Curl (ms)} & \textbf{PriX online (speedup)} \\
+ & \multicolumn{2}{c}{\textbf{Curl}} & \multicolumn{2}{c}{\textbf{SHAFT}} & \multicolumn{2}{c}{\textbf{Poly$^*$}} & \multicolumn{2}{c}{\textbf{CrypTen}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
+\textbf{Model} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} \\
 \midrule
-\multicolumn{3}{@{}l}{\textit{CPU}} \\
-\resrows{cpu_llm}{3}\\
+\multicolumn{9}{@{}l}{\textit{CPU}} \\
+\resrows{cpu_llm}{9}\\
 \midrule
-\multicolumn{3}{@{}l}{\textit{GPU (\res{CryptenGpuName})}} \\
-\resrows{gpu_llm}{3}\\
+\multicolumn{9}{@{}l}{\textit{GPU (\res{CryptenGpuName})}} \\
+\resrows{gpu_llm}{9}\\
 \bottomrule
 \end{tabular}%
 }
-\end{table}
+\end{table*}
 
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig3_crypten_speedup}
-\caption{PriX online-phase speedup over PyTorch Curl in \texttt{curl} mode (geometric mean dashed).}
+\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across all four non-FSS presets (geometric mean dashed).}
 \label{fig:crypten}
 \end{figure*}
 

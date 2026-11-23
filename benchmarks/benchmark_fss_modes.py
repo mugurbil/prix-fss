@@ -130,6 +130,7 @@ MAIN_VARIANTS = (
     "curl",
     "shaft",
     "poly",
+    "crypten",
 )
 VARIANTS = {
     # key: (mode, lut_indexing, truncation, title)
@@ -150,6 +151,12 @@ VARIANTS = {
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
     "poly": ("poly", None, None, 'Piecewise poly (mode="poly")'),
+    "crypten": (
+        "crypten",
+        None,
+        None,
+        'CrypTen approximations (mode="crypten")',
+    ),
     "spline": (
         "spline",
         None,

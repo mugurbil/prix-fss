@@ -138,7 +138,7 @@ ablation_variants() {  # spline ablation variants (benchmarks/variants_ablation.
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["spline", "sigma", "grotto", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["spline", "sigma", "grotto", "curl", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -317,17 +317,24 @@ stage_crypten() {
     sroot="$ROOT/baselines/third_party/shaft"
   fi
   local -a extra=()
+  local cmodes="curl,shaft,poly,crypten"
   if [[ -n "$sroot" && -d "$sroot" ]]; then
     extra+=(--shaft-root "$sroot")
+  elif [[ "$SMOKE" == "1" ]]; then
+    echo "stage_crypten: SHAFT_ROOT not found; running SMOKE on curl,poly,crypten"
+    cmodes="curl,poly,crypten"
+  else
+    echo "stage_crypten FULL requires SHAFT_ROOT=/path/to/andeskyl/SHAFT (or baselines/third_party/shaft)" >&2
+    return 1
   fi
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device "$DEVICE" \
-      --modes curl --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
+      --modes "$cmodes" --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
       $PRG_FLAGS $LOADF --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
     return
   fi
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device "$DEVICE" \
-    --modes curl --comm-stats --repeats 5 --llm-repeats 5 \
+    --modes "$cmodes" --comm-stats --repeats 5 --llm-repeats 5 \
     $PRG_FLAGS $LOADF --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
 }
 
@@ -527,7 +534,7 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
       --skip-sublayers --online-only $PRG_FLAGS $LOADF \
       --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
     "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
-      --modes curl,shaft,spline --prix-inline --prix-online-only --comm-stats \
+      --modes curl_gmw,curl,shaft,spline --prix-inline --prix-online-only --comm-stats \
       --skip-micro \
       --llm-models BertBase $PRG_FLAGS $LOADF \
       --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
@@ -553,7 +560,7 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
     --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
-    --modes curl,shaft,spline --prix-inline --prix-online-only --comm-stats \
+    --modes curl_gmw,curl,shaft,spline --prix-inline --prix-online-only --comm-stats \
     --llm-models BertBase \
     --max-load "${PRIX_MAX_LOAD:-2.0}" $PRG_FLAGS $LOADF \
     --warmup 2 --repeats 5 --llm-warmup 1 --llm-repeats 5 \

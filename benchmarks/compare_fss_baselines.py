@@ -911,7 +911,7 @@ def main(argv=None):
                 "--device",
                 args.device,
                 "--modes",
-                "curl,shaft,spline",
+                "curl_gmw,curl,shaft,spline",
                 "--prix-inline",
                 "--prix-online-only",
                 "--ignore-load",

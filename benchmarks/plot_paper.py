@@ -112,7 +112,7 @@ def _load_cpu_crypten():
     """Load the newest CPU Curl/CrypTen benchmark results and CPU label."""
     import make_tables
 
-    modes = ("curl",)
+    modes = ("curl", "shaft", "poly", "crypten")
     paths = glob.glob(os.path.join(RESULTS, "cpu_*.json"))
     default_cpu = os.path.join(RESULTS, "cpu.json")
     if os.path.exists(default_cpu):
@@ -179,13 +179,18 @@ def plot_fig3_crypten_speedup():
         squeeze=False,
     )
     axes = axes[0]
-    modes = [("curl", "Curl (PriX online vs. PyTorch)")]
-    mode_colors = [PALETTE["curl"]]
+    modes = [
+        ("curl", "Curl"),
+        ("shaft", "SHAFT"),
+        ("poly", "Poly*"),
+        ("crypten", "CrypTen"),
+    ]
+    mode_colors = [PALETTE[m] for m, _ in modes]
 
     for ax_idx, (d, title) in enumerate(datasets):
         ax = axes[ax_idx]
         x = np.arange(len(models))
-        w = 0.45
+        w = 0.20
         all_speedups = []
 
         px_d = d.get("prix_online") or d.get("prix", {})
@@ -227,7 +232,7 @@ def plot_fig3_crypten_speedup():
         ax.set_xticklabels([m[1] for m in models], fontsize=8)
         ax.grid(axis="y", linestyle=":", alpha=0.7)
         if ax_idx == 0:
-            ax.set_ylabel("Speedup over PyTorch Curl (x)")
+            ax.set_ylabel("Speedup over PyTorch CrypTen (x)")
 
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(
@@ -235,7 +240,7 @@ def plot_fig3_crypten_speedup():
         labels,
         loc="upper center",
         bbox_to_anchor=(0.5, 0.99),
-        ncol=2,
+        ncol=5,
         frameon=True,
         facecolor="#ffffff",
         edgecolor="#e0e0e0",

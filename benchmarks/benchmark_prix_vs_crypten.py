@@ -5,29 +5,34 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Head-to-head compiler-isolation benchmark: PyTorch Curl (CrypTen) vs PriX.
+"""Head-to-head benchmark: PyTorch CrypTen/Curl/SHAFT vs PriX non-FSS presets.
 
-The PyTorch baseline is the official Curl reference implementation
-(https://github.com/jimouris/curl, built on CrypTen) running its published
-configuration (`configs/default.yaml`: bior2.2 wavelet one-hot LUTs, [EGK+20]
-TruncPr, 8-round GMW carry-lookahead comparisons, and standard Beaver triples).
-PriX runs `mode="curl"` (`prix/config/curl.yaml`), which matches Curl's exact
-table sizes, domains, GMW comparison circuit, and standard Beaver triples.
+Compares all four non-FSS protocol presets (`curl`, `shaft`, `poly`, `crypten`)
+in PriX (3-round Pi_OneHot-3R comparisons by default) against their PyTorch
+CrypTen counterparts (8-round GMW comparisons):
+  - `curl`: official jimouris/curl (`configs/default.yaml`: bior2.2 wavelet
+    one-hot LUTs + [EGK+20] TruncPr)
+  - `shaft`: official andeskyl/SHAFT (`shaft.yaml`: Fourier activations + ODE
+    softmax, 0-round local truncation)
+  - `poly`: PUMA/Nimbus piecewise polynomials installed via an in-memory shim
+    on jimouris/curl (`_install_poly_into_curl`)
+  - `crypten`: jimouris/curl's shipped `configs/approximations.yaml`
+    (CrypTen polynomial/NR/limit approximations + [EGK+20] TruncPr)
+
+For pure compiler/implementation isolation at identical protocol math against
+official Curl, PriX also exposes `curl_gmw` (`curl` with `mpc.cmp: "gmw"`,
+8-round GMW carry-lookahead comparisons).
 
 Both frameworks simulate the dealer locally (`mpc.dealer: simulated` with the
 explicit `mpc.simulated_dealer: true` opt-in for PriX; `mpc.provider: TFP` for
-PyTorch Curl), so these are cost measurements, NOT secure executions. Following
-standard MPC evaluation practice, PriX defaults to timing the **online phase**
-alone (`prix_online`): before each repeat, `prix.dealer.record` runs the dealer
-phase untimed and `prix.dealer.replay` executes the online phase. PyTorch Curl
-has no offline/online split and generates triples inline under `TFP`. Pass
-`--prix-inline` to also (or instead) time PriX with inline simulated-dealer
-randomness generation under `'prix'`.
-
-Additional PriX presets (`spline`, `crypten`, `poly`, `shaft`) remain
-selectable via `--modes` when benchmarking PriX alone (`--framework prix`), and
-legacy CrypTen/SHAFT/Poly compatibility shims remain only for explicit `--modes`
-invocations with `--shaft-root`.
+PyTorch CrypTen/Curl/SHAFT), so these are cost measurements, NOT secure
+executions. Following standard MPC evaluation practice, PriX defaults to timing
+the **online phase** alone (`prix_online`): before each repeat,
+`prix.dealer.record` runs the dealer phase untimed and `prix.dealer.replay`
+executes the online phase. PyTorch CrypTen/Curl/SHAFT has no offline/online
+split and generates triples inline under `TFP`. Pass `--prix-inline` to also
+(or instead) time PriX with inline simulated-dealer randomness generation under
+`'prix'`.
 """
 
 import argparse
@@ -57,10 +62,14 @@ MODES = [
     ("poly", "PUMA/Nimbus piecewise poly", "poly.yaml"),
     ("shaft", "SHAFT (Fourier + ODE)", "shaft.yaml"),
     ("curl", "Curl wavelet LUTs", "curl.yaml"),
+    ("curl_gmw", "Curl wavelet LUTs (GMW)", "curl.yaml"),
 ]
+PRIX_MODE_OVERRIDES = {
+    "curl_gmw": {"cmp": "gmw"},
+}
 MODE_KEYS = [m[0] for m in MODES]
-CRYPTEN_MODES = ("curl",)
-BASELINE_MODES = ("curl", "shaft")
+CRYPTEN_MODES = ("curl", "shaft", "poly", "crypten")
+BASELINE_MODES = ("curl", "shaft", "poly", "crypten")
 _LLM_LABELS = (
     "BertTiny (2-Block, seq=16)",
     "BertBase (1-Block, seq=16)",
@@ -368,7 +377,13 @@ def _cfg_path(root, cfg_name):
 
 
 def _merged_config(
-    root, cfg_name, tmp_dir, tag, fallback_root=None, prix_mpc=None
+    root,
+    cfg_name,
+    tmp_dir,
+    tag,
+    fallback_root=None,
+    prix_mpc=None,
+    mode_key=None,
 ):
     """default.yaml <- mode yaml, simulated dealer on; written to tmp_dir.
 
@@ -449,7 +464,8 @@ def _merged_config(
     merged.setdefault("functions", {}).setdefault("exp", {}).setdefault(
         "all_neg", False
     )
-    path = os.path.join(tmp_dir, f"_{tag}_{cfg_name}")
+    key_tag = f"_{mode_key}" if mode_key else ""
+    path = os.path.join(tmp_dir, f"_{tag}{key_tag}_{cfg_name}")
     with open(path, "w") as f:
         yaml.safe_dump(merged, f)
     return path
@@ -1176,12 +1192,15 @@ def run_prix(
     for key, _title, cfg_name in MODES:
         if key not in modes:
             continue
+        mpc_ov = dict(bench_args.get("prix_mpc") or {})
+        mpc_ov.update(PRIX_MODE_OVERRIDES.get(key, {}))
         cfg_path = _merged_config(
             prix_root,
             cfg_name,
             tmp_dir,
             "prix",
-            prix_mpc=bench_args.get("prix_mpc"),
+            prix_mpc=mpc_ov,
+            mode_key=key,
         )
         suffix = "_online" if online_only else ""
         # One process pair per part (micro ops, then each LLM): compiled

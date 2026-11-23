@@ -238,7 +238,16 @@ def test_fss_variant_registry_and_apply_variant():
     from prix.config import cfg
 
     keys = b.all_variant_keys()
-    assert {"spline", "sigma", "table_lutonly", "poly", "wave"} <= set(keys)
+    assert {
+        "spline",
+        "sigma",
+        "table_lutonly",
+        "poly",
+        "wave",
+        "crypten",
+        "curl_gmw",
+        "curl_2r",
+    } <= set(keys)
     try:
         b.apply_variant(
             "table_haar",
@@ -1955,8 +1964,10 @@ def test_prix_vs_crypten_micro_refs_and_modes():
         "poly",
         "shaft",
         "curl",
+        "curl_gmw",
     ):
         assert expected in mode_keys, f"Missing mode {expected}"
+    assert bpc.PRIX_MODE_OVERRIDES["curl_gmw"] == {"cmp": "gmw"}
 
     inputs = bpc._micro_inputs()
     refs = bpc._micro_refs(inputs)
@@ -2361,14 +2372,14 @@ def test_shim_baseline_llama_respects_embed_dim(monkeypatch):
 
 
 def test_colab_crypten_gpu_notebook_modes_and_online():
-    """Verify notebook 05 runs curl in online rotate demo mode."""
+    """Verify notebook 07 runs all 4 non-FSS modes in online rotate mode."""
     import json
     import re
     import subprocess
 
     import benchmark_prix_vs_crypten as bpvc
 
-    assert bpvc.CRYPTEN_MODES == ("curl",)
+    assert bpvc.CRYPTEN_MODES == ("curl", "shaft", "poly", "crypten")
     nb_path = os.path.join(
         ROOT, "examples", "07_colab_prix_vs_crypten_gpu.ipynb"
     )
@@ -2379,10 +2390,11 @@ def test_colab_crypten_gpu_notebook_modes_and_online():
     m = re.search(r'MODES\s*=\s*"([^"]+)"', src)
     assert m is not None
     modes = m.group(1).split(",")
-    assert modes == ["curl"]
+    assert modes == ["curl", "shaft", "poly", "crypten"]
     assert modes == list(bpvc.CRYPTEN_MODES)
     assert "spline" not in modes and "default" not in modes
     assert "--framework rotate" in src
+    assert "--shaft-root" in src
     assert "--llm-models" in src
     assert "--ignore-load" in src
     assert 'd.get("prix_online")' in src
@@ -3239,8 +3251,8 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     import benchmark_prix_vs_crypten as bpvc
     import compare_fss_baselines as cfb
 
-    assert bpvc.CRYPTEN_MODES == ("curl",)
-    assert bpvc.BASELINE_MODES == ("curl", "shaft")
+    assert bpvc.CRYPTEN_MODES == ("curl", "shaft", "poly", "crypten")
+    assert bpvc.BASELINE_MODES == ("curl", "shaft", "poly", "crypten")
 
     env_cpu = {
         "git": {"commit": "abc", "diff_sha256": None},
@@ -3413,7 +3425,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
             },
         },
         "prix": {
-            "curl": {
+            "curl_gmw": {
                 "_env": env_cpu,
                 "llm": {lbl: 875.0},
                 "comm": {
@@ -3422,6 +3434,20 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
                             "rounds": 105.0,
                             "bytes": 63.8e6,
                             "key_bytes_1p_l128": 80.4e6,
+                        }
+                    }
+                },
+                "accuracy": {"llm": {lbl: {"mae": 1e-2}}},
+            },
+            "curl": {
+                "_env": env_cpu,
+                "llm": {lbl: 700.0},
+                "comm": {
+                    "llm": {
+                        lbl: {
+                            "rounds": 84.0,
+                            "bytes": 51.0e6,
+                            "key_bytes_1p_l128": 60.0e6,
                         }
                     }
                 },
@@ -3459,7 +3485,12 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     }
     pt_cpu["prix_online"] = {
         mode: {"_env": env_cpu, "llm": {lbl: ms}}
-        for mode, ms in (("curl", 500.0), ("shaft", 250.0), ("spline", 150.0))
+        for mode, ms in (
+            ("curl_gmw", 500.0),
+            ("curl", 400.0),
+            ("shaft", 250.0),
+            ("spline", 150.0),
+        )
     }
     prix_gpu = {
         k: {**v, "_env": env_gpu}
@@ -3568,8 +3599,14 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     # Against PriX's online phase alone: the artifact's whole run over it.
     assert dec["curl:bert_base_16"]["impl"]["time_online"] == pytest.approx(7.0)
     assert dec["curl:bert_base_16"]["impl"]["time_offline"] is None
+    assert dec["curl:bert_base_16"]["cmp"]["rounds"] == pytest.approx(
+        105.0 / 84.0
+    )
+    assert dec["curl:bert_base_16"]["cmp"]["time_offline"] == pytest.approx(
+        375.0 / 300.0
+    )
     assert dec["curl:bert_base_16"]["prot"]["time_offline"] == pytest.approx(
-        375.0 / 100.0
+        300.0 / 100.0
     )
     assert dec["shaft:bert_base_16"]["impl"]["rounds"] == pytest.approx(
         120 / 215
@@ -3631,9 +3668,11 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
         "DecompFuseModelImplGpuOnlineX": "1.3",
         "DecompCurlImplCpuX": "4.0",
         "DecompCurlImplCpuOnlineX": "7.0",
-        "DecompCurlProtCpuOnlineX": "3.3",
+        "DecompCurlCmpRoundsX": "1.2",
+        "DecompCurlCmpCpuX": "1.2",
+        "DecompCurlProtCpuOnlineX": "2.7",
         "DecompShaftTotCpuOnlineX": "21.3",
-        "DecompCurlProtRoundsX": "2.6",
+        "DecompCurlProtRoundsX": "2.0",
         "DecompShaftImplRoundsX": "0.56",
     }.items():
         assert macros[name] == want, name
@@ -4265,8 +4304,11 @@ def test_grotto_and_cpu_slug_resolution(tmp_path, monkeypatch):
         }
         return {
             "metadata": {"cpu_model": cpu_model},
-            "crypten": {"curl": {"llm": {}, "micro": {}}},
-            "prix_online": {"curl": {"_env": env, "llm": {}, "micro": {}}},
+            "crypten": {m: {"llm": {}, "micro": {}} for m in mt.CRYPTEN_MODES},
+            "prix_online": {
+                m: {"_env": env, "llm": {}, "micro": {}}
+                for m in mt.CRYPTEN_MODES
+            },
         }
 
     p_old = tmp_path / "cpu_intel_xeon.json"

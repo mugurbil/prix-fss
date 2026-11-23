@@ -959,61 +959,90 @@ def decomp_blocks(
             )
         )
 
-    # Curl and SHAFT: one BERT-base block (L=16) against the PyTorch
-    # artifacts, whose runs generate correlated randomness inline.
-    for mode, prefix, title, art_name, mid_name, impl_tex in (
+    # Curl: 3-step decomposition separating pure compiler/implementation
+    # speedup (`curl_gmw`, 8-round GMW) from the comparison protocol change
+    # (`curl`, 3-round Pi_OneHot-3R) and the full move to `spline`.
+    curl_sides = (
         (
-            "curl",
-            f"{pfx}DecompCurl",
-            "Curl",
-            r"Official Curl (PyTorch, TFP)",
-            r"PriX \texttt{curl} (same protocol)",
-            "Impl.",
-        ),
-        (
-            "shaft",
-            f"{pfx}DecompShaft",
-            "SHAFT",
-            r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
-            r"PriX \texttt{shaft} ($\mathsf{TruncPr}$ + $\bmod P$)",
-            r"Impl.$^\P$",
-        ),
-    ):
-        sides = (
-            (("crypten", mode), ("prix", mode), ("prix", "spline"))
-            if include_spline
-            else (("crypten", mode), ("prix", mode))
+            ("crypten", "curl"),
+            ("prix", "curl_gmw"),
+            ("prix", "curl"),
+            ("prix", "spline"),
         )
-        counters = [_pytorch_rec(pytorch_cpu, fw, m) for fw, m in sides]
-        if not all(counters):
-            continue
-        chain = [
+        if include_spline
+        else (("crypten", "curl"), ("prix", "curl_gmw"), ("prix", "curl"))
+    )
+    curl_counters = [_pytorch_rec(pytorch_cpu, fw, m) for fw, m in curl_sides]
+    if all(curl_counters):
+        curl_chain = [
             _row(
                 rec,
                 _pytorch_times(pytorch_cpu, m, fw == "crypten"),
                 _pytorch_times(pytorch_gpu, m, fw == "crypten"),
             )
-            for rec, (fw, m) in zip(counters, sides, strict=True)
+            for rec, (fw, m) in zip(curl_counters, curl_sides, strict=True)
         ]
         blocks.append(
             _block(
-                f"{mode}:bert_base_16",
-                prefix,
-                rf"\textbf{{{title}}}\\1-Blk ($L{{=}}16$)",
+                "curl:bert_base_16",
+                f"{pfx}DecompCurl",
+                r"\textbf{Curl}\\1-Blk ($L{=}16$)",
                 (
-                    art_name,
-                    mid_name,
+                    r"Official Curl (PyTorch, TFP, GMW)",
+                    r"PriX \texttt{curl\_gmw} (same protocol)",
+                    r"PriX \texttt{curl} ($\Pi_{\mathsf{OneHot\text{-}3R}}$)",
                     *(
                         (r"PriX \texttt{spline} (ours)",)
                         if include_spline
                         else ()
                     ),
                 ),
-                chain,
+                curl_chain,
                 (
-                    (("Impl", impl_tex), ("Prot", "Prot."))
+                    (("Impl", "Impl."), ("Cmp", "Cmp."), ("Prot", "Prot."))
                     if include_spline
-                    else (("Impl", impl_tex),)
+                    else (("Impl", "Impl."), ("Cmp", "Cmp."))
+                ),
+            )
+        )
+
+    # SHAFT: one BERT-base block (L=16) against the PyTorch artifact, whose
+    # run generates correlated randomness inline with 0-round local truncation.
+    shaft_sides = (
+        (("crypten", "shaft"), ("prix", "shaft"), ("prix", "spline"))
+        if include_spline
+        else (("crypten", "shaft"), ("prix", "shaft"))
+    )
+    shaft_counters = [_pytorch_rec(pytorch_cpu, fw, m) for fw, m in shaft_sides]
+    if all(shaft_counters):
+        shaft_chain = [
+            _row(
+                rec,
+                _pytorch_times(pytorch_cpu, m, fw == "crypten"),
+                _pytorch_times(pytorch_gpu, m, fw == "crypten"),
+            )
+            for rec, (fw, m) in zip(shaft_counters, shaft_sides, strict=True)
+        ]
+        blocks.append(
+            _block(
+                "shaft:bert_base_16",
+                f"{pfx}DecompShaft",
+                r"\textbf{SHAFT}\\1-Blk ($L{=}16$)",
+                (
+                    r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
+                    r"PriX \texttt{shaft} ($\mathsf{TruncPr}$, "
+                    r"$\Pi_{\mathsf{OneHot\text{-}3R}}$, $\bmod P$)",
+                    *(
+                        (r"PriX \texttt{spline} (ours)",)
+                        if include_spline
+                        else ()
+                    ),
+                ),
+                shaft_chain,
+                (
+                    (("Impl", r"Impl.$^\P$"), ("Prot", "Prot."))
+                    if include_spline
+                    else (("Impl", r"Impl.$^\P$"),)
                 ),
             )
         )

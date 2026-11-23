@@ -36,6 +36,10 @@ Groups:
     fusefss_egk also take what that functionality allows their gates: reading
     the producing matmul's untruncated output and, for spline, a coarse gate
     index with a deferred 1-round output;
+  * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_OneHot-3R back to
+    8-round GMW carry-lookahead comparisons (matching upstream jimouris/curl
+    for pure compiler-isolation decomposition), and `curl_2r` selects the
+    2-round ring-monomial Pi_OneHot-Cmp variant;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
@@ -287,6 +291,19 @@ ABLATION_VARIANTS = {
         "SIGMA's protocols at table sizes that approach spline's error, for a "
         "cost comparison at similar accuracy",
     ),
+    # ---------------- non-FSS comparison axis ----------------
+    "curl_gmw": (
+        "curl",
+        {"mpc.cmp": "gmw"},
+        "curl with 8-round GMW carry-lookahead comparisons instead of 3-round "
+        "Pi_OneHot-3R (identical protocol math to upstream jimouris/curl)",
+    ),
+    "curl_2r": (
+        "curl",
+        {"mpc.cmp_rounds": 2},
+        "curl with 2-round ring-monomial Pi_OneHot-Cmp comparisons instead of "
+        "3-round F_2+daBit Pi_OneHot-3R",
+    ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (
         "sigma",
@@ -303,8 +320,9 @@ ABLATION_VARIANTS = {
     # (Lu et al., NDSS 2025 / OpenBumbleBee, dealer-free 2PC HE+OT on SPU)
     # share these exact approximations (4-segment GeLU on [-4, -1.95, 3],
     # -14-clipped limit exp, and SPU MSB-normalized Newton rsqrt/reciprocal).
-    # Here they run in PriX's 2PC + dealer setting (Beaver triples, GMW
-    # comparisons, EGK TruncPr), so costs are not PUMA's or BumbleBee's.
+    # Here they run in PriX's 2PC + dealer setting (Beaver triples, 3-round
+    # Pi_OneHot-3R comparisons, EGK TruncPr), so costs are not PUMA's or
+    # BumbleBee's.
     "puma": (
         "poly",
         {

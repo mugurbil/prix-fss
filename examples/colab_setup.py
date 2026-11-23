@@ -77,6 +77,10 @@ def main():
             '/content/curl "$CURL_COMMIT"\''
         )
         sh(
+            f"bash -c '{env} https://github.com/andeskyl/SHAFT.git "
+            '/content/shaft "$SHAFT_COMMIT"\''
+        )
+        sh(
             f"pip install -q{_numpy_pin()} onnx onnxruntime omegaconf "
             "pandas scikit-learn future"
         )

@@ -37,6 +37,9 @@ if HERE not in sys.path:
 
 MODES = [
     ("curl", "Curl\nLUTs"),
+    ("shaft", "SHAFT\nFourier"),
+    ("poly", "Poly*\n(shim)"),
+    ("crypten", "CrypTen\nApprox."),
 ]
 MODELS = [
     ("BertTiny (2-Block, seq=16)", "BertTiny"),
@@ -57,7 +60,7 @@ OPS = [
     ("Softmax (4x32x32)", "Softmax"),
     ("LayerNorm (4x32x64)", "LayerNorm"),
 ]
-SHORT_MODES = ["Curl"]
+SHORT_MODES = ["Curl", "SHAFT", "Poly*", "CrypTen"]
 PLATFORMS = [("cpu", "CPU"), ("gpu", "GPU")]
 
 CRYPTEN_COLOR = "#9aa5b1"
