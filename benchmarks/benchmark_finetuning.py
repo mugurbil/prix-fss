@@ -159,7 +159,7 @@ def init_finetune_state(
     import jax
 
     import prix.nn as nn
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     old = pm._PARAM_KEY
     pm._PARAM_KEY = jax.random.PRNGKey(int(seed))
@@ -176,10 +176,12 @@ def init_finetune_state(
             dict(lora_model.named_modules())[mod_name].set_parameter(
                 p_name, val
             )
-        nn.inject_lora(lora_model.blocks, rank=lora_rank, alpha=2.0 * lora_rank)
+        nn.experimental.inject_lora(
+            lora_model.blocks, rank=lora_rank, alpha=2.0 * lora_rank
+        )
         lora_params = {}
         for mod_name, mod in lora_model.blocks.named_modules():
-            if isinstance(mod, nn.LoRALinear):
+            if isinstance(mod, nn.experimental.LoRALinear):
                 lora_params[f"blocks.{mod_name}.lora_A"] = np.asarray(
                     mod.lora_A, dtype=np.float32
                 )
@@ -225,7 +227,9 @@ def build_prix_finetune_model(
         return model, trainable
 
     if regime == "lora":
-        nn.inject_lora(model.blocks, rank=lora_rank, alpha=float(2 * lora_rank))
+        nn.experimental.inject_lora(
+            model.blocks, rank=lora_rank, alpha=float(2 * lora_rank)
+        )
         b_mods = dict(model.blocks.named_modules())
         for full_k, val in state["lora"].items():
             rel = full_k[len("blocks.") :]
@@ -239,7 +243,9 @@ def build_prix_finetune_model(
         model.eval()
         for p in model.parameters():
             p.requires_grad = False
-        adapters = nn.lora_parameters(model.blocks, requires_grad=True)
+        adapters = nn.experimental.lora_parameters(
+            model.blocks, requires_grad=True
+        )
         head_params = list(model.head.parameters())
         for p in head_params:
             p.requires_grad = True
@@ -441,8 +447,8 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
 
     import prix
     import prix.dealer as dealer
+    from prix.distributed.pipeline import MicroBatchPipeline
     import prix.nn as nn
-    from prix.pipeline import MicroBatchPipeline
 
     title = apply_variant(
         mode_key,

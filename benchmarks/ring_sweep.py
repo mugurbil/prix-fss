@@ -47,8 +47,8 @@ from benchmark_fss_modes import TransformerBlock  # noqa: E402
 import provenance  # noqa: E402
 
 import prix  # noqa: E402
-from prix import ringprobe  # noqa: E402
 from prix.config import cfg  # noqa: E402
+from prix.diagnostics import ringprobe  # noqa: E402
 import prix.nn as nn  # noqa: E402
 
 # variant -> (mode, config overrides).
@@ -101,7 +101,7 @@ def worker(args):
     if any(x is not None for x in (fss_prg, fss_prg_rounds, prng)):
         from benchmark_fss_modes import _resolve_fss_prg
 
-        from prix.random import sync_prng_mode
+        from prix.runtime.jit import sync_prng_mode
 
         if fss_prg:
             cfg.mpc.fss_prg = _resolve_fss_prg(fss_prg)

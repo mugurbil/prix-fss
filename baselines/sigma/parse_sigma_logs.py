@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Convert SIGMA's per-party output files to JSON.
+"""Convert SIGMA's per-party output files to JSON.
 
 Reads ``<run-dir>/rep*/P*/{dealer,evaluator}.txt`` as written by
 ``experiments/sigma/sigma.cu``:

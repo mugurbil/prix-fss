@@ -22,7 +22,9 @@ Groups:
     wavelet tables of the same sizes (table_bior), 0th-order tables of the
     same sizes (table_haar), no range extension (table_norange), no tail
     gating (table_lutonly);
-  * controls: spline_narrow (activation gates up to 2^7 only), spline_grotto
+  * controls: spline_narrow (activation gates up to 2^7 only), spline_deg2
+    (degree-2 activation and exp gates with fewer intervals: lower per-gate
+    error for a larger key and a wider output truncation), spline_grotto
     (Grotto's one-DPF piece selection and sign-corrected product instead of
     the vector DCF), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
@@ -208,6 +210,26 @@ ABLATION_VARIANTS = {
         "spline with activation gates valid only for |x| < 2^7 (five fewer DCF "
         "levels per gate); released BERT-base and Qwen3 checkpoints have "
         "activation inputs above that bound",
+    ),
+    "spline_deg2": (
+        "spline",
+        {
+            "functions.gelu.spline_degree": 2,
+            "functions.gelu.spline_intervals": 16,
+            "functions.silu.spline_degree": 2,
+            "functions.silu.spline_intervals": 16,
+            "functions.erf.spline_degree": 2,
+            "functions.erf.spline_intervals": 16,
+            "functions.sigmoid_tanh.spline_degree": 2,
+            "functions.sigmoid_tanh.spline_intervals": 16,
+            "functions.exp.spline_degree": 2,
+            "functions.exp.spline_intervals": 16,
+        },
+        "spline with degree-2 activation and exp gates (16 intervals): "
+        "payload p = 3 instead of 2 and output scale 2^44 (exp 2^48) instead "
+        "of 2^28 (2^32), so each gate's vector DCF and its ARS truncation (28 "
+        "instead of 12 bits; exp 32 instead of 16) grow, for 2-5x lower "
+        "per-gate error and fewer intervals to evaluate online",
     ),
     "spline_egk": (
         "spline",

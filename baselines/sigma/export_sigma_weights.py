@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Export a Hugging Face BERT-base checkpoint to SIGMA's binary format.
+"""Export a Hugging Face BERT-base checkpoint to SIGMA's binary format.
 
 SIGMA (GPU-MPC/experiments/sigma) builds its BERT in sytorch (``bert.h``) and,
 as released, runs it on all-zero weights and an all-zero input

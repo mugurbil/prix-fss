@@ -63,8 +63,8 @@ import provenance  # noqa: E402
 
 import prix  # noqa: E402
 import prix.dealer as dealer  # noqa: E402
+from prix.distributed.pipeline import MicroBatchPipeline  # noqa: E402
 import prix.nn as nn  # noqa: E402
-from prix.pipeline import MicroBatchPipeline  # noqa: E402
 
 # Prefill / encoder specs:
 # name -> dict(kind, dim, heads, kv_heads, ffn, seq_len, n_layers, measured)
@@ -196,7 +196,7 @@ def _build_prefill_module(spec: dict, seed: int = 0):
     """Build a seeded plaintext encoder/decoder prefill module."""
     import jax
 
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     old = pm._PARAM_KEY
     pm._PARAM_KEY = jax.random.PRNGKey(int(seed))
@@ -227,7 +227,7 @@ def _build_decode_module(spec: dict, seed: int = 0):
     """Build a seeded `CachedDecoderLM` and embedding lookup table."""
     import jax
 
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     old = pm._PARAM_KEY
     pm._PARAM_KEY = jax.random.PRNGKey(int(seed))

@@ -7,6 +7,7 @@
 
 """Tests for the `spline` preset: single-DCF spline gates and `spline_lut`."""
 
+import functools
 import math
 import os
 import sys
@@ -19,7 +20,6 @@ import numpy as np
 from scipy.special import erf
 
 import prix
-from prix import random as rand
 from prix.dealer import get_preproc_stats
 from prix.dealer import reset_preproc_stats
 
@@ -370,6 +370,22 @@ def _spline_boundary_party(xs):
         fn: np.asarray(getattr(prix.array(x, src=0), fn)().reconstruct())
         for fn, x in xs.items()
     }
+
+
+def _deg1_party(xs):
+    """Evaluates each gate on `xs[fn]`: output, rounds, online and key bytes."""
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    out = {}
+    for fn, x in xs.items():
+        a = prix.array(x, src=0)
+        reset_preproc_stats()
+        c.reset_communication_stats()
+        y = getattr(a, fn)()
+        rounds, nbytes = int(c.comm_rounds), int(c.comm_bytes)
+        key = get_preproc_stats()["bytes_l128"]
+        out[fn] = (np.asarray(y.reconstruct()), rounds, nbytes, key)
+    return out
 
 
 def _run_preset(fn, mode, overrides, timeout=300, **run_kwargs):
@@ -806,6 +822,62 @@ class TestSplinePreset(unittest.TestCase):
         self.assertLess(errs["spline_narrow"][small].max(), 1e-3)
         self.assertGreater(errs["spline_narrow"][~small].max(), 100.0)
 
+    def test_spline_gates_beat_sigma_key_and_rounds(self):
+        """spline's degree-1 gates: 2 rounds, smaller keys than sigma."""
+        from scipy.special import expit
+
+        # Degree 1, 29 levels: (28*16 + 30*16 + 24) B vector DCF plus the
+        # output ARS: 12 bits (320 B) for activations, 16 (416 B) for exp.
+        act_key, exp_key = 952 + 320, 952 + 416
+        # fn: (reference, core range, MAE bound, key B/elem). Activation MAE
+        # bounds sit below sigma's core MAE (gelu 7.0e-4, silu 6.3e-4, erf
+        # 1.8e-2, tanh 1.4e-2, sigmoid 8.5e-3) and keys below its 1392-1512 B;
+        # exp trades accuracy (sigma 1.1e-5) for a key below sigma's 2048 B.
+        refs = {
+            "gelu": (
+                lambda v: 0.5 * v * (1 + erf(v / np.sqrt(2))),
+                (-3.8, 3.8),
+                6.5e-4,
+                act_key,
+            ),
+            "silu": (lambda v: v * expit(v), (-7.5, 7.5), 6e-4, act_key),
+            "erf": (erf, (-3.5, 3.5), 1e-3, act_key),
+            "tanh": (np.tanh, (-4.5, 4.5), 1e-3, act_key),
+            "sigmoid": (expit, (-7.5, 7.5), 1e-3, act_key),
+            "exp": (np.exp, (-15.0, -0.01), 1e-4, exp_key),
+        }
+        rng = np.random.default_rng(11)
+        xs = {}
+        for fn, (_, (lo, hi), _, _) in refs.items():
+            # Core range for accuracy; real activations reach |x| = 277.
+            wide = (-500.0, -0.01) if fn == "exp" else (-500.0, 500.0)
+            xs[fn] = np.concatenate(
+                [
+                    np.linspace(lo, hi, 512),
+                    rng.uniform(*wide, 256),
+                    [-277.1] if fn == "exp" else [138.1, -277.1, 277.1],
+                ]
+            ).astype(np.float32)
+        for dealer in ("online", "simulated"):
+            with self.subTest(dealer=dealer):
+                got = _run_preset(
+                    functools.partial(_deg1_party, xs),
+                    "spline",
+                    {"mpc.dealer": dealer},
+                    timeout=600,
+                )
+                for fn, (ref, _, mae_max, key_b) in refs.items():
+                    y, rounds, nbytes, key = got[fn]
+                    n = xs[fn].size
+                    xq = np.round(xs[fn].astype(np.float64) * 2.0**16) / 2**16
+                    err = np.abs(y - ref(xq))
+                    # Every input up to |x| = 500 inside the gate's domain.
+                    self.assertLess(err[:512].mean(), mae_max, (dealer, fn))
+                    self.assertLess(err.max(), 3e-3, (dealer, fn))
+                    self.assertEqual(rounds, 2, (dealer, fn))
+                    self.assertEqual(nbytes, 16 * n, (dealer, fn))
+                    self.assertEqual(key, key_b * n, (dealer, fn))
+
     def test_fss_inv_sqrt_spline_gate(self):
         """Test spline's 2-round exact-grid inv_sqrt gate under both dealers."""
         rng = np.random.default_rng(3)
@@ -1216,7 +1288,7 @@ class TestSplineKeyMasking(unittest.TestCase):
         from prix.fss import spline as fss_spline
 
         # 1. Frontier vs single-query VDCF bit-for-bit parity (aes128-ni)
-        if rand._get_aes_lib():
+        if prix.runtime.csrc_loader._get_aes_lib():
             with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
                 rng = np.random.default_rng(123)
                 n = 37
@@ -1288,7 +1360,7 @@ class TestSplineKeyMasking(unittest.TestCase):
                     np.testing.assert_array_equal(recon, target)
 
         # 2. Fused C spline_eval_jit vs vdcf_eval_jit + suffix-sum + Horner
-        if rand._get_aes_lib():
+        if prix.runtime.csrc_loader._get_aes_lib():
             with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
                 rng = np.random.default_rng(456)
                 n = 45

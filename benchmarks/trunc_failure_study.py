@@ -5,17 +5,18 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Truncation wrap-around failure study.
+"""Truncation wrap-around failure study.
 
 Measures how often PriX's probabilistic truncations actually fail on real
 checkpoints, and whether theory predicts the failure rate.
 
 Every truncation is instrumented with the empirical detector
-`prix.ringprobe.record_trunc_outcome` (built into prix at every truncation
+`prix.diagnostics.ringprobe.record_trunc_outcome` (built into prix at every
+truncation
 site; active only when the ring probe is enabled):
 
   trunc_egk        [EGK+20] TruncPr with l = 62 (`prix.protocols._trunc_pr`
-                   and the pipelined `prix.pipeline` path): every product,
+                   and `prix.distributed.pipeline` path): every product,
                    every `.div(int)` (a power of two directly, any other d
                    after multiplying by round(2^k / d)) and the secure final
                    shift of Wave bior LUTs. Theory: never fails for
@@ -79,7 +80,7 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 import prix  # noqa: E402
-from prix import ringprobe  # noqa: E402
+from prix.diagnostics import ringprobe  # noqa: E402
 
 MODELS = ("qwen3_06b", "smollm2_135m", "vit_b16", "gemma3_270m", "gemma2_2b")
 N_LAYERS = {
@@ -203,7 +204,7 @@ def merge_magnitude(acc, st):
 
 # --------------------------------------------------------- hooks (party side)
 
-# Stress mode appends "@bucket" to hook tags via `prix.ringprobe.TAG_SUFFIX`.
+# Stress mode appends "@bucket" to tags via `ringprobe.TAG_SUFFIX`.
 
 
 def install_hooks():
@@ -211,7 +212,7 @@ def install_hooks():
 
     `ringprobe.record_trunc_outcome` is built into
     `prix.protocols._trunc_pr` (which `Array.div_` and the Wave bior final
-    shift call) and `prix.pipeline._finalize_trunc_and_bias`; nothing is
+    shift call) and `prix.distributed.pipeline._finalize_trunc_and_bias`;
     monkeypatched. Kept for callers.
     """
     import importlib
@@ -232,7 +233,7 @@ def _party_setup(variant):
     install_hooks()
     ringprobe.enable(True)
     title = apply_variant(variant)
-    from prix.pipeline import get_active_pipeline
+    from prix.distributed.pipeline import get_active_pipeline
 
     assert get_active_pipeline() is None, (
         "MicroBatchPipeline's async TruncPr path is not hooked"

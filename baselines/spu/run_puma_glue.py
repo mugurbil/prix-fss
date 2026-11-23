@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Private BERT-base GLUE inference with SecretFlow SPU running PUMA.
+"""Private BERT-base GLUE inference with SecretFlow SPU running PUMA.
 
 PUMA (Dong et al., 2023) = SPU's ABY3 3PC protocol over Z_2^64 (``FM64``) +
 PUMA's activation replacements.  The official PUMA artifact is

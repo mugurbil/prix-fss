@@ -26,7 +26,7 @@ have been applied, so the record reflects the configuration that actually ran:
                     `use_simulated_dealer()` (parent process).
   security_profile  `prix.security_profile()` (dealer mode, PRG tags, seed
                     bits, runtime_env)
-  runtime_env       `prix.launcher.runtime_env()` (core pinning, thread pools,
+  runtime_env       `prix.runtime.launcher.runtime_env()` (pinning, pools,
                     transport, network)
   host              CPU model (/proc/cpuinfo), nproc, loadavg, core affinity,
                     PRIX_PIN_CORES, XLA_FLAGS, timestamp (UTC), JAX
@@ -183,15 +183,13 @@ def cfg_hash(cfg_dict=None, exclude=()):
 
 def _effective_prng_tag(prng_name):
     name = str(prng_name).lower()
-    if name in ("aes128", "aes_ni", "aes"):
+    if name in ("aes128", "aes128-ni", "aes"):
         try:
-            from prix.random import _get_aes_lib
+            from prix.runtime.csrc_loader import _get_aes_lib
 
             return "aes128" if _get_aes_lib() else "siphash24(aes-unavailable)"
         except Exception:  # noqa: BLE001
             return "unknown"
-    if name in ("siphash24", "siphash", "crypto"):
-        return "siphash24"
     return name
 
 
@@ -290,7 +288,7 @@ def security_profile():
 def runtime_env():
     """Return the launcher runtime environment metadata."""
     try:
-        from prix.launcher import runtime_env as _re
+        from prix.runtime.launcher import runtime_env as _re
 
         return _plain(_re())
     except Exception as e:  # noqa: BLE001

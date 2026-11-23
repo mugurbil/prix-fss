@@ -54,9 +54,11 @@ from benchmark_fss_modes import variant_spec  # noqa: E402,F401
 import provenance  # noqa: E402
 
 from examples.llms.models import hf_weights  # noqa: E402
+from examples.llms.models.hf_weights import INKLING_REPOS  # noqa: E402
 from examples.llms.models.hf_weights import MOE_REPOS  # noqa: E402
 from examples.llms.models.hf_weights import REPOS  # noqa: E402
 from examples.llms.models.hf_weights import build_block  # noqa: E402
+from examples.llms.models.hf_weights import load_inkling_layer  # noqa: E402
 from examples.llms.models.hf_weights import load_layer  # noqa: E402
 from examples.llms.models.hf_weights import load_moe_layer  # noqa: E402
 from examples.llms.models.hf_weights import set_weights  # noqa: E402
@@ -108,6 +110,8 @@ def worker(args):
         variant, extra=extra, fss_prg=opts.get("fss_prg"), prng=opts.get("prng")
     )
     # DeepSeek-V3-family MoE layer (oblivious routing, experts in groups of 16).
+    bs = meta.get("block_states")
+    bs_cal = opts.get("bs_cal")
     if name in MOE_REPOS:
         import dataclasses
 
@@ -118,6 +122,26 @@ def worker(args):
             moe.MoEBlock(
                 dataclasses.replace(_moe_cfg(name), expert_chunk=16),
                 layer=meta["layer"],
+            ),
+            weights,
+        )
+    elif name in INKLING_REPOS:
+        import dataclasses
+
+        from examples.llms.models import inkling
+        from examples.llms.models.hf_weights import _inkling_cfg
+
+        base_c = _inkling_cfg(name)
+        ef = meta.get("expert_files")
+        loader = inkling.DiskExpertLoader(ef, base_c) if ef else None
+        blk = set_weights(
+            inkling.InklingDecoderLayer(
+                dataclasses.replace(
+                    base_c,
+                    expert_chunk=8 if loader is not None else 16,
+                    expert_loader=loader,
+                ),
+                layer_idx=meta["layer"],
             ),
             weights,
         )
@@ -132,8 +156,9 @@ def worker(args):
             "online_only": bool(opts.get("online_only")),
         }
     )
+    plain_out = blk(x, block_states=bs) if name in INKLING_REPOS else blk(x)
     plain_rel = float(
-        np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max()
+        np.abs(np.asarray(plain_out, np.float64) - y).max() / np.abs(y).max()
     )
     if plain_rel > 2e-5:
         return {
@@ -152,9 +177,10 @@ def worker(args):
     x_cal = opts.get("x_cal")
     if x_cal is None:
         raise ValueError("real_weights.worker needs opts['x_cal']")
+    cal_args = (x_cal, bs_cal) if name in INKLING_REPOS else (x_cal,)
     prescale = {
         k: v[1]
-        for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
+        for k, v in nn.calibrate_norm_prescale(blk, *cal_args).items()
         if v[1] > 0
     }
     blk.make_private()
@@ -162,10 +188,14 @@ def worker(args):
     c.set_verbosity(True)
     bfm.ONLINE_ONLY = bool(opts.get("online_only"))
     xs = prix.array(x, src=0)
+    bs_s = prix.array(bs, src=0) if bs is not None else None
+    run_fn = (
+        (lambda: blk(xs, block_states=bs_s))
+        if name in INKLING_REPOS
+        else (lambda: blk(xs))
+    )
     try:
-        out, st = bfm._timed(
-            lambda: blk(xs), int(opts.get("repeats", 1)), c, ref=y
-        )
+        out, st = bfm._timed(run_fn, int(opts.get("repeats", 1)), c, ref=y)
         res = _stats(
             out.reconstruct(), y
         )  # last repeat (token-split statistics)
@@ -210,10 +240,19 @@ def worker(args):
 
 
 def _load(name, layer, seq):
-    """Load (weights, x, y, meta, x_cal) with separate calibration data."""
+    """Load (weights, x, y, meta, x_cal, bs_cal) with disjoint calibration."""
+    bs_cal = None
     if name in MOE_REPOS:
         weights, x, y, meta = load_moe_layer(name, layer, seq)
         x_cal = load_moe_layer(name, layer, seq, text=hf_weights.CALIB_TEXT)[1]
+    elif name in INKLING_REPOS:
+        weights, x, y, meta = load_inkling_layer(
+            name, layer, seq, lazy_experts=True
+        )
+        _, x_cal, _, meta_cal = load_inkling_layer(
+            name, layer, seq, text=hf_weights.CALIB_TEXT, lazy_experts=True
+        )
+        bs_cal = meta_cal.get("block_states")
     else:
         weights, x, y, meta = load_layer(name, layer, seq)
         x_cal = load_layer(
@@ -223,7 +262,7 @@ def _load(name, layer, seq):
             text=hf_weights.CALIB_TEXT,
             image_url=hf_weights.CALIB_IMAGE_URL,
         )[1]
-    return weights, x, y, meta, x_cal
+    return weights, x, y, meta, x_cal, bs_cal
 
 
 def main(argv=None):
@@ -283,7 +322,7 @@ def main(argv=None):
     for name in [m for m in a.models.split(",") if m]:
         for layer in [int(v) for v in a.layers.split(",") if v]:
             try:
-                weights, x, y, meta, x_cal = _load(name, layer, a.seq)
+                weights, x, y, meta, x_cal, bs_cal = _load(name, layer, a.seq)
             # e.g. gated checkpoint without access
             except Exception as e:  # noqa: BLE001
                 print(
@@ -292,8 +331,13 @@ def main(argv=None):
                     flush=True,
                 )
                 continue
+            meta_json = {
+                k: v
+                for k, v in meta.items()
+                if k not in ("block_states", "expert_files")
+            }
             entry = {
-                "meta": meta,
+                "meta": meta_json,
                 "y_max_abs": float(np.abs(y).max()),
                 "seq": a.seq,
                 "y_rms": float(np.sqrt((y**2).mean())),
@@ -307,6 +351,12 @@ def main(argv=None):
                 n_moe = meta.get("n_moe_layers", "?")
                 entry["layers_note"] = (
                     f"one MoE layer of {n_tot} ({n_dense} dense + {n_moe} MoE)"
+                )
+            elif name in INKLING_REPOS:
+                n_phys = meta.get("n_layers_physical", "?")
+                n_log = meta.get("n_layers_logical", "?")
+                entry["layers_note"] = (
+                    f"one MoE layer of {n_phys} physical ({n_log} logical)"
                 )
             print(
                 f"=== {name} layer {layer}: |x|max {entry['x_max_abs']:.0f}, "
@@ -324,7 +374,7 @@ def main(argv=None):
                         y,
                         meta,
                         {},
-                        {**opts, "x_cal": x_cal},
+                        {**opts, "x_cal": x_cal, "bs_cal": bs_cal},
                     ),
                     world_size=2,
                     timeout=3600,

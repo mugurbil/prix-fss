@@ -706,7 +706,7 @@ N_LLM_SPECS = 5
 def _llm_specs():
     from examples.llms.models.bert import BertModel
     from examples.llms.models.bert import BertTiny
-    from examples.llms.models.gpt2 import GPT
+    from examples.llms.models.gpt import GPT
     from examples.llms.models.llama import Llama
     from examples.llms.models.modern_bert import ModernBertModel
 
@@ -1170,7 +1170,7 @@ def run_prix(
 ):
     """Run PriX benchmark modes in 2-party multiprocess mode."""
     sys.path.insert(0, prix_root)
-    from prix.launcher import MultiProcessLauncher
+    from prix.runtime.launcher import MultiProcessLauncher
 
     results = {}
     for key, _title, cfg_name in MODES:
@@ -1611,10 +1611,6 @@ def run_baseline(
     return results
 
 
-# Backward compatibility alias
-run_crypten = run_baseline
-
-
 # ============================================================================
 # Report
 # ============================================================================
@@ -1787,9 +1783,8 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--framework",
-        choices=["all", "rotate", "prix", "crypten", "curl", "report"],
+        choices=["all", "rotate", "prix", "crypten", "report"],
         default="all",
-        help="'curl' is accepted as an alias for 'crypten'",
     )
     parser.add_argument(
         "--device", default="cpu", help="Device to run on: 'cpu' or 'cuda'"
@@ -1808,7 +1803,6 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--crypten-root",
-        "--curl-root",
         dest="crypten_root",
         default="curl",
         help="Path to a jimouris/curl checkout (CrypTen PyTorch baseline)",
@@ -1945,8 +1939,6 @@ if __name__ == "__main__":
                 'CrypTen/torch dependencies (pip install -U "jax[cuda12]") or '
                 "use --device cpu."
             )
-    if args.framework == "curl":
-        args.framework = "crypten"
 
     def _rotate_part_done(out_path, target_key, mode, llm_repeats):
         if not os.path.exists(out_path):
@@ -2218,7 +2210,7 @@ if __name__ == "__main__":
                 online_only=online_only,
             )
         else:
-            res = run_crypten(
+            res = run_baseline(
                 args.crypten_root,
                 args.device,
                 tmp_dir,

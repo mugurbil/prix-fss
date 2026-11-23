@@ -7,7 +7,8 @@
 
 """Multi-Accelerator / Multi-TPU Inference & Training Benchmark for PriX.
 
-Evaluates orthogonal two-tier parallelism (`prix.sharding` & `prix.nn.sharded`):
+Evaluates orthogonal two-tier parallelism (`prix.distributed.sharding` and
+`prix.nn.sharded`):
   1. Tensor-Parallel Inference (`tp_infer`): shards large Transformer models
      (e.g., `qwen3_8b`, `qwen3_14b`, `bert_large`) across `tp = 1, 2, 4, 8`
      accelerators per party via `ColumnParallelLinear`, `RowParallelLinear`,
@@ -61,12 +62,12 @@ import prix  # noqa: E402
 import prix.communicator as comm  # noqa: E402
 from prix.communicator import tcp_communicator  # noqa: E402
 import prix.dealer as dealer  # noqa: E402
+from prix.distributed.sharding import batch_sharded  # noqa: E402
+from prix.distributed.sharding import get_party_devices  # noqa: E402
+from prix.distributed.sharding import init_device_mesh  # noqa: E402
+from prix.distributed.sharding import replicated  # noqa: E402
+from prix.distributed.sharding import shard_array  # noqa: E402
 import prix.nn as nn  # noqa: E402
-from prix.sharding import batch_sharded  # noqa: E402
-from prix.sharding import get_party_devices  # noqa: E402
-from prix.sharding import init_device_mesh  # noqa: E402
-from prix.sharding import replicated  # noqa: E402
-from prix.sharding import shard_array  # noqa: E402
 
 TP_INFER_MODELS = {
     "tiny_tp": {
@@ -520,7 +521,7 @@ def _run_dp_train(dp_list, regimes, args, env_rec):
     avail = all_local if (dedicated or ws <= 1) else max(1, all_local // ws)
 
     # Sample deterministic initial parameters so every dp degree starts equal
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     old_key = pm._PARAM_KEY
     pm._PARAM_KEY = jax.random.PRNGKey(42)
@@ -569,10 +570,10 @@ def _run_dp_train(dp_list, regimes, args, env_rec):
                     p_k, jnp.asarray(val)
                 )
             if regime == "lora":
-                nn.inject_lora(mod.blocks, rank=4, alpha=8.0)
+                nn.experimental.inject_lora(mod.blocks, rank=4, alpha=8.0)
                 mod.to(replicated(mesh))
                 for sub in mod.blocks.modules():
-                    if isinstance(sub, nn.LoRALinear):
+                    if isinstance(sub, nn.experimental.LoRALinear):
                         sub.make_private(src=1)
                 mod.head.make_private(src=1)
             else:

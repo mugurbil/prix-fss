@@ -254,7 +254,7 @@ def test_fss_variant_registry_and_apply_variant():
         )
     finally:
         cfg.set_mode("spline")
-        from prix.random import sync_prng_mode
+        from prix.runtime.jit import sync_prng_mode
 
         sync_prng_mode()
 
@@ -604,7 +604,7 @@ def test_training_init_identical_prix_plaintext_torch():
 
     import benchmark_training as bt
 
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     for m in bt.MODELS:
         p0 = bt.init_params(m, 0)
@@ -794,7 +794,7 @@ def test_finetuning_init_dataset_and_plaintext_parity():
     import benchmark_finetuning as bf
     import jax
 
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     args = bf.parse_args(
         [
@@ -1144,7 +1144,7 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
 @pytest.fixture
 def _trunc_study():
     """Imports driver without leaking PRIX_RING_PROBE / PRIX_RING_BITS."""
-    from prix import ringprobe as rp
+    from prix.diagnostics import ringprobe as rp
 
     saved = {
         k: os.environ.get(k) for k in ("PRIX_RING_PROBE", "PRIX_RING_BITS")
@@ -1165,7 +1165,7 @@ def _trunc_study():
 def test_trunc_ring_bits_env_parsing(monkeypatch):
     import importlib
 
-    from prix import ringprobe
+    from prix.diagnostics import ringprobe
 
     assert ringprobe.parse_ring_bits("32") == (32,)
     assert ringprobe.parse_ring_bits("64, 32,32,16") == (16, 32, 64)
@@ -1185,7 +1185,7 @@ def test_trunc_ring_bits_env_parsing(monkeypatch):
 
 
 def test_trunc_thresholds_k64():
-    from prix import ringprobe as rp
+    from prix.diagnostics import ringprobe as rp
 
     assert rp._threshold("trunc_egk", 64) == 2.0**61  # l = 62, |x| < 2^(l-1)
     assert rp._threshold("trunc_egk", 64, l=rp.EGK_L) == 2.0**61
@@ -1202,7 +1202,7 @@ def test_trunc_detector_rejects_non_secure_sites():
     # PriX only has secure truncation; any other tag is scored against no model.
     import numpy as np
 
-    from prix import ringprobe as rp
+    from prix.diagnostics import ringprobe as rp
 
     x = np.arange(4, dtype=np.int64)
     for tag in ("trunc_local", "trunc_lut", "egk"):
@@ -1214,7 +1214,7 @@ def test_trunc_detector_rejects_non_secure_sites():
 def test_trunc_egk_detector_range_condition():
     import numpy as np
 
-    from prix import ringprobe as rp
+    from prix.diagnostics import ringprobe as rp
 
     m = 16
     x = np.array(
@@ -1255,8 +1255,8 @@ def test_trunc_egk_detector_range_condition():
 def test_trunc_detector_accumulates_and_is_noop_when_disabled(monkeypatch):
     import numpy as np
 
-    from prix import ringprobe as rp
     import prix.communicator as pcomm
+    from prix.diagnostics import ringprobe as rp
 
     class _FakeComm:
         def __init__(self):
@@ -1691,7 +1691,7 @@ def test_glue_merge_shards_and_tables(tmp_path):
 def test_trunc_first_failure_attribution():
     import numpy as np
 
-    from prix import ringprobe as rp
+    from prix.diagnostics import ringprobe as rp
 
     rp.reset_trunc()
     try:
@@ -1745,7 +1745,7 @@ def test_make_tables_handles_partial_fss_results(tmp_path):
 
 
 def test_accuracy_and_ring_sweep_cli_and_prg_args():
-    from prix import ringprobe as rp
+    from prix.diagnostics import ringprobe as rp
 
     saved_probe = os.environ.get("PRIX_RING_PROBE")
     old_enabled = rp.ENABLED
@@ -1997,7 +1997,7 @@ def test_colab_fss_gpu_notebook_modes_and_demo_flags():
 
     import make_tables as mt
 
-    nb_path = os.path.join(ROOT, "examples", "06_protocols_gpu.ipynb")
+    nb_path = os.path.join(ROOT, "examples", "06_colab_protocols_gpu.ipynb")
     with open(nb_path) as f:
         nb = json.load(f)
     assert nb["nbformat"] >= 4
@@ -2267,7 +2267,7 @@ def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
 
 def test_launcher_forwards_large_timeout_to_tcp_comm():
     """Verify MultiProcessLauncher forwards timeout > 600s to TCP comm."""
-    from prix.launcher import MultiProcessLauncher
+    from prix.runtime.launcher import MultiProcessLauncher
 
     l_big = MultiProcessLauncher(
         2, _noop_launcher_fn, transport="tcp", timeout=7200
@@ -2369,7 +2369,9 @@ def test_colab_crypten_gpu_notebook_modes_and_online():
     import benchmark_prix_vs_crypten as bpvc
 
     assert bpvc.CRYPTEN_MODES == ("curl",)
-    nb_path = os.path.join(ROOT, "examples", "05_prix_vs_crypten_gpu.ipynb")
+    nb_path = os.path.join(
+        ROOT, "examples", "07_colab_prix_vs_crypten_gpu.ipynb"
+    )
     with open(nb_path) as f:
         nb = json.load(f)
     assert nb["nbformat"] >= 4
@@ -2755,7 +2757,7 @@ def test_run_baseline_splits_by_part_and_records_errors(tmp_path, monkeypatch):
 
 
 def test_colab_notebooks_xla_allocator_and_preflight_guard():
-    """Verify notebooks 01-08 are self-contained and 05/06 set GPU guards."""
+    """Verify notebooks 01-08 are self-contained and 06/07 set GPU guards."""
     import json
 
     examples_dir = os.path.join(ROOT, "examples")
@@ -2774,13 +2776,19 @@ def test_colab_notebooks_xla_allocator_and_preflight_guard():
         assert nb["nbformat"] >= 4, matches[0]
         src = "\n".join("".join(c.get("source", [])) for c in nb["cells"])
         assert "JAX_COMPILATION_CACHE_DIR" in src, matches[0]
+        assert "~/.cache/prix/jax" in src, matches[0]
+        assert (
+            'setdefault("JAX_COMPILATION_CACHE_DIR", "/content/jax_cache")'
+            not in src
+        ), matches[0]
+        assert 'makedirs("/content/jax_cache"' not in src, matches[0]
         assert "files.download" not in src, matches[0]
         assert "MyDrive/prix_results" not in src, matches[0]
-        if idx <= 6:
+        if idx <= 7:
             assert "XLA_PYTHON_CLIENT_PREALLOCATE" in src, matches[0]
             assert "XLA_PYTHON_CLIENT_ALLOCATOR" in src, matches[0]
             assert "cuda_async" in src, matches[0]
-        if idx in (5, 6):
+        if idx in (6, 7):
             assert "memory.used" in src and "1024" in src, matches[0]
 
 
@@ -3540,12 +3548,14 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     assert list(sig) == ["impl", "ring", "prot", "tot"]
     assert sig["impl"]["rounds"] == pytest.approx(7056 / 900)
     assert sig["ring"]["online"] == pytest.approx(0.6 / 0.946)
-    # Whole runs: the artifact's dealer plus online time against PriX's
-    # record run; each phase alone is reported next to it.
-    assert sig["impl"]["time"] == pytest.approx((60.0 + 180.0) / 100.0)
-    assert sig["prot"]["time"] == pytest.approx(120.0 / 39.0)
+    # Whole runs are offline + online for every system: the artifact's dealer
+    # and PriX's generation of its recorded randomness (`time_offline_s`, which
+    # excludes the record run's live pass); each phase alone is reported next
+    # to it.
+    assert sig["impl"]["time"] == pytest.approx((60.0 + 180.0) / (100 + 80))
+    assert sig["prot"]["time"] == pytest.approx((120.0 + 90) / (39 + 26))
     assert sig["impl"]["time_online"] == pytest.approx(180.0 / 80.0)
-    assert sig["impl"]["time_offline"] == pytest.approx(60.0 / 20.0)
+    assert sig["impl"]["time_offline"] == pytest.approx(60.0 / 100.0)
     for block in dec.values():
         for metric, tot in block["tot"].items():
             parts = [f[metric] for k, f in block.items() if k != "tot"]
@@ -3608,17 +3618,17 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
         "DecompSigmaProtRoundsX": "1.7",
         "DecompSigmaTotRoundsX": "13.1",
         "DecompSigmaRingOnlineX": "0.63",
-        "DecompSigmaImplCpuX": "2.4",
-        "DecompSigmaTotCpuX": "6.2",
-        "DecompSigmaImplCpuOfflineX": "3.0",
+        "DecompSigmaImplCpuX": "1.3",
+        "DecompSigmaTotCpuX": "3.7",
+        "DecompSigmaImplCpuOfflineX": "0.60",
         "DecompSigmaProtCpuOnlineX": "3.5",
         "DecompSigmaImplGpuX": "0.80",
-        "DecompFuseImplCpuX": "50.0",
+        "DecompFuseImplCpuX": "35.7",
         "DecompFuseImplCpuOnlineX": "100",
-        "DecompFuseImplCpuOfflineX": "16.7",
+        "DecompFuseImplCpuOfflineX": "10.0",
         "DecompFuseImplKeyX": "14.7",
         "DecompFuseUnreusedKeyKB": "15.6",
-        "DecompFuseModelImplGpuX": "1.9",
+        "DecompFuseModelImplGpuX": "1.4",
         "DecompFuseModelImplGpuOnlineX": "1.3",
         "DecompCurlImplCpuX": "4.0",
         "DecompCurlImplCpuOnlineX": "7.0",
@@ -3633,7 +3643,7 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     assert r"875.0\,ms (375.0\,ms + 500.0\,ms)" in tex
     assert r"3.50\,s &" in tex  # the artifact has no phases to split
     assert r"240.00\,s (60.00\,s + 180.00\,s)" in tex
-    assert r"39.00\,s (13.00\,s + 26.00\,s)" in tex
+    assert r"65.00\,s (39.00\,s + 26.00\,s)" in tex
     assert r"5.00\,s (1.00\,s + 4.00\,s)" in tex
     # No offline time from the SIGMA GPU artifact: the GPU column stays on
     # the online phase for every system of the block.
@@ -3645,10 +3655,13 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     import tables_fidelity as tf
 
     rec = tf._model_rec(
-        {"online_time_s_median": 0.8, "dealer_time_s_median": 2.0},
-        record_run=False,
+        {"online_time_s_median": 0.8, "dealer_time_s_median": 2.0}
     )
     assert rec["total"] == pytest.approx(2.8)
+    # PriX entries too: offline (generation of the recorded randomness) adds
+    # to online, even when it is shorter than the online phase.
+    rec = tf._model_rec({"time_s": 0.3, "time_offline_s": 0.1})
+    assert rec["total"] == pytest.approx(0.4)
 
     # A refused GPU input empties the GPU cells and keeps the CPU table.
     mixed_gpu = {

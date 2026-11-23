@@ -307,6 +307,7 @@ class TestPresetConfigs(unittest.TestCase):
             "sigma_mid",
             "sigma_big",
             "spline_narrow",
+            "spline_deg2",
             "spline_grotto",
             "wave_egk",
             "fusefss_egk",
@@ -380,9 +381,11 @@ class TestPresetLists(unittest.TestCase):
             ),
             "README.md mode loop": loop("README.md"),
             "docs/quickstart.md mode loop": loop("docs/quickstart.md"),
-            "examples/07_tpu.ipynb mode loop": loop("examples/07_tpu.ipynb"),
-            "examples/08_real_model_accuracy.ipynb mode loop": loop(
-                "examples/08_real_model_accuracy.ipynb"
+            "examples/08_colab_tpu.ipynb mode loop": loop(
+                "examples/08_colab_tpu.ipynb"
+            ),
+            "examples/04_real_model_accuracy.ipynb mode loop": loop(
+                "examples/04_real_model_accuracy.ipynb"
             ),
             "docs/api_reference.md set_mode": set(
                 re.findall(r'`"(\w+)"`', api.group(1))
@@ -404,7 +407,7 @@ class TestPresetLists(unittest.TestCase):
 class TestTables(unittest.TestCase):
     def setUp(self):
         self.prix, self.cfg = _load("wave")
-        from prix.luts import LookupTables
+        from prix.approximations.luts import LookupTables
 
         self.LT = LookupTables
 
@@ -474,8 +477,8 @@ class TestTables(unittest.TestCase):
         self.assertAlmostEqual(t[17 * 128 + 64], 3**-0.5, places=4)
 
     def test_spline_lut_differs_from_bior(self):
+        from prix.approximations.luts import LookupTables
         from prix.config import cfg
-        from prix.luts import LookupTables
 
         with cfg.temp_override(
             {
@@ -750,7 +753,7 @@ def _party_variants(names):
 
 def _party_range_probe():
     import prix
-    from prix import ringprobe
+    from prix.diagnostics import ringprobe
 
     ringprobe.reset_range()
     ringprobe.enable_range(True, mode="record")
@@ -996,7 +999,7 @@ class TestMPCNumerics(unittest.TestCase):
     def test_range_probe_unit_and_mpc(self):
         import warnings
 
-        from prix import ringprobe
+        from prix.diagnostics import ringprobe
 
         ringprobe.reset_range()
         ringprobe.enable_range(True, mode="record")

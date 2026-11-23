@@ -180,7 +180,7 @@ def worker(spec):
     if fss_prg or fss_prg_rounds is not None or prng:
         from benchmark_fss_modes import _resolve_fss_prg
 
-        from prix.random import sync_prng_mode
+        from prix.runtime.jit import sync_prng_mode
 
         if fss_prg:
             cfg.mpc.fss_prg = _resolve_fss_prg(fss_prg)

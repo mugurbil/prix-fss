@@ -20,7 +20,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BASELINES="$(cd "$HERE/.." && pwd)"
 SIGMA_DIR="${SIGMA_DIR:-$BASELINES/third_party/ezpc/GPU-MPC/experiments/sigma}"
 
-PARTY=both; PEER=127.0.0.1; GPUS=0,1; MODEL=bert-base; SEQ=128; THREADS="$(nproc)"; REPS=1; NETEM=""; IFACE="${IFACE:-lo}"
+PARTY=both; PEER=127.0.0.1; GPUS=0,1; MODEL=bert-base; SEQ=128; THREADS="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 1)"; REPS=1; NETEM=""; IFACE="${IFACE:-lo}"
 OUT=""; DRY=0; GPUS_SET=0
 while [[ $# -gt 0 ]]; do
   case "$1" in

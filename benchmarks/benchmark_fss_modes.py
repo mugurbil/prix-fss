@@ -46,9 +46,12 @@ them):
                       mae_p90 alongside); --sessions S pools S independent
                       party sessions, each with fresh OS-entropy MPC seeds
 With --online-only also:
-  time_offline_s          wall-clock of the record run (randomness generation +
-                          one online pass); models also get
-                          total_time_offline_s[_extrapolated] over the layers
+  time_offline_s          generation and staging of the stored randomness
+                          during the record run (`Bundle.offline_ms`; the
+                          record run's live pass is excluded), so
+                          time_offline_s + time_s is one whole run; models
+                          also get total_time_offline_s[_extrapolated] over
+                          the layers
   preproc_held_bytes_1p   correlated randomness ONE party holds for the online
                           phase
 Models: one block is measured and 12/24-layer totals are named *_extrapolated
@@ -72,7 +75,7 @@ describe + diff hash, the fully resolved config and its hash, the EFFECTIVE PRGs
 (FSS kernel tag and Beaver PRNG), CPU model, load average, core affinity /
 PRIX_PIN_CORES, timestamp. The run aborts when the 1-min load average exceeds
 --max-load (default 2) unless --ignore-load. Core pinning: PRIX_PIN_CORES=1
-(implemented by prix.launcher).
+(implemented by prix.runtime.launcher).
 
 Usage:
   # CPU, all variants:
@@ -216,7 +219,7 @@ def apply_variant(
     """Load the variant's preset and apply its knobs + `extra` overrides.
 
     Must be called inside a party process. PRG overrides are applied last and
-    `prix.random.sync_prng_mode()` is called so compiled kernels follow
+    `prix.runtime.sync_prng_mode()` is called so compiled kernels follow
     `cfg.mpc.prng`. Returns the variant title.
     """
     mode, lut_trunc, prod_trunc, title = variant_spec(key)
@@ -234,7 +237,7 @@ def apply_variant(
         cfg.mpc.fss_prg = _resolve_fss_prg(fss_prg)
     if fss_prg_rounds is not None:
         cfg.mpc.fss_prg_rounds = int(fss_prg_rounds)
-    from prix.random import sync_prng_mode
+    from prix.runtime.jit import sync_prng_mode
 
     sync_prng_mode()
     return title
@@ -247,7 +250,7 @@ def _resolve_fss_prg(name):
     import jax
 
     try:
-        from prix.random import _get_aes_lib
+        from prix.runtime.csrc_loader import _get_aes_lib
 
         if jax.default_backend() == "cpu" and _get_aes_lib():
             return "aes128"
@@ -257,10 +260,13 @@ def _resolve_fss_prg(name):
 
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from examples.llms.models import inkling as _inkling  # noqa: E402
 from examples.llms.models import moe as _moe  # noqa: E402
 from examples.llms.models.modern import MODERN_BLOCKS  # noqa: E402
 
 _moe.register(MODERN_BLOCKS)
+_inkling.register(MODERN_BLOCKS)
+_LAYER_PLAN = {**_moe.LAYER_PLAN, **_inkling.LAYER_PLAN}
 
 MODELS = {
     # name: (d_model, heads, ffn, seq_len, n_layers)
@@ -321,7 +327,8 @@ MODEL_NOTES = {
         "MoE layer and the *_extrapolated totals cover the 26 MoE layers "
         "(the dense layer 0 is not included); moonlight_moe_full measures all "
         "27 layers"
-    )
+    ),
+    **_inkling.MODEL_NOTES,
 }
 
 
@@ -383,9 +390,9 @@ def _timed(fn, repeats, c, ref=None):
     per-repeat samples are stored.
 
     With --online-only, each repeat first records `fn`'s correlated randomness
-    (offline; its wall time is reported as `time_offline_s`, and key bytes
-    come from this run because replay calls no generator) and then times `fn`
-    under replay (`time_s` = online only).
+    (offline; the time to generate and stage the stored material is reported
+    as `time_offline_s`, and key bytes come from this run because replay calls
+    no generator) and then times `fn` under replay (`time_s` = online only).
     """
     import prix.dealer as dealer
 
@@ -481,7 +488,7 @@ def _build_model(mname):
         if full:
             return factory(n_layers), d, L, n_layers, n_layers
         # Extrapolate one block over layers of its kind (Moonlight: 26 MoE).
-        n_extrap = _moe.LAYER_PLAN.get(base, {}).get("n_moe_layers", n_layers)
+        n_extrap = _LAYER_PLAN.get(base, {}).get("n_moe_layers", n_layers)
         return factory(1), d, L, n_extrap, None
     d, h, ffn, L, n_layers = MODELS[base]
     # Stack block n_layers times for a measured (not extrapolated) encoder.
@@ -726,13 +733,11 @@ def run_variant(
         )
         if mname.removesuffix("_full") in MODEL_NOTES:
             st["note"] = MODEL_NOTES[mname.removesuffix("_full")]
-        if mname.removesuffix("_full") in _moe.LAYER_PLAN:
+        if mname.removesuffix("_full") in _LAYER_PLAN:
             st.update(
                 {
                     f"model_{k}": v
-                    for k, v in _moe.LAYER_PLAN[
-                        mname.removesuffix("_full")
-                    ].items()
+                    for k, v in _LAYER_PLAN[mname.removesuffix("_full")].items()
                 }
             )
         res["models"][mname] = add_totals(st, n_layers, measured)
@@ -846,16 +851,16 @@ def _party_main(args):
 
     global ONLINE_ONLY
     ONLINE_ONLY = bool(getattr(args, "online_only", False))
-    _moe.BENCH_OVERRIDES.update(
-        {
-            k: v
-            for k, v in (
-                ("routing", getattr(args, "moe_routing", None)),
-                ("topk_method", getattr(args, "topk_method", None)),
-            )
-            if v
-        }
-    )
+    moe_ovr = {
+        k: v
+        for k, v in (
+            ("routing", getattr(args, "moe_routing", None)),
+            ("topk_method", getattr(args, "topk_method", None)),
+        )
+        if v
+    }
+    _moe.BENCH_OVERRIDES.update(moe_ovr)
+    _inkling.BENCH_OVERRIDES.update(moe_ovr)
     out = {}
     for key in args.variants:
         out[key] = run_variant(

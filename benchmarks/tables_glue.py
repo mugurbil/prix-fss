@@ -63,6 +63,7 @@ VARIANT_LABELS = {
     "sigma_big": "SIGMA (8x tables)",
     "spline_egk": "PriX spline (TruncPr)",
     "spline_narrow": "PriX spline (gates to 2^7)",
+    "spline_deg2": "PriX spline (degree-2 gates)",
     "spline_grotto": "PriX spline (Grotto selection)",
     "wave_egk": "Wave (TruncPr)",
     "fusefss_egk": "FuseFSS (TruncPr)",

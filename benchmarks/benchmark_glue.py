@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""End-to-end downstream accuracy and multi-layer error benchmark for PriX.
+"""End-to-end downstream accuracy and multi-layer error benchmark for PriX.
 
 Evaluates full 2-layer and 12-layer fine-tuned Hugging Face models across all
 PriX presets:
@@ -116,12 +116,6 @@ DEFAULT_VARIANTS = [
 CACHE_DIR = os.path.join(HERE, "results", "cache", "glue")
 VIT_DEFAULT_N = 64
 KEY_VERSION = 1  # bump when the checkpoint record format changes
-
-
-def _f1_binary(preds, labels):  # kept for backward compatibility
-    from merge_glue_shards import f1_binary
-
-    return f1_binary(preds, labels)
 
 
 def _extract_weights(model):

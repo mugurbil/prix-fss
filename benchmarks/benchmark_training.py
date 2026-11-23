@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Private training benchmark: PriX vs plaintext vs CrypTen (2 parties).
+"""Private training benchmark: PriX vs plaintext vs CrypTen (2 parties).
 
 Models follow CrypTen's tutorials: logistic regression (784->10), a
 2-hidden-layer MLP (784->128->128->10), and LeNet (conv-pool-conv-pool-fc) on
@@ -127,7 +127,7 @@ def _layers(name):
     Built once, outside any JAX trace, without advancing PriX's global
     parameter-init key.
     """
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     old = pm._PARAM_KEY
     try:
@@ -153,7 +153,7 @@ def init_params(name, seed=0):
     """Return initial shared params: {'<layer>.<param>': float32 ndarray}."""
     import jax
 
-    import prix.nn.module as pm
+    import prix.nn.base as pm
 
     old = pm._PARAM_KEY
     pm._PARAM_KEY = jax.random.PRNGKey(int(seed))

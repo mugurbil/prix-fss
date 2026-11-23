@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-r"""Private BERT-base GLUE inference with the official SHAFT artifact.
+"""Private BERT-base GLUE inference with the official SHAFT artifact.
 
 Follows SHAFT's ``examples/text-classification/run_glue_private.py``
 (``ct.nn.from_pytorch`` of the Hugging Face

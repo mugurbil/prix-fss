@@ -57,7 +57,7 @@ def build_model(kind):
     """Return one of Curl's model classes, sized for the workload."""
     from examples.llms.models.bert import BertModel
     from examples.llms.models.bert import BertTiny
-    from examples.llms.models.gpt2 import GPT
+    from examples.llms.models.gpt import GPT
     from examples.llms.models.modern_bert import ModernBertModel
 
     if kind == "bert":

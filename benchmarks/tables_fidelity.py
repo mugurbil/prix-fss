@@ -29,6 +29,7 @@ PRESET_LABELS = {
     "sigma_big": r"SIGMA, $8\times$ tables",
     "spline_egk": r"PriX spline, $\mathsf{TruncPr}$",
     "spline_narrow": r"PriX spline, gates to $2^7$",
+    "spline_deg2": "PriX spline, degree-2 gates",
     "spline_grotto": "PriX spline, Grotto selection",
     "wave_egk": r"Wave, $\mathsf{TruncPr}$",
     "fusefss_egk": r"FuseFSS, $\mathsf{TruncPr}$",
@@ -632,21 +633,19 @@ def _fmt_time(s):
     return f"{s:.2f}\\,s" if s >= 1.0 else f"{s * 1e3:.1f}\\,ms"
 
 
-def _whole_run(online, offline, record_run):
+def _whole_run(online, offline):
     """Whole-run seconds from an online time and a driver's offline time.
 
-    PriX drivers report the record run (generation plus one online pass), so
-    it is the whole run itself; the artifact drivers report the dealer
-    process, which adds to the online time.
+    Every driver reports the offline phase alone (PriX: generating and staging
+    the stored randomness, `Bundle.offline_ms`; the artifacts: their dealer),
+    so a whole run is the two added.
     """
     if online is None or offline is None:
         return None
-    if record_run:
-        return offline if offline > online else None
     return offline + online
 
 
-def _model_rec(st, record_run):
+def _model_rec(st):
     """Bytes and seconds of one model entry (PriX or official artifact)."""
     if not isinstance(st, dict):
         return None
@@ -675,7 +674,7 @@ def _model_rec(st, record_run):
             st.get("key_bytes_P0"),
         ),
         "time": online,
-        "total": _whole_run(online, _model_offline(st), record_run),
+        "total": _whole_run(online, _model_offline(st)),
         "mae": _first(st.get("mae")),
     }
 
@@ -693,8 +692,7 @@ def _variants(doc):
 
 def _prix_model(doc, vkey, m_key):
     return _model_rec(
-        ((_variants(doc).get(vkey) or {}).get("models") or {}).get(m_key),
-        record_run=True,
+        ((_variants(doc).get(vkey) or {}).get("models") or {}).get(m_key)
     )
 
 
@@ -702,12 +700,12 @@ def _sigma_model(doc, m_key):
     for vk in ("sigma_official_cpu", "sigma_official_gpu"):
         st = ((_variants(doc).get(vk) or {}).get("models") or {}).get(m_key)
         if st:
-            return _model_rec(st, record_run=False)
+            return _model_rec(st)
     runs = (doc or {}).get("runs") or {}
     r_vars = (runs.get(_SIGMA_GPU_TAGS.get(m_key)) or {}).get("variants") or {}
     for vb in r_vars.values():
         if isinstance(vb, dict):
-            return _model_rec(vb, record_run=False)
+            return _model_rec(vb)
     return None
 
 
@@ -748,7 +746,7 @@ def _pytorch_times(doc, mode, artifact):
     }
 
 
-def _gate_rec(st, record_run, key=None, mae=None, tex=None):
+def _gate_rec(st, key=None, mae=None, tex=None):
     """Row of one scalar gate on CPU: per-element bytes, batch seconds."""
     online = _scaled(st.get("time_ms"), 1e-3)
     counters = {
@@ -761,7 +759,7 @@ def _gate_rec(st, record_run, key=None, mae=None, tex=None):
         ),
         "mae": _first(mae, st.get("mae")),
     }
-    total = _whole_run(online, _first(st.get("time_offline_s")), record_run)
+    total = _whole_run(online, _first(st.get("time_offline_s")))
     return _row(counters, cpu={"time": online, "total": total}, tex=tex)
 
 
@@ -769,7 +767,6 @@ def _official_gate_rec(st):
     """Upstream FuseFSS gate: fresh-mask key and interior MAE in the chain."""
     return _gate_rec(
         st,
-        record_run=False,
         key=st.get("key_bytes_per_elem_unreused"),
         mae=st.get("mae_interior"),
         tex={"key": _fmt_fuse_key(st) + r"\,B", "mae": _fmt_mae_cell(st)},
@@ -902,8 +899,8 @@ def decomp_blocks(
         )
         fuse_chain = [
             _official_gate_rec(fsp),
-            _gate_rec(pf_g, record_run=True),
-            *((_gate_rec(px_g, record_run=True),) if include_spline else ()),
+            _gate_rec(pf_g),
+            *((_gate_rec(px_g),) if include_spline else ()),
         ]
         fuse_factors = (
             (("Impl", r"Impl.$^{\S\P}$"), ("Prot", "Prot."))
@@ -927,9 +924,7 @@ def decomp_blocks(
     # FuseFSS: 12-layer BERT-base through the artifact's CUDA bridge.
     f_gpu = _variants(fusefss_gpu).get("fusefss_official_gpu") or {}
     models = [
-        _model_rec(
-            (f_gpu.get("models") or {}).get("bert_base"), record_run=False
-        ),
+        _model_rec((f_gpu.get("models") or {}).get("bert_base")),
         _prix_model(prix_gpu, "fusefss", "bert_base"),
         *(
             (_prix_model(prix_gpu, "spline", "bert_base"),)

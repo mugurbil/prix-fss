@@ -47,7 +47,7 @@
 #   multidevice      multi-TPU / multi-GPU tensor-parallel inference + data-parallel training   (~30 min)
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables (~10 s)
 #   Optional manual stages outside `all`: glue_subset1000, modern, multihost, moe,
-#                    training_mnist, accuracy, ring_sweep, embedding.
+#                    inkling, training_mnist, accuracy, ring_sweep, embedding.
 #
 # Environment:
 #   DEVICE        accelerator backend: cpu (default), cuda (or GPU=1), or tpu
@@ -55,7 +55,7 @@
 #   OUT           results directory (FULL default: benchmarks/results; SMOKE default: /tmp/prix_smoke_<date>)
 #   PRG_FLAGS     PRG flags passed to every MPC driver (CPU default: --fss-prg auto --prng aes128;
 #                 cuda/tpu default: --fss-prg auto --prng auto)
-#   PRIX_PIN_CORES  core pinning in prix.launcher (FULL CPU default: 1)
+#   PRIX_PIN_CORES  core pinning in prix.runtime.launcher (FULL CPU default: 1)
 #   PRIX_LOAD_WAIT_S  seconds a timing run waits for loadavg_1m to fall below --max-load before
 #                 aborting (FULL default: 900)
 #   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
@@ -261,6 +261,20 @@ stage_moe() {
         --moe-routing "$r" --topk-method "$t" $PRG_FLAGS $LOADF \
         --out "$OUT/moe_${r}_${t}_cpu_${CPU}.json" || return 1
     done
+  done
+}
+
+stage_inkling() {
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes spline --models inkling2_tiny_loop --skip-primitives --skip-sublayers --repeats 1 --online-only \
+      --moe-routing oblivious --topk-method pairwise $PRG_FLAGS $LOADF \
+      --out "$OUT/inkling_smoke_cpu_${CPU}.json"
+    return
+  fi
+  for r in oblivious revealed; do
+    $FSS --modes spline --models inkling2_mini,inkling2_mini_full_attn --skip-primitives --skip-sublayers --repeats 3 --online-only \
+      --moe-routing "$r" --topk-method pairwise $PRG_FLAGS $LOADF \
+      --out "$OUT/inkling_${r}_pairwise_cpu_${CPU}.json" || return 1
   done
 }
 

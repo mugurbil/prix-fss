@@ -1288,6 +1288,10 @@ def fss_ablation_table(d):
             r"activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow})",
         ),
         (
+            "spline_deg2",
+            r"degree-2 activation and exp gates (\texttt{spline\_deg2})",
+        ),
+        (
             "spline_grotto",
             r"Grotto DPF selection instead of the vector DCF "
             r"(\texttt{spline\_grotto})",
@@ -2311,15 +2315,8 @@ _PRG_TAGS = {
 
 
 def _prg_runs():
-    """Return {prg: results} from fss_prg_<key>[_<cpu>].json.
-
-    Also accepts legacy fss_prg_cost_cpu_<key>.json.
-    """
-    runs = {}
-    for k, _ in PRG_CONFIGS:
-        runs[k] = load(f"fss_prg_{k}.json") or load(
-            f"fss_prg_cost_cpu_{k}.json"
-        )
+    """Return {prg: results} from fss_prg_<key>[_<cpu>].json."""
+    runs = {k: load(f"fss_prg_{k}.json") for k, _ in PRG_CONFIGS}
     return {k: v for k, v in runs.items() if v}
 
 
