@@ -3,15 +3,17 @@
 # spline gates (24 intervals; SiLU and exp 32) that index and evaluate the
 # full-precision opened input (spline_frac_bits = spline_poly_bits = f), so no
 # opened value is shifted locally and every output is independent of the
-# masks; one ARS truncation follows each gate (2 rounds, 16 B/elem online).
-# Degree 1 keeps the vector DCF payload at two words and the gate output at
-# 2^(f+12) (exp 2^(f+16)), so the gate and its ARS have smaller keys than
-# degree-2 gates (variant spline_deg2), whose lower per-gate error does not
-# change released models' predictions. Variant spline_egk trades this for
-# 1-round gates under Curl's cutoff-revealing functionality: TruncPr, a coarse
-# gate index (whose narrower output scale lets the gate defer its output shift
-# into the next product) and gates that read the producing matmul's
-# untruncated output; the last two shift opened values locally. Log, sqrt and
+# masks. Degree 1 keeps the vector DCF payload at two words and the gate's
+# scale at 2^(f+12) (exp 2^(f+16)), within the deferred 2^(f+14) at full
+# precision, so each gate returns its output in 1 round (8 B/elem online) and
+# the next product's ARS removes the 14 extra bits (spline_defer_shift); the
+# degree-2 gates of variant spline_deg2 have lower per-gate error, which does
+# not change released models' predictions, but need their own ARS (2 rounds)
+# and larger keys. Variant spline_egk adds what Curl's cutoff-revealing
+# functionality allows: TruncPr, a coarse gate index (a shorter gate key),
+# power gates keeping 14 extra output bits, and gates that read the producing
+# matmul's untruncated output; the coarse index and the matmul read shift
+# opened values locally. Log, sqrt and
 # trigonometry are first-order Chebyshev-node spline LUTs (method: spline_lut)
 # with Wave's Grotto DPF + arithmetic DCF indexing and deferred output shift
 # (lut_scale_bits: 12, lut_defer_shift: True); reciprocal and inv_sqrt are
@@ -24,6 +26,9 @@ encoder:
   lut_indexing: "wave"
   lut_scale_bits: 12
   lut_defer_shift: True
+  spline_scale_bits: 14
+  spline_defer_shift: True   # activation and exp gates return at 2^(f+14) in 1 round; the next product's ARS removes the 14 bits
+  power_defer_shift: False   # power gates truncate to f: their extra bits would widen the Q/K/V and softmax products' truncations
 functions:
   max:
     method: "tree"

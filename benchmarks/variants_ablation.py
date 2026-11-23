@@ -126,11 +126,11 @@ _TABLE_HAAR = dict(
 )
 
 # spline_egk: spline's activation and exp gates on a coarse index of the
-# opened input, deferring their output shift, under TruncPr.
+# opened input (still deferring their output shift, as in spline), and power
+# gates keeping 14 extra output bits too (free under TruncPr), under TruncPr.
 _SPLINE_EGK = {
     "encoder.truncation": "egk",
-    "encoder.spline_scale_bits": 14,
-    "encoder.spline_defer_shift": True,
+    "encoder.power_defer_shift": True,
     "encoder.matmul_defer_shift": True,
     "functions.exp.spline_frac_bits": 6,
     "functions.exp.spline_poly_bits": 12,
@@ -224,12 +224,14 @@ ABLATION_VARIANTS = {
             "functions.sigmoid_tanh.spline_intervals": 16,
             "functions.exp.spline_degree": 2,
             "functions.exp.spline_intervals": 16,
+            "encoder.spline_defer_shift": False,
         },
         "spline with degree-2 activation and exp gates (16 intervals): "
-        "payload p = 3 instead of 2 and output scale 2^44 (exp 2^48) instead "
-        "of 2^28 (2^32), so each gate's vector DCF and its ARS truncation (28 "
-        "instead of 12 bits; exp 32 instead of 16) grow, for 2-5x lower "
-        "per-gate error and fewer intervals to evaluate online",
+        "payload p = 3 instead of 2, and an output scale of 2^44 (exp 2^48) "
+        "too wide to defer into the next product at full precision, so each "
+        "gate takes 2 rounds (16 B/elem) with its own 28-bit (exp 32-bit) ARS "
+        "instead of 1 round, for 2-5x lower per-gate error and fewer "
+        "intervals to evaluate online",
     ),
     "spline_egk": (
         "spline",

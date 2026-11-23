@@ -283,11 +283,11 @@ def _empty_spline_party():
 
     empty = prix.array(np.zeros((0, 4), dtype=np.float32), src=0)
     non_empty = prix.array(np.ones((1, 4), dtype=np.float32), src=0)
-    with prix.cfg.temp_override({"encoder.spline_defer_shift": True}):
+    with prix.cfg.temp_override({"encoder.power_defer_shift": True}):
         defer_empty = int(empty.inv_sqrt().precision)
         defer_nonempty = int(non_empty.inv_sqrt().precision)
     p0 = prix.array(np.array([4, 16], dtype=np.int64), src=0, precision=0)
-    with prix.cfg.temp_override({"encoder.spline_defer_shift": False}):
+    with prix.cfg.temp_override({"encoder.power_defer_shift": False}):
         nodefer_empty = int(empty.inv_sqrt().precision)
         nodefer_nonempty = int(non_empty.inv_sqrt().precision)
         p0_inv_sqrt = np.asarray(p0.inv_sqrt().reconstruct())
@@ -694,7 +694,8 @@ class TestSplinePreset(unittest.TestCase):
             prix.cfg.load_config("spline")
             r = prix.run(_fss_spline_party, world_size=2, timeout=600)
 
-        # 2 rounds and 4096 bytes (open + ARS, 16 B/elem for N=256) at f
+        # 1 round and 2048 bytes (open, 8 B/elem for N=256) at f + 14: the
+        # next product's ARS removes the deferred bits
         x64 = r["x_np"].astype(np.float64)
         ref_dict = {
             "gelu": 0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
@@ -705,26 +706,27 @@ class TestSplinePreset(unittest.TestCase):
         }
         for name, ref in ref_dict.items():
             rounds, nbytes, prec, got = r[name]
-            self.assertEqual(rounds, 2, f"spline/{name}_rounds")
-            self.assertEqual(nbytes, 4096, f"spline/{name}_bytes")
-            self.assertEqual(prec, 16, f"spline/{name}_prec")
+            self.assertEqual(rounds, 1, f"spline/{name}_rounds")
+            self.assertEqual(nbytes, 2048, f"spline/{name}_bytes")
+            self.assertEqual(prec, 30, f"spline/{name}_prec")
             np.testing.assert_allclose(
                 got, ref, atol=5e-3, err_msg=f"spline/{name}"
             )
 
-        # exp in 2 rounds, 4096 bytes
+        # exp in 1 round, 2048 bytes, at f + 14
         x_pos64 = r["x_pos_np"].astype(np.float64)
         exp_rounds, exp_bytes, exp_prec, exp_got = r["exp"]
-        self.assertEqual(exp_rounds, 2, "spline/exp_rounds")
-        self.assertEqual(exp_bytes, 4096, "spline/exp_bytes")
-        self.assertEqual(exp_prec, 16, "spline/exp_prec")
+        self.assertEqual(exp_rounds, 1, "spline/exp_rounds")
+        self.assertEqual(exp_bytes, 2048, "spline/exp_bytes")
+        self.assertEqual(exp_prec, 30, "spline/exp_prec")
         np.testing.assert_allclose(
             exp_got, np.exp(-x_pos64), atol=5e-3, err_msg="spline/exp"
         )
 
-        # (x.gelu() @ w) executes in 4 rounds total: 2 gate + 1 open + 1 ARS
+        # (x.gelu() @ w) executes in 3 rounds total: 1 gate + 1 open + 1 ARS
+        # (the product's ARS also removes the gate's 14 deferred bits)
         prod_rounds, prod_prec, prod_val = r["prod"]
-        self.assertEqual(prod_rounds, 4, "spline/prod_rounds")
+        self.assertEqual(prod_rounds, 3, "spline/prod_rounds")
         self.assertEqual(prod_prec, 16, "spline/prod_prec")
 
         # Softmax on (4, 128) executes in 20 rounds
@@ -821,20 +823,21 @@ class TestSplinePreset(unittest.TestCase):
         A coarse index (with its reduced Horner bits) is Curl-only and
         raises; `spline_poly_bits` alone is clamped to the full-precision
         index; a deferred degree-2 gate would need reduced Horner bits to fit
-        2^(f+14) and raises instead of reducing them; a deferred degree-1
-        gate fits at full precision and stays a 1-round standard gate.
+        2^(f+14) and raises instead of reducing them (spline_deg2 turns
+        deferral off); spline's deferred degree-1 gate fits at full precision
+        and stays a 1-round standard gate.
         """
         x = np.linspace(-3.5, 3.5, 64).astype(np.float32)
         deg2 = {
             "functions.gelu.spline_degree": 2,
             "functions.gelu.spline_intervals": 16,
         }
-        defer = {"encoder.spline_defer_shift": True}
         cases = {
             "coarse": {"functions.gelu.spline_frac_bits": 6},
             "poly": {"functions.gelu.spline_poly_bits": 11},
-            "deg2_defer": {**deg2, **defer},
-            "deg1_defer": defer,
+            "deg2_defer": deg2,
+            "deg2": {**deg2, "encoder.spline_defer_shift": False},
+            "spline": {},
         }
         for dealer in ("online", "simulated"):
             with self.subTest(dealer=dealer):
@@ -852,15 +855,18 @@ class TestSplinePreset(unittest.TestCase):
                     self.assertRegex(got[name][1], pattern)
                 xq = np.round(x.astype(np.float64) * 2.0**16) / 2.0**16
                 ref = 0.5 * xq * (1 + erf(xq / np.sqrt(2)))
-                # Clamped poly bits: the plain 2-round gate, same output.
-                status, rounds, nbytes, prec, y = got["poly"]
-                self.assertEqual(status, "ok")
-                self.assertEqual((rounds, nbytes, prec), (2, 16 * x.size, 16))
-                self.assertLess(np.abs(y - ref).max(), 2e-3)
-                status, rounds, nbytes, prec, y = got["deg1_defer"]
-                self.assertEqual(status, "ok")
-                self.assertEqual((rounds, nbytes), (1, 8 * x.size))
-                self.assertEqual(prec, 16 + 14)
+                # spline and clamped poly bits: 1 round at f + 14; degree 2
+                # without deferral: 2 rounds (its own ARS) at f.
+                for name, cost in (
+                    ("spline", (1, 8 * x.size, 16 + 14)),
+                    ("poly", (1, 8 * x.size, 16 + 14)),
+                    ("deg2", (2, 16 * x.size, 16)),
+                ):
+                    status, rounds, nbytes, prec, y = got[name]
+                    self.assertEqual(status, "ok", name)
+                    self.assertEqual((rounds, nbytes, prec), cost, name)
+                    self.assertLess(np.abs(y - ref).max(), 2e-3, name)
+                np.testing.assert_array_equal(got["poly"][4], got["spline"][4])
                 self.assertLess(np.abs(y - ref).max(), 2e-3)
 
     def test_fss_activation_gates_beyond_narrow_domain(self):
@@ -895,12 +901,12 @@ class TestSplinePreset(unittest.TestCase):
         self.assertGreater(errs["spline_narrow"][~small].max(), 100.0)
 
     def test_spline_gates_beat_sigma_key_and_rounds(self):
-        """spline's degree-1 gates: 2 rounds, smaller keys than sigma."""
+        """spline's degree-1 gates: 1 round, smaller keys than sigma."""
         from scipy.special import expit
 
-        # Degree 1, 29 levels: (28*16 + 30*16 + 24) B vector DCF plus the
-        # output ARS: 12 bits (320 B) for activations, 16 (416 B) for exp.
-        act_key, exp_key = 952 + 320, 952 + 416
+        # Degree 1, 29 levels: (28*16 + 30*16 + 24) B vector DCF, output at
+        # 2^(f+14) for the next product's ARS, so no ARS of its own.
+        act_key = exp_key = 952
         # fn: (reference, core range, MAE bound, key B/elem). Activation MAE
         # bounds sit below sigma's core MAE (gelu 7.0e-4, silu 6.3e-4, erf
         # 1.8e-2, tanh 1.4e-2, sigmoid 8.5e-3) and keys below its 1392-1512 B;
@@ -946,8 +952,8 @@ class TestSplinePreset(unittest.TestCase):
                     # Every input up to |x| = 500 inside the gate's domain.
                     self.assertLess(err[:512].mean(), mae_max, (dealer, fn))
                     self.assertLess(err.max(), 3e-3, (dealer, fn))
-                    self.assertEqual(rounds, 2, (dealer, fn))
-                    self.assertEqual(nbytes, 16 * n, (dealer, fn))
+                    self.assertEqual(rounds, 1, (dealer, fn))
+                    self.assertEqual(nbytes, 8 * n, (dealer, fn))
                     self.assertEqual(key, key_b * n, (dealer, fn))
 
     def test_fss_inv_sqrt_spline_gate(self):
@@ -963,7 +969,7 @@ class TestSplinePreset(unittest.TestCase):
             for defer in (True, False):
                 with prix.cfg.temp_override({}):
                     prix.cfg.load_config("spline")
-                    prix.cfg.encoder.spline_defer_shift = defer
+                    prix.cfg.encoder.power_defer_shift = defer
                     prix.cfg.mpc.dealer = dlr
                     prix.cfg.mpc.simulated_dealer = dlr == "simulated"
                     rounds, nbytes, prec, got = prix.run(
@@ -1142,8 +1148,9 @@ class TestSplinePreset(unittest.TestCase):
         self.assertEqual(gemm_prec, 16)
         self.assertEqual(y_prec, 28)
         self.assertFalse(accepted)
-        self.assertEqual(gelu_rounds, 3)
-        self.assertEqual(out_prec, 16)
+        # 1 ARS of the deferred log output to f, then the 1-round gate
+        self.assertEqual(gelu_rounds, 2)
+        self.assertEqual(out_prec, 30)
         np.testing.assert_allclose(got, ref, atol=1e-2)
 
     def test_fss_lut_vs_bior_cost_and_accuracy(self):
@@ -2107,8 +2114,8 @@ class TestActivationRange(unittest.TestCase):
             )
         costs["offline"] = off[:2]
         self.assertLess(np.abs(off[2] - ref).max(), 1e-3, "offline")
-        # one opening of x + r and one ARS, whatever the dealer
-        self.assertEqual(set(costs.values()), {(2, 16 * x.size)}, costs)
+        # one opening of x + r, whatever the dealer
+        self.assertEqual(set(costs.values()), {(1, 8 * x.size)}, costs)
 
     def test_out_of_domain_input_wraps(self):
         x = np.array([1.0, 5000.0], dtype=np.float32)

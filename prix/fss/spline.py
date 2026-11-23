@@ -852,15 +852,16 @@ def power_params(fn_name, fcfg, f):
 def power_gate(x, fn_name, fcfg, out_scale: float = 1.0):
     """Evaluates power gate `fn_name` on `x` (2 rounds, 16 B/elem online).
 
-    With `encoder.spline_defer_shift`, the output keeps `spline_scale_bits`
+    With `encoder.power_defer_shift`, the output keeps `spline_scale_bits`
     extra bits for the next product; the gate's coefficient scale is too wide
-    to defer whole.
+    to defer whole. `encoder.spline_defer_shift` covers only the activation
+    and exp gates.
     """
     from prix.config import cfg
 
     s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
     defer = (
-        bool(getattr(cfg.encoder, "spline_defer_shift", False))
+        bool(getattr(cfg.encoder, "power_defer_shift", False))
         and s_cfg is not None
     )
     f = int(cfg.encoder.precision_bits)

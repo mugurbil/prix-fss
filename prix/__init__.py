@@ -383,7 +383,7 @@ def set_mode(mode, device=None, overrides=None):
     """Switch PriX's MPC approximation backend in one line.
 
     Supported modes:
-      - 'spline': the mode used when none is given; 2-party FSS with 2-round
+      - 'spline': the mode used when none is given; 2-party FSS with 1-round
         full-precision single-DCF degree-1 spline gates for GeLU, SiLU, erf,
         sigmoid, tanh and softmax exp, 2-round exact-grid spline gates for
         reciprocal and inv_sqrt, Wave-indexed first-order spline LUTs for

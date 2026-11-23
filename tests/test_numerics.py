@@ -34,7 +34,11 @@ HAAR_ENCODER_KEYS = {"haar_sampling"}
 # Read only by Wave first-order LUTs (lut_indexing wave).
 WAVE_ENCODER_KEYS = {"lut_scale_bits", "lut_defer_shift"}
 # Read only by spline gates (a preset with a `spline` method).
-SPLINE_DEFER_ENCODER_KEYS = {"spline_scale_bits", "spline_defer_shift"}
+SPLINE_DEFER_ENCODER_KEYS = {
+    "spline_scale_bits",
+    "spline_defer_shift",
+    "power_defer_shift",
+}
 # Read only by spline gates and FuseFSS DMPF gates (a preset with a
 # `spline` or `fusefss` method).
 GATE_INPUT_ENCODER_KEYS = {"matmul_defer_shift"}
