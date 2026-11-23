@@ -7,8 +7,6 @@
 
 """Fused XLA PRG kernels for `SimulatedDealer`."""
 
-import functools
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -16,8 +14,8 @@ import numpy as np
 from prix.encoder import DATATYPE
 from prix.random import _offset_jax
 from prix.random import _prg_raw
-from prix.random import prng_jit
 from prix.ring import _int64_matmul
+from prix.runtime.jit import prng_jit
 
 
 @prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
@@ -196,7 +194,9 @@ def _sim_ltz_rng_and_pre_jit(
     diff_rA = (u0[tot_bin : tot_bin + n] - u1[tot_bin : tot_bin + n]).reshape(
         shape
     )
-    diff_rB = diff_xor[tot_bin + n : tot_bin + 2 * n].reshape(shape)
+    diff_rB = diff_xor[tot_bin + n : tot_bin + 2 * n].reshape(
+        shape
+    ) & jnp.int64(1)
 
     diff_a0 = diff_xor[:n].reshape(shape)
     diff_b0 = diff_xor[n : 2 * n].reshape(shape)
@@ -239,7 +239,7 @@ def _sim_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     u0 = _prg_raw(s0, c0, (2, *shape))
     u1 = _prg_raw(s1, c1, (2, *shape))
     diff_a = u0[0] - u1[0]
-    diff_b = u0[1] ^ u1[1]
+    diff_b = (u0[1] ^ u1[1]) & jnp.int64(1)
     if is_rank0:
         r = _prg_raw(s_loc, c_loc, shape) & jnp.int64(1)
         return diff_a + r, diff_b ^ r
@@ -288,13 +288,16 @@ def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
         s0, c0, s1, c1, n_elem, n_elem * lut_size
     ).reshape(oh_shape)
     if is_rank0:
-        # The additive mask r must be (statistically) uniform over a range much
-        # larger than |x| so that opening z = x - r hides x. We draw r uniformly
-        # from [0, 2^61): this hides any |x| << 2^61 with statistical distance
-        # |x| / 2^61, and since x - r never wraps mod 2^64, (x - r) mod lut_size
-        # stays exact for every LUT size (power of two or not).
-        r = _prg_raw(s_loc, c_loc, t_shape) & jnp.int64((1 << 61) - 1)
-        r_clear = r % jnp.int64(lut_size)
+        # Draw r uniformly over the full Z_{2^64} ring for perfect hiding of
+        # z = x - r whenever lut_size is a power of two (all Haar/Bior LUTs),
+        # matching OnlineDealerServer.one_hot. For non-power-of-two lut_size,
+        # full-ring r still matches OnlineDealerServer (mod lut_size is uniform
+        # up to < 2^-63; wrap mod 2^64 happens with probability |x|/2^64).
+        r = _prg_raw(s_loc, c_loc, t_shape)
+        if (lut_size & (lut_size - 1)) == 0:
+            r_clear = r & jnp.int64(lut_size - 1)
+        else:
+            r_clear = jnp.mod(r, jnp.int64(lut_size))
         r_share = diff_r + r
         oh_share = diff_oh.at[jnp.arange(n_elem), r_clear.reshape(-1)].add(1)
         return r_share, oh_share
@@ -337,8 +340,7 @@ def _sim_egk_rng_and_pre_jit(
     return enc_c_share, r_sh, b_sh
 
 
-@functools.partial(
-    jax.jit,
+@prng_jit(
     static_argnames=(
         "shape",
         "period_scaled",
@@ -506,12 +508,12 @@ def _sim_wave_full_key_jit(
 ):
     """Full-domain Wave LUT key: mask, DPF/DCF keys, product correlation."""
     from prix.fss import seed_from_raw
-    from prix.fss import wave
+    from prix.fss import wave_full
 
     glob = _prg_raw(s_glob, c_glob, (14, n))
     r = glob[0]
     seeds = [seed_from_raw(glob[1 + 2 * i], glob[2 + 2 * i]) for i in range(4)]
-    cw_dpf, r_lo, cw_dcf, v_cw, g_cw, rows = wave.wave_full_gen_jit(
+    cw_dpf, r_lo, cw_dcf, v_cw, g_cw, rows = wave_full.wave_full_gen_jit(
         r,
         seeds[0],
         seeds[1],
@@ -522,7 +524,7 @@ def _sim_wave_full_key_jit(
         j_depth,
         linear,
     )
-    k = 2 + wave.wave_full_tuple_rows(linear)
+    k = 2 + wave_full.wave_full_tuple_rows(linear)
     diff = _prg_raw(s0, c0, (k, n)) - _prg_raw(s1, c1, (k, n))
     plain = jnp.concatenate([r[None], r_lo[None], rows], axis=0)
     sh = diff + jnp.where(is_rank0, plain, jnp.int64(0))

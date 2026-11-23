@@ -14,7 +14,7 @@ import numpy as np
 import prix
 from prix.communicator import AsyncCommHandle
 from prix.communicator import get
-from prix.launcher import MultiProcessLauncher
+from prix.runtime.launcher import MultiProcessLauncher
 
 
 def _worker_async_all_reduce():
@@ -144,7 +144,7 @@ def _worker_async_all_reduce():
 
     # 9. Malicious transcript audit with out-of-order async waits across ranks
     # (PIPE-1)
-    with prix.security.malicious_audit() as auditor:
+    with prix.diagnostics.security.malicious_audit() as auditor:
         a0 = jnp.array([11 * (rank + 1), 22 * (rank + 1)], dtype=jnp.int64)
         a1 = jnp.array([33 * (rank + 1), 44 * (rank + 1)], dtype=jnp.int64)
         ah0 = comm.all_reduce(a0, op="sum", async_op=True)

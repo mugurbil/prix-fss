@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Intra-party multi-device sharding across CPU, GPU, and Cloud TPU meshes.
+"""Intra-party multi-device sharding across CPU, GPU, and TPU meshes.
 
 Each MPC party process manages a local JAX `Mesh` over its own accelerators
 (`jax.local_devices()`), while inter-party MPC collectives run between party
@@ -33,6 +33,12 @@ from prix.encoder import adapt_sharding
 from prix.encoder import to_jax
 
 _CURRENT_MESH = None
+
+
+def reset_mesh():
+    """Clear the active sharding mesh (called by `prix.uninit`)."""
+    global _CURRENT_MESH
+    _CURRENT_MESH = None
 
 
 def get_party_devices(tp_degree=None, dp_degree=1, devices=None, backend=None):

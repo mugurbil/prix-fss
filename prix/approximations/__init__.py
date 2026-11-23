@@ -54,6 +54,7 @@ from prix.approximations.elementary import pow
 from prix.approximations.elementary import reciprocal
 from prix.approximations.elementary import sin
 from prix.approximations.elementary import sqrt
+from prix.approximations.luts import LookupTables
 from prix.approximations.reductions import _argmax_helper  # noqa: F401
 from prix.approximations.reductions import _max_helper_all_tree_reductions  # noqa: F401
 from prix.approximations.reductions import _one_hot_to_index  # noqa: F401
@@ -78,7 +79,6 @@ from prix.approximations.reductions import sign
 from prix.approximations.reductions import topk_mask
 from prix.approximations.reductions import weighted_index
 from prix.approximations.reductions import where
-from prix.luts import LookupTables
 from prix.random import PRNGGenerator  # noqa: F401
 from prix.random import generate_random_ring_element  # noqa: F401
 

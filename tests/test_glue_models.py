@@ -113,7 +113,7 @@ def test_vit_classifier_plaintext_and_private():
 
 
 def test_real_model_notebook_imports_and_calibration_call():
-    """Verifies notebook 08's imports and its calibrate_norm_prescale call."""
+    """Verifies notebook 04's imports and its calibrate_norm_prescale call."""
     import importlib
     import json
     import os
@@ -123,7 +123,7 @@ def test_real_model_notebook_imports_and_calibration_call():
         os.path.dirname(__file__),
         "..",
         "examples",
-        "08_real_model_accuracy.ipynb",
+        "04_real_model_accuracy.ipynb",
     )
     with open(path) as f:
         nb = json.load(f)

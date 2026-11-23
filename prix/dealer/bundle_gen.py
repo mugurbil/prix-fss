@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Offline tracing and correlated-randomness bundle generation."""
+
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import copy
+import glob
+import os
+import secrets
+import time
+
+import jax.numpy as jnp
+
+import prix.communicator as comm
+from prix.config import cfg
+from prix.dealer.base import FUSED_RANDOMNESS_METHODS
+from prix.dealer.base import _share_batch
+from prix.dealer.base import _weight_registry
+from prix.dealer.base import check_prg_security
+from prix.dealer.base import get_preproc_stats
+from prix.dealer.base import reset_preproc_stats
+from prix.dealer.base import resolve_wview
+from prix.dealer.bundle_replay import Bundle
+from prix.dealer.bundle_replay import Trace
+from prix.dealer.bundle_replay import _describe
+from prix.dealer.bundle_replay import _fused_store
+from prix.dealer.bundle_replay import _record
+from prix.dealer.bundle_replay import _signature
+from prix.dealer.bundle_replay import bind_setup
+from prix.dealer.bundle_replay import config_hash
+from prix.dealer.bundle_replay import prepare
+from prix.dealer.bundle_replay import trace_of
+from prix.dealer.codec import load
+from prix.dealer.codec import save
+from prix.dealer.simulated import SimulatedDealer
+from prix.dealer.staging import _nbytes
+from prix.dealer.staging import _snapshot
+
+
+def _trace_party(step):
+    pre = _record(
+        step, (), {}, store=False
+    )  # signatures only: nothing is stored
+    weights = {
+        wid: tuple(ent["base"].share.shape)
+        for wid, ent in _weight_registry().items()
+    }
+    mine = Trace(
+        trace_of(pre),
+        weights,
+        comm.get().get_world_size(),
+        config_hash(),
+    ).to_json()
+    if comm.get().broadcast_obj(mine, 0) != mine:
+        raise RuntimeError(
+            "parties produced different traces; the program is not "
+            "data-oblivious"
+        )
+    return mine
+
+
+def trace(step, world_size=2, mode=None, **run_kwargs):
+    """Run `step()` once in a local session and return its `Trace`.
+
+    `step` builds and secret-shares the model and runs one inference on dummy
+    inputs, e.g. `lambda: model_fn().make_private()(x_dummy).reconstruct()`.
+    The tracing session uses the simulated dealer (whose request sequence the
+    offline dealer replays), which offers no privacy: never trace on real
+    inputs.
+    """
+    import prix
+
+    saved = copy.deepcopy(object.__getattribute__(cfg, "config"))
+    try:
+        cfg_file = run_kwargs.pop("cfg_file", None)
+        if mode is not None or cfg_file is not None:
+            cfg.load_config(mode if mode is not None else cfg_file)
+        cfg.mpc.dealer = "simulated"
+        cfg.mpc.simulated_dealer = True  # public dummy inputs only (see above)
+        return Trace.from_json(
+            prix.run(_trace_party, step, world_size=world_size, **run_kwargs)
+        )
+    finally:
+        cfg.set_config(saved)
+
+
+class _VirtualComm:
+    """Stand-in communicator while the dealer plays party `rank`."""
+
+    def __init__(self, rank, world_size, scatter_log):
+        self._rank, self._ws = rank, world_size
+        self._scatter_log, self._n_scatter = scatter_log, 0
+
+    def scatter(self, values, src):
+        # Party src deals one value per party (N > 2 wrap masks): the dealer
+        # plays the ranks in order, so src's values are logged when src runs
+        # and served to the others afterwards.
+        if self._rank == src:
+            self._scatter_log.append(list(values))
+            out = values[src]
+        else:
+            if self._n_scatter >= len(self._scatter_log):
+                raise RuntimeError(
+                    "dealer scatter: the source party has not been played yet"
+                )
+            out = self._scatter_log[self._n_scatter][self._rank]
+        self._n_scatter += 1
+        return out
+
+    def get_rank(self):
+        return self._rank
+
+    def get_world_size(self):
+        return self._ws
+
+    def is_verbose(self):
+        return False
+
+    def set_verbosity(self, v):
+        pass
+
+    def __getattr__(self, name):
+        raise RuntimeError(
+            f"dealer generation tried to communicate ({name}); this request "
+            "type is not supported by the offline dealer"
+        )
+
+
+@contextlib.contextmanager
+def _as_party(rank, world_size, seeds, scatter_log):
+    import prix
+    from prix.random import PRNGGenerator
+
+    fake = _VirtualComm(rank, world_size, scatter_log)
+    old_get, old_init = comm.get, comm.is_initialized
+    old_gens = dict(prix.generators)
+    comm.get, comm.is_initialized = (lambda: fake), (lambda: True)
+    prix.generators.clear()
+    prix.generators.update(
+        prev=PRNGGenerator(seed=seeds["pair"][(rank - 1) % world_size]),
+        next=PRNGGenerator(seed=seeds["pair"][rank]),
+        local=PRNGGenerator(seed=seeds["local"][rank]),
+        **{"global": PRNGGenerator(seed=seeds["global"])},
+    )
+    try:
+        yield
+    finally:
+        comm.get, comm.is_initialized = old_get, old_init
+        prix.generators.clear()
+        prix.generators.update(old_gens)
+
+
+def _rebuild(v):
+    from prix.array import SENTINEL
+    from prix.array import Array
+    from prix.array import Ptype
+
+    if (
+        isinstance(v, tuple)
+        and len(v) == 5
+        and v[0] == "Array"
+        and isinstance(v[1], tuple)
+    ):
+        res = Array(src=SENTINEL, precision=v[4], ptype=Ptype(v[3]))
+        res.share = jnp.zeros(v[1], dtype=v[2])
+        return res
+    if (
+        isinstance(v, tuple)
+        and len(v) == 3
+        and v[0] == "array"
+        and isinstance(v[1], tuple)
+    ):
+        return jnp.zeros(v[1], dtype=v[2])
+    if isinstance(v, tuple):
+        return tuple(_rebuild(e) for e in v)
+    return v
+
+
+def _gen_items(dealer, tr, rank, masks):
+    pre = Bundle()
+    for sig in tr.items:
+        name, args, kw = sig
+        args = list(_rebuild(args))
+        kw = {k: _rebuild(v) for k, v in kw}
+        if name == "generate_linear_triple":
+            wid, chain = kw["_wview"]
+            w = resolve_wview(wid, chain, lambda w_id: masks[w_id])
+            # The masks play the weight; `_w_src` (default 0) plays its holder.
+            holder = int(dict(kw).get("_w_src", 0) or 0)
+            out = dealer.generate_linear_triple(
+                *args, _w_plain=w if rank == holder else None, **kw
+            )
+            item = ("masked", _snapshot(out))
+            fp = "masked"
+        else:
+            out = getattr(dealer, name)(*args, **kw)
+            if name in FUSED_RANDOMNESS_METHODS:
+                item = ("fused", _fused_store(name, tuple(args), kw, out))
+            else:
+                item = ("plain", _snapshot(out))
+            fp = None
+        got = _signature(name, tuple(args), kw)
+        if got != sig:
+            raise RuntimeError(
+                f"dealer rebuilt {_describe(got)} for trace item "
+                f"{_describe(sig)}"
+            )
+        pre.items.append((sig, fp, item))
+        pre.nbytes += _nbytes(item[1])
+        pre.n_requests += 1
+    return pre
+
+
+def generate(tr, n=1):
+    """Generate `(setup, bundles)` for `tr`.
+
+    `setup[r]` holds party r's shares of the weight masks (once per model),
+    and `bundles[i][r]` holds party r's correlated randomness for inference i.
+    """
+    from prix.communicator.communicator import _block_until_ready
+    from prix.random import SEED_BITS
+    from prix.random import PRNGGenerator
+    from prix.random import fresh_seed
+    from prix.random import generate_random_ring_element
+    from prix.runtime.jit import sync_prng_mode
+
+    if isinstance(tr, str):
+        tr = Trace.from_json(tr)
+    if tr.config_hash != config_hash():
+        raise ValueError(
+            "the trace was made with a different configuration than the "
+            "dealer's"
+        )
+    prng_eff, fss_eff = check_prg_security()
+    sync_prng_mode()
+    ws = tr.world_size
+    # 128-bit seeds from OS entropy that never leave the dealer.
+    seeds = dict(
+        pair=[fresh_seed() for _ in range(ws)],
+        local=[fresh_seed() for _ in range(ws)],
+        **{"global": fresh_seed()},
+    )
+    gmask = PRNGGenerator(seed=fresh_seed())
+    masks = {
+        wid: generate_random_ring_element(tuple(shape), generator=gmask)
+        for wid, shape in tr.weights.items()
+    }
+    meta = dict(
+        world_size=ws,
+        config_hash=tr.config_hash,
+        prng=prng_eff,
+        fss_prg=fss_eff,
+        seed_bits=SEED_BITS,
+    )
+    setup_id = secrets.token_hex(16)
+    bundle_ids = [
+        secrets.token_hex(16) for _ in range(n)
+    ]  # one per inference, shared by all parties
+    setup, bundles = [], [[None] * ws for _ in range(n)]
+
+    t0 = time.perf_counter()
+    # Per inference, summed over parties (the first includes compilation).
+    gen_times = [0.0] * n
+    scatter_log = []
+    for r in range(ws):
+        with _as_party(r, ws, seeds, scatter_log):
+            sim = SimulatedDealer()
+            s = Bundle()
+            for wid, shape in tr.weights.items():
+                (b,) = _share_batch(
+                    [masks[wid] if r == 0 else None],
+                    (tuple(shape),),
+                    ("arithmetic",),
+                )
+                s.items.append(
+                    (("weight_mask", wid, tuple(shape)), None, ("plain", b))
+                )
+                s.nbytes += _nbytes(b)
+            s.n_requests = len(s.items)
+            s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
+            setup.append(s)
+            for i in range(n):
+                reset_preproc_stats()
+                ti = time.perf_counter()
+                pre = _gen_items(sim, tr, r, masks)
+                _block_until_ready([p for _, _, (_, p) in pre.items])
+                gen_times[i] += time.perf_counter() - ti
+                ks = get_preproc_stats()
+                pre.meta = dict(
+                    meta,
+                    rank=r,
+                    kind="inference",
+                    index=i,
+                    bundle_id=bundle_ids[i],
+                    key_bytes_1p=ks["bytes"],
+                    key_bytes_1p_l128=ks["bytes_l128"],
+                )
+                bundles[i][r] = pre
+    elapsed = time.perf_counter() - t0
+    for b in bundles:
+        for pre in b:
+            pre.offline_ms = 1e3 * elapsed / max(n, 1)
+            pre.meta["gen_s"] = gen_times[pre.meta["index"]]
+    return setup, bundles
+
+
+def write_bundles(setup, bundles, out_dir, compress=False):
+    """Write `setup_party{r}.prixpre` and `party{r}_{i:05d}.prixpre` files."""
+    os.makedirs(out_dir, exist_ok=True)
+    for r, s in enumerate(setup):
+        save(
+            s,
+            os.path.join(out_dir, f"setup_party{r}.prixpre"),
+            s.meta,
+            compress=compress,
+        )
+    for i, b in enumerate(bundles):
+        for r, pre in enumerate(b):
+            save(
+                pre,
+                os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
+                pre.meta,
+                compress=compress,
+            )
+
+
+def generate_to_dir(tr, out_dir, n=1, compress=False):
+    """Generate setup and `n` inference bundles directly to `out_dir`.
+
+    Unlike `generate()` + `write_bundles()`, this writes each bundle to disk as
+    soon as it is generated and discards it from memory, keeping peak RAM usage
+    at O(1) in `n`. Returns a summary dictionary.
+    """
+    from prix.communicator.communicator import _block_until_ready
+    from prix.random import SEED_BITS
+    from prix.random import PRNGGenerator
+    from prix.random import fresh_seed
+    from prix.random import generate_random_ring_element
+    from prix.runtime.jit import sync_prng_mode
+
+    if isinstance(tr, str):
+        tr = Trace.from_json(tr)
+    if tr.config_hash != config_hash():
+        raise ValueError(
+            "the trace was made with a different configuration than the "
+            "dealer's"
+        )
+    prng_eff, fss_eff = check_prg_security()
+    sync_prng_mode()
+    os.makedirs(out_dir, exist_ok=True)
+    ws = tr.world_size
+    seeds = dict(
+        pair=[fresh_seed() for _ in range(ws)],
+        local=[fresh_seed() for _ in range(ws)],
+        **{"global": fresh_seed()},
+    )
+    gmask = PRNGGenerator(seed=fresh_seed())
+    masks = {
+        wid: generate_random_ring_element(tuple(shape), generator=gmask)
+        for wid, shape in tr.weights.items()
+    }
+    meta = dict(
+        world_size=ws,
+        config_hash=tr.config_hash,
+        prng=prng_eff,
+        fss_prg=fss_eff,
+        seed_bits=SEED_BITS,
+    )
+    setup_id = secrets.token_hex(16)
+    bundle_ids = [secrets.token_hex(16) for _ in range(n)]
+    t0 = time.perf_counter()
+    scatter_log = []
+    for r in range(ws):
+        with _as_party(r, ws, seeds, scatter_log):
+            sim = SimulatedDealer()
+            s = Bundle()
+            for wid, shape in tr.weights.items():
+                (b,) = _share_batch(
+                    [masks[wid] if r == 0 else None],
+                    (tuple(shape),),
+                    ("arithmetic",),
+                )
+                s.items.append(
+                    (("weight_mask", wid, tuple(shape)), None, ("plain", b))
+                )
+                s.nbytes += _nbytes(b)
+            s.n_requests = len(s.items)
+            s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
+            save(
+                s,
+                os.path.join(out_dir, f"setup_party{r}.prixpre"),
+                s.meta,
+                compress=compress,
+            )
+            del s
+            for i in range(n):
+                reset_preproc_stats()
+                ti = time.perf_counter()
+                pre = _gen_items(sim, tr, r, masks)
+                _block_until_ready([p for _, _, (_, p) in pre.items])
+                dt = time.perf_counter() - ti
+                ks = get_preproc_stats()
+                pre.offline_ms = 1e3 * dt
+                pre.meta = dict(
+                    meta,
+                    rank=r,
+                    kind="inference",
+                    index=i,
+                    bundle_id=bundle_ids[i],
+                    key_bytes_1p=ks["bytes"],
+                    key_bytes_1p_l128=ks["bytes_l128"],
+                    gen_s=dt,
+                )
+                save(
+                    pre,
+                    os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
+                    pre.meta,
+                    compress=compress,
+                )
+                del pre
+    elapsed = time.perf_counter() - t0
+    return dict(
+        out_dir=out_dir,
+        world_size=ws,
+        n=int(n),
+        setup_id=setup_id,
+        bundle_ids=bundle_ids,
+        elapsed_s=elapsed,
+    )
+
+
+def iter_bundles(
+    out_dir,
+    rank=None,
+    n=None,
+    device=None,
+    prepare_bundles=True,
+    bind=True,
+    prefetch=False,
+):
+    """Lazily yield prepared inference bundles from `out_dir` in O(1) memory.
+
+    Args:
+        out_dir: Directory written by `write_bundles` or `generate_to_dir`.
+        rank: Party rank (defaults to `prix.comm.get().get_rank()`).
+        n: Number of inference bundles to yield (defaults to all `party{r}_*`
+            files in `out_dir`, sorted by index).
+        device: Optional target JAX device for loaded arrays.
+        prepare_bundles: If True (default), call `prepare(bundle)` before
+            yielding.
+        bind: If True (default), load `setup_party{r}.prixpre` and call
+            `bind_setup(setup)` before yielding the first inference bundle.
+        prefetch: If True, load and decompress the next bundle file in a
+            background thread while the caller replays the current bundle.
+    """
+    if rank is None:
+        rank = comm.get().get_rank()
+    rank = int(rank)
+    if bind:
+        setup_path = os.path.join(out_dir, f"setup_party{rank}.prixpre")
+        setup = load(setup_path, device=device)
+        bind_setup(setup)
+        del setup
+
+    if n is not None:
+        paths = [
+            os.path.join(out_dir, f"party{rank}_{i:05d}.prixpre")
+            for i in range(int(n))
+        ]
+    else:
+        paths = sorted(
+            glob.glob(os.path.join(out_dir, f"party{rank}_*.prixpre"))
+        )
+
+    if not paths:
+        return
+
+    if not prefetch or len(paths) == 1:
+        for p in paths:
+            pre = load(p, device=device)
+            if prepare_bundles:
+                prepare(pre)
+            yield pre
+        return
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        fut = pool.submit(load, paths[0], device=device)
+        for next_path in paths[1:]:
+            pre = fut.result()
+            fut = pool.submit(load, next_path, device=device)
+            if prepare_bundles:
+                prepare(pre)
+            yield pre
+        pre = fut.result()
+        if prepare_bundles:
+            prepare(pre)
+        yield pre

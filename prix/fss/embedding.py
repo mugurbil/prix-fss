@@ -18,8 +18,12 @@ from prix.fss.primitives import _aes128_dpf_one_hot_gen_jax
 from prix.fss.primitives import _dpf_expand_full_tree_xla
 from prix.fss.primitives import _dpf_gen_tree_xla
 from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _metal_chacha_dpf_one_hot_eval_jax
+from prix.fss.primitives import _metal_chacha_dpf_one_hot_gen_jax
 from prix.fss.primitives import _pad_dpf_cw
 from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
 
@@ -80,6 +84,8 @@ def dpf_one_hot_gen_jit(
         )
     if _use_aes_fss():
         return _aes128_dpf_one_hot_gen_jax(alpha, k0_0, k1_0, nb)
+    if _use_metal_fss() and alpha.size >= metal_min_elems():
+        return _metal_chacha_dpf_one_hot_gen_jax(alpha, k0_0, k1_0, nb)
     cw_buf, g_cw = _dpf_one_hot_gen_xla_jit(alpha, k0_0, k1_0, np.int32(nb))
     return cw_buf[:nb], g_cw
 
@@ -131,6 +137,10 @@ def dpf_one_hot_eval_jit(
     j_i, v_i, pid = int(J), int(vocab_size), int(party_id)
     if _use_aes_fss():
         return _aes128_dpf_one_hot_eval_jax(
+            x_J, s_init, cw_all, g_cw, pid, j_i, v_i
+        )
+    if _use_metal_fss() and x_J.size * v_i >= metal_min_elems():
+        return _metal_chacha_dpf_one_hot_eval_jax(
             x_J, s_init, cw_all, g_cw, pid, j_i, v_i
         )
     return _dpf_one_hot_eval_xla_jit(

@@ -6,7 +6,8 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Device placement of local MPC parties (`prix.launcher._plan_devices`): one
+Device placement of local MPC parties (`prix.runtime.launcher._plan_devices`):
+one
 TPU chip per party on TPU VMs, CPU for parties without a chip and for dealer
 processes.
 
@@ -19,7 +20,7 @@ import unittest
 from unittest import mock
 
 import prix
-from prix import launcher
+from prix.runtime import launcher
 
 
 class TestPlanDevices(unittest.TestCase):

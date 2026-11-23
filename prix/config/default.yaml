@@ -202,7 +202,7 @@ functions:
     method: "composite"
     prescale_bits: 0   # normalise (x - mean) / 2^s; set per module with prix.nn.calibrate_norm_prescale for very large activations (Gemma 3)
 mpc:
-  active_security: False   # Beaver-sacrifice consistency check on mul/matmul/conv (prix.security); NOT malicious security
+  active_security: False   # Beaver-sacrifice consistency check on mul/matmul/conv (prix.diagnostics.security); NOT malicious security
   dealer: "online"         # online: a separate, non-colluding dealer process (OnlineDealerServer, secure default) | offline: offline dealer process (OfflineDealerServer) ships pre-generated bundles | files: replay pre-generated .prixpre bundles from disk | simulated: INSECURE simulated dealer (parties derive randomness from shared seeds; NO privacy; needs simulated_dealer: True)
   simulated_dealer: False  # explicit opt-in to the insecure simulated dealer (mpc.dealer: "simulated"); also PRIX_SIMULATED_DEALER=1; recorded by prix.security_profile()
   prng: "auto"             # stream PRG for triples / masks (128-bit keys): auto (aes128-ni on CPU with AES-NI, else chacha12) | aes128-ni | chacha12 | siphash24

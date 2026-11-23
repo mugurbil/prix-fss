@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Wave Section 6.2 full-domain bior(5,3) LUT protocol."""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+import prix.communicator as comm
+from prix.config import cfg
+from prix.diagnostics import ringprobe
+from prix.encoder import to_jax
+from prix.fss import wave as _wave
+from prix.fss.comparisons import dpf_eval_lt_jit
+from prix.fss.comparisons import dpf_gen_jit
+from prix.fss.primitives import DATATYPE
+from prix.fss.primitives import _cw_unpack
+from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _prg2
+from prix.fss.primitives import _smask
+from prix.fss.truncation import dcf_eval_arith_jit
+from prix.fss.truncation import dcf_gen_arith_jit
+from prix.fss.wave import _bior_coeffs
+from prix.fss.wave import _lut_chunk
+from prix.fss.wave import _lut_output
+from prix.fss.wave import _lut_scale_bits
+from prix.fss.wave import _split_wave_open_jit
+from prix.fss.wave import _wave_bior_r2_jit
+
+
+def _dpf_children(s, t, cw_lvl):
+    """Corrected children `(sL, tL, sR, tR)` of DPF nodes `s` (2, W, N)."""
+    zero = jnp.uint64(0)
+    sL, tL, sR, tR = _prg2(s, True, barrier=True)
+    s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_lvl[..., None, :], True)
+    on = t == jnp.uint64(1)
+    return (
+        sL ^ jnp.where(on, s_cw, zero),
+        tL ^ (t & t_cw_L),
+        sR ^ jnp.where(on, s_cw, zero),
+        tR ^ (t & t_cw_R),
+    )
+
+
+def _u64_mask(bits: int):
+    return jnp.uint64((1 << bits) - 1) if bits < 64 else ~jnp.uint64(0)
+
+
+@_fss_jit(
+    static_argnames=("party_id", "nbits", "J", "j_depth"), eager_aes=False
+)
+def grotto_window_parities_jit(
+    e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
+):
+    """XOR shares of the window one-hot from one `nbits`-level DPF.
+
+    The DPF is for the point `alpha` (the mask). Segment `i < 2^J` is
+    `alpha in [E + i 2^j, E + (i + 1) 2^j)` (mod 2^nbits) for the public
+    `E = e_val`. With `Y_i = (E >> j) + i`, `P(Y) = 1{alpha >> j == Y}` and
+    `B(Y) = P(Y) 1{alpha mod 2^j >= E mod 2^j}`, segment `i` is
+    `B(Y_i) ^ P(Y_{i+1}) ^ B(Y_{i+1})` (Grotto's prefix parities). The
+    `2^J + 1` nodes `Y_i` lie in two adjacent blocks of `2^J` nodes at depth
+    `nbits - j`: each party descends to both block roots along their public
+    path, expands `J` levels, and walks the low `j` levels along `E mod 2^j`,
+    adding the right sibling's control bit whenever the path goes left.
+
+    Returns (2^J, N) uint64 bits.
+    """
+    one = jnp.uint64(1)
+    up = int(nbits) - int(J) - int(j_depth)
+    n = e_val.shape[0]
+    e = jax.lax.bitcast_convert_type(e_val, jnp.uint64) & _u64_mask(nbits)
+    e_lo = e & _u64_mask(j_depth) if j_depth > 0 else jnp.zeros_like(e)
+    e_hi = e >> jnp.uint64(j_depth) if j_depth > 0 else e
+    off = (e_hi & _u64_mask(J)).astype(jnp.int32)
+    # Both block roots descend together (width 2), one traced PRG per loop.
+    s = jnp.broadcast_to(_smask(s_init, True)[..., None, :], (2, 2, n))
+    t = jnp.full((2, n), jnp.uint64(int(party_id) & 1))
+    if up > 0:
+        blk0 = e_hi >> jnp.uint64(J)
+        blks = jnp.stack([blk0, blk0 + one]) & _u64_mask(up)  # (2, n)
+
+        def down(k, st):
+            s_k, t_k = st
+            sh = (jnp.uint64(up - 1) - k.astype(jnp.uint64)) & jnp.uint64(63)
+            go_r = ((blks >> sh) & one) == one
+            cw = jax.lax.dynamic_index_in_dim(cw_all, k, 0, keepdims=False)
+            sL, tL, sR, tR = _dpf_children(s_k, t_k, cw)
+            return jnp.where(go_r[None], sR, sL), jnp.where(go_r, tR, tL)
+
+        s, t = jax.lax.fori_loop(0, up, down, (s, t))
+    for k in range(J):  # node m's children go to 2m, 2m + 1
+        sL, tL, sR, tR = _dpf_children(s, t, cw_all[up + k])
+        w = 2 << (k + 1)
+        s = jnp.stack([sL, sR], axis=2).reshape(2, w, -1)
+        t = jnp.stack([tL, tR], axis=1).reshape(w, -1)
+    P = t  # (2^(J + 1), n): block 0 then block 1
+    beta = jnp.zeros_like(t)
+    if j_depth > 0:
+
+        def low(k, st):
+            s_k, t_k, b_k = st
+            sh = (jnp.uint64(j_depth - 1) - k.astype(jnp.uint64)) & jnp.uint64(
+                63
+            )
+            go_r = (((e_lo >> sh) & one) == one)[None]
+            cw = jax.lax.dynamic_index_in_dim(
+                cw_all, up + J + k, 0, keepdims=False
+            )
+            sL, tL, sR, tR = _dpf_children(s_k, t_k, cw)
+            return (
+                jnp.where(go_r[None], sR, sL),
+                jnp.where(go_r, tR, tL),
+                b_k ^ jnp.where(go_r, jnp.uint64(0), tR),
+            )
+
+        s, t, beta = jax.lax.fori_loop(0, j_depth, low, (s, t, beta))
+    B = beta ^ t
+    idx = off[None, :] + jnp.arange(1 << J, dtype=jnp.int32)[:, None]
+    return (
+        jnp.take_along_axis(B, idx, axis=0)
+        ^ jnp.take_along_axis(P, idx + 1, axis=0)
+        ^ jnp.take_along_axis(B, idx + 1, axis=0)
+    )
+
+
+def wave_full_tuple_rows(linear: bool) -> int:
+    """Product-correlation rows: Wave's 8-tuple, plus 5 for a linear tail."""
+    return 13 if linear else 8
+
+
+@_fss_jit(static_argnames=("nbits", "j_depth", "linear"), eager_aes=False)
+def wave_full_gen_jit(
+    r,
+    k0_dpf,
+    k1_dpf,
+    k0_dcf,
+    k1_dcf,
+    masks,
+    nbits: int,
+    j_depth: int,
+    linear: bool,
+):
+    """Dealer keys for the full-domain Wave bior(5,3) LUT (Section 6.2).
+
+    Args:
+        r: (N,) int64 masks; the parties open `x_open = r - a`.
+        k0_dpf: (2, N) party 0 DPF root seeds.
+        k1_dpf: (2, N) party 1 DPF root seeds.
+        k0_dcf: (2, N) party 0 DCF root seeds.
+        k1_dcf: (2, N) party 1 DCF root seeds.
+        masks: (5, N) int64 uniform `U, A, B, X, D` (D unused unless linear).
+        nbits: DPF depth (the full input width).
+        j_depth: low bits `j` interpolated inside a table bin.
+        linear: whether a tail is linear in the input (adds the `D` rows).
+
+    Returns:
+        `(cw_dpf, r_lo, cw_dcf, v_cw_dcf, g_cw_dcf, rows)`: the DPF for the
+        point `r mod 2^nbits`, the low-bit DCF of Wave's `bior` mode and the
+        product correlation `U, A, B, X, AX - B, UX, UA, U(AX - B)` (then
+        `D, UD, Dr, Ur, UDr` when `linear`), to be secret-shared.
+    """
+    r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
+    lo_mask = _u64_mask(j_depth)
+    r_lo = r_u & lo_mask
+    alpha_lo = lo_mask - r_lo
+    cw_dpf = dpf_gen_jit(r_u & _u64_mask(nbits), k0_dpf, k1_dpf, nbits)
+    cw_dcf, v_cw_dcf, g_cw_dcf = dcf_gen_arith_jit(
+        alpha_lo, k0_dcf, k1_dcf, j_depth
+    )
+    U, A, B, X, D = (masks[i] for i in range(5))
+    axmb = A * X - B
+    rows = [U, A, B, X, axmb, U * X, U * A, U * axmb]
+    if linear:
+        rows += [D, U * D, D * r, U * r, U * D * r]
+    return (
+        cw_dpf,
+        jax.lax.bitcast_convert_type(r_lo, DATATYPE),
+        cw_dcf,
+        v_cw_dcf,
+        g_cw_dcf,
+        jnp.stack(rows, axis=0),
+    )
+
+
+@_fss_jit(
+    static_argnames=("party_id", "nbits", "J", "j_depth", "linear"),
+    eager_aes=False,
+)
+def _wave_full_r1_jit(
+    x_open,
+    r_lo_sh,
+    s_dpf,
+    cw_dpf,
+    s_dcf,
+    cw_dcf,
+    v_cw_dcf,
+    g_cw_dcf,
+    c0_aug,
+    c1_aug,
+    d_aug,
+    t_sh,
+    party_id: int,
+    nbits: int,
+    J: int,
+    j_depth: int,
+    linear: bool,
+):
+    """Round 1: masked `(u, a, b, x_lsb[, d])` from one full-domain DPF."""
+    first = jnp.uint64(1 if int(party_id) == 0 else 0)
+    mask = _u64_mask(nbits)
+    e = jax.lax.bitcast_convert_type(x_open, jnp.uint64) & mask
+    seg = grotto_window_parities_jit(
+        x_open, s_dpf, cw_dpf, int(party_id), nbits, J, j_depth
+    )
+
+    def q(v):  # XOR share of 1{alpha >= v}
+        lt = dpf_eval_lt_jit(
+            (v - jnp.uint64(1)) & mask, s_dpf, cw_dpf, int(party_id), nbits
+        )
+        return jnp.where(v == jnp.uint64(0), first, lt)
+
+    v_win = (e + (jnp.uint64(1) << jnp.uint64(J + j_depth))) & mask
+    v_half = (e + (jnp.uint64(1) << jnp.uint64(nbits - 1))) & mask
+    q_win, q_half, q_e = q(v_win), q(v_half), q(e)
+    right = q_win ^ q_half ^ jnp.where(v_win > v_half, first, jnp.uint64(0))
+    left = q_half ^ q_e ^ jnp.where(v_half > e, first, jnp.uint64(0))
+    p = jnp.concatenate([seg, right[None], left[None]], axis=0)
+    v = p.astype(DATATYPE) * jnp.int64(1 - 2 * int(party_id))
+    u_sh = v.sum(axis=0)
+    a_sh = (v * c1_aug[:, None]).sum(axis=0)
+    b_sh = (v * c0_aug[:, None]).sum(axis=0)
+
+    x_J, x_lo, z_lo = _split_wave_open_jit(x_open, int(J), np.int32(j_depth))
+    del x_J
+    borrow_sh = dcf_eval_arith_jit(
+        z_lo, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, int(party_id), int(j_depth)
+    )
+    x_lsb_sh = r_lo_sh + (jnp.int64(1) << jnp.int64(j_depth)) * borrow_sh
+    if int(party_id) == 0:
+        x_lsb_sh = x_lsb_sh - jax.lax.bitcast_convert_type(x_lo, DATATYPE)
+    rows = [
+        u_sh + t_sh[0],
+        a_sh + t_sh[1],
+        b_sh + t_sh[2],
+        x_lsb_sh + t_sh[3],
+    ]
+    if linear:
+        rows.append((v * d_aug[:, None]).sum(axis=0) + t_sh[8])
+    return jnp.stack(rows, axis=0)
+
+
+@_fss_jit(static_argnames=("linear",), eager_aes=False)
+def _wave_full_r2_jit(hat, x_open, r_sh, t_sh, is_rank0, linear: bool):
+    """Round 2: `u (a x_lsb + b + d (r - x_open))`, all at scale 2^(f + s)."""
+    y = _wave_bior_r2_jit(hat[:4], t_sh[:8], is_rank0)
+    if not linear:
+        return y
+    uu, dd = hat[0], hat[4]
+    U, D, UD, Dr, Ur, UDr = (
+        t_sh[0],
+        t_sh[8],
+        t_sh[9],
+        t_sh[10],
+        t_sh[11],
+        t_sh[12],
+    )
+    ud = uu * dd
+    udr = ud * r_sh - uu * Dr - dd * Ur + UDr
+    ud_sh = jnp.where(is_rank0, ud, jnp.int64(0)) - uu * D - dd * U + UD
+    return y + udr - x_open * ud_sh
+
+
+def wave_bior_full_lut(x, luts, truncation, left, right):
+    """Wave bior(5,3) LUT on the full input domain (Wave Section 6.2).
+
+    `x` is the table input (the caller's input shifted so that the table
+    window is `[0, 2^(J + j))`); `left` and `right` are `(c, d)` tails
+    `c + d x` for `x` below and above the window, in real units.
+
+    One `nbits`-level DPF for the mask selects among the `2^J` window bins
+    and the two tails (Grotto prefix parities), and Wave's generalized Beaver
+    product evaluates the selected line:
+      - Round 1 (8 B/elem): open `x_open = r - a`.
+      - Round 2 (32 B/elem, 40 B with a linear tail): open the masked
+        `(u, a, b, x_lsb[, d])` and evaluate `u (a x_lsb + b + d x)` locally.
+    The output keeps `s` extra bits (`encoder.lut_scale_bits`), handled as in
+    `wave_bior_lut`.
+    """
+    ringprobe.record("lut_in", x.share)
+    from prix.dealer import get_dealer
+
+    comm.check_fss_parties()
+    ws = comm.get().get_world_size()
+    if ws != 2:
+        raise ValueError(
+            f"wave_bior_full_lut is 2-party only, got world_size={ws}"
+        )
+    if int(x.share.size) == 0:
+        out = x.clone()
+        out.precision = int(cfg.encoder.precision_bits)
+        return out
+
+    luts_jax = to_jax(luts, device=x.device, dtype=DATATYPE)
+    size = int(luts_jax.shape[-1])
+    J = int(round(np.log2(size)))
+    if (1 << J) != size or luts_jax.ndim != 2:
+        raise ValueError(
+            "wave_bior_full_lut requires one (2, 2^J) table, got shape "
+            f"{tuple(luts_jax.shape)}"
+        )
+    j_depth = int(truncation)
+    if j_depth <= 0:
+        raise ValueError(
+            f"wave_bior_full_lut requires truncation > 0, got {j_depth}"
+        )
+    nbits = int(getattr(cfg.mpc, "fss_bits", 64))
+    if J + j_depth >= nbits:
+        raise ValueError(
+            f"table window 2^{J + j_depth} must be below 2^{nbits - 1}"
+        )
+    f = int(cfg.encoder.precision_bits)
+    s_out = _lut_scale_bits(j_depth)
+    c0, c1 = _bior_coeffs(luts_jax[0], luts_jax[1], j_depth, s_out)
+    (c_l, d_l), (c_r, d_r) = left, right
+    scale = float(2 ** (f + s_out))
+    tails_c = jnp.asarray(
+        [round(c_r * scale), round(c_l * scale)], dtype=DATATYPE
+    )
+    linear = bool(d_l or d_r)
+    if any(
+        float(d) * (1 << s_out) != round(float(d) * (1 << s_out))
+        for d in (d_l, d_r)
+    ):
+        raise ValueError("tail slopes must be multiples of 2^-s")
+    c0_aug = jnp.concatenate([c0.astype(DATATYPE), tails_c])
+    c1_aug = jnp.concatenate([c1.astype(DATATYPE), jnp.zeros(2, DATATYPE)])
+    d_aug = jnp.concatenate(
+        [
+            jnp.zeros(size, DATATYPE),
+            jnp.asarray(
+                [round(d_r * (1 << s_out)), round(d_l * (1 << s_out))],
+                dtype=DATATYPE,
+            ),
+        ]
+    )
+
+    shape = x.size()
+    x_flat = x.share.reshape(-1)
+    party_id = comm.get().get_rank()
+    is_rank0 = party_id == 0
+    (
+        r_sh,
+        r_lo_sh,
+        s_dpf,
+        cw_dpf,
+        s_dcf,
+        cw_dcf,
+        v_cw_dcf,
+        g_cw_dcf,
+        t_sh,
+    ) = get_dealer().generate_wave_full_key(
+        shape,
+        J=J,
+        j_depth=j_depth,
+        nbits=nbits,
+        linear=linear,
+        device=x.device,
+    )
+    x_open = comm.get().all_reduce(r_sh.reshape(-1) - x_flat, op="sum")
+    chunk = _lut_chunk(size)
+    hat_sh = _wave._map_chunks(
+        lambda xo, rl, sp, cw, sd, cwd, vd, gd, t: _wave_full_r1_jit(
+            xo,
+            rl,
+            sp,
+            cw,
+            sd,
+            cwd,
+            vd,
+            gd,
+            c0_aug,
+            c1_aug,
+            d_aug,
+            t,
+            party_id,
+            nbits,
+            J,
+            j_depth,
+            linear,
+        ),
+        int(x_flat.size),
+        chunk,
+        [
+            x_open,
+            r_lo_sh,
+            s_dpf,
+            cw_dpf,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            t_sh,
+        ],
+    )
+    hat = comm.get().all_reduce(hat_sh, op="sum")
+    y_raw = _wave_full_r2_jit(
+        hat, x_open, r_sh.reshape(-1), t_sh, is_rank0, linear
+    )
+    return _lut_output(y_raw, s_out, shape, x.device)

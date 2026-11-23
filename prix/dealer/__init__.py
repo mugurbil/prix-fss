@@ -61,35 +61,35 @@ from prix.dealer.base import set_single_party_session
 from prix.dealer.base import simulated_dealer_active
 from prix.dealer.base import simulated_dealer_opt_in
 from prix.dealer.base import uses_dealer_process
-from prix.dealer.bundles import FORMAT_VERSION
-from prix.dealer.bundles import Bundle
-from prix.dealer.bundles import BundleMismatch
-from prix.dealer.bundles import Trace
-from prix.dealer.bundles import _check_bundle_id
-from prix.dealer.bundles import _check_meta
-from prix.dealer.bundles import _fused_replay
-from prix.dealer.bundles import _fused_store
-from prix.dealer.bundles import _ledger_consume
-from prix.dealer.bundles import _Recorder
-from prix.dealer.bundles import _Replayer
-from prix.dealer.bundles import active
-from prix.dealer.bundles import bind_setup
-from prix.dealer.bundles import config_hash
-from prix.dealer.bundles import dumps
-from prix.dealer.bundles import generate
-from prix.dealer.bundles import generate_to_dir
-from prix.dealer.bundles import iter_bundles
-from prix.dealer.bundles import ledger_dir
-from prix.dealer.bundles import load
-from prix.dealer.bundles import loads
-from prix.dealer.bundles import masked_to_linear
-from prix.dealer.bundles import prepare
-from prix.dealer.bundles import record
-from prix.dealer.bundles import replay
-from prix.dealer.bundles import save
-from prix.dealer.bundles import trace
-from prix.dealer.bundles import trace_of
-from prix.dealer.bundles import write_bundles
+from prix.dealer.bundle_gen import generate
+from prix.dealer.bundle_gen import generate_to_dir
+from prix.dealer.bundle_gen import iter_bundles
+from prix.dealer.bundle_gen import trace
+from prix.dealer.bundle_gen import write_bundles
+from prix.dealer.bundle_replay import FORMAT_VERSION
+from prix.dealer.bundle_replay import Bundle
+from prix.dealer.bundle_replay import BundleMismatch
+from prix.dealer.bundle_replay import Trace
+from prix.dealer.bundle_replay import _check_bundle_id
+from prix.dealer.bundle_replay import _check_meta
+from prix.dealer.bundle_replay import _fused_replay
+from prix.dealer.bundle_replay import _fused_store
+from prix.dealer.bundle_replay import _ledger_consume
+from prix.dealer.bundle_replay import _Recorder
+from prix.dealer.bundle_replay import _Replayer
+from prix.dealer.bundle_replay import active
+from prix.dealer.bundle_replay import bind_setup
+from prix.dealer.bundle_replay import config_hash
+from prix.dealer.bundle_replay import ledger_dir
+from prix.dealer.bundle_replay import masked_to_linear
+from prix.dealer.bundle_replay import prepare
+from prix.dealer.bundle_replay import record
+from prix.dealer.bundle_replay import replay
+from prix.dealer.bundle_replay import trace_of
+from prix.dealer.codec import dumps
+from prix.dealer.codec import load
+from prix.dealer.codec import loads
+from prix.dealer.codec import save
 from prix.dealer.kernels import _sim_b2a_rng_jit
 from prix.dealer.kernels import _sim_binary_triple_jit
 from prix.dealer.kernels import _sim_egk_rng_and_pre_jit
@@ -109,18 +109,24 @@ from prix.dealer.offline import Job
 from prix.dealer.offline import OfflineDealerServer
 from prix.dealer.offline import receive
 from prix.dealer.offline import receive_setup
-from prix.dealer.online import OnlineDealer
-from prix.dealer.online import OnlineDealerClient
-from prix.dealer.online import OnlineDealerServer
+from prix.dealer.online_client import OnlineDealer
+from prix.dealer.online_client import OnlineDealerClient
+from prix.dealer.online_server import OnlineDealerServer
 from prix.dealer.simulated import SimulatedDealer
+from prix.dealer.staging import _StagedArray
+from prix.dealer.staging import _unstage_device
 
 _DEALER_INSTANCES = {}
 
 
 def get_dealer(device=None):
     """Return the active singleton `Dealer` for the current `cfg.mpc.dealer`."""
+    import prix.communicator as comm
+
     mode = canonical_dealer_mode()
     key = "replay" if mode in ("offline", "files") else mode
+    if key == "simulated" and comm.is_initialized():
+        check_dealer_security(comm.get().get_world_size())
     if key not in _DEALER_INSTANCES:
         if key == "simulated":
             _DEALER_INSTANCES[key] = SimulatedDealer(device=device)
@@ -135,8 +141,13 @@ def get_dealer(device=None):
 
 def set_dealer(dealer):
     """Set `cfg.mpc.dealer` and cached instance by mode, instance, or class."""
+    import prix.communicator as comm
+
     if isinstance(dealer, str):
-        cfg.mpc.dealer = canonical_dealer_mode(dealer)
+        target = canonical_dealer_mode(dealer)
+        if target == "simulated" and comm.is_initialized():
+            check_dealer_security(comm.get().get_world_size(), mode=target)
+        cfg.mpc.dealer = target
     elif isinstance(dealer, Dealer):
         name = dealer.NAME
         if name == "replay":
@@ -144,7 +155,10 @@ def set_dealer(dealer):
             if cur not in ("offline", "files"):
                 cfg.mpc.dealer = "files"
         else:
-            cfg.mpc.dealer = canonical_dealer_mode(name)
+            target = canonical_dealer_mode(name)
+            if target == "simulated" and comm.is_initialized():
+                check_dealer_security(comm.get().get_world_size(), mode=target)
+            cfg.mpc.dealer = target
         _DEALER_INSTANCES[name] = dealer
     elif isinstance(dealer, type) and issubclass(dealer, Dealer):
         name = dealer.NAME
@@ -153,7 +167,10 @@ def set_dealer(dealer):
             if cur not in ("offline", "files"):
                 cfg.mpc.dealer = "files"
         else:
-            cfg.mpc.dealer = canonical_dealer_mode(name)
+            target = canonical_dealer_mode(name)
+            if target == "simulated" and comm.is_initialized():
+                check_dealer_security(comm.get().get_world_size(), mode=target)
+            cfg.mpc.dealer = target
         _DEALER_INSTANCES.pop(name, None)
     else:
         raise ValueError(f"Invalid dealer: {dealer}")

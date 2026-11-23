@@ -71,18 +71,8 @@ def reset_dealer_session():
 def canonical_dealer_mode(mode=None, *, world_size=None):
     """Return normalized dealer mode: online, offline, files, or simulated."""
     mpc = getattr(cfg, "mpc", None)
-    if mpc is not None and "provider" in mpc:
-        raise ValueError(
-            "cfg.mpc.provider has been removed; use cfg.mpc.dealer "
-            "('online', 'offline', 'files', or 'simulated')"
-        )
     raw = getattr(mpc, "dealer", "online") if mode is None else mode
-    if isinstance(raw, bool):
-        raise ValueError(
-            "boolean cfg.mpc.dealer has been removed; use 'online', "
-            "'offline', 'files', or 'simulated'"
-        )
-    norm = str(raw).strip().lower()
+    norm = raw.strip().lower() if isinstance(raw, str) else None
     if norm not in DEALER_MODES:
         raise ValueError(
             f"unknown cfg.mpc.dealer {raw!r} (expected one of {DEALER_MODES})"
@@ -122,13 +112,13 @@ def simulated_dealer_active(world_size=None):
     return int(world_size) >= 2
 
 
-def check_dealer_security(world_size):
+def check_dealer_security(world_size, mode=None):
     """Validate dealer security on every MPC party during `prix.init`.
 
     Refuses the simulated dealer without an explicit opt-in and logs a loud
     warning when it is used with 2 or more parties.
     """
-    mode = canonical_dealer_mode(world_size=world_size)
+    mode = canonical_dealer_mode(mode, world_size=world_size)
     if mode == "simulated" and int(world_size) >= 2:
         if not simulated_dealer_opt_in():
             raise RuntimeError(
@@ -255,7 +245,7 @@ def _acct_fss_key(n, dpf_levels=0, dcf_levels=0, ring_elems=0, bit_elems=0):
 
 
 # ------------------------------------------------------------------------------
-# Correlated-randomness interceptors (shared by bundles and prix.profiling)
+# Correlated-randomness interceptors (bundles and prix.diagnostics.profiling)
 # ------------------------------------------------------------------------------
 
 # Every dealer method that hands out correlated randomness. The fused methods
@@ -712,7 +702,7 @@ def check_prg_security():
 
 def prg_handshake_profile():
     """Return PRG and config profile exchanged during the dealer handshake."""
-    from prix.dealer.bundles import config_hash
+    from prix.dealer.bundle_replay import config_hash
     from prix.random import SEED_BITS
 
     prng, fss = resolved_prg_tags()

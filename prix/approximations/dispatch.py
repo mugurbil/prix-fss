@@ -26,7 +26,29 @@ from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import to_jax
 import prix.fss as fss
-from prix.random import fourier_series
+
+
+@functools.lru_cache(maxsize=16)
+def fourier_series(func, width, terms, step=1e-4):
+    """Computes Fourier coefficients `(alpha, beta_cos, beta_sin)`."""
+    n_range = np.arange(1, int(terms) + 1, dtype=np.float64)
+    x = np.arange(-float(width), float(width), float(step), dtype=np.float64)
+    npx = np.pi * np.outer(n_range, x) / float(width)
+    y = np.asarray(func(x), dtype=np.float64)
+    cos_npx = np.cos(npx)
+    sin_npx = np.sin(npx)
+    trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
+    alpha = float(trapz(y, x) / (2.0 * float(width)))
+    beta_cos = jnp.asarray(
+        trapz(y[None, :] * cos_npx, x, axis=-1) / float(width),
+        dtype=jnp.float32,
+    )
+    beta_sin = jnp.asarray(
+        trapz(y[None, :] * sin_npx, x, axis=-1) / float(width),
+        dtype=jnp.float32,
+    )
+    return alpha, beta_cos, beta_sin
+
 
 _LUT_METHODS = ("haar", "bior", "spline_lut")
 _FIRST_ORDER_LUT_METHODS = ("bior", "spline_lut")

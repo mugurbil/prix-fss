@@ -471,21 +471,29 @@ def b2a(self, precision=None, bits=None):
     target_prec = (
         cfg.encoder.precision_bits if precision is None else int(precision)
     )
-    arithmetic_tensor.precision = target_prec
-    if target_prec > self.precision:
-        scale = 2 ** (target_prec - self.precision)
+    if target_prec < self.precision:
+        arithmetic_tensor.precision = self.precision
+        arithmetic_tensor = arithmetic_tensor.trunc_pr(
+            62, self.precision - target_prec
+        )
+        arithmetic_tensor.precision = target_prec
+    elif target_prec > self.precision:
+        arithmetic_tensor.precision = target_prec
+        scale = 1 << (target_prec - self.precision)
         arithmetic_tensor.share = arithmetic_tensor.share * scale
+    else:
+        arithmetic_tensor.precision = target_prec
     return arithmetic_tensor
 
 
 def ltz(self):
     """Return 1 for elements < 0 and 0 otherwise (precision=0)."""
-    from prix import ringprobe
     from prix.array import Array
     from prix.array import Ptype
     import prix.communicator as comm
     from prix.config import cfg
     from prix.dealer import get_dealer
+    from prix.diagnostics import ringprobe
 
     ringprobe.record("cmp", self.share)
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):

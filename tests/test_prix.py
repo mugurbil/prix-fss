@@ -14,10 +14,10 @@ from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import decode
 from prix.encoder import encode
-from prix.launcher import MultiProcessLauncher
 from prix.random import PRNGGenerator
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_random_ring_element
+from prix.runtime.launcher import MultiProcessLauncher
 
 
 def _run_mpc(fn, world_size=2, cfg_file=None):
@@ -416,7 +416,7 @@ def _worker_shaft_and_poly():
 
 def _worker_nn_and_llms():
     from examples.llms.models.bert import BertModel
-    from examples.llms.models.gpt2 import GPT
+    from examples.llms.models.gpt import GPT
     from examples.llms.models.llama import Llama
     from examples.llms.models.modern_bert import ModernBertModel
 
@@ -560,7 +560,7 @@ class TestPrix(unittest.TestCase):
         # work can deadlock the children. 'auto' must detect this and fall back
         # to 'spawn', and the spawn path must support closures and propagate
         # the parent's config.
-        from prix.launcher import _resolve_start_method
+        from prix.runtime.launcher import _resolve_start_method
 
         x = jnp.ones((512, 512), dtype=jnp.float32)
         (x @ x).block_until_ready()

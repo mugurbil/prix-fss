@@ -11,23 +11,23 @@
 HE-MPC linear layer.
 """
 
-from prix.he.bfv import RNSNTT
 from prix.he.bfv import BFVCiphertext
 from prix.he.bfv import BFVContext
-from prix.he.bfv import BFVLinearClient
-from prix.he.bfv import BFVLinearServer
 from prix.he.bfv import BFVParams
-from prix.he.bfv import MatmulPlan
-from prix.he.bfv import NegacyclicNTT
-from prix.he.bfv import RandomSource
-from prix.he.bfv import clear_he_cache
-from prix.he.bfv import evaluate_he_linear_layer
-from prix.he.bfv import find_ntt_primes
-from prix.he.bfv import flood_log_bound
-from prix.he.bfv import honest_noise_bound
-from prix.he.bfv import plan_matmul
-from prix.he.bfv import poly_mul_mod_ring
-from prix.he.bfv import resolve_params
+from prix.he.linear import BFVLinearClient
+from prix.he.linear import BFVLinearServer
+from prix.he.linear import MatmulPlan
+from prix.he.linear import clear_he_cache
+from prix.he.linear import evaluate_he_linear_layer
+from prix.he.linear import flood_log_bound
+from prix.he.linear import honest_noise_bound
+from prix.he.linear import plan_matmul
+from prix.he.linear import resolve_params
+from prix.he.ntt import RNSNTT
+from prix.he.ntt import NegacyclicNTT
+from prix.he.ntt import RandomSource
+from prix.he.ntt import find_ntt_primes
+from prix.he.ntt import poly_mul_mod_ring
 
 __all__ = [
     "BFVCiphertext",

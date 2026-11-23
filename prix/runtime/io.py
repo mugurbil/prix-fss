@@ -19,10 +19,15 @@ unpickled on load (`allow_pickle=False`).
 
 import json
 import os
+import tempfile
+import zipfile
 
 import numpy as np
 
 __all__ = ["save", "load", "save_shares", "load_shares"]
+
+_MAX_UNFLATTEN_DEPTH = 64
+_MAX_NPZ_UNCOMPRESSED_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB zip-bomb cap
 
 
 def _flatten(obj, leaves, encode_leaf):
@@ -41,36 +46,67 @@ def _flatten(obj, leaves, encode_leaf):
     if obj is None or isinstance(obj, (bool, int, float, str)):
         return {"t": "py", "v": obj}
     leaf = encode_leaf(obj)
-    leaves.append(leaf.pop("data"))
+    arr = np.asarray(leaf.pop("data"))
+    if arr.dtype.kind not in "biufc":
+        raise TypeError(
+            f"prix.save supports numeric/boolean arrays only, got dtype "
+            f"{arr.dtype}"
+        )
+    leaves.append(arr)
     leaf.update(t="leaf", i=len(leaves) - 1)
     return leaf
 
 
-def _unflatten(desc, decode_leaf):
+def _unflatten(desc, decode_leaf, _depth=0):
+    if _depth > _MAX_UNFLATTEN_DEPTH:
+        raise ValueError("Serialized structure exceeds maximum nesting depth")
     t = desc["t"]
     if t == "dict":
-        return {k: _unflatten(v, decode_leaf) for k, v in desc["v"].items()}
+        return {
+            k: _unflatten(v, decode_leaf, _depth + 1)
+            for k, v in desc["v"].items()
+        }
     if t in ("list", "tuple"):
-        items = [_unflatten(v, decode_leaf) for v in desc["v"]]
+        items = [_unflatten(v, decode_leaf, _depth + 1) for v in desc["v"]]
         return items if t == "list" else tuple(items)
     if t == "py":
         return desc["v"]
     return decode_leaf(desc)
 
 
-def _write(f, desc, leaves):
+def _write(f, desc, leaves, mode=None):
     arrays = {f"leaf_{i}": np.asarray(a) for i, a in enumerate(leaves)}
     arrays["__prix_meta__"] = np.frombuffer(
         json.dumps(desc).encode("utf-8"), dtype=np.uint8
     )
     if isinstance(f, (str, os.PathLike)):
-        with open(f, "wb") as fh:
-            np.savez(fh, **arrays)
+        path = os.fspath(f)
+        parent = os.path.dirname(os.path.abspath(path)) or "."
+        fd, tmp = tempfile.mkstemp(
+            prefix=".prix_io-", suffix=".tmp", dir=parent
+        )
+        try:
+            if mode is not None:
+                os.fchmod(fd, mode)
+            with os.fdopen(fd, "wb") as fh:
+                np.savez(fh, **arrays)
+            os.replace(tmp, path)
+        except Exception:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            raise
     else:
         np.savez(f, **arrays)
 
 
 def _read(f):
+    if isinstance(f, (str, os.PathLike)):
+        with zipfile.ZipFile(f, "r") as zf:
+            total = sum(info.file_size for info in zf.infolist())
+            if total > _MAX_NPZ_UNCOMPRESSED_BYTES:
+                raise ValueError(
+                    f"Archive uncompressed size ({total} B) exceeds safety cap"
+                )
     with np.load(f, allow_pickle=False) as z:
         desc = json.loads(bytes(z["__prix_meta__"]).decode("utf-8"))
         leaves = {k: z[k] for k in z.files if k.startswith("leaf_")}
@@ -162,7 +198,7 @@ def load(f=None, src=0, private=True, preloaded=None, device=None):
 def _party_path(f, rank):
     f = os.fspath(f)
     if "{rank}" in f:
-        return f.format(rank=rank)
+        return f.replace("{rank}", str(rank))
     root, ext = os.path.splitext(f)
     return f"{root}.party{rank}{ext or '.npz'}"
 
@@ -194,7 +230,7 @@ def save_shares(obj, f):
         "world_size": comm.get().get_world_size(),
         "tree": desc,
     }
-    _write(_party_path(f, rank), desc, leaves)
+    _write(_party_path(f, rank), desc, leaves, mode=0o600)
 
 
 def load_shares(f, device=None):

@@ -7,6 +7,7 @@
 
 """Simulated dealer (parties derive dealer randomness from shared seeds)."""
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -130,9 +131,11 @@ class SimulatedDealer(Dealer):
             c_shape = c.shape
         else:
             tensors = [None, None, None]
-            a_dummy = jnp.zeros(s0, dtype=DATATYPE)
-            b_dummy = jnp.zeros(s1, dtype=DATATYPE)
-            c_shape = _eval_ring_op(op, a_dummy, b_dummy, *args, **kwargs).shape
+            c_shape = jax.eval_shape(
+                lambda a_s, b_s: _eval_ring_op(op, a_s, b_s, *args, **kwargs),
+                jax.ShapeDtypeStruct(s0, DATATYPE),
+                jax.ShapeDtypeStruct(s1, DATATYPE),
+            ).shape
         shapes = (s0, s1, c_shape)
         _acct_preproc(64 * sum(int(np.prod(s)) for s in shapes))
         return tuple(
@@ -540,9 +543,11 @@ class SimulatedDealer(Dealer):
             c_shape = c.shape
         else:
             tensors = [None, None]
-            a_dummy = jnp.zeros(s0, dtype=DATATYPE)
-            b_dummy = jnp.zeros(s1, dtype=DATATYPE)
-            c_shape = _eval_ring_op(op, a_dummy, b_dummy, *args, **kwargs).shape
+            c_shape = jax.eval_shape(
+                lambda a_s, b_s: _eval_ring_op(op, a_s, b_s, *args, **kwargs),
+                jax.ShapeDtypeStruct(s0, DATATYPE),
+                jax.ShapeDtypeStruct(s1, DATATYPE),
+            ).shape
         _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(c_shape))))
         return tuple(
             _share_batch(
@@ -900,7 +905,7 @@ class SimulatedDealer(Dealer):
           U*(A*X - B)).
         """
         import prix
-        from prix.fss import _sim_wave_key_jit
+        from prix.dealer.fss_kernels import _sim_wave_key_jit
 
         if device is None:
             device = self.device
@@ -955,13 +960,13 @@ class SimulatedDealer(Dealer):
         DCF of Wave's `bior` mode and the product-correlation shares.
         """
         import prix
-        from prix.fss import wave
+        from prix.fss import wave_full
 
         if device is None:
             device = self.device
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
-        k = 2 + wave.wave_full_tuple_rows(bool(linear))
+        k = 2 + wave_full.wave_full_tuple_rows(bool(linear))
         g_glob = prix.generators.get("global")
         g0 = prix.generators.get("prev")
         g1 = prix.generators.get("next")
@@ -1000,7 +1005,7 @@ class SimulatedDealer(Dealer):
     ):
         """Generate correlated comparison and Wave FSS keys sharing one mask."""
         import prix
-        from prix.fss import _sim_gated_wave_key_jit
+        from prix.dealer.fss_kernels import _sim_gated_wave_key_jit
         from prix.fss import dpf_cw_levels
         from prix.fss import fss_prg_lanes
 

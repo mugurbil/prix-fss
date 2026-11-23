@@ -52,8 +52,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
-
-from . import module as nn_module
+from prix.nn import base as nn_base
 
 __all__ = ["from_jax"]
 
@@ -79,7 +78,7 @@ def _public_value(c):
         if np.issubdtype(arr.dtype, np.floating) and (
             np.any(arr < _MASK_THRESHOLD) or not np.all(np.isfinite(arr))
         ):
-            from .module import causal_mask_value
+            from prix.nn.attention import causal_mask_value
 
             if np.any(arr == np.inf) or np.any(arr > 2.0**30):
                 raise NotImplementedError(
@@ -720,7 +719,11 @@ def _eval_eqn(eqn, ins):
         return _select_n(*ins)
     if name in ("convert_element_type", "reduce_precision"):
         return _convert(ins[0], **params)
-    if name in ("stop_gradient", "copy", "copy_p", "optimization_barrier"):
+    if name == "stop_gradient":
+        if prim.multiple_results:
+            return [a.detach() if _private(a) else a for a in ins]
+        return ins[0].detach() if _private(ins[0]) else ins[0]
+    if name in ("copy", "copy_p", "optimization_barrier"):
         return ins if prim.multiple_results else ins[0]
     if name == "conv_general_dilated":
         return _conv(*ins, **params)
@@ -733,7 +736,7 @@ def _eval_eqn(eqn, ins):
     )
 
 
-class JaxGraphModule(nn_module.Module):
+class JaxGraphModule(nn_base.Module):
     """A PriX module that evaluates a traced JAX function (see `from_jax`)."""
 
     def __init__(

@@ -22,9 +22,9 @@ import jax.numpy as jnp
 
 import prix
 from prix.encoder import DATATYPE
-from prix.nn.module import Linear
-from prix.nn.module import Module
-from prix.nn.module import _next_init_key
+from prix.nn.base import Module
+from prix.nn.base import _next_init_key
+from prix.nn.linear import Linear
 
 
 @jax.jit
@@ -140,20 +140,15 @@ class Int8Linear(Module):
         has_bias = (
             "bias" in linear_mod._parameters and linear_mod.bias is not None
         )
-        w = (
-            linear_mod.weight.reconstruct()
-            if isinstance(linear_mod.weight, prix.Array)
-            else linear_mod.weight
-        )
-        b = (
-            (
-                linear_mod.bias.reconstruct()
-                if isinstance(linear_mod.bias, prix.Array)
-                else linear_mod.bias
+        if isinstance(linear_mod.weight, prix.Array) or (
+            has_bias and isinstance(linear_mod.bias, prix.Array)
+        ):
+            raise TypeError(
+                "Int8Linear.from_linear requires a public Linear layer; "
+                "quantize before calling make_private()"
             )
-            if has_bias
-            else None
-        )
+        w = linear_mod.weight
+        b = linear_mod.bias if has_bias else None
         return cls(
             in_features=linear_mod.in_features,
             out_features=linear_mod.out_features,
@@ -172,7 +167,8 @@ class Int8Linear(Module):
             and isinstance(getattr(self, "weight_q", None), prix.Array)
         ):
             # Re-encode `weight_q` at precision=0 (exact integer shares in
-            # [-127, 127])
+            # [-127, 127]) and secret-share per-channel scales so they are
+            # neither leaked in plaintext nor divergent across parties.
             enc_q = prix.array(
                 self.w_int8.astype(jnp.int64), src=src, precision=0
             )
@@ -182,6 +178,8 @@ class Int8Linear(Module):
             if prix.comm.get().get_rank() == src:
                 enc_q._plain_encoded = self.w_int8.astype(DATATYPE)
             self.set_parameter("weight_q", enc_q)
+            enc_scale = prix.array(self.w_scale, src=src)
+            object.__setattr__(self, "w_scale", enc_scale)
         return out
 
     def forward(self, x):
@@ -209,12 +207,12 @@ class Int8Linear(Module):
         )
         out = jnp.matmul(x, w_dequant_t)
         if "bias" in self._parameters and self.bias is not None:
-            b = (
-                self.bias.reconstruct()
-                if isinstance(self.bias, prix.Array)
-                else self.bias
-            )
-            out = out + b
+            if isinstance(self.bias, prix.Array):
+                raise TypeError(
+                    "Cannot pass plaintext input to an Int8Linear with "
+                    "private bias; secret-share the input or make_public()"
+                )
+            out = out + self.bias
         return out
 
 

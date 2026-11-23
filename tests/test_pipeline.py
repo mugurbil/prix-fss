@@ -10,10 +10,10 @@ import unittest
 import numpy as np
 
 import prix
-from prix.launcher import MultiProcessLauncher
+from prix.distributed.pipeline import MicroBatchPipeline
+from prix.distributed.pipeline import pipelined_linear
 import prix.nn as nn
-from prix.pipeline import MicroBatchPipeline
-from prix.pipeline import pipelined_linear
+from prix.runtime.launcher import MultiProcessLauncher
 
 
 def _worker_pipelined_linear():
@@ -35,7 +35,7 @@ def _worker_pipelined_linear():
         mbs.append(prix.array(x_raw, src=1))
 
     # Pipelined execution under malicious transcript audit
-    with prix.security.malicious_audit() as auditor:
+    with prix.diagnostics.security.malicious_audit() as auditor:
         outs = pipelined_linear(mbs, w, b)
     assert len(outs) == 4
     assert auditor.num_events >= 4
@@ -216,8 +216,10 @@ def _worker_pipelined_autograd_and_lora():
     base_b = nn.Linear(12, 8)
     base_b.set_parameter("weight", base_a.weight)
     base_b.set_parameter("bias", base_a.bias)
-    lora_std = nn.LoRALinear.from_linear(base_a, rank=4, alpha=8.0)
-    lora_pipe = nn.LoRALinear.from_linear(base_b, rank=4, alpha=8.0)
+    lora_std = nn.experimental.LoRALinear.from_linear(base_a, rank=4, alpha=8.0)
+    lora_pipe = nn.experimental.LoRALinear.from_linear(
+        base_b, rank=4, alpha=8.0
+    )
     lora_pipe.set_parameter("lora_A", lora_std.lora_A)
     # Give lora_B non-zero values so lora_A receives a non-zero gradient too
     b_init = rng.normal(0.0, 0.2, lora_std.lora_B.shape).astype(np.float32)
@@ -256,7 +258,7 @@ def _worker_pipelined_autograd_and_lora():
 
 
 def _worker_pipelined_coalesced_linear():
-    from prix.nn.flash_attention import coalesced_linear
+    from prix.nn.linear import coalesced_linear
 
     rng = np.random.default_rng(23)
     x_np = rng.normal(0.0, 0.5, (4, 6, 16)).astype(np.float32)

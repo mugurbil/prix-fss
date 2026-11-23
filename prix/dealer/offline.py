@@ -16,10 +16,10 @@ bundles in order over the transport.
 import numpy as np
 
 import prix.communicator as comm
-from prix.dealer.bundles import Trace
-from prix.dealer.bundles import dumps
-from prix.dealer.bundles import generate
-from prix.dealer.bundles import loads
+from prix.dealer.bundle_gen import generate
+from prix.dealer.bundle_replay import Trace
+from prix.dealer.codec import dumps
+from prix.dealer.codec import loads
 
 __all__ = [
     "Job",

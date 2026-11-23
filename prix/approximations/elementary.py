@@ -14,7 +14,6 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
-from prix import ringprobe
 from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
 from prix.approximations.dispatch import _LUT_METHODS
 from prix.approximations.dispatch import _eval_bior_lut
@@ -26,10 +25,11 @@ from prix.approximations.dispatch import _msb_onehot_normalize
 from prix.approximations.dispatch import _mul_pow2_factor
 from prix.approximations.dispatch import _onehot_combine
 from prix.approximations.dispatch import _shl
+from prix.approximations.luts import LookupTables
 import prix.communicator as comm
 from prix.config import cfg
+from prix.diagnostics import ringprobe
 import prix.fss as fss
-from prix.luts import LookupTables
 
 
 def norm_prescale(x, bits):

@@ -21,13 +21,14 @@ import jax
 import jax.numpy as jnp
 
 import prix
-from prix import ringprobe
 from prix.array import Array
 from prix.array import _defer_gemm_shift
 import prix.communicator as comm
 from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.config import cfg
 from prix.dealer import get_dealer
+from prix.diagnostics import ringprobe
+from prix.distributed.sharding import infer_triple_devices
 from prix.encoder import DATATYPE
 from prix.encoder import encode as encode
 from prix.encoder import to_jax
@@ -43,7 +44,6 @@ from prix.protocols import _sub_jit
 from prix.protocols import _w_src_kw
 from prix.protocols import masked_weights_active
 from prix.ring import _eval_ring_op as _eval_ring_op
-from prix.sharding import infer_triple_devices
 
 __all__ = [
     "PipelinedLinearExecutor",
@@ -83,6 +83,20 @@ class PipelinedLinearExecutor:
         """Execute y_k = x_k @ weight.T + bias via a 2-stage pipeline."""
         if not microbatches:
             return []
+        if getattr(cfg.mpc, "active_security", False):
+            # Delegate to standard matmul so Beaver-sacrifice checks run.
+            w_t = (
+                weight.t()
+                if hasattr(weight, "t")
+                else jnp.swapaxes(weight, -1, -2)
+            )
+            out = []
+            for mb in microbatches:
+                y = mb.matmul(w_t)
+                if bias is not None:
+                    y = y + bias
+                out.append(y)
+            return out
 
         w_t = (
             weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
@@ -344,9 +358,9 @@ def pipelined_linear(
 
 def _pipelined_linear_bwd(ctx, g):
     """Backward rule for `execute_with_pipeline` (`y = x @ weight.T + bias`)."""
-    from prix.gradients import _shape
-    from prix.gradients import _swap_last
-    from prix.gradients import _unbroadcast
+    from prix.autograd.rules import _shape
+    from prix.autograd.rules import _swap_last
+    from prix.autograd.rules import _unbroadcast
 
     x, weight, bias = ctx.args
     grads = []
@@ -385,7 +399,7 @@ def execute_with_pipeline(
     Records an autograd node when gradients are enabled so `MicroBatchPipeline`
     supports reverse-mode differentiation in both forward and backward passes.
     """
-    from prix import autograd
+    from prix.autograd import engine as autograd
 
     d = pipe.active_dim % x.ndim
     needs_grad = autograd._ANY_REQUIRES_GRAD and autograd._needs_grad(

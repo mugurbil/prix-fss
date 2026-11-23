@@ -29,9 +29,9 @@ import jax
 import jax.numpy as jnp
 
 import prix
-from prix.nn.module import Linear
-from prix.nn.module import Module
-from prix.nn.module import _next_init_key
+from prix.nn.base import Module
+from prix.nn.base import _next_init_key
+from prix.nn.linear import Linear
 
 
 class LoRALinear(Module):
@@ -74,7 +74,10 @@ class LoRALinear(Module):
             )
         else:
             if isinstance(base_weight, prix.Array):
-                base_weight = base_weight.reconstruct()
+                raise TypeError(
+                    "LoRALinear requires public base weights; call inject_lora "
+                    "before make_private() instead of opening private weights"
+                )
             base_weight = jnp.asarray(base_weight, dtype=jnp.float32)
         object.__setattr__(self, "base_weight", base_weight)
 
@@ -89,7 +92,10 @@ class LoRALinear(Module):
                 )
             else:
                 if isinstance(base_bias, prix.Array):
-                    base_bias = base_bias.reconstruct()
+                    raise TypeError(
+                        "LoRALinear requires public base bias; call "
+                        "inject_lora before make_private()"
+                    )
                 base_bias = jnp.asarray(base_bias, dtype=jnp.float32)
             object.__setattr__(self, "base_bias", base_bias)
         else:
@@ -146,8 +152,8 @@ class LoRALinear(Module):
             else jnp.swapaxes(self.lora_B, -1, -2)
         )
         if hasattr(x, "matmul"):
-            from prix.pipeline import execute_with_pipeline
-            from prix.pipeline import get_active_pipeline
+            from prix.distributed.pipeline import execute_with_pipeline
+            from prix.distributed.pipeline import get_active_pipeline
 
             pipe = get_active_pipeline()
             if (
@@ -185,11 +191,14 @@ def inject_lora(
         for name, child in list(parent._modules.items()):
             if isinstance(child, Linear) and not isinstance(child, LoRALinear):
                 if target_set is None or name in target_set:
+                    if child.private:
+                        raise TypeError(
+                            f"Cannot inject LoRA into private layer {name!r}: "
+                            "call inject_lora() before model.make_private()"
+                        )
                     lora_mod = LoRALinear.from_linear(
                         child, rank=rank, alpha=alpha
                     )
-                    if child.private:
-                        lora_mod.make_private()
                     parent.register_module(name, lora_mod)
             else:
                 _replace(child)

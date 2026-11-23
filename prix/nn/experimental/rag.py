@@ -26,7 +26,7 @@ assembly:
 import jax.numpy as jnp
 
 import prix
-from prix.nn.module import Module
+from prix.nn.base import Module
 
 
 def _is_private(x):
@@ -34,7 +34,7 @@ def _is_private(x):
 
 
 class ObliviousRetriever(Module):
-    r"""Oblivious top-$k$ vector database retriever for Private RAG.
+    """Oblivious top-$k$ vector database retriever for Private RAG.
 
     Args:
         doc_embeddings: `(N_docs, embed_dim)` document index vectors (public
@@ -74,7 +74,7 @@ class ObliviousRetriever(Module):
         if _is_private(scores):
             mask = scores.topk_mask(self.top_k, dim=-1, method=self.topk_method)
         else:
-            from prix.nn.module import _plain_topk_mask
+            from prix.nn.moe import _plain_topk_mask
 
             mask = _plain_topk_mask(scores, self.top_k)
         return scores, mask

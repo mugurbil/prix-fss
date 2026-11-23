@@ -11,8 +11,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from prix import ringprobe
 import prix.communicator as comm
+from prix.diagnostics import ringprobe
 from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_dcf_eval_arith_jax
@@ -23,11 +23,15 @@ from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_pack
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
+from prix.fss.primitives import _metal_chacha_dcf_eval_arith_jax
+from prix.fss.primitives import _metal_chacha_dcf_gen_arith_jax
 from prix.fss.primitives import _prg4
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
 
@@ -59,7 +63,7 @@ def _dcf_gen_arith_xla_jit(
         go_right = alpha_i == jnp.uint64(1)
 
         s01 = jnp.stack([s0, s1], axis=1)
-        sL, tL, vL, sR, tR, vR = _prg4(s01, True)
+        sL, tL, vL, sR, tR, vR = _prg4(s01, True, barrier=True)
         s0L, s1L = sL[:, 0], sL[:, 1]
         s0R, s1R = sR[:, 0], sR[:, 1]
         t0L, t1L = tL[0], tL[1]
@@ -132,6 +136,8 @@ def dcf_gen_arith_jit(
         )
     if _use_aes_fss():
         return _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits_i)
+    if _use_metal_fss() and alpha.size >= metal_min_elems():
+        return _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits_i)
     cw_buf, vcw_buf, g_cw = _dcf_gen_arith_xla_jit(
         alpha, k0_0, k1_0, np.int32(nbits_i)
     )
@@ -254,6 +260,10 @@ def dcf_eval_arith_jit(
     """
     if _use_aes_fss():
         return _dcf_eval_arith_aes_jit(
+            x, s_init, cw_all, v_cw_all, g_cw, int(party_id), int(nbits)
+        )
+    if _use_metal_fss() and x.size >= metal_min_elems():
+        return _metal_chacha_dcf_eval_arith_jax(
             x, s_init, cw_all, v_cw_all, g_cw, int(party_id), int(nbits)
         )
     cw_pad, v_cw_pad = _pad_dcf_cw(cw_all, v_cw_all)

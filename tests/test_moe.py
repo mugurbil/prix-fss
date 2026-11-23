@@ -83,7 +83,7 @@ def _block(cfg_kw, layer, seed=0):
     import jax.numpy as jnp
 
     from examples.llms.models import moe
-    import prix.nn.module as mod
+    import prix.nn.base as mod
 
     mod._PARAM_KEY = None
     c = moe.tiny(**cfg_kw)

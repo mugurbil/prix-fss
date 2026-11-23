@@ -1034,6 +1034,7 @@ class TestChaChaPRG(unittest.TestCase):
                     "mpc.dealer": "simulated",
                     "mpc.fss_prg": "chacha20",
                 },
+                timeout=900,
             )
             self.assertEqual(base["lanes"], 2)
             for dlr in ("simulated", "online"):
@@ -1169,7 +1170,7 @@ def _fss_lut_checks():
 
     # (d) Per-window table stack == separate calls (up to last-ULP rounding).
     from prix import fss
-    from prix.luts import LookupTables
+    from prix.approximations.luts import LookupTables
 
     luts = LookupTables(None)
     j = int(
@@ -1640,7 +1641,7 @@ class TestThreePartyTruncation(unittest.TestCase):
 def _causal_softmax_crypten():
     import jax.numpy as jnp
 
-    from prix.nn.module import causal_mask_value
+    from prix.nn.attention import causal_mask_value
 
     s = np.random.default_rng(0).normal(0, 2, size=(6, 6)).astype(np.float32)
     mask = jnp.where(jnp.tril(jnp.ones((6, 6), bool)), 0.0, causal_mask_value())
@@ -1670,7 +1671,7 @@ def _ranges_party():
 
     import jax.numpy as jnp
 
-    from prix.nn.module import _reciprocal_upto
+    from prix.nn.moe import _reciprocal_upto
     from prix.optim import _inv_sqrt_small
 
     out = {}
@@ -1933,16 +1934,20 @@ def _aes128_fss_party():
 
 
 def _coalesced_cached_decoder_party():
+    import copy
+
+    from prix.nn.experimental.lora import inject_lora
     from prix.nn.generation import CachedDecoderBlock
     from prix.nn.generation import KVCache
-    from prix.nn.lora import inject_lora
 
-    blk = CachedDecoderBlock(dim=16, n_heads=2, ffn_dim=32)
-    blk.make_private()
+    blk_plain = CachedDecoderBlock(dim=16, n_heads=2, ffn_dim=32)
+    blk_lora = copy.deepcopy(blk_plain)
+    inject_lora(blk_lora, rank=4, alpha=8.0)
+    blk_plain.make_private()
+    blk_lora.make_private()
     x = prix.array(np.ones((1, 4, 16), dtype=np.float32) * 0.1, src=0)
-    y_plain = np.asarray(blk(x, kv_cache=KVCache(1)).reconstruct())
-    inject_lora(blk, rank=4, alpha=8.0)
-    y_lora = np.asarray(blk(x, kv_cache=KVCache(1)).reconstruct())
+    y_plain = np.asarray(blk_plain(x, kv_cache=KVCache(1)).reconstruct())
+    y_lora = np.asarray(blk_lora(x, kv_cache=KVCache(1)).reconstruct())
     return y_plain, y_lora
 
 

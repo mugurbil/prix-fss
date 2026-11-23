@@ -45,12 +45,12 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
-from prix.nn.flash_attention import coalesced_linear
-from prix.nn.module import Linear
-from prix.nn.module import Module
-from prix.nn.module import ModuleList
-from prix.nn.module import RMSNorm
-from prix.nn.module import observe_activation_input
+from prix.nn.activations import observe_activation_input
+from prix.nn.base import Module
+from prix.nn.base import ModuleList
+from prix.nn.linear import Linear
+from prix.nn.linear import coalesced_linear
+from prix.nn.norm import RMSNorm
 
 
 def _is_private(x):
@@ -101,6 +101,20 @@ def _apply_rope_offset(x, cos, sin, start_pos=0):
     c = cos[start_pos : start_pos + t, None, :]
     s = sin[start_pos : start_pos + t, None, :]
     x1, x2 = x[..., : d // 2], x[..., d // 2 :]
+    if _is_private(x) and not (x.requires_grad and prix.is_grad_enabled()):
+        from prix.encoder import encode
+
+        f = int(prix.cfg.encoder.precision_bits)
+        c_enc = encode(c, precision=f, device=x.device)
+        s_enc = encode(s, precision=f, device=x.device)
+        r1 = x1.share * c_enc - x2.share * s_enc
+        r2 = x2.share * c_enc + x1.share * s_enc
+        out = prix.Array.from_shares(
+            jnp.concatenate([r1, r2], axis=-1),
+            precision=x.precision,
+            device=x.device,
+        )
+        return out.trunc_pr(62, f) if f > 0 else out
     return _cat([x1 * c - x2 * s, x2 * c + x1 * s], axis=-1)
 
 
@@ -415,6 +429,8 @@ def generate_cached(
     ctx = pipeline if pipeline is not None else contextlib.nullcontext()
     with ctx:
         cache = model.init_cache()
+        if int(new_tokens) <= 0:
+            return np.empty((prompt_emb.shape[0], 0), dtype=np.int64), cache
         logits = model(prompt_emb, kv_cache=cache, last_only=last_only)
         next_tok = _greedy_token(logits[:, -1, :])
         generated = [next_tok]

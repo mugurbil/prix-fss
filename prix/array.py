@@ -19,6 +19,7 @@ from prix import circuit
 from prix import protocols
 import prix.communicator as comm
 from prix.config import cfg
+from prix.distributed.sharding import infer_triple_devices  # noqa: F401
 from prix.encoder import DATATYPE
 from prix.encoder import decode
 from prix.encoder import encode
@@ -54,7 +55,7 @@ from prix.random import _przs_jit
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_random_ring_element
 from prix.ring import _eval_ring_op
-from prix.sharding import infer_triple_devices  # noqa: F401
+from prix.ring import _int64_matmul
 from prix.tensor_ops import TensorOpsMixin
 
 SENTINEL = -1
@@ -389,6 +390,10 @@ class Array(TensorOpsMixin):
         self.precision = other.precision
         self.ptype = other.ptype
         self.device = other.device
+        self._is_parameter = False
+        self._plain_encoded = None
+        self._wview = None
+        self._w_src = None
         return self
 
     def __repr__(self):
@@ -417,7 +422,12 @@ class Array(TensorOpsMixin):
         )
         if not tensor_or_list:
             return []
-        op = "bxor" if tensor_or_list[0].ptype == Ptype.binary else "sum"
+        ptype0 = tensor_or_list[0].ptype
+        if any(t.ptype != ptype0 for t in tensor_or_list[1:]):
+            raise TypeError(
+                "reveal_batch requires all Arrays to have the same Ptype"
+            )
+        op = "bxor" if ptype0 == Ptype.binary else "sum"
         shares = [t.share for t in tensor_or_list]
         if dst is None:
             return comm.get().all_reduce(
@@ -669,6 +679,7 @@ class Array(TensorOpsMixin):
                         return result
                     out = result.trunc_pr(62, result.precision)
                     result.share = out.share
+                    result.precision = y_arg.precision
                     return result
                 elif y_arg.precision > 0:
                     result.precision = y_arg.precision
@@ -709,6 +720,12 @@ class Array(TensorOpsMixin):
         if isinstance(y, (int, np.integer)):
             result = self.clone()
             result.share = self.share * int(y)
+            return result
+        if isinstance(y, (jnp.ndarray, np.ndarray)) and jnp.issubdtype(
+            y.dtype, jnp.integer
+        ):
+            result = self.clone()
+            result.share = self.share * jnp.asarray(y, dtype=DATATYPE)
             return result
         return self._arithmetic_function(y, "mul")
 
@@ -885,14 +902,14 @@ class Array(TensorOpsMixin):
         ):
             f = int(cfg.encoder.precision_bits)
             other_enc = encode(other, precision=f, device=self.device)
-            result.share = jnp.matmul(other_enc, result.share)
+            result.share = _int64_matmul(other_enc, result.share)
             result.precision = f
             return result
         f = int(cfg.encoder.precision_bits)
         deferred = result.precision > f
         enc_prec = f if deferred else result.precision
         other_enc = encode(other, precision=enc_prec, device=self.device)
-        result.share = jnp.matmul(other_enc, result.share)
+        result.share = _int64_matmul(other_enc, result.share)
         if self.precision > 0 and _defer_gemm_shift(
             "matmul", result.precision + enc_prec
         ):
@@ -1047,7 +1064,13 @@ class Array(TensorOpsMixin):
         )
 
     def __ixor__(self, y):
+        if self.ptype != Ptype.binary:
+            raise TypeError("Bitwise XOR requires binary shares (Ptype.binary)")
         if isinstance(y, Array):
+            if y.ptype != Ptype.binary:
+                raise TypeError(
+                    "Bitwise XOR requires binary shares (Ptype.binary)"
+                )
             r_sh, y_sh = _align_shares(self.share, y.share)
             self.share = r_sh ^ y_sh
         elif isinstance(y, (int, np.integer, jnp.ndarray, np.ndarray)):
@@ -1067,7 +1090,13 @@ class Array(TensorOpsMixin):
         return self.__xor__(y)
 
     def __iand__(self, y):
+        if self.ptype != Ptype.binary:
+            raise TypeError("Bitwise AND requires binary shares (Ptype.binary)")
         if isinstance(y, Array):
+            if y.ptype != Ptype.binary:
+                raise TypeError(
+                    "Bitwise AND requires binary shares (Ptype.binary)"
+                )
             self.share = circuit._binary_and(self, y).share
         elif isinstance(y, (int, np.integer, jnp.ndarray, np.ndarray)):
             self.share = self.share & jnp.asarray(y, dtype=DATATYPE)
@@ -1093,6 +1122,10 @@ class Array(TensorOpsMixin):
         return self.__or__(y)
 
     def __invert__(self):
+        if self.ptype != Ptype.binary:
+            raise TypeError(
+                "Bitwise invert requires binary shares (Ptype.binary)"
+            )
         result = self.clone()
         if result.rank == 0:
             result.share = result.share ^ jnp.int64(-1)
@@ -1100,6 +1133,10 @@ class Array(TensorOpsMixin):
 
     def lshift_(self, value):
         """Left-shift binary shares by `value` bits in-place."""
+        if self.ptype != Ptype.binary:
+            raise TypeError(
+                "Bitwise left-shift requires binary shares (Ptype.binary)"
+            )
         self.share = self.share << int(value)
         return self
 
@@ -1109,6 +1146,11 @@ class Array(TensorOpsMixin):
 
     def rshift_(self, value):
         """Right-shift binary shares by `value` bits in-place."""
+        if self.ptype != Ptype.binary:
+            raise TypeError(
+                "Bitwise right-shift requires binary shares (Ptype.binary); "
+                "local share truncation on arithmetic shares is forbidden"
+            )
         self.share = self.share >> int(value)
         return self
 

@@ -6,7 +6,8 @@
 # LICENSE file in the root directory of this source tree.
 
 """
-Unit tests for intra-party multi-accelerator sharding (`prix.sharding` and
+Unit tests for intra-party multi-accelerator sharding
+(`prix.distributed.sharding` and
 `prix.nn.sharded`). Can be run on a single host with simulated XLA CPU devices:
   XLA_FLAGS="--xla_force_host_platform_device_count=4" JAX_PLATFORMS=cpu \\
     pytest tests/test_sharded.py
@@ -20,13 +21,13 @@ import numpy as np
 
 import prix
 import prix.communicator as comm
+from prix.distributed.sharding import batch_sharded
+from prix.distributed.sharding import col_sharded
+from prix.distributed.sharding import init_device_mesh
+from prix.distributed.sharding import replicated
+from prix.distributed.sharding import row_sharded
+from prix.distributed.sharding import shard_array
 import prix.nn as nn
-from prix.sharding import batch_sharded
-from prix.sharding import col_sharded
-from prix.sharding import init_device_mesh
-from prix.sharding import replicated
-from prix.sharding import row_sharded
-from prix.sharding import shard_array
 
 
 def _sharding_spec(arr):
@@ -236,7 +237,7 @@ def _worker_dp_training(lora=False):
         mesh = init_device_mesh(tp_degree=1, dp_degree=dp)
         mod = _build_tiny_dp_classifier(rng_seed=11)
         if lora:
-            nn.inject_lora(
+            nn.experimental.inject_lora(
                 mod,
                 rank=2,
                 alpha=4.0,
@@ -251,7 +252,7 @@ def _worker_dp_training(lora=False):
             )
             mod.to(replicated(mesh))
             for sub in mod.modules():
-                if isinstance(sub, nn.LoRALinear):
+                if isinstance(sub, nn.experimental.LoRALinear):
                     sub.make_private(src=1)
             mod.head.make_private(src=1)
         else:

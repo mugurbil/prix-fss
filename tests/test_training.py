@@ -29,7 +29,7 @@ def _data(n=32, seed=0):
 
 
 def _mlp():
-    prix.nn.module._PARAM_KEY = None
+    prix.nn._PARAM_KEY = None
     return nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 2))
 
 
@@ -124,7 +124,7 @@ def _models():
 
 
 def _model_and_input(name):
-    import prix.nn.module as mod
+    import prix.nn.base as mod
 
     mod._PARAM_KEY = None
     build, shape = _models()[name]
@@ -220,7 +220,7 @@ def _spline_sgd_momentum_party(steps=12):
         [[0.4, -0.3, 0.2, -0.1], [-0.2, 0.5, -0.3, 0.4]], dtype=np.float32
     )
     t_np = (x_np @ w_true.T).astype(np.float32)
-    prix.nn.module._PARAM_KEY = None
+    prix.nn._PARAM_KEY = None
     model = nn.Linear(4, 2, bias=False)
     model.set_parameter("weight", jnp.zeros((2, 4), dtype=jnp.float32))
     model = model.make_private(src=0)

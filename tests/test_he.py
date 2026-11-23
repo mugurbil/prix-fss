@@ -23,6 +23,8 @@ import numpy as np
 
 import prix.he as he
 from prix.he import bfv
+from prix.he import linear as he_linear
+from prix.he import ntt as he_ntt
 
 # Small ring for fast functional tests of the arithmetic (explicitly insecure).
 TOY = he.BFVParams(
@@ -131,7 +133,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 dtype=np.int64,
             )
             c0, seed = ctx.encrypt_symmetric(m, sk)
-            c1 = bfv.expand_uniform_rns(seed, c0.shape, ctx.primes)
+            c1 = he_ntt.expand_uniform_rns(seed, c0.shape, ctx.primes)
             np.testing.assert_array_equal(
                 ctx.decrypt(he.BFVCiphertext(c0, c1, params), sk), m
             )
@@ -214,12 +216,12 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
                 cfg.set_mode(mode)
                 with cfg.temp_override(overrides):
                     self.assertEqual(
-                        bfv._lift_plain_bits_limit()[0],
+                        he_linear._lift_plain_bits_limit()[0],
                         limit,
                         (mode, overrides),
                     )
                     self.assertEqual(
-                        bfv.resolve_params().plain_bits, min(52, limit)
+                        he.resolve_params().plain_bits, min(52, limit)
                     )
 
     def test_he_linear_2party_distributed(self):
@@ -267,7 +269,7 @@ class TestBFVHomomorphicEncryption(unittest.TestCase):
         self.assertGreater(np.abs(expected).max(), 2**16)
 
         def _worker():
-            from prix.he import bfv as _bfv
+            import prix.he as _bfv
 
             cfg.mpc.he_linear = True
             try:
@@ -428,8 +430,8 @@ class TestHESecurity(unittest.TestCase):
         ctx = self.client.ctx
         primes = list(self.params.primes)
         q = self.params.coeff_modulus
-        xin = ctx.ntt.forward(ctx.ntt.to_rns(bfv.pack_inputs(self.x0, p)))
-        wp = ctx.ntt.forward(ctx.ntt.to_rns(bfv.pack_weights(self.We, p)))
+        xin = ctx.ntt.forward(ctx.ntt.to_rns(he_linear.pack_inputs(self.x0, p)))
+        wp = ctx.ntt.forward(ctx.ntt.to_rns(he_linear.pack_weights(self.We, p)))
         N = p.N
         unmasked = np.zeros((p.n_rb, p.n_jb, N), dtype=object)
         for rb in range(p.n_rb):
@@ -445,7 +447,8 @@ class TestHESecurity(unittest.TestCase):
                     unmasked[rb, jb, k] = (v - q if v > q // 2 else v) % t
         # sanity: the unmasked target coefficients really are x0 W (mod t)
         np.testing.assert_array_equal(
-            np.asarray(bfv.extract_targets(unmasked, p), dtype=np.int64) % t,
+            np.asarray(he_linear.extract_targets(unmasked, p), dtype=np.int64)
+            % t,
             (self.x0.astype(np.uint64) @ self.We.astype(np.uint64)).astype(
                 np.int64
             )
@@ -471,10 +474,10 @@ class TestHESecurity(unittest.TestCase):
         """c1 of the reply is not c1_in * w (which would leak w)."""
         ctx = self.client.ctx
         p = self.plan
-        c1_in = bfv.expand_uniform_rns(
+        c1_in = he_ntt.expand_uniform_rns(
             self.query["c1_seed"], self.query["c0"].shape, ctx.primes
         )
-        Wn = ctx.ntt.forward(ctx.ntt.to_rns(bfv.pack_weights(self.We, p)))
+        Wn = ctx.ntt.forward(ctx.ntt.to_rns(he_linear.pack_weights(self.We, p)))
         X1 = ctx.ntt.forward(c1_in)
         prod = np.zeros((p.n_rb, p.n_jb, ctx.L, ctx.N), dtype=np.int64)
         for kc in range(p.n_kc):
@@ -572,9 +575,9 @@ class TestHESecurity(unittest.TestCase):
     def test_noise_is_cbd_and_secret_ternary(self):
         rs = he.RandomSource()
         e = rs.cbd((200000,))
-        self.assertLessEqual(int(np.max(np.abs(e))), bfv.CBD_ETA)
+        self.assertLessEqual(int(np.max(np.abs(e))), he_ntt.CBD_ETA)
         self.assertAlmostEqual(
-            float(np.std(e)), math.sqrt(bfv.CBD_ETA / 2), delta=0.05
+            float(np.std(e)), math.sqrt(he_ntt.CBD_ETA / 2), delta=0.05
         )
         s = rs.ternary((90000,))
         self.assertEqual(set(np.unique(s).tolist()), {-1, 0, 1})
@@ -605,7 +608,9 @@ class TestHESecurity(unittest.TestCase):
             self.assertTrue(
                 np.all(idx >= plan.d_c - 1) and np.all(idx < plan.N)
             )
-            self.assertTrue(bfv.plan_is_feasible(self.params, plan, F + 4))
+            self.assertTrue(
+                he_linear.plan_is_feasible(self.params, plan, F + 4)
+            )
 
 
 def _worker_he_linear_fss_deferred():
@@ -779,7 +784,7 @@ class TestHESecurityDistributed(unittest.TestCase):
             rank = comm.get().get_rank()
             x = Array(np.zeros(1, dtype=np.float32), src=0)
             sh = a if rank == 0 else r
-            y = bfv._lift_mod_t(sh, rank, bits, x)
+            y = he_linear._lift_mod_t(sh, rank, bits, x)
             yy = Array.from_shares(y, precision=0)
             return np.asarray(yy.reconstruct()).astype(np.int64)
 

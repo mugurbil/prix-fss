@@ -98,16 +98,15 @@ from prix.random import generate_kbit_random_tensor  # noqa: E402
 from prix.random import set_session_device as _rnd_set_session_device  # noqa: E402
 
 _autograd.install()
+from prix import diagnostics  # noqa: E402
+from prix import distributed  # noqa: E402
 from prix import optim  # noqa: E402
-from prix import pipeline  # noqa: E402
-from prix import rag  # noqa: E402
-from prix import security  # noqa: E402
-from prix import sharding  # noqa: E402
+from prix import runtime  # noqa: E402
 from prix.communicator import AsyncCommHandle  # noqa: E402
-from prix.io import load  # noqa: E402
-from prix.io import load_shares  # noqa: E402
-from prix.io import save  # noqa: E402
-from prix.io import save_shares  # noqa: E402
+from prix.runtime.io import load  # noqa: E402
+from prix.runtime.io import load_shares  # noqa: E402
+from prix.runtime.io import save  # noqa: E402
+from prix.runtime.io import save_shares  # noqa: E402
 
 generators = {}
 
@@ -214,7 +213,7 @@ def _setup_prng():
     dealer.reset_weight_registry()
     if world_size >= 2:
         dealer.check_prg_security()
-    from prix.random import sync_prng_mode
+    from prix.runtime.jit import sync_prng_mode
 
     sync_prng_mode()
 
@@ -235,24 +234,51 @@ def security_profile():
                         resolved tag
       seed_bits         key size of every PRG seed (128)
       aes               AES-NI library info (OpenMP, threads) when available
-      runtime           prix.launcher.runtime_env(): core pinning, thread
+      runtime           prix.runtime.launcher.runtime_env(): pinning, pools,
                         pools, transport, network emulation of this process
     """
     from prix import random as _rnd
+    from prix.diagnostics import ringprobe as _rp
     from prix.fss import fss_prg_tag
 
     ws = comm.get().get_world_size() if comm.is_initialized() else None
     sim = dealer.simulated_dealer_active(ws)
     prng_eff, fss_eff = _rnd.prng_tag(), fss_prg_tag()
+    c_inst = comm.get() if comm.is_initialized() else None
     plain = bool(
-        comm.is_initialized()
-        and getattr(comm.get(), "plaintext_multi_host", False)
+        c_inst is not None and getattr(c_inst, "plaintext_multi_host", False)
     )
+    tls_verify_rank = (
+        bool(getattr(c_inst, "_tls_verify_rank", True))
+        if c_inst is not None
+        else True
+    )
+    he_linear = bool(getattr(cfg.mpc, "he_linear", False))
+    he_insecure_toy = bool(
+        he_linear and getattr(cfg.mpc, "he_allow_insecure_toy", False)
+    )
+    ring_probe_on = bool(_rp.ENABLED)
+    range_probe_on = bool(_rp.RANGE_ENABLED)
+    debug_mode = bool(getattr(cfg.debug, "debug_mode", False))
     return {
         "dealer": dealer.canonical_dealer_mode(),
         "simulated_dealer": bool(sim),
         "plaintext_transport": plain,
-        "secure": not (sim or plain),
+        "tls_verify_rank": tls_verify_rank,
+        "he_linear": he_linear,
+        "he_insecure_toy": he_insecure_toy,
+        "ring_probe": ring_probe_on,
+        "range_probe": range_probe_on,
+        "debug_mode": debug_mode,
+        "secure": not (
+            sim
+            or plain
+            or not tls_verify_rank
+            or he_insecure_toy
+            or ring_probe_on
+            or range_probe_on
+            or debug_mode
+        ),
         "prng": str(getattr(cfg.mpc, "prng", "auto")),
         "prng_effective": prng_eff,
         "fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")),
@@ -262,15 +288,16 @@ def security_profile():
         else None,
         "seed_bits": _rnd.SEED_BITS,
         "world_size": ws,
-        "aes": _rnd.aes_info(),
+        "aes": runtime.aes_info(),
+        "metal": runtime.metal_info(),
         "runtime": _runtime_env(),
     }
 
 
 def _runtime_env():
-    """Return `prix.launcher.runtime_env()` process environment metadata."""
+    """Return `prix.runtime.launcher.runtime_env()` process metadata."""
     try:
-        from prix.launcher import runtime_env
+        from prix.runtime.launcher import runtime_env
 
         return runtime_env()
     except Exception as e:  # noqa: BLE001
@@ -310,24 +337,12 @@ TRUNCATION_METHODS = ("egk", "sigma_ars", "sigma_ars_floor")
 
 
 def _check_insecure_settings():
-    """Refuse insecure or unknown truncation and LUT-indexing settings."""
+    """Refuse unknown truncation and LUT-indexing settings."""
     truncation = cfg.encoder.get("truncation", None)
-    if truncation in ("crypten", "local"):
-        raise ValueError(
-            "Insecure local truncation has been removed from PriX."
-        )
     if truncation not in TRUNCATION_METHODS:
         raise ValueError(
             f"Unknown encoder.truncation {truncation!r}; expected one of "
             f"{', '.join(TRUNCATION_METHODS)}."
-        )
-    if "trunc_pr" in cfg.encoder:
-        raise ValueError(
-            "encoder.trunc_pr has been removed; use encoder.truncation."
-        )
-    if cfg.encoder.get("lut_indexing", None) == "crypten":
-        raise ValueError(
-            "Insecure CrypTen LUT indexing has been removed from PriX."
         )
     lut_indexing = cfg.encoder.get("lut_indexing", None)
     if lut_indexing not in LUT_INDEXING_METHODS:
@@ -335,8 +350,6 @@ def _check_insecure_settings():
             f"Unknown encoder.lut_indexing {lut_indexing!r}; expected one "
             f"of {', '.join(LUT_INDEXING_METHODS)}."
         )
-    if "lut_shift" in cfg.encoder:
-        raise ValueError("encoder.lut_shift has been removed from PriX.")
 
 
 def _check_fss_world_size(world_size):
@@ -354,6 +367,7 @@ def _check_fss_world_size(world_size):
         if isinstance(fcfg, dict) and fcfg.get("method") in (
             "spline",
             "fusefss",
+            "bior-wave",
         ):
             uses.append(f'functions.{fn_name}.method: "{fcfg.get("method")}"')
     if uses:
@@ -370,7 +384,7 @@ def set_mode(mode, device=None, overrides=None):
 
     Supported modes:
       - 'spline': the mode used when none is given; 2-party FSS with 2-round
-        full-precision single-DCF degree-2 spline gates for GeLU, SiLU, erf,
+        full-precision single-DCF degree-1 spline gates for GeLU, SiLU, erf,
         sigmoid, tanh and softmax exp, 2-round exact-grid spline gates for
         reciprocal and inv_sqrt, Wave-indexed first-order spline LUTs for
         the other nonlinearities, 48-bit DPF/DCF comparisons and SIGMA's ARS
@@ -409,7 +423,13 @@ def set_mode(mode, device=None, overrides=None):
         comm.is_initialized()
         and comm.get().get_rank() < comm.get().get_world_size()
     )
-    session_keys = ("dealer", "simulated_dealer")
+    session_keys = (
+        "dealer",
+        "simulated_dealer",
+        "prng",
+        "fss_prg",
+        "fss_prg_rounds",
+    )
     kept = (
         {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     )
@@ -514,6 +534,8 @@ def init(
 
     rank = comm.get().get_rank()
     if rank < comm.get().get_world_size():
+        if device is None and os.environ.get("PRIX_DEVICE"):
+            device = os.environ["PRIX_DEVICE"]
         dealer.check_dealer_security(comm.get().get_world_size())
         _rnd_set_session_device(device)
         _setup_prng()
@@ -546,6 +568,11 @@ def uninit():
     dealer.reset_weight_registry()
     clear_agreed_tags()
     _rnd_set_session_device(None)
+    from prix.he.linear import clear_he_cache
+
+    clear_he_cache()
+    distributed.sharding.reset_mesh()
+    _autograd.reset_grad_state()
 
 
 def is_initialized():
@@ -720,10 +747,10 @@ def log(*args, in_order=False, dst=0, level=logging.INFO):
         logging.log(level, *args)
 
 
-from prix.launcher import MultiProcessLauncher  # noqa: E402
-from prix.launcher import run  # noqa: E402
-from prix.launcher import run_multiprocess  # noqa: E402
 import prix.nn as nn  # noqa: E402
+from prix.runtime.launcher import MultiProcessLauncher  # noqa: E402
+from prix.runtime.launcher import run  # noqa: E402
+from prix.runtime.launcher import run_multiprocess  # noqa: E402
 
 mpc = SimpleNamespace(
     get_dealer=get_dealer,
@@ -752,6 +779,8 @@ __all__ = [
     "cfg",
     "comm",
     "dealer",
+    "diagnostics",
+    "distributed",
     "enable_grad",
     "eye",
     "full",
@@ -771,21 +800,18 @@ __all__ = [
     "no_grad",
     "ones",
     "optim",
-    "pipeline",
     "print",
-    "rag",
     "rand",
     "randn",
     "run",
     "run_multiprocess",
+    "runtime",
     "save",
     "save_shares",
-    "security",
     "security_profile",
     "set_dealer",
     "set_grad_enabled",
     "set_mode",
-    "sharding",
     "stack",
     "uninit",
     "value_and_grad",

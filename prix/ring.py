@@ -7,6 +7,7 @@
 
 """Bit-exact 64-bit ring matrix multiplication and convolution kernels."""
 
+import ctypes
 import os
 
 import jax
@@ -14,6 +15,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.encoder import DATATYPE
+from prix.runtime.metal_loader import _require_accelerate
+from prix.runtime.metal_loader import _require_metal
+from prix.runtime.metal_loader import check_metal_rc
+from prix.runtime.metal_loader import metal_active
+from prix.runtime.metal_loader import metal_matmul_impl_code
+from prix.runtime.metal_loader import metal_matmul_min_ops
 
 # Largest contraction size K for which each limb-product GEMM is exact in
 # float64 (every entry of A_i @ B_j must stay below 2^53):
@@ -33,27 +40,111 @@ _MATMUL_MAX_K_16 = 1 << 21
 # int32 wrap-around.
 _MATMUL_MAX_K_INT8 = 1 << 13
 
-# Ring matmul implementation: 'auto' (int8 on TPUs and on GPUs with compute
-# capability >= 8.0 but throttled FP64, float64 limbs elsewhere), 'f64', or
-# 'int8'.
+# Ring matmul implementation: 'auto' (metal when active for M > 1, int8 on
+# TPUs and on GPUs with compute capability >= 8.0 but throttled FP64, float64
+# limbs elsewhere), 'f64', 'int8', 'metal', or 'accelerate'.
 _MATMUL_IMPL = os.environ.get("PRIX_MATMUL_IMPL", "auto").lower()
 
 
-@jax.jit
-def _int64_matmul(a, b):
-    """Compute bit-exact 64-bit ring matrix multiplication mod 2^64.
+def _matmul_impl():
+    env = os.environ.get("PRIX_MATMUL_IMPL")
+    if env is not None:
+        return env.strip().lower()
+    return _MATMUL_IMPL
 
-    Uses limb splitting in float64:
-    - For K <= 512: 3 limbs of 22 bits (6 float64 matmuls instead of CrypTen's
-      9).
-    - For K > 512: 4 limbs of 16 bits (10 float64 matmuls instead of CrypTen's
-      16).
-    - For K > 2^21: the contraction is split into chunks of at most 2^21, each
-      computed exactly as above, and the partial results are summed mod 2^64.
-    On GPU, limbs are stacked along axis 0 to execute a single
-    cublasDgemmStridedBatched kernel. On TPU (no float64 hardware) the
-    int8-limb path `_int64_matmul_int8` is used instead.
-    """
+
+def _prep_matmul_batch(a, b):
+    """Normalizes `(..., M, K) @ (..., K, N)` for C/Metal batched matmul."""
+    a_is_1d = a.ndim == 1
+    b_is_1d = b.ndim == 1
+    if a_is_1d:
+        a = a[None, :]
+    if b_is_1d:
+        b = b[:, None]
+    m, k = int(a.shape[-2]), int(a.shape[-1])
+    n = int(b.shape[-1])
+    a_batch = a.shape[:-2]
+    b_batch = b.shape[:-2]
+    out_batch = np.broadcast_shapes(a_batch, b_batch)
+    b_b = int(np.prod(b_batch)) if b_batch else 1
+    b_out = int(np.prod(out_batch)) if out_batch else 1
+    if b_b == 1:
+        # Fold batch into M: (B_a, M, K) @ (1, K, N) -> (B_a * M, K) @ (K, N)
+        a_3d = a.reshape(b_out, m, k)
+        b_3d = b.reshape(1, k, n)
+        ba_c, bb_c = b_out, 1
+    else:
+        a_3d = jnp.broadcast_to(a, out_batch + (m, k)).reshape(b_out, m, k)
+        b_3d = jnp.broadcast_to(b, out_batch + (k, n)).reshape(b_out, k, n)
+        ba_c, bb_c = b_out, b_out
+    out_shape = out_batch
+    if not a_is_1d:
+        out_shape = out_shape + (m,)
+    if not b_is_1d:
+        out_shape = out_shape + (n,)
+    return a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape
+
+
+def _native_int64_matmul(a, b, backend: str):
+    """Exact mod-2^64 matmul via Metal/MPS (`'metal'`) or Accelerate AMX."""
+    a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape = _prep_matmul_batch(a, b)
+    impl_code = metal_matmul_impl_code() if backend == "metal" else 0
+
+    def _cb(a_np, b_np):
+        ac = np.ascontiguousarray(a_np, dtype=np.int64)
+        bc = np.ascontiguousarray(b_np, dtype=np.int64)
+        b_out = max(ba_c, bb_c)
+        out = np.empty((b_out, m, n), dtype=np.int64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        if backend == "metal":
+            lib = _require_metal()
+            rc = lib.prix_metal_int64_matmul(
+                ac.ctypes.data_as(i64_p),
+                bc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(ba_c),
+                ctypes.c_size_t(bb_c),
+                ctypes.c_size_t(m),
+                ctypes.c_size_t(k),
+                ctypes.c_size_t(n),
+                ctypes.c_int(impl_code),
+            )
+            check_metal_rc(rc, "prix_metal_int64_matmul")
+        else:
+            lib = _require_accelerate()
+            rc = lib.prix_accelerate_int64_matmul(
+                ac.ctypes.data_as(i64_p),
+                bc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(ba_c),
+                ctypes.c_size_t(bb_c),
+                ctypes.c_size_t(m),
+                ctypes.c_size_t(k),
+                ctypes.c_size_t(n),
+            )
+            check_metal_rc(rc, "prix_accelerate_int64_matmul")
+        return out.reshape(out_shape)
+
+    if not isinstance(a_3d, jax.core.Tracer) and not isinstance(
+        b_3d, jax.core.Tracer
+    ):
+        return jnp.asarray(_cb(a_3d, b_3d), dtype=DATATYPE)
+    sh_out = jax.ShapeDtypeStruct(out_shape, DATATYPE)
+    return jax.pure_callback(_cb, sh_out, a_3d, b_3d, vmap_method="sequential")
+
+
+def _matmul_ops(a, b) -> int:
+    m = 1 if a.ndim == 1 else int(a.shape[-2])
+    k = int(a.shape[-1])
+    n = 1 if b.ndim == 1 else int(b.shape[-1])
+    out_batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+    batch = int(np.prod(out_batch)) if out_batch else 1
+    return batch * m * k * n
+
+
+@jax.jit
+def _int64_matmul_xla(a, b):
+    """XLA-compiled exact 64-bit ring matrix multiplication mod 2^64."""
     if _use_int8_matmul():
         exact_fn, max_k = _int64_matmul_int8, _MATMUL_MAX_K_INT8
     else:
@@ -73,6 +164,26 @@ def _int64_matmul(a, b):
             part if res is None else res + part
         )  # int64 addition wraps mod 2^64
     return res
+
+
+def _int64_matmul(a, b):
+    """Compute bit-exact 64-bit ring matrix multiplication mod 2^64.
+
+    Uses Metal/MPS on Apple Silicon when `device="metal"` is active, Apple
+    Accelerate (AMX) for large CPU matmuls on macOS ARM64, int8 limbs on TPU
+    and throttled-FP64 Ampere+ GPUs, and float64 limb splitting elsewhere.
+    """
+    impl = _matmul_impl()
+    ops = _matmul_ops(a, b)
+    if impl == "metal":
+        return _native_int64_matmul(a, b, "metal")
+    if impl == "accelerate":
+        return _native_int64_matmul(a, b, "accelerate")
+    if impl == "auto" and jax.default_backend() == "cpu":
+        m_dim = 1 if a.ndim == 1 else int(a.shape[-2])
+        if metal_active() and m_dim > 1 and ops >= metal_matmul_min_ops():
+            return _native_int64_matmul(a, b, "metal")
+    return _int64_matmul_xla(a, b)
 
 
 @jax.jit
@@ -305,10 +416,10 @@ def _gpu_int8_gemm_supported() -> bool:
 
 def _use_int8_matmul():
     """True if ring matmuls should use int8 limbs (trace-time decision)."""
-    impl = _MATMUL_IMPL
+    impl = _matmul_impl()
     if impl == "int8":
         return True
-    if impl == "f64":
+    if impl in ("f64", "metal", "accelerate"):
         return False
     backend = jax.default_backend()
     if backend == "tpu":
@@ -368,10 +479,86 @@ def _int64_matmul_int8(a, b):
     return res
 
 
+def _metal_ring_conv(a, b, conv_kwargs):
+    """Exact mod-2^64 NCHW/NCH convolution via Metal im2col + ring matmul."""
+    dims = conv_kwargs.get("dimension_numbers")
+    is_1d = dims == ("NCH", "OIH", "NCH")
+    is_2d = dims == ("NCHW", "OIHW", "NCHW")
+    if not (is_1d or is_2d):
+        return None
+    padding = conv_kwargs.get("padding", [(0, 0)] * (1 if is_1d else 2))
+    if any(lo != hi for lo, hi in padding):
+        return None
+    strides = conv_kwargs.get("window_strides", (1,) * (1 if is_1d else 2))
+    dilations = conv_kwargs.get("rhs_dilation", (1,) * (1 if is_1d else 2))
+    groups = int(conv_kwargs.get("feature_group_count", 1))
+
+    if is_1d:
+        x4 = a[:, :, None, :]
+        w4 = b[:, :, None, :]
+        sh, sw = 1, int(strides[0])
+        ph, pw = 0, int(padding[0][0])
+        dh, dw = 1, int(dilations[0])
+    else:
+        x4, w4 = a, b
+        sh, sw = int(strides[0]), int(strides[1])
+        ph, pw = int(padding[0][0]), int(padding[1][0])
+        dh, dw = int(dilations[0]), int(dilations[1])
+
+    n_b, c_in, h_in, w_in = (int(s) for s in x4.shape)
+    c_out, _, kh, kw = (int(s) for s in w4.shape)
+    eff_kh = (kh - 1) * dh + 1
+    eff_kw = (kw - 1) * dw + 1
+    h_out = (h_in + 2 * ph - eff_kh) // sh + 1
+    w_out = (w_in + 2 * pw - eff_kw) // sw + 1
+    ops = n_b * h_out * w_out * c_out * (c_in // groups) * kh * kw
+    if _matmul_impl() != "metal" and ops < metal_matmul_min_ops():
+        return None
+    impl_code = metal_matmul_impl_code()
+    out_shape = (n_b, c_out, w_out) if is_1d else (n_b, c_out, h_out, w_out)
+
+    def _cb(x_np, w_np):
+        xc = np.ascontiguousarray(x_np, dtype=np.int64)
+        wc = np.ascontiguousarray(w_np, dtype=np.int64)
+        out = np.empty((n_b, c_out, h_out, w_out), dtype=np.int64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        lib = _require_metal()
+        rc = lib.prix_metal_int64_conv2d(
+            xc.ctypes.data_as(i64_p),
+            wc.ctypes.data_as(i64_p),
+            out.ctypes.data_as(i64_p),
+            ctypes.c_size_t(n_b),
+            ctypes.c_size_t(c_in),
+            ctypes.c_size_t(h_in),
+            ctypes.c_size_t(w_in),
+            ctypes.c_size_t(c_out),
+            ctypes.c_size_t(kh),
+            ctypes.c_size_t(kw),
+            ctypes.c_size_t(sh),
+            ctypes.c_size_t(sw),
+            ctypes.c_size_t(ph),
+            ctypes.c_size_t(pw),
+            ctypes.c_size_t(dh),
+            ctypes.c_size_t(dw),
+            ctypes.c_size_t(groups),
+            ctypes.c_int(impl_code),
+        )
+        check_metal_rc(rc, "prix_metal_int64_conv2d")
+        return out[:, :, 0, :] if is_1d else out
+
+    if not isinstance(x4, jax.core.Tracer) and not isinstance(
+        w4, jax.core.Tracer
+    ):
+        return jnp.asarray(_cb(x4, w4), dtype=DATATYPE)
+    sh_out = jax.ShapeDtypeStruct(out_shape, DATATYPE)
+    return jax.pure_callback(_cb, sh_out, x4, w4, vmap_method="sequential")
+
+
 def _ring_conv(a, b, **conv_kwargs):
     """Exact mod-2^64 `jax.lax.conv_general_dilated` on int64 shares.
 
-    Uses the native int64 convolution, or int8 digit convolutions (see
+    Uses Metal im2col + ring matmul when Metal is active, native int64
+    convolution on CPU/GPU, or int8 digit convolutions (see
     `_int64_matmul_int8`) when `_use_int8_matmul()` (TPU has no 64-bit
     convolution hardware).
 
@@ -381,6 +568,13 @@ def _ring_conv(a, b, **conv_kwargs):
     input channels into chunks of at most _MATMUL_MAX_K_INT8 so the int32
     accumulators cannot overflow.
     """
+    if (
+        _matmul_impl() == "metal"
+        or (_matmul_impl() == "auto" and metal_active())
+    ) and jax.default_backend() == "cpu":
+        metal_res = _metal_ring_conv(a, b, conv_kwargs)
+        if metal_res is not None:
+            return metal_res
     if not _use_int8_matmul():
         return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
     groups = conv_kwargs.get("feature_group_count", 1)

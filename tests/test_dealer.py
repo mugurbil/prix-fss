@@ -372,7 +372,7 @@ def _coalesced_trace_step():
 def _coalesced_files_party(out_dir, n):
     import prix.dealer as dealer
     import prix.nn as nn
-    import prix.nn.module as mod
+    import prix.nn.base as mod
 
     mod._PARAM_KEY = None
     l1 = nn.Linear(8, 4)
@@ -517,7 +517,7 @@ class TestOfflineDealer(unittest.TestCase):
         import tempfile
 
         import prix.dealer as dealer
-        import prix.nn.module as mod
+        import prix.nn.base as mod
 
         ctx = _session("sigma", SECURE)
         try:
@@ -604,10 +604,10 @@ class TestOnlineOnehot(unittest.TestCase):
         np.testing.assert_allclose(r["gelu"], gelu_ref, atol=5e-2)
 
     def test_online_server_one_hot(self):
-        from prix.dealer import online as online_mod
+        from prix.dealer import OnlineDealerServer
         from prix.random import PRNGGenerator
 
-        srv = object.__new__(online_mod.OnlineDealerServer)
+        srv = object.__new__(OnlineDealerServer)
         seeds = (
             np.array([17, 29], dtype=np.uint64),
             np.array([43, 61], dtype=np.uint64),

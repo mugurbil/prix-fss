@@ -12,7 +12,7 @@ import unittest
 import jax.numpy as jnp
 
 import prix
-from prix.launcher import MultiProcessLauncher
+from prix.runtime.launcher import MultiProcessLauncher
 
 
 def get_args():

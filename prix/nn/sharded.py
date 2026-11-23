@@ -8,7 +8,8 @@
 """Intra-party Tensor-Parallel, Head-Parallel, and Expert-Parallel modules.
 
 Each MPC party partitions weights and intermediate shares across its local
-accelerator mesh (`prix.sharding.init_device_mesh`), using Megatron-LM style
+accelerator mesh (`prix.distributed.sharding.init_device_mesh`), using
+Megatron-LM style
 column/row parallelism:
   - `ColumnParallelLinear`: shards `weight` as `P('tp', None)` (`weight.T` is
     `P(None, 'tp')`), producing `P(..., 'tp')` output shares with zero
@@ -30,18 +31,18 @@ column/row parallelism:
 import jax
 
 import prix
-from prix.nn.module import Linear
-from prix.nn.module import Module
-from prix.nn.module import MoE
-from prix.nn.module import MultiheadAttention
-from prix.nn.module import observe_activation_input
-from prix.sharding import _resolve_mesh
-from prix.sharding import col_sharded
-from prix.sharding import expert_sharded
-from prix.sharding import head_sharded
-from prix.sharding import replicated
-from prix.sharding import row_sharded
-from prix.sharding import shard_array
+from prix.distributed.sharding import _resolve_mesh
+from prix.distributed.sharding import col_sharded
+from prix.distributed.sharding import expert_sharded
+from prix.distributed.sharding import head_sharded
+from prix.distributed.sharding import replicated
+from prix.distributed.sharding import row_sharded
+from prix.distributed.sharding import shard_array
+from prix.nn.activations import observe_activation_input
+from prix.nn.attention import MultiheadAttention
+from prix.nn.base import Module
+from prix.nn.linear import Linear
+from prix.nn.moe import MoE
 
 
 def _is_on_mesh(x):

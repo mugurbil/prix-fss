@@ -228,7 +228,7 @@ class TestTCPTransport(unittest.TestCase):
     def test_manual_multi_host_api(self):
         """Independent interpreters joined only by prix.init(peers=...), as on
         separate hosts: two parties plus the online dealer (`prix.serve`)."""
-        from prix.launcher import _free_ports
+        from prix.runtime.launcher import _free_ports
 
         peers = ",".join(f"127.0.0.1:{p}" for p in _free_ports(3))
         script = (

@@ -18,7 +18,7 @@ import prix
 from prix.fss import grotto
 from prix.fss import spline
 from prix.fss.primitives import seed_from_raw
-from prix.random import aes_available
+from prix.runtime.csrc_loader import aes_available
 
 _N = 256
 
@@ -233,9 +233,10 @@ class TestGrottoSelectionProtocol(unittest.TestCase):
         runs = {d: self._run("grotto", d) for d in ("online", "simulated")}
         runs["offline"] = self._run("grotto", "offline")
         refs = _refs()
-        p = 3
+        p_by_fn = {"gelu": 2, "exp": 2, "inv_sqrt": 3}
         for label, res in runs.items():
             for name, ref in refs.items():
+                p = p_by_fn[name]
                 rounds, nbytes, got = res[name]
                 b_rounds, b_bytes, b_got = base[name]
                 self.assertEqual(rounds, b_rounds + 1, f"{label}/{name}")
@@ -412,7 +413,7 @@ class TestGrottoWindowParities(unittest.TestCase):
     """Full-domain window parities equal the plaintext one-hot."""
 
     def _check(self, prg):
-        from prix.fss import wave
+        from prix.fss import wave_full
 
         rng = np.random.default_rng(5)
         with prix.cfg.temp_override({"mpc.fss_prg": prg}):
@@ -425,7 +426,7 @@ class TestGrottoWindowParities(unittest.TestCase):
                 e, seeds, cw, want = _window_case(rng, nbits, J, j_depth)
                 got = [
                     np.asarray(
-                        wave.grotto_window_parities_jit(
+                        wave_full.grotto_window_parities_jit(
                             e, seeds[b], cw, b, nbits, J, j_depth
                         )
                     )

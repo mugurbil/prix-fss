@@ -55,7 +55,7 @@ def _workload(fused):
 
     import prix.dealer as dealer
     import prix.nn as nn
-    import prix.nn.module as mod
+    import prix.nn.base as mod
 
     os.environ["PRIX_FUSED_KERNELS"] = fused
     mod._PARAM_KEY = None

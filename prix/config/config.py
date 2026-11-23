@@ -45,7 +45,7 @@ _DMPF = (
     "dmpf_coeff_bits",
     "dmpf_poly_bits",
 )
-# Per-function keys every function accepts (`prix.luts` reads
+# Per-function keys every function accepts (`prix.approximations.luts` reads
 # `functions.<fn>.haar_sampling` for any Haar table, before
 # `encoder.haar_sampling`).
 _ANY_FN_KEYS = ("haar_sampling",)
@@ -217,20 +217,12 @@ METHOD_KEYS = {
 
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
+_TRUNCATION_MODES = ("egk", "sigma_ars", "sigma_ars_floor")
+_LUT_INDEXING_MODES = ("exact", "egk", "wave", "sigma")
 
 
 def _validate_mpc_entry(key, value):
-    if key == "provider":
-        raise ValueError(
-            "cfg.mpc.provider has been removed; use cfg.mpc.dealer "
-            "('online', 'offline', 'files', or 'simulated')"
-        )
     if key == "dealer":
-        if isinstance(value, bool):
-            raise ValueError(
-                "boolean cfg.mpc.dealer has been removed; use 'online', "
-                "'offline', 'files', or 'simulated'"
-            )
         norm = value.strip().lower() if isinstance(value, str) else None
         if norm not in _DEALER_MODES:
             raise ValueError(
@@ -238,6 +230,22 @@ def _validate_mpc_entry(key, value):
                 f"(expected one of {_DEALER_MODES})"
             )
         return norm
+    return value
+
+
+def _validate_encoder_entry(key, value):
+    if key == "truncation":
+        if value not in _TRUNCATION_MODES:
+            raise ValueError(
+                f"Unknown encoder.truncation {value!r}; expected one of "
+                f"{', '.join(_TRUNCATION_MODES)}."
+            )
+    elif key == "lut_indexing":
+        if value not in _LUT_INDEXING_MODES:
+            raise ValueError(
+                f"Unknown encoder.lut_indexing {value!r}; expected one of "
+                f"{', '.join(_LUT_INDEXING_MODES)}."
+            )
     return value
 
 
@@ -261,13 +269,19 @@ class ConfigNode(dict):
         sec = self.__dict__.get("_section")
         if sec == "mpc":
             value = _validate_mpc_entry(key, value)
-        elif sec is None and key == "mpc" and isinstance(value, dict):
+        elif sec == "encoder":
+            value = _validate_encoder_entry(key, value)
+        elif (
+            sec is None
+            and key in ("mpc", "encoder")
+            and isinstance(value, dict)
+        ):
             if isinstance(value, ConfigNode):
-                object.__setattr__(value, "_section", "mpc")
+                object.__setattr__(value, "_section", key)
                 for k, v in list(value.items()):
                     value[k] = v
             else:
-                value = self._wrap(value, _section="mpc")
+                value = self._wrap(value, _section=key)
         else:
             value = self._wrap(value)
         super().__setitem__(key, value)
@@ -290,9 +304,9 @@ class ConfigNode(dict):
             for i, key in enumerate(keys[:-1]):
                 if key not in node or not isinstance(node[key], ConfigNode):
                     child_sec = (
-                        "mpc"
+                        key
                         if i == 0
-                        and key == "mpc"
+                        and key in ("mpc", "encoder")
                         and node.__dict__.get("_section") is None
                         else None
                     )
@@ -386,6 +400,8 @@ class PrixConfig:
             parts = str(k).split(".")
             if len(parts) == 2 and parts[0] == "mpc":
                 _validate_mpc_entry(parts[1], v)
+            elif len(parts) == 2 and parts[0] == "encoder":
+                _validate_encoder_entry(parts[1], v)
         unknown = self.unknown_keys(override_dict)
         if unknown:
             raise ValueError(
@@ -424,6 +440,13 @@ class PrixConfig:
         ):
             with open(resolved, encoding="utf-8") as stream:
                 override_dict = yaml.safe_load(stream)
+            if override_dict is None:
+                override_dict = {}
+            elif not isinstance(override_dict, dict):
+                raise ValueError(
+                    f"Config file {resolved!r} must contain a YAML mapping, "
+                    f"got {type(override_dict).__name__}"
+                )
             config_dict = _deep_merge(base_dict, override_dict)
         else:
             config_dict = base_dict
@@ -440,8 +463,9 @@ class PrixConfig:
             object.__setattr__(self, "config", copy.deepcopy(config.config))
         elif isinstance(config, ConfigNode):
             cloned = copy.deepcopy(config)
-            if "mpc" in cloned and isinstance(cloned["mpc"], ConfigNode):
-                object.__setattr__(cloned["mpc"], "_section", "mpc")
+            for sec in ("mpc", "encoder"):
+                if sec in cloned and isinstance(cloned[sec], ConfigNode):
+                    object.__setattr__(cloned[sec], "_section", sec)
             object.__setattr__(self, "config", cloned)
         elif isinstance(config, dict):
             object.__setattr__(
@@ -519,6 +543,12 @@ class PrixConfig:
                 except ValueError as exc:
                     issues.append(str(exc))
                     continue
+            elif len(parts) == 2 and parts[0] == "encoder":
+                try:
+                    _validate_encoder_entry(parts[1], v)
+                except ValueError as exc:
+                    issues.append(str(exc))
+                    continue
             if parts[0] != "functions" and self.unknown_keys({k: v}):
                 issues.append(f"Unknown config key {k!r}")
                 continue
@@ -534,6 +564,8 @@ class PrixConfig:
                             f"Unknown method {v!r} for functions.{fn_name} "
                             f"(valid: {sorted(m_table)})"
                         )
+                    continue
+                if param in _ANY_FN_KEYS:
                     continue
                 known_params = set().union(*m_table.values()) | set(
                     funcs_node.get(fn_name, {})

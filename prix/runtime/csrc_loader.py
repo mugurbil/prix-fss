@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+
+# Copyright (c) Mehmet Ugurbil.
+#
+# This source code is licensed under the MIT license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Build, verify, and load the hardware AES library (`csrc/aes_prng.c`)."""
+
+import ctypes
+import fcntl
+import hashlib
+import logging
+import os
+import platform
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+
+_AES_LIB = None
+_AES_ERROR = None
+_AES_INFO = {}
+_AES_LOCK = threading.Lock()
+
+
+def _aes_build_dirs():
+    dirs = []
+    if os.environ.get("PRIX_CACHE_DIR"):
+        dirs.append(os.environ["PRIX_CACHE_DIR"])
+    dirs.append(os.path.join(os.path.expanduser("~"), ".cache", "prix"))
+    return dirs
+
+
+def _check_safe_path(path, expect_dir=False):
+    """Verify `path` is not a symlink, owned by current UID, not writable."""
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"refusing symlinked path {path!r}")
+    if expect_dir and not stat.S_ISDIR(st.st_mode):
+        raise PermissionError(f"expected directory at {path!r}")
+    if not expect_dir and not stat.S_ISREG(st.st_mode):
+        raise PermissionError(f"expected regular file at {path!r}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise PermissionError(
+            f"refusing path {path!r} not owned by current user"
+        )
+    if st.st_mode & 0o022:
+        raise PermissionError(f"refusing group/world-writable path {path!r}")
+
+
+def _aes_arch_flags():
+    mach = platform.machine().lower()
+    if mach in ("aarch64", "arm64"):
+        return ["-march=armv8-a+crypto"]
+    return ["-maes", "-msse2"]
+
+
+def _compile_aes(c_path, so_path):
+    """Compiles into a temp file and renames atomically; returns (ok, log)."""
+    logs = []
+    d = os.path.dirname(so_path)
+    arch_flags = _aes_arch_flags()
+    fallback_flags = ["-pthread"] if sys.platform == "darwin" else []
+    for flags in (["-fopenmp"], fallback_flags):
+        fd, tmp = tempfile.mkstemp(prefix=".libprix_aes-", suffix=".so", dir=d)
+        os.close(fd)
+        cmd = [
+            "gcc",
+            "-O3",
+            *arch_flags,
+            "-fPIC",
+            "-shared",
+            *flags,
+            c_path,
+            "-o",
+            tmp,
+        ]
+        try:
+            res = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=300
+            )
+            ok = res.returncode == 0
+            err = res.stderr.strip()
+        except Exception as e:  # gcc missing, timeout, ...
+            ok, err = False, str(e)
+        if ok:
+            os.chmod(tmp, 0o700)
+            os.replace(tmp, so_path)
+            return True, "\n".join(logs)
+        logs.append(f"`{' '.join(cmd)}` failed: {err}")
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return False, "\n".join(logs)
+
+
+def _bind_aes(lib):
+    u64_p = ctypes.POINTER(ctypes.c_uint64)
+    i64_p = ctypes.POINTER(ctypes.c_int64)
+    sz, ci = ctypes.c_size_t, ctypes.c_int
+    sigs = {
+        "prix_aes_supported": ([], ci),
+        "prix_aes_vaes": ([], ci),
+        "prix_aes_openmp": ([], ci),
+        "prix_aes_pthreads": ([], ci),
+        "prix_aes_init": ([], None),
+        "prix_aes_set_threads": ([ci], None),
+        "prix_aes128_ctr_u64": (
+            [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz],
+            None,
+        ),
+        "prix_aes128_prg2": ([u64_p, u64_p, u64_p, u64_p, u64_p, sz], None),
+        "prix_aes128_prg4": (
+            [u64_p, u64_p, u64_p, i64_p, u64_p, u64_p, i64_p, sz],
+            None,
+        ),
+        "prix_aes128_dpf_gen": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
+        "prix_aes128_dpf_gen_et": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
+        "prix_aes128_dpf_eval_lt": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_dpf_eval_lt_shared": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_dpf_eval_lt_et": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_dcf_gen_arith": (
+            [u64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci],
+            ci,
+        ),
+        "prix_aes128_dcf_eval_arith": (
+            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_grotto_parities": (
+            [u64_p, u64_p, u64_p, u64_p, ctypes.c_void_p, sz, ci, ci, ci, ci],
+            ci,
+        ),
+        "prix_aes128_vdcf_gen": (
+            [u64_p, i64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_vdcf_eval": (
+            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, sz, ci, ci, ci],
+            ci,
+        ),
+        "prix_aes128_spline_eval": (
+            [
+                i64_p,
+                i64_p,
+                u64_p,
+                u64_p,
+                i64_p,
+                i64_p,
+                u64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                sz,
+                sz,
+                ci,
+                ci,
+                ci,
+                ci,
+                ci,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_aes128_dpf_one_hot_gen": (
+            [u64_p, u64_p, u64_p, u64_p, i64_p, sz, ci],
+            ci,
+        ),
+        "prix_aes128_dpf_one_hot_eval": (
+            [u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci, sz],
+            ci,
+        ),
+    }
+    for name, (argtypes, restype) in sigs.items():
+        fn = getattr(lib, name)
+        fn.argtypes = argtypes
+        fn.restype = restype
+
+
+def _aes_threads():
+    if _FORK_STATE["unsafe_child"]:
+        return 1
+    v = os.environ.get("PRIX_AES_THREADS")
+    if v:
+        return max(1, int(v))
+    try:
+        avail = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        avail = os.cpu_count() or 1
+    return max(1, min(8, avail))
+
+
+_FORK_STATE = {"parent_unsafe": False, "unsafe_child": False}
+
+
+def openmp_fork_unsafe():
+    """Returns True if a forked child must not enter OpenMP/Metal regions."""
+    from prix.runtime.metal_loader import metal_fork_unsafe
+
+    return (
+        bool(_AES_LIB and _AES_INFO.get("openmp"))
+        or metal_fork_unsafe()
+        or "torch" in sys.modules
+        or _FORK_STATE["unsafe_child"]
+    )
+
+
+def _before_fork():
+    _FORK_STATE["parent_unsafe"] = openmp_fork_unsafe()
+
+
+def _after_fork_in_child():
+    if _FORK_STATE["parent_unsafe"]:
+        _FORK_STATE["unsafe_child"] = True
+        _AES_INFO["threads_note"] = (
+            "single-threaded: forked from a process with an OpenMP pool "
+            "(not fork-safe)"
+        )
+        if _AES_LIB:
+            _AES_INFO["threads"] = 1
+            _AES_LIB.prix_aes_set_threads(1)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_before_fork, after_in_child=_after_fork_in_child
+    )
+
+
+def _get_aes_lib():
+    """Loads (building on first use) the hardware AES shared library.
+
+    Its filename carries the platform, arch, and a SHA-256 hash of `aes_prng.c`.
+    Compiled artifacts are stored strictly under `$PRIX_CACHE_DIR` or
+    `~/.cache/prix` with owner-only (`0700`) permissions and verified before
+    `ctypes.CDLL`.
+    """
+    global _AES_LIB, _AES_ERROR
+    if _AES_LIB is not None:
+        return _AES_LIB
+    with _AES_LOCK:
+        if _AES_LIB is not None:
+            return _AES_LIB
+        lib, errors = None, []
+        prix_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        c_path = os.path.join(prix_root, "csrc", "aes_prng.c")
+        if os.path.exists(c_path):
+            with open(c_path, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()[:16]
+                arch = platform.machine().lower()
+                so_name = f"libprix_aes-{sys.platform}-{arch}-{digest}.so"
+            for d in _aes_build_dirs():
+                so_path = os.path.join(d, so_name)
+                try:
+                    os.makedirs(d, mode=0o700, exist_ok=True)
+                    _check_safe_path(d, expect_dir=True)
+                    lock_path = os.path.join(d, ".libprix_aes.lock")
+                    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+                    try:
+                        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+                        if not os.path.exists(so_path):
+                            if not os.access(d, os.W_OK):
+                                errors.append(f"{d} is not writable")
+                                continue
+                            ok, log = _compile_aes(c_path, so_path)
+                            if not ok:
+                                errors.append(log)
+                                continue
+                        _check_safe_path(so_path, expect_dir=False)
+                        cand = ctypes.CDLL(so_path)
+                    finally:
+                        fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                        os.close(lock_fd)
+                    _bind_aes(cand)
+                    lib = cand
+                    _AES_INFO["path"] = so_path
+                    break
+                except Exception as err:
+                    errors.append(f"{so_path}: {err}")
+        else:
+            errors.append(f"{c_path} not found")
+        if lib is not None and not lib.prix_aes_supported():
+            lib = None
+            errors.append("this CPU does not support AES-NI (CPUID)")
+        if lib is None:
+            _AES_ERROR = "; ".join(errors) or "unknown error"
+            logging.warning(
+                f"PriX: the AES-NI PRG is unavailable: {_AES_ERROR}"
+            )
+            _AES_LIB = False
+            return _AES_LIB
+        lib.prix_aes_init()
+        _AES_INFO["arch"] = platform.machine()
+        _AES_INFO["vaes"] = bool(lib.prix_aes_vaes())
+        _AES_INFO["openmp"] = bool(lib.prix_aes_openmp())
+        _AES_INFO["pthreads"] = bool(lib.prix_aes_pthreads())
+        _AES_INFO["threads"] = (
+            _aes_threads()
+            if (_AES_INFO["openmp"] or _AES_INFO["pthreads"])
+            else 1
+        )
+        lib.prix_aes_set_threads(int(_AES_INFO["threads"]))
+        _AES_LIB = lib
+        return _AES_LIB
+
+
+def aes_available():
+    """Returns whether the hardware AES library is available."""
+    return bool(_get_aes_lib())
+
+
+def aes_info():
+    """Returns path, arch, VAES/OpenMP support, and thread count of AES lib."""
+    return dict(_AES_INFO) if aes_available() else {}
+
+
+def _require_aes():
+    lib = _get_aes_lib()
+    if not lib:
+        raise RuntimeError(f"the AES-NI PRG is unavailable: {_AES_ERROR}")
+    return lib
+
+
+def check_aes_rc(rc, name):
+    """Raises `RuntimeError` if C kernel return code `rc` is non-zero."""
+    if rc is not None and int(rc) != 0:
+        raise RuntimeError(
+            f"{name} failed with code {int(rc)} "
+            "(invalid kernel arguments or C allocation failure)"
+        )

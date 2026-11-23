@@ -24,6 +24,7 @@ import numpy as np
 
 import prix
 from prix import random as rand
+from prix.runtime import csrc_loader
 
 # Presets checked for the dealer's view.
 DEALER_VIEW_MODES = (
@@ -217,7 +218,7 @@ class TestPRGs(unittest.TestCase):
             [0xFEDCBA9876543210, 0x0123456789ABCDEF], dtype=np.uint64
         )
         tags = ["chacha12", "siphash24"] + (
-            ["aes128-ni"] if rand.aes_available() else []
+            ["aes128-ni"] if csrc_loader.aes_available() else []
         )
         for tag in tags:
             dev = jax.jit(
@@ -246,7 +247,7 @@ class TestPRGs(unittest.TestCase):
     def test_full_128_bit_keys(self):
         """The high key word changes AES / ChaCha / SipHash streams."""
         tags = ["chacha12", "siphash24"] + (
-            ["aes128-ni"] if rand.aes_available() else []
+            ["aes128-ni"] if csrc_loader.aes_available() else []
         )
         for tag in tags:
             a = rand.stream_np(tag, (5, 1), 0, (16,))
@@ -273,16 +274,19 @@ class TestPRGs(unittest.TestCase):
         with prix.cfg.temp_override(
             {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
         ):
-            if rand.aes_available() and jax.default_backend() == "cpu":
+            if csrc_loader.aes_available() and jax.default_backend() == "cpu":
                 self.assertEqual(rand.prng_tag(), "aes128-ni")
                 self.assertEqual(fss_prg_tag(), "aes128-ni")
             else:
                 self.assertEqual(rand.prng_tag(), "chacha12")
         self.assertEqual(resolve_fss_prg_tag("chacha"), "chacha12")
         self.assertEqual(resolve_fss_prg_tag("chacha20"), "chacha20")
-        saved = rand._AES_LIB, rand._AES_ERROR
+        saved = csrc_loader._AES_LIB, csrc_loader._AES_ERROR
         try:
-            rand._AES_LIB, rand._AES_ERROR = False, "simulated: no AES-NI"
+            csrc_loader._AES_LIB, csrc_loader._AES_ERROR = (
+                False,
+                "simulated: no AES-NI",
+            )
             with self.assertRaises(RuntimeError):
                 rand.resolve_prng_tag("aes128")
             with self.assertRaises(RuntimeError):
@@ -296,7 +300,7 @@ class TestPRGs(unittest.TestCase):
                 resolve_fss_prg_tag("auto", agreed=False), "chacha12"
             )
         finally:
-            rand._AES_LIB, rand._AES_ERROR = saved
+            csrc_loader._AES_LIB, csrc_loader._AES_ERROR = saved
 
     def test_auto_resolution_follows_session_device(self):
         """'auto' follows the `prix.init(device=...)` platform, not JAX's
@@ -316,7 +320,7 @@ class TestPRGs(unittest.TestCase):
             )
             rand.set_session_device("cpu")
             self.assertTrue(rand._backend_is_cpu())
-            if rand.aes_available():
+            if csrc_loader.aes_available():
                 self.assertEqual(
                     resolve_fss_prg_tag("auto", agreed=False), "aes128-ni"
                 )
@@ -377,13 +381,23 @@ class TestPRGs(unittest.TestCase):
             )
 
     def test_aes_source_is_package_data(self):
-        """The wheel ships csrc/aes_prng.c, so installs can build AES-NI."""
+        """The wheel ships csrc/ sources so installs can build AES & Metal."""
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, "pyproject.toml"), encoding="utf-8") as f:
             text = f.read()
         section = text.split("[tool.setuptools.package-data]", 1)[1]
         section = section.split("\n[", 1)[0]
-        self.assertIn('"prix" = ["csrc/*.c"]', section)
+        prix_line = next(
+            (
+                line
+                for line in section.splitlines()
+                if line.strip().startswith('"prix"')
+            ),
+            "",
+        )
+        self.assertIn('"csrc/*.c"', prix_line)
+        self.assertIn('"csrc/*.mm"', prix_line)
+        self.assertIn('"csrc/*.metal"', prix_line)
 
     def test_config_hash_uses_resolved_tags(self):
         """Different resolved PRGs produce different config hashes."""
@@ -405,7 +419,7 @@ class TestPRGs(unittest.TestCase):
             }
         ):
             self.assertEqual(config_hash(), h_chacha)
-        if rand.aes_available() and jax.default_backend() == "cpu":
+        if csrc_loader.aes_available() and jax.default_backend() == "cpu":
             with prix.cfg.temp_override(
                 {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
             ):
@@ -462,13 +476,13 @@ class TestPRGs(unittest.TestCase):
 
 class TestAESLibrary(unittest.TestCase):
     def setUp(self):
-        if not rand.aes_available():
+        if not csrc_loader.aes_available():
             self.skipTest("AES-NI library unavailable on this machine")
 
     def test_cpuid_and_build_info(self):
-        lib = rand._get_aes_lib()
+        lib = csrc_loader._get_aes_lib()
         self.assertEqual(lib.prix_aes_supported(), 1)
-        info = rand.aes_info()
+        info = csrc_loader.aes_info()
         self.assertIn(
             "libprix_aes-", os.path.basename(info["path"])
         )  # source-hash-named build
@@ -476,7 +490,7 @@ class TestAESLibrary(unittest.TestCase):
 
     def test_invalid_arguments_are_rejected(self):
         """Bounds checks instead of out-of-bounds writes."""
-        lib = rand._get_aes_lib()
+        lib = csrc_loader._get_aes_lib()
         P = lambda a: a.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64))  # noqa: E731
         n = 4
         a = np.zeros(n, np.uint64)
@@ -502,7 +516,7 @@ class TestAESLibrary(unittest.TestCase):
             0,
         )
         with self.assertRaises(RuntimeError):
-            rand.check_aes_rc(-1, "x")
+            csrc_loader.check_aes_rc(-1, "x")
 
     def test_interleaved_kernels_are_correct(self):
         """4-way interleaved / OpenMP DPF and DCF kernels evaluate properly."""
@@ -890,21 +904,17 @@ def _bit_z(a, b):
 
 
 class TestDealerSecurity(unittest.TestCase):
-    def test_removed_config_keys_and_booleans_raise(self):
-        """Removed cfg.mpc.provider and boolean cfg.mpc.dealer raise."""
-        with self.assertRaisesRegex(ValueError, "provider"):
-            prix.cfg.mpc.provider = "TTP"
-        with self.assertRaisesRegex(ValueError, "provider"):
-            prix.cfg["mpc.provider"] = "TFP"
+    def test_invalid_dealer_and_provider_override_raise(self):
+        """Unknown mpc.provider overrides and boolean cfg.mpc.dealer raise."""
         with self.assertRaisesRegex(ValueError, "provider"):
             with prix.cfg.temp_override({"mpc.provider": "TTP"}):
                 pass
         with self.assertRaisesRegex(ValueError, "provider"):
             prix.cfg.validate_overrides({"mpc.provider": "TTP"}, strict=True)
         for flag in (True, False):
-            with self.assertRaisesRegex(ValueError, "boolean"):
+            with self.assertRaisesRegex(ValueError, "unknown cfg.mpc.dealer"):
                 prix.cfg.mpc.dealer = flag
-            with self.assertRaisesRegex(ValueError, "boolean"):
+            with self.assertRaisesRegex(ValueError, "unknown cfg.mpc.dealer"):
                 with prix.cfg.temp_override({"mpc.dealer": flag}):
                     pass
 
@@ -1470,6 +1480,73 @@ class TestBundleSingleUse(unittest.TestCase):
         """Files-mode parties never fall back to local generation off-replay."""
         err = _run(_dealer_mode_guard_party, overrides=FILES)
         self.assertIn("replay", err)
+
+
+def _post_init_invariants_party():
+    errs = {}
+    # 1. set_dealer('simulated') / get_dealer after init must enforce opt-in
+    try:
+        prix.set_dealer("simulated")
+    except Exception as e:
+        errs["set_dealer"] = type(e).__name__
+
+    # 2. Arithmetic rshift must raise (no local share truncation)
+    x = prix.array(np.array([1.5, -2.5], dtype=np.float32), src=0)
+    try:
+        _ = x >> 1
+    except TypeError as e:
+        errs["rshift"] = str(e)
+
+    # 3. Array.gather with secret index must raise
+    idx = prix.array(np.array([0, 1], dtype=np.int64), src=0, precision=0)
+    try:
+        _ = x.gather(0, idx)
+    except TypeError as e:
+        errs["gather"] = str(e)
+
+    # 4. Experimental LoRA & Int8Linear refuse private Linear layers
+    lin = prix.nn.Linear(4, 3).make_private()
+    try:
+        prix.nn.experimental.LoRALinear.from_linear(lin, rank=2)
+    except TypeError as e:
+        errs["lora"] = str(e)
+    try:
+        prix.nn.experimental.Int8Linear.from_linear(lin)
+    except TypeError as e:
+        errs["int8"] = str(e)
+
+    return errs
+
+
+class TestHardenedInvariants(unittest.TestCase):
+    def test_config_node_rejects_insecure_encoder_mutations(self):
+        with prix.cfg.temp_override({}):
+            for bad in ("crypten", "local", "invalid"):
+                with self.assertRaises(ValueError):
+                    prix.cfg.encoder.truncation = bad
+            for bad in ("crypten", "local"):
+                with self.assertRaises(ValueError):
+                    prix.cfg.encoder.lut_indexing = bad
+
+    def test_security_profile_reflects_debug_and_he_toy(self):
+        with prix.cfg.temp_override({"debug.debug_mode": True}):
+            prof = prix.security_profile()
+            self.assertTrue(prof["debug_mode"])
+            self.assertFalse(prof["secure"])
+        with prix.cfg.temp_override(
+            {"mpc.he_linear": True, "mpc.he_allow_insecure_toy": True}
+        ):
+            prof = prix.security_profile()
+            self.assertTrue(prof["he_insecure_toy"])
+            self.assertFalse(prof["secure"])
+
+    def test_post_init_invariants_in_session(self):
+        errs = _run(_post_init_invariants_party)
+        self.assertIn("set_dealer", errs)
+        self.assertIn("binary", errs.get("rshift", ""))
+        self.assertIn("secret", errs.get("gather", ""))
+        self.assertIn("public", errs.get("lora", ""))
+        self.assertIn("public", errs.get("int8", ""))
 
 
 if __name__ == "__main__":

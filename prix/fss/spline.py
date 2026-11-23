@@ -53,9 +53,13 @@ from prix.fss.primitives import _chacha_block
 from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
+from prix.fss.primitives import _metal_chacha_spline_eval_jax
+from prix.fss.primitives import _metal_chacha_vdcf_eval_jax
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 
 _EVAL_LANES = 1 << 19
 
@@ -72,6 +76,10 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
     """
     if _use_aes_fss():
         return _aes128_vdcf_eval_jax(
+            x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits
+        )
+    if _use_metal_fss() and x.size >= metal_min_elems():
+        return _metal_chacha_vdcf_eval_jax(
             x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits
         )
 
@@ -106,7 +114,9 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         t32 = lo.astype(jnp.uint32) & one32
         t_mask = zero - t32.astype(jnp.uint64)
         nonce = jnp.uint32(_VCF_BASE_NONCE) + b_i32
-        w = _chacha_block(st, nonce, rounds)
+        w = jax.lax.optimization_barrier(
+            _chacha_block(st, nonce, rounds)[: 6 + 2 * p]
+        )
         s_child_lo = _u64(w[0], w[1]) & _SEED_MASK
         s_child_hi = _u64(w[2], w[3])
         t_child32 = w[4] & one32
@@ -403,6 +413,28 @@ def spline_eval_jit(
     w_hi = W if W_hi is None else W_hi
     if _use_aes_fss():
         return _aes128_spline_eval_jax(
+            x_hat,
+            rho_sh,
+            s_init,
+            cw_all,
+            v_cw_all,
+            g_cw,
+            starts,
+            W,
+            w_lo,
+            w_hi,
+            a_last,
+            party_id,
+            nbits,
+            index_shift,
+            poly_shift,
+            poly_nbits,
+        )
+    if (
+        _use_metal_fss()
+        and int(x_hat.shape[0]) * int(starts.shape[0]) >= metal_min_elems()
+    ):
+        return _metal_chacha_spline_eval_jax(
             x_hat,
             rho_sh,
             s_init,
@@ -1242,6 +1274,14 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
     s_args = spec_args(fn_name, params, f, target_scale)
     W, W_lo, W_hi, a_last = _tables_cached(*s_args, out_scale=float(out_scale))
     shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
+    if (shift > 0 or poly_shift > 0) and cfg.encoder.truncation != "egk":
+        raise ValueError(
+            "Coarse-indexed or reduced-precision spline gates "
+            f"(index_shift={shift}, poly_shift={poly_shift}) locally shift "
+            "the opened masked input and realize only Curl's cutoff-revealing "
+            "functionality; set encoder.truncation='egk' or set "
+            f"spline_frac_bits=spline_poly_bits={f}."
+        )
     selector = cfg.encoder.spline_selector
     if selector == "grotto":
         from prix.fss import grotto

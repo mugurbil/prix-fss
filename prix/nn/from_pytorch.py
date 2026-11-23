@@ -30,8 +30,12 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
-
-from . import module as nn_module
+from prix.nn import activations as _nn_act
+from prix.nn import attention as _nn_attn
+from prix.nn import base as _nn_base
+from prix.nn import conv as _nn_conv
+from prix.nn import linear as _nn_linear
+from prix.nn import norm as _nn_norm
 
 __all__ = ["from_pytorch"]
 
@@ -52,7 +56,7 @@ def _first(v):
     return v[0] if isinstance(v, (tuple, list)) else v
 
 
-class _TorchMHA(nn_module.Module):
+class _TorchMHA(_nn_base.Module):
     """Convert `torch.nn.MultiheadAttention(batch_first=True)` to PriX.
 
     Returns `(output, None)`.
@@ -61,7 +65,7 @@ class _TorchMHA(nn_module.Module):
     def __init__(self, m):
         super().__init__()
         d = m.embed_dim
-        self.mha = nn_module.MultiheadAttention(
+        self.mha = _nn_attn.MultiheadAttention(
             d, m.num_heads, bias=m.in_proj_bias is not None
         )
         if m.in_proj_weight is None:
@@ -116,7 +120,7 @@ def _convert_module(m):
 
     t = type(m)
     if t is tnn.Linear:
-        out = nn_module.Linear(
+        out = _nn_linear.Linear(
             m.in_features, m.out_features, bias=m.bias is not None
         )
         _set(out, "weight", m.weight)
@@ -127,7 +131,7 @@ def _convert_module(m):
             raise NotImplementedError(
                 f"{t.__name__} with padding={m.padding!r} is not supported"
             )
-        cls = nn_module.Conv1d if t is tnn.Conv1d else nn_module.Conv2d
+        cls = _nn_conv.Conv1d if t is tnn.Conv1d else _nn_conv.Conv2d
         k = m.kernel_size[0] if t is tnn.Conv1d else tuple(m.kernel_size)
 
         def conv(v):
@@ -148,9 +152,9 @@ def _convert_module(m):
         return out
     if t in (tnn.BatchNorm1d, tnn.BatchNorm2d):
         cls = (
-            nn_module.BatchNorm1d
+            _nn_norm.BatchNorm1d
             if t is tnn.BatchNorm1d
-            else nn_module.BatchNorm2d
+            else _nn_norm.BatchNorm2d
         )
         out = cls(
             m.num_features,
@@ -172,7 +176,7 @@ def _convert_module(m):
             raise NotImplementedError(
                 "LayerNorm over more than the last dimension is not supported"
             )
-        out = nn_module.LayerNorm(
+        out = _nn_norm.LayerNorm(
             m.normalized_shape[0], eps=m.eps, bias=m.bias is not None
         )
         if m.weight is not None:
@@ -181,14 +185,14 @@ def _convert_module(m):
             _set(out, "bias", m.bias)
         return out
     if getattr(tnn, "RMSNorm", None) is not None and t is tnn.RMSNorm:
-        out = nn_module.RMSNorm(
+        out = _nn_norm.RMSNorm(
             m.normalized_shape[0], m.eps if m.eps is not None else 1e-6
         )
         if m.weight is not None:
             _set(out, "weight", m.weight)
         return out
     if t is tnn.Embedding:
-        out = nn_module.Embedding(m.num_embeddings, m.embedding_dim)
+        out = _nn_linear.Embedding(m.num_embeddings, m.embedding_dim)
         _set(out, "weight", m.weight)
         return out
     if t is tnn.MultiheadAttention:
@@ -198,33 +202,33 @@ def _convert_module(m):
             )
         return _TorchMHA(m)
     simple = {
-        tnn.ReLU: lambda: nn_module.ReLU(),
+        tnn.ReLU: lambda: _nn_act.ReLU(),
         tnn.GELU: lambda: (
-            nn_module.GELU()
+            _nn_act.GELU()
             if m.approximate == "none"
             else _unsupported(m, "approximate='tanh'")
         ),
-        tnn.SiLU: lambda: nn_module.SiLU(),
-        tnn.Sigmoid: lambda: nn_module.Sigmoid(),
-        tnn.Tanh: lambda: nn_module.Tanh(),
-        tnn.Identity: lambda: nn_module.Identity(),
-        tnn.Softmax: lambda: nn_module.Softmax(
+        tnn.SiLU: lambda: _nn_act.SiLU(),
+        tnn.Sigmoid: lambda: _nn_act.Sigmoid(),
+        tnn.Tanh: lambda: _nn_act.Tanh(),
+        tnn.Identity: lambda: _nn_base.Identity(),
+        tnn.Softmax: lambda: _nn_act.Softmax(
             m.dim if m.dim is not None else -1
         ),
-        tnn.LogSoftmax: lambda: nn_module.LogSoftmax(
+        tnn.LogSoftmax: lambda: _nn_act.LogSoftmax(
             m.dim if m.dim is not None else -1
         ),
-        tnn.Dropout: lambda: nn_module.Dropout(m.p),
-        tnn.Flatten: lambda: nn_module.Flatten(m.start_dim, m.end_dim),
-        tnn.Hardtanh: lambda: nn_module.Hardtanh(m.min_val, m.max_val),
-        tnn.ReLU6: lambda: nn_module.ReLU6(),
-        tnn.MaxPool2d: lambda: nn_module.MaxPool2d(
+        tnn.Dropout: lambda: _nn_act.Dropout(m.p),
+        tnn.Flatten: lambda: _nn_conv.Flatten(m.start_dim, m.end_dim),
+        tnn.Hardtanh: lambda: _nn_act.Hardtanh(m.min_val, m.max_val),
+        tnn.ReLU6: lambda: _nn_act.ReLU6(),
+        tnn.MaxPool2d: lambda: _nn_conv.MaxPool2d(
             m.kernel_size, stride=m.stride, padding=m.padding
         ),
-        tnn.AvgPool2d: lambda: nn_module.AvgPool2d(
+        tnn.AvgPool2d: lambda: _nn_conv.AvgPool2d(
             m.kernel_size, stride=m.stride, padding=m.padding
         ),
-        tnn.AdaptiveAvgPool2d: lambda: nn_module.AdaptiveAvgPool2d(
+        tnn.AdaptiveAvgPool2d: lambda: _nn_conv.AdaptiveAvgPool2d(
             m.output_size
         ),
     }
@@ -353,7 +357,7 @@ _METHODS = {
 }
 
 
-class PyTorchGraphModule(nn_module.Module):
+class PyTorchGraphModule(_nn_base.Module):
     """A PriX module evaluating a traced torch.fx graph."""
 
     def __init__(self, graph, submodules, attrs, functions):

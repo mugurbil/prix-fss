@@ -16,7 +16,7 @@
 When an operation receives an input with `requires_grad=True` (and grad mode
 is on, see `prix.no_grad`), its output records a node on a tape;
 `Array.backward()` walks the tape in reverse and accumulates gradients into
-the `.grad` of leaf Arrays. The backward rules in `prix.gradients` are written
+the `.grad` of leaf Arrays. Backward rules in `prix.autograd.rules` are written
 with ordinary PriX operations, so gradients are computed under whatever MPC
 mode is active.
 
@@ -56,6 +56,13 @@ def _set_requires_grad(self, value):
     self.__dict__["_requires_grad"] = value
     if value:
         _ANY_REQUIRES_GRAD = True
+
+
+def reset_grad_state():
+    """Reset module-level gradient tracking state (called by `prix.uninit`)."""
+    global _ANY_REQUIRES_GRAD
+    _ANY_REQUIRES_GRAD = False
+    _MODE.enabled = True
 
 
 def is_grad_enabled():
@@ -162,7 +169,7 @@ def _record(name, rule, fn, args, kwargs):
 
 
 def _wrap(name, fn):
-    from prix import gradients
+    from prix.autograd import rules as gradients
 
     rule = gradients.RULES.get(name)
     override = gradients.OVERRIDES.get(name)
@@ -198,7 +205,7 @@ def _backward(self, grad=None):
     import jax.numpy as jnp
 
     from prix.array import Array
-    from prix.sharding import shard_array
+    from prix.distributed.sharding import shard_array
 
     if not self.requires_grad:
         raise RuntimeError("backward() on an Array that does not require grad")
@@ -274,8 +281,8 @@ def install():
     """Install autograd wrappers on `prix.Array` (idempotent on import)."""
     if _INSTALLED["done"]:
         return
-    from prix import gradients
     from prix.array import Array
+    from prix.autograd import rules as gradients
 
     Array.requires_grad = property(_get_requires_grad, _set_requires_grad)
     Array.grad = None

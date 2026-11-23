@@ -32,18 +32,9 @@ Requesting AES when it is unavailable raises; there is no silent fallback.
 """
 
 import ctypes
-import fcntl
 import functools
-import hashlib
-import inspect
 import logging
-import os
-import platform
 import secrets
-import stat
-import subprocess
-import sys
-import tempfile
 import threading
 
 import jax
@@ -55,6 +46,14 @@ from prix.encoder import DATATYPE
 from prix.encoder import resolve_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
+from prix.runtime.csrc_loader import _require_aes
+from prix.runtime.csrc_loader import aes_available
+from prix.runtime.metal_loader import _require_metal
+from prix.runtime.metal_loader import check_metal_rc
+from prix.runtime.metal_loader import metal_active
+from prix.runtime.metal_loader import metal_min_elems
+from prix.runtime.metal_loader import metal_session_requested
+from prix.runtime.metal_loader import set_metal_session
 
 _M64 = 0xFFFFFFFFFFFFFFFF
 SEED_BITS = 128
@@ -84,15 +83,10 @@ _PRNG_ALIASES = {
     "auto": "auto",
     "aes": "aes128-ni",
     "aes128": "aes128-ni",
-    "aes_ni": "aes128-ni",
-    "aes-ni": "aes128-ni",
     "aes128-ni": "aes128-ni",
-    "aes128_ni": "aes128-ni",
     "chacha": "chacha12",
     "chacha12": "chacha12",
-    "siphash": "siphash24",
     "siphash24": "siphash24",
-    "crypto": "siphash24",
 }
 PRNG_TAGS = ("aes128-ni", "chacha12", "siphash24")
 
@@ -133,6 +127,13 @@ _SESSION_PLATFORM = []
 
 def _device_platform(device):
     """The platform of a device spec, or None if it names no device."""
+    if isinstance(device, str) and device.strip().lower() in (
+        "metal",
+        "metal:0",
+        "mps",
+        "mps:0",
+    ):
+        return "metal"
     dev = resolve_device(device)
     if dev is None:
         return None
@@ -150,6 +151,7 @@ def set_session_device(device):
     """
     _SESSION_PLATFORM.clear()
     platform_name = _device_platform(device)
+    set_metal_session(platform_name == "metal")
     if platform_name is not None:
         _SESSION_PLATFORM.append(platform_name)
 
@@ -162,6 +164,8 @@ def _backend_is_cpu():
     """
     if _SESSION_PLATFORM:
         return _SESSION_PLATFORM[0] == "cpu"
+    if metal_session_requested():
+        return False
     if not _BACKEND_IS_CPU:
         try:
             _BACKEND_IS_CPU.append(jax.default_backend() == "cpu")
@@ -198,9 +202,11 @@ def resolve_prng_tag(raw=None, agreed=True):
             else "chacha12"
         )
     if name == "aes128-ni" and not aes_available():
+        from prix.runtime import csrc_loader
+
         raise RuntimeError(
             "cfg.mpc.prng requests AES-128 but the AES-NI library is "
-            f"unavailable ({_AES_ERROR or 'unknown reason'}); "
+            f"unavailable ({csrc_loader._AES_ERROR or 'unknown reason'}); "
             "use prng: 'chacha12' or 'auto'"
         )
     return name
@@ -270,301 +276,6 @@ def seed_to_key(seed):
 def _key_ints(key):
     k = seed_to_key(key)
     return int(k[0]), int(k[1])
-
-
-# ----------------------------------------------------------------------------
-# AES-NI library (csrc/aes_prng.c)
-# ----------------------------------------------------------------------------
-
-_AES_LIB = None
-_AES_ERROR = None
-_AES_INFO = {}
-_AES_LOCK = threading.Lock()
-
-
-def _aes_build_dirs(csrc_dir):
-    dirs = []
-    if os.environ.get("PRIX_CACHE_DIR"):
-        dirs.append(os.environ["PRIX_CACHE_DIR"])
-    dirs.append(csrc_dir)
-    dirs.append(os.path.join(os.path.expanduser("~"), ".cache", "prix"))
-    return dirs
-
-
-def _aes_arch_flags():
-    mach = platform.machine().lower()
-    if mach in ("aarch64", "arm64"):
-        return ["-march=armv8-a+crypto"]
-    return ["-maes", "-msse2"]
-
-
-def _compile_aes(c_path, so_path):
-    """Compiles into a temp file and renames atomically; returns (ok, log)."""
-    logs = []
-    d = os.path.dirname(so_path)
-    arch_flags = _aes_arch_flags()
-    for flags in (["-fopenmp"], []):
-        fd, tmp = tempfile.mkstemp(prefix=".libprix_aes-", suffix=".so", dir=d)
-        os.close(fd)
-        cmd = [
-            "gcc",
-            "-O3",
-            *arch_flags,
-            "-fPIC",
-            "-shared",
-            *flags,
-            c_path,
-            "-o",
-            tmp,
-        ]
-        try:
-            res = subprocess.run(
-                cmd, capture_output=True, text=True, timeout=300
-            )
-            ok = res.returncode == 0
-            err = res.stderr.strip()
-        except Exception as e:  # gcc missing, timeout, ...
-            ok, err = False, str(e)
-        if ok:
-            os.replace(tmp, so_path)
-            return True, "\n".join(logs)
-        logs.append(f"`{' '.join(cmd)}` failed: {err}")
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-    return False, "\n".join(logs)
-
-
-def _bind_aes(lib):
-    u64_p = ctypes.POINTER(ctypes.c_uint64)
-    i64_p = ctypes.POINTER(ctypes.c_int64)
-    sz, ci = ctypes.c_size_t, ctypes.c_int
-    sigs = {
-        "prix_aes_supported": ([], ci),
-        "prix_aes_vaes": ([], ci),
-        "prix_aes_openmp": ([], ci),
-        "prix_aes_set_threads": ([ci], None),
-        "prix_aes128_ctr_u64": (
-            [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz],
-            None,
-        ),
-        "prix_aes128_prg2": ([u64_p, u64_p, u64_p, u64_p, u64_p, sz], None),
-        "prix_aes128_prg4": (
-            [u64_p, u64_p, u64_p, i64_p, u64_p, u64_p, i64_p, sz],
-            None,
-        ),
-        "prix_aes128_dpf_gen": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
-        "prix_aes128_dpf_gen_et": ([u64_p, u64_p, u64_p, u64_p, sz, ci], ci),
-        "prix_aes128_dpf_eval_lt": (
-            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
-            ci,
-        ),
-        "prix_aes128_dpf_eval_lt_shared": (
-            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
-            ci,
-        ),
-        "prix_aes128_dpf_eval_lt_et": (
-            [u64_p, u64_p, u64_p, u64_p, sz, sz, ci, ci],
-            ci,
-        ),
-        "prix_aes128_dcf_gen_arith": (
-            [u64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci],
-            ci,
-        ),
-        "prix_aes128_dcf_eval_arith": (
-            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci],
-            ci,
-        ),
-        "prix_aes128_grotto_parities": (
-            [u64_p, u64_p, u64_p, u64_p, ctypes.c_void_p, sz, ci, ci, ci, ci],
-            ci,
-        ),
-        "prix_aes128_vdcf_gen": (
-            [u64_p, i64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci],
-            ci,
-        ),
-        "prix_aes128_vdcf_eval": (
-            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, sz, ci, ci, ci],
-            ci,
-        ),
-        "prix_aes128_spline_eval": (
-            [
-                i64_p,
-                i64_p,
-                u64_p,
-                u64_p,
-                i64_p,
-                i64_p,
-                u64_p,
-                i64_p,
-                i64_p,
-                i64_p,
-                i64_p,
-                i64_p,
-                sz,
-                sz,
-                ci,
-                ci,
-                ci,
-                ci,
-                ci,
-                ci,
-            ],
-            ci,
-        ),
-        "prix_aes128_dpf_one_hot_gen": (
-            [u64_p, u64_p, u64_p, u64_p, i64_p, sz, ci],
-            ci,
-        ),
-        "prix_aes128_dpf_one_hot_eval": (
-            [u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci, sz],
-            ci,
-        ),
-    }
-    for name, (argtypes, restype) in sigs.items():
-        fn = getattr(
-            lib, name
-        )  # AttributeError on non-x86 builds (empty library)
-        fn.argtypes = argtypes
-        fn.restype = restype
-
-
-def _aes_threads():
-    if _FORK_STATE["unsafe_child"]:
-        return 1
-    v = os.environ.get("PRIX_AES_THREADS")
-    if v:
-        return max(1, int(v))
-    return max(1, min(8, os.cpu_count() or 1))
-
-
-# OpenMP (libgomp) is not fork-safe: a child forked from a process whose
-# OpenMP thread pool exists deadlocks in its first parallel region. The pool
-# exists once the AES kernels (or torch, which shares the runtime) ran a
-# parallel region, so a parent that loaded the AES library or imported torch is
-# treated as unsafe; its forked children run the AES kernels single-threaded
-# (serial code path, no pool). `prix.run`'s default start method avoids fork in
-# that case (launcher).
-_FORK_STATE = {"parent_unsafe": False, "unsafe_child": False}
-
-
-def openmp_fork_unsafe():
-    """Returns True if a forked child must not enter OpenMP parallel regions."""
-    return (
-        bool(_AES_LIB) or "torch" in sys.modules or _FORK_STATE["unsafe_child"]
-    )
-
-
-def _before_fork():
-    _FORK_STATE["parent_unsafe"] = openmp_fork_unsafe()
-
-
-def _after_fork_in_child():
-    if _FORK_STATE["parent_unsafe"]:
-        _FORK_STATE["unsafe_child"] = True
-        _AES_INFO["threads_note"] = (
-            "single-threaded: forked from a process with an OpenMP pool "
-            "(not fork-safe)"
-        )
-        if _AES_LIB:
-            _AES_INFO["threads"] = 1
-            _AES_LIB.prix_aes_set_threads(1)
-
-
-if hasattr(os, "register_at_fork"):
-    os.register_at_fork(
-        before=_before_fork, after_in_child=_after_fork_in_child
-    )
-
-
-def _get_aes_lib():
-    """Loads (building on first use) the x86-64 AES-NI shared library.
-
-    Its file name carries a hash of the C source, so a stale build is never
-    loaded. It is built into the package's `csrc/` directory, or
-    `$PRIX_CACHE_DIR` (tried first if set) / `~/.cache/prix` when that is
-    read-only. Build failures and a CPU without AES-NI (CPUID) are logged and
-    make this return `False`; callers that need AES then raise (nothing falls
-    back silently).
-    """
-    global _AES_LIB, _AES_ERROR
-    if _AES_LIB is not None:
-        return _AES_LIB
-    with _AES_LOCK:
-        if _AES_LIB is not None:
-            return _AES_LIB
-        lib, errors = None, []
-        csrc_dir = os.path.join(
-            os.path.dirname(os.path.abspath(__file__)), "csrc"
-        )
-        c_path = os.path.join(csrc_dir, "aes_prng.c")
-        if os.path.exists(c_path):
-            with open(c_path, "rb") as f:
-                digest = hashlib.sha256(f.read()).hexdigest()[:16]
-                so_name = f"libprix_aes-{digest}.so"
-            for d in _aes_build_dirs(csrc_dir):
-                so_path = os.path.join(d, so_name)
-                try:
-                    if not os.path.exists(so_path):
-                        os.makedirs(d, exist_ok=True)
-                        if not os.access(d, os.W_OK):
-                            errors.append(f"{d} is not writable")
-                            continue
-                        ok, log = _compile_aes(c_path, so_path)
-                        if not ok:
-                            errors.append(log)
-                            continue
-                    cand = ctypes.CDLL(so_path)
-                    _bind_aes(cand)
-                    lib = cand
-                    _AES_INFO["path"] = so_path
-                    break
-                except Exception as err:
-                    errors.append(f"{so_path}: {err}")
-        else:
-            errors.append(f"{c_path} not found")
-        if lib is not None and not lib.prix_aes_supported():
-            lib = None
-            errors.append("this CPU does not support AES-NI (CPUID)")
-        if lib is None:
-            _AES_ERROR = "; ".join(errors) or "unknown error"
-            logging.warning(
-                f"PriX: the AES-NI PRG is unavailable: {_AES_ERROR}"
-            )
-            _AES_LIB = False
-            return _AES_LIB
-        _AES_INFO["arch"] = platform.machine()
-        _AES_INFO["vaes"] = bool(lib.prix_aes_vaes())
-        _AES_INFO["openmp"] = bool(lib.prix_aes_openmp())
-        _AES_INFO["threads"] = _aes_threads() if _AES_INFO["openmp"] else 1
-        lib.prix_aes_set_threads(int(_AES_INFO["threads"]))
-        _AES_LIB = lib
-        return _AES_LIB
-
-
-def aes_available():
-    """Returns whether the hardware AES library is available."""
-    return bool(_get_aes_lib())
-
-
-def aes_info():
-    """Returns path, arch, VAES/OpenMP support, and thread count of AES lib."""
-    return dict(_AES_INFO) if aes_available() else {}
-
-
-def _require_aes():
-    lib = _get_aes_lib()
-    if not lib:
-        raise RuntimeError(f"the AES-NI PRG is unavailable: {_AES_ERROR}")
-    return lib
-
-
-def check_aes_rc(rc, name):
-    """Raises `RuntimeError` if C kernel return code `rc` is non-zero."""
-    if rc is not None and int(rc) != 0:
-        raise RuntimeError(
-            f"{name} failed with code {int(rc)} "
-            "(invalid arguments or out of memory)"
-        )
 
 
 # ----------------------------------------------------------------------------
@@ -638,8 +349,11 @@ def _siphash24_np(seed, offset_u64, shape):
     """Host SipHash-2-4 counter-mode PRF (128-bit key) for `_siphash24_raw`."""
     n = _numel(shape)
     k0, k1 = _key_ints(seed)
-    m = np.uint64(int(offset_u64) & _M64) + np.arange(n, dtype=np.uint64)
-    return _siphash24_core(np.uint64(k0), np.uint64(k1), m, np).reshape(shape)
+    with np.errstate(over="ignore"):
+        m = np.uint64(int(offset_u64) & _M64) + np.arange(n, dtype=np.uint64)
+        return _siphash24_core(np.uint64(k0), np.uint64(k1), m, np).reshape(
+            shape
+        )
 
 
 _CHACHA_TAU = (
@@ -718,11 +432,33 @@ def _chacha_words_to_u64(w, xp):
     return (lo | (hi << xp.uint64(32))).reshape(-1)
 
 
+def _chacha12_metal_np(seed, offset_u64, shape):
+    """Metal GPU ChaCha12 stream (bit-identical to `_chacha12_np`)."""
+    shape = _norm_shape(shape)
+    n = _numel(shape)
+    if n == 0:
+        return np.zeros(shape, dtype=np.uint64)
+    lib = _require_metal()
+    k0, k1 = _key_ints(seed)
+    out = np.empty(n, dtype=np.uint64)
+    rc = lib.prix_metal_chacha12_u64(
+        ctypes.c_uint64(k0),
+        ctypes.c_uint64(k1),
+        ctypes.c_uint64(int(offset_u64) & _M64),
+        out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+        ctypes.c_size_t(n),
+    )
+    check_metal_rc(rc, "prix_metal_chacha12_u64")
+    return out.reshape(shape)
+
+
 def _chacha12_np(seed, offset_u64, shape):
     """Host ChaCha12 stream: word i is 64-bit word (i mod 8) of block i // 8."""
     n = _numel(shape)
     if n == 0:
         return np.zeros(shape, dtype=np.uint64)
+    if metal_active() and n >= metal_min_elems():
+        return _chacha12_metal_np(seed, offset_u64, shape)
     k0, k1 = _key_ints(seed)
     kw = [
         np.uint32(k0 & 0xFFFFFFFF),
@@ -784,6 +520,26 @@ def _chacha12_raw(seed, offset_u64, shape):
     n = _numel(shape)
     if n == 0:
         return jnp.zeros(shape, dtype=DATATYPE)
+    if metal_active() and n >= metal_min_elems():
+        k0, k1 = _key_jax(seed)
+        key = jnp.stack([k0, k1])
+        off = _offset_jax(offset_u64)
+
+        def _cb(k, o):
+            return _chacha12_metal_np(
+                np.asarray(k, dtype=np.uint64).reshape(2),
+                int(np.asarray(o)),
+                (n,),
+            )
+
+        out = jax.pure_callback(
+            _cb,
+            jax.ShapeDtypeStruct((n,), jnp.uint64),
+            key,
+            off,
+            vmap_method="sequential",
+        )
+        return jax.lax.bitcast_convert_type(out.reshape(shape), DATATYPE)
     k0, k1 = _key_jax(seed)
     kw = [
         k0.astype(jnp.uint32),
@@ -850,8 +606,13 @@ class PRNGGenerator:
 
     def next_offset(self, count=1):
         """Reserves `count` words and returns `(key, start_counter)`."""
+        n = int(count)
+        if n < 0:
+            raise ValueError(f"PRNG count must be non-negative, got {n}")
         c = self._counter
-        self._counter += int(count)
+        if c + n > (1 << 64):
+            raise OverflowError("PRNGGenerator 64-bit counter exhausted")
+        self._counter = c + n
         return self._key.copy(), np.uint64(c)
 
     def next_uint64(self, shape):
@@ -859,399 +620,10 @@ class PRNGGenerator:
         shape = _norm_shape(shape)
         n = _numel(shape)
         c = self._counter
-        self._counter += n
+        if c + n > (1 << 64):
+            raise OverflowError("PRNGGenerator 64-bit counter exhausted")
+        self._counter = c + n
         return stream_np(prng_tag(), self._key, c, shape)
-
-
-# Kernels that draw randomness inside `jax.jit` resolve the PRG tag when they
-# are traced. The kernels in this module take the tag as a static argument;
-# `prng_jit` gives other kernels a compiled variant per (stream tag, FSS tag)
-# so changing cfg.mpc.prng / fss_prg always re-traces.
-_TRACED_PRNG = [None]
-
-
-def _fss_tag_or_none():
-    try:
-        from prix.fss import fss_prg_tag
-
-        return fss_prg_tag()
-    except Exception:
-        return None
-
-
-def sync_prng_mode():
-    """Clears JAX compilation caches if the resolved PRG tags changed.
-
-    `prix.init` and `prix.dealer` call this so that no compiled kernel keeps
-    a PRG that is no longer selected.
-    """
-    cur = (prng_tag(), _fss_tag_or_none())
-    if _TRACED_PRNG[0] is not None and _TRACED_PRNG[0] != cur:
-        jax.clear_caches()
-    _TRACED_PRNG[0] = cur
-
-
-_DEV_SCALAR_CACHE = {}
-_DEV_SCALAR_LOCK = threading.Lock()
-_COMPILE_LOCK_THREAD = threading.RLock()
-_COMPILE_LOCK_TLS = threading.local()
-_COMPILE_LOCK_FD = None
-
-
-def _contains_tracer(x):
-    if isinstance(x, jax.core.Tracer):
-        return True
-    if isinstance(x, (tuple, list)):
-        return any(_contains_tracer(v) for v in x)
-    if isinstance(x, dict):
-        return any(_contains_tracer(v) for v in x.values())
-    return False
-
-
-def _has_tracer(args, kwargs):
-    """Returns True if any leaf in `(args, kwargs)` is a JAX Tracer."""
-    for a in args:
-        if _contains_tracer(a):
-            return True
-    if kwargs:
-        for v in kwargs.values():
-            if _contains_tracer(v):
-                return True
-    return False
-
-
-def _find_jax_array(x):
-    if isinstance(x, jax.Array):
-        return x
-    if isinstance(x, (tuple, list)):
-        for v in x:
-            r = _find_jax_array(v)
-            if r is not None:
-                return r
-    elif isinstance(x, dict):
-        for v in x.values():
-            r = _find_jax_array(v)
-            if r is not None:
-                return r
-    return None
-
-
-def _ref_scalar_sharding(args, kwargs):
-    """Returns a scalar-compatible JAX sharding matching `args`/`kwargs`."""
-    ref = _find_jax_array(args)
-    if ref is None and kwargs:
-        ref = _find_jax_array(kwargs)
-    if ref is None:
-        return None
-    sh = getattr(ref, "sharding", None)
-    if sh is None:
-        return None
-    mesh = getattr(sh, "mesh", None)
-    if mesh is not None:
-        return jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
-    devs = getattr(sh, "device_set", None)
-    if devs and len(devs) == 1:
-        return jax.sharding.SingleDeviceSharding(next(iter(devs)))
-    return None
-
-
-_INT32_SCALAR_PARAMS = frozenset(
-    {"party_id", "j_depth", "j_depth_i32", "nbits_i32", "f_i32", "J_i32"}
-)
-
-
-def _promote_scalar_val(val, sh, allow_py_int=False):
-    """Places small bool or allowed int32 scalars onto JAX devices once."""
-    if isinstance(val, (jax.Array, np.ndarray, jax.core.Tracer)):
-        return val
-    if isinstance(val, (bool, np.bool_)):
-        np_dtype = np.bool_
-        v = bool(val)
-    elif isinstance(val, np.int32) and -64 <= int(val) <= 64:
-        np_dtype = np.int32
-        v = int(val)
-    elif (
-        allow_py_int
-        and isinstance(val, int)
-        and not isinstance(val, bool)
-        and -64 <= val <= 64
-    ):
-        np_dtype = np.int32
-        v = int(val)
-    else:
-        return val
-    sh_key = sh
-    if sh_key is not None:
-        try:
-            hash(sh_key)
-        except TypeError:
-            sh = None
-            sh_key = None
-    key = (sh_key, np_dtype.__name__, v)
-    with _DEV_SCALAR_LOCK:
-        cached = _DEV_SCALAR_CACHE.get(key)
-        if cached is not None and not cached.is_deleted():
-            return cached
-        arr_np = np.asarray(v, dtype=np_dtype)
-        dev_val = (
-            jax.device_put(arr_np, sh)
-            if sh is not None
-            else jax.device_put(arr_np)
-        )
-        if len(_DEV_SCALAR_CACHE) >= 2048:
-            _DEV_SCALAR_CACHE.clear()
-        _DEV_SCALAR_CACHE[key] = dev_val
-        return dev_val
-
-
-def _static_spec(fn, static_argnames):
-    """Maps static and small int32 parameter names to indices and sets."""
-    names = frozenset(static_argnames)
-    sig = inspect.signature(fn)
-    idxs = frozenset(
-        i for i, name in enumerate(sig.parameters) if name in names
-    )
-    i32_names = _INT32_SCALAR_PARAMS - names
-    i32_idxs = frozenset(
-        i for i, name in enumerate(sig.parameters) if name in i32_names
-    )
-    return idxs, names, i32_idxs, i32_names
-
-
-def _promote_nonstatic_scalars(args, kwargs, static_spec):
-    """Promotes small bool and allowed int32 dynamic scalars to devices."""
-    static_idxs, static_names, i32_idxs, i32_names = static_spec
-    has_scalar = False
-    for i, a in enumerate(args):
-        if i not in static_idxs and isinstance(
-            a, (bool, np.bool_, int, np.int32)
-        ):
-            has_scalar = True
-            break
-    if not has_scalar and kwargs:
-        for k, v in kwargs.items():
-            if k not in static_names and isinstance(
-                v, (bool, np.bool_, int, np.int32)
-            ):
-                has_scalar = True
-                break
-    if not has_scalar:
-        return args, kwargs
-    sh = _ref_scalar_sharding(args, kwargs)
-    new_args = tuple(
-        a
-        if i in static_idxs
-        else _promote_scalar_val(a, sh, allow_py_int=(i in i32_idxs))
-        for i, a in enumerate(args)
-    )
-    if not kwargs:
-        return new_args, kwargs
-    new_kwargs = {
-        k: (
-            v
-            if k in static_names
-            else _promote_scalar_val(v, sh, allow_py_int=(k in i32_names))
-        )
-        for k, v in kwargs.items()
-    }
-    return new_args, new_kwargs
-
-
-def _compile_lock_enabled():
-    """Returns True when cold-miss cross-process compile locking is enabled."""
-    if os.environ.get("PRIX_COMPILE_LOCK", "1") == "0":
-        return False
-    if os.environ.get("PRIX_COMPILATION_CACHE", "1") == "0":
-        return False
-    return bool(
-        os.environ.get("JAX_COMPILATION_CACHE_DIR")
-        or getattr(jax.config, "jax_compilation_cache_dir", None)
-    )
-
-
-def _get_compile_lock_fd():
-    """Opens a per-user lockfile fd for cold-miss compilation dedup."""
-    global _COMPILE_LOCK_FD
-    if _COMPILE_LOCK_FD is not None:
-        return _COMPILE_LOCK_FD if _COMPILE_LOCK_FD >= 0 else None
-    uid = os.getuid() if hasattr(os, "getuid") else 0
-    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
-    lock_dir = (
-        os.path.join(runtime_dir, "prix")
-        if runtime_dir
-        else os.path.join(tempfile.gettempdir(), f"prix_lock_{uid}")
-    )
-    lock_path = os.path.join(lock_dir, "compile.lock")
-    try:
-        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
-        st = os.lstat(lock_dir)
-        if (
-            not stat.S_ISDIR(st.st_mode)
-            or stat.S_ISLNK(st.st_mode)
-            or st.st_uid != uid
-        ):
-            _COMPILE_LOCK_FD = -1
-            return None
-        os.chmod(lock_dir, 0o700)
-        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
-        nofollow = getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(lock_path, flags | nofollow, 0o600)
-        fst = os.fstat(fd)
-        if not stat.S_ISREG(fst.st_mode) or fst.st_uid != uid:
-            os.close(fd)
-            _COMPILE_LOCK_FD = -1
-            return None
-        _COMPILE_LOCK_FD = fd
-        return fd
-    except OSError:
-        return None
-
-
-def _val_sig(x):
-    if isinstance(x, jax.Array):
-        sh = x.sharding
-        try:
-            hash(sh)
-        except TypeError:
-            sh = id(sh)
-        return ("jax", x.shape, str(x.dtype), sh)
-    if isinstance(x, np.ndarray):
-        return ("np", x.shape, str(x.dtype))
-    if isinstance(x, (bool, np.bool_)):
-        return ("bool",)
-    if isinstance(x, (int, np.integer)):
-        return ("int", type(x).__name__)
-    if isinstance(x, (float, np.floating)):
-        return ("float", type(x).__name__)
-    if isinstance(x, tuple):
-        return ("tuple", tuple(_val_sig(v) for v in x))
-    if isinstance(x, list):
-        return ("list", tuple(_val_sig(v) for v in x))
-    if isinstance(x, dict):
-        return ("dict", tuple((k, _val_sig(v)) for k, v in sorted(x.items())))
-    if x is None:
-        return ("none",)
-    return ("other", type(x).__name__)
-
-
-def _static_val_sig(x):
-    try:
-        hash(x)
-        return ("static", type(x).__name__, x)
-    except TypeError:
-        return ("static_repr", type(x).__name__, repr(x))
-
-
-def _call_sig(args, kwargs, static_spec):
-    static_idxs, static_names = static_spec[:2]
-    pos_sig = tuple(
-        _static_val_sig(a) if i in static_idxs else _val_sig(a)
-        for i, a in enumerate(args)
-    )
-    if not kwargs:
-        return (pos_sig, ())
-    kw_sig = tuple(
-        (k, _static_val_sig(v) if k in static_names else _val_sig(v))
-        for k, v in sorted(kwargs.items())
-    )
-    return (pos_sig, kw_sig)
-
-
-def _run_with_compile_lock(fn, *args, **kwargs):
-    with _COMPILE_LOCK_THREAD:
-        depth = getattr(_COMPILE_LOCK_TLS, "depth", 0)
-        _COMPILE_LOCK_TLS.depth = depth + 1
-        fd = _get_compile_lock_fd() if depth == 0 else None
-        if fd is not None:
-            fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            return fn(*args, **kwargs)
-        finally:
-            _COMPILE_LOCK_TLS.depth = depth
-            if fd is not None:
-                fcntl.flock(fd, fcntl.LOCK_UN)
-
-
-def _locked_jit_call(jf, state, static_spec, args, kwargs):
-    if _has_tracer(args, kwargs):
-        return jf(*args, **kwargs)
-    args, kwargs = _promote_nonstatic_scalars(args, kwargs, static_spec)
-    if not _compile_lock_enabled():
-        return jf(*args, **kwargs)
-    sig = _call_sig(args, kwargs, static_spec)
-    state_lock = state["lock"]
-    seen = state["seen"]
-    with state_lock:
-        csz = jf._cache_size()
-        if csz < state["last_csz"]:
-            seen.clear()
-        state["last_csz"] = csz
-        hit = sig in seen
-    if hit:
-        return jf(*args, **kwargs)
-    with _COMPILE_LOCK_THREAD:
-        with state_lock:
-            csz = jf._cache_size()
-            if csz < state["last_csz"]:
-                seen.clear()
-            hit = sig in seen
-        if hit:
-            return jf(*args, **kwargs)
-        res = _run_with_compile_lock(jf, *args, **kwargs)
-        with state_lock:
-            seen.add(sig)
-            state["last_csz"] = jf._cache_size()
-        return res
-
-
-def prng_jit(fn=None, *, static_argnames=()):
-    """`jax.jit` with one compiled variant per `(stream_prg, fss_prg)` pair."""
-
-    def deco(f):
-        cache = {}
-        seen = {}
-        cache_lock = threading.Lock()
-        static_spec = _static_spec(f, static_argnames)
-
-        @functools.wraps(f)
-        def wrapper(*args, **kwargs):
-            key = (prng_tag(), _fss_tag_or_none())
-            with cache_lock:
-                jf = cache.get(key)
-                if jf is None:
-                    jf = jax.jit(f, static_argnames=static_argnames)
-                    cache[key] = jf
-                    seen[key] = {
-                        "seen": set(),
-                        "last_csz": 0,
-                        "lock": threading.Lock(),
-                    }
-                state = seen[key]
-            return _locked_jit_call(jf, state, static_spec, args, kwargs)
-
-        wrapper._prng_jit_cache = cache
-        return wrapper
-
-    return deco(fn) if fn is not None else deco
-
-
-def locked_jit(fn=None, *, static_argnames=()):
-    """`jax.jit` with scalar device promotion and cold-miss compile lock."""
-
-    def deco(f):
-        jf = jax.jit(f, static_argnames=static_argnames)
-        static_spec = _static_spec(f, static_argnames)
-        state = {"seen": set(), "last_csz": 0, "lock": threading.Lock()}
-
-        @functools.wraps(f)
-        def wrapper(*args, **kwargs):
-            return _locked_jit_call(jf, state, static_spec, args, kwargs)
-
-        wrapper._cache_size = jf._cache_size
-        wrapper.clear_cache = jf.clear_cache
-        return wrapper
-
-    return deco(fn) if fn is not None else deco
 
 
 def _prg_raw(seed, offset_u64, shape, prg=None):
@@ -1412,25 +784,3 @@ def generate_kbit_random_tensor(
         *size, bitlength=bitlength, generator=generator, device=device
     )
     return to_jax(arr_np, device=device, dtype=DATATYPE)
-
-
-@functools.lru_cache(maxsize=16)
-def fourier_series(func, width, terms, step=1e-4):
-    """Computes Fourier coefficients `(alpha, beta_cos, beta_sin)`."""
-    n_range = np.arange(1, int(terms) + 1, dtype=np.float64)
-    x = np.arange(-float(width), float(width), float(step), dtype=np.float64)
-    npx = np.pi * np.outer(n_range, x) / float(width)
-    y = np.asarray(func(x), dtype=np.float64)
-    cos_npx = np.cos(npx)
-    sin_npx = np.sin(npx)
-    trapz = getattr(np, "trapezoid", getattr(np, "trapz", None))
-    alpha = float(trapz(y, x) / (2.0 * float(width)))
-    beta_cos = jnp.asarray(
-        trapz(y[None, :] * cos_npx, x, axis=-1) / float(width),
-        dtype=jnp.float32,
-    )
-    beta_sin = jnp.asarray(
-        trapz(y[None, :] * sin_npx, x, axis=-1) / float(width),
-        dtype=jnp.float32,
-    )
-    return alpha, beta_cos, beta_sin

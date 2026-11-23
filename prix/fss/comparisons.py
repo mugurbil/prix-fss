@@ -13,9 +13,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
+from prix.diagnostics import ringprobe
 from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_dpf_eval_lt_jax
@@ -26,12 +26,16 @@ from prix.fss.primitives import _dpf_gen_tree_xla
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
+from prix.fss.primitives import _metal_chacha_dpf_eval_lt_jax
+from prix.fss.primitives import _metal_chacha_dpf_gen_jax
 from prix.fss.primitives import _pack_bits_1d_jit
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _unpack_bits_1d_jit
 from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 from prix.fss.primitives import reveal_packed_bits
 from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
@@ -133,6 +137,10 @@ def dpf_gen_jit(
         return _fss._aes128_dpf_gen_jax(
             alpha, k0_0, k1_0, nbits_i, early_term=bool(early_term)
         )
+    if _use_metal_fss() and alpha.size >= metal_min_elems():
+        return _metal_chacha_dpf_gen_jax(
+            alpha, k0_0, k1_0, nbits_i, early_term=bool(early_term)
+        )
     use_et = bool(early_term) and nbits_i >= 8
     lvls = dpf_cw_levels(nbits_i, bool(early_term))
     cw_buf = _dpf_gen_xla_jit(alpha, k0_0, k1_0, np.int32(nbits_i), use_et)
@@ -169,6 +177,10 @@ def dpf_eval_lt_jit(
         )
     if nbits == 0:
         return jnp.zeros(x.shape, dtype=jnp.uint64)
+    if _use_metal_fss() and x.size >= metal_min_elems():
+        return _metal_chacha_dpf_eval_lt_jax(
+            x, s_init, cw_all, party_id, nbits, early_term=early_term
+        )
 
     one = jnp.uint64(1)
     zero = jnp.uint64(0)

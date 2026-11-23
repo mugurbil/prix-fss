@@ -42,9 +42,13 @@ from prix.fss.primitives import _cw_pack
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
+from prix.fss.primitives import _metal_chacha_vdcf_eval_jax
+from prix.fss.primitives import _metal_chacha_vdcf_gen_jax
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 
 VDCF_MAX_PAYLOAD = 3
 _VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (child 0: VCF0, child 1: VCF1)
@@ -83,6 +87,8 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
     """
     if _use_aes_fss():
         return _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
+    if _use_metal_fss() and alpha.size >= metal_min_elems():
+        return _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
 
     p = beta.shape[-1]
     s0 = _smask(k0_0, True)
@@ -104,7 +110,7 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         s_4 = jnp.broadcast_to(
             jnp.stack([s0, s1], axis=1)[:, :, None], (2, 2, 2) + alpha.shape
         )
-        s_ch, t_ch, v_ch = _chacha_vdcf_child(s_4, br, barrier=False)
+        s_ch, t_ch, v_ch = _chacha_vdcf_child(s_4, br, barrier=True)
         s0_l, s1_l = s_ch[:, 0, 0], s_ch[:, 1, 0]
         s0_r, s1_r = s_ch[:, 0, 1], s_ch[:, 1, 1]
         t0_l, t1_l = t_ch[0, 0], t_ch[1, 0]
@@ -182,6 +188,10 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         return _aes128_vdcf_eval_jax(
             x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits
         )
+    if _use_metal_fss() and x.size >= metal_min_elems():
+        return _metal_chacha_vdcf_eval_jax(
+            x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits
+        )
 
     p = g_cw.shape[-1]
     m_total = x.shape[0]
@@ -199,7 +209,7 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         shift, cw_packed, v_cw = inputs
         bi = (x >> shift) & jnp.uint64(1)
         s_ch, t_ch, v_ch = _chacha_vdcf_child(
-            s_cur, bi.astype(jnp.uint32), barrier=False
+            s_cur, bi.astype(jnp.uint32), barrier=True
         )
         s_cw, t_cw_l, t_cw_r = _cw_unpack(cw_packed, True)
         t_cw = jnp.where(bi == jnp.uint64(1), t_cw_r, t_cw_l)
@@ -681,6 +691,13 @@ def dmpf_gate(x, fn_name, params):
     starts, _, coeffs, nbits, scale, poly_shift = fusefss_spec(
         fn_name, params, f
     )
+    if poly_shift > 0 and cfg.encoder.truncation != "egk":
+        raise ValueError(
+            f"Reduced-precision FuseFSS DMPF gates (poly_shift={poly_shift}) "
+            "locally shift the opened masked input and realize only Curl's "
+            "cutoff-revealing functionality; set encoder.truncation='egk' or "
+            f"set dmpf_poly_bits={f}."
+        )
     if scale < f_out:
         raise ValueError(f"FuseFSS gate scale {scale} < precision {f_out}")
     shape = x.size()

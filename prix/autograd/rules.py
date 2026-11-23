@@ -348,7 +348,7 @@ def _expand_back(g, x_shape, dim, keepdim, device=None):
         isinstance(device, jax.sharding.NamedSharding)
         and getattr(out, "device", None) != device
     ):
-        from prix.sharding import shard_array
+        from prix.distributed.sharding import shard_array
 
         out = shard_array(out, device)
     return out
@@ -535,9 +535,11 @@ def _index_select_bwd(ctx, g):
 @rule("gather")
 def _gather_bwd(ctx, g):
     x, dim, index = ctx.args[0], ctx.args[1], ctx.args[2]
-    idx = jnp.asarray(
-        index.share if _is_array(index) else index, dtype=jnp.int64
-    )
+    if _is_array(index):
+        raise TypeError(
+            "Array.gather backward does not support secret-shared indices"
+        )
+    idx = jnp.asarray(index, dtype=jnp.int64)
     dim = dim % x.dim()
     grids = jnp.meshgrid(*[jnp.arange(n) for n in idx.shape], indexing="ij")
     full = tuple(idx if a == dim else grids[a] for a in range(x.dim()))
@@ -734,6 +736,8 @@ def _max_override(
         return (x * x.argmax(one_hot=True)).sum()
     a = x.argmax(dim=dim, keepdim=True, one_hot=True)
     m = (x * a).sum(dim=dim, keepdim=keepdim)
+    if not return_argmax:
+        return m
     if one_hot:
         return m, a
     from prix.approximations import _one_hot_to_index
@@ -785,7 +789,7 @@ def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
     out = x.clone()
     out.share = xp[:, :, R, C]
     if x.requires_grad and _grad_on():
-        from prix import autograd
+        from prix.autograd import engine as autograd
 
         ctx = autograd.Context((x,), {})
         ctx.inputs = (x,)
@@ -935,10 +939,12 @@ def _max_pool2d_override(
 
 def _xent_forward(ctx, fn, x, target, dim=-1):
     ls = x.log_softmax(dim=dim)
-    # log-softmax is <= 0, but its approximation can come out slightly positive
-    # at the top class, where exp (tabulated for x <= 0 in the LUT modes)
-    # would return ~0: clamp at 0 first.
-    ctx.saved["sm"] = (ls - ls.relu()).exp()
+    # Only compute and save softmax for backward when gradients are active.
+    if fn is not None:
+        # log-softmax is <= 0, but its approximation can come out slightly
+        # positive at the top class, where exp (tabulated for x <= 0 in LUT
+        # modes) would return ~0: clamp at 0 first.
+        ctx.saved["sm"] = (ls - ls.relu()).exp()
     n = int(np.prod(_shape(x))) // _shape(x)[dim] if x.dim() > 1 else 1
     ctx.saved["n"] = n
     return -(ls * target).sum().div(n) if n > 1 else -(ls * target).sum()

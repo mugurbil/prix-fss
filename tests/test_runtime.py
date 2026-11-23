@@ -605,7 +605,7 @@ class TestSessionSecret(unittest.TestCase):
                     self.assertEqual(c._bind_host, expected)
 
     def test_wrong_session_is_rejected(self):
-        ports = prix.launcher._free_ports(2)
+        ports = prix.runtime.launcher._free_ports(2)
         peers = [f"127.0.0.1:{p}" for p in ports]
         errors = {}
         old = tcpc.TCPCommunicator._CONNECT_TIMEOUT_S
@@ -721,6 +721,9 @@ class TestNetworkEmulation(unittest.TestCase):
 class TestFrameAllocation(unittest.TestCase):
     def test_buffer_grows_with_data_and_peer_budget(self):
         a, b = socket.socketpair()
+        for s in (a, b):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         a.setblocking(False)
         peer = tcpc._Peer(1, a)
         b.sendall(
@@ -734,6 +737,9 @@ class TestFrameAllocation(unittest.TestCase):
         b.close()
 
         a, b = socket.socketpair()
+        for s in (a, b):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
         a.setblocking(False)
         peer = tcpc._Peer(1, a)
         old = tcpc._MAX_PEER_BUFFER
@@ -1012,7 +1018,7 @@ class TestDraftCacheRollback(unittest.TestCase):
 # ------------------------------------------------------------ benchmark_overlap
 class TestBenchmarkOverlap(unittest.TestCase):
     def test_waits_for_returned_device_work(self):
-        from prix import pipeline
+        from prix.distributed import pipeline
 
         class _Out:
             def __init__(self):
@@ -1046,14 +1052,14 @@ class TestBenchmarkOverlap(unittest.TestCase):
 
 # ----------------------------------------------------------------- core pinning
 def _pinned_party():
-    from prix.launcher import runtime_env
+    from prix.runtime.launcher import runtime_env
 
     return runtime_env()
 
 
 class TestCorePinning(unittest.TestCase):
     def test_plan_is_disjoint(self):
-        from prix.launcher import plan_cpu_sets
+        from prix.runtime.launcher import plan_cpu_sets
 
         self.assertIsNone(plan_cpu_sets(3, pin_cores=False))
         sets = plan_cpu_sets(3, pin_cores=True, available=set(range(10)))
@@ -1099,7 +1105,7 @@ class TestImportHygiene(unittest.TestCase):
         }
         code = (
             "import multiprocessing as mp, os, prix; "
-            "from prix.launcher import ("
+            "from prix.runtime.launcher import ("
             "_jax_backend_initialized, _resolve_start_method); "
             "assert os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] == 'false'; "
             "assert os.environ['XLA_PYTHON_CLIENT_ALLOCATOR'] == 'cuda_async'; "

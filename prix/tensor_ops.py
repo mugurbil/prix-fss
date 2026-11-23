@@ -86,7 +86,22 @@ class TensorOpsMixin:
                 device=self.device,
                 ptype=self.ptype,
             )
+        elif value.ptype != self.ptype:
+            raise TypeError(
+                f"Cannot assign {value.ptype} Array into {self.ptype} Array"
+            )
+        elif value.precision != self.precision:
+            if value.precision < self.precision:
+                value = value.clone()
+                value.encode_(self.precision)
+            else:
+                value = value.trunc_pr(62, value.precision - self.precision)
+                value.precision = self.precision
         self.share = self.share.at[index].set(value.share)
+        self._is_parameter = False
+        self._plain_encoded = None
+        self._wview = None
+        self._w_src = None
 
     def reshape(self, *shape):
         """Reshape this `Array` to `shape`."""
@@ -258,14 +273,15 @@ class TensorOpsMixin:
         return result
 
     def gather(self, dim, index):
-        """Gather values along `dim` using `index`."""
+        """Gather values along `dim` using public integer `index`."""
         from prix.array import Array
 
-        idx = (
-            index.share
-            if isinstance(index, Array)
-            else jnp.asarray(index, dtype=jnp.int64)
-        )
+        if isinstance(index, Array):
+            raise TypeError(
+                "Array.gather does not support secret-shared indices; use "
+                "Array.evaluate_embed for oblivious lookup"
+            )
+        idx = jnp.asarray(index, dtype=jnp.int64)
         result = self.clone()
         result.share = jnp.take_along_axis(self.share, idx, axis=dim)
         return result
@@ -316,7 +332,7 @@ class TensorOpsMixin:
                 result.share,
                 pad_width,
                 mode="constant",
-                constant_values=int(value.share.item()),
+                constant_values=value.share,
             )
         else:
             raise TypeError(f"Cannot pad Array with {type(value)}")
@@ -328,6 +344,11 @@ class TensorOpsMixin:
         if axis is not None:
             dim = axis
         assert isinstance(tensors, (list, tuple)) and len(tensors) > 0
+        ptype0 = tensors[0].ptype
+        if any(t.ptype != ptype0 for t in tensors[1:]):
+            raise TypeError(
+                "Array.cat requires all Arrays to have the same Ptype"
+            )
         non_empty = [t for t in tensors if t.nelement() > 0]
         if not non_empty:
             return tensors[0].clone()
@@ -359,6 +380,11 @@ class TensorOpsMixin:
         if axis is not None:
             dim = axis
         assert isinstance(tensors, (list, tuple)) and len(tensors) > 0
+        ptype0 = tensors[0].ptype
+        if any(t.ptype != ptype0 for t in tensors[1:]):
+            raise TypeError(
+                "Array.stack requires all Arrays to have the same Ptype"
+            )
         tensors = _common_precision(tensors)
         result = tensors[0].clone()
         result.share = jnp.stack([t.share for t in tensors], axis=dim)

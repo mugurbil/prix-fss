@@ -52,7 +52,7 @@ class Communicator:
 
     BYTES_PER_ELEMENT = 8
     __verbosity = False
-    # When True (set by prix.profiling), verbose logging first waits for the
+    # When True (set by prix.diagnostics.profiling), verbose logging first waits
     # device work producing a call's arguments, so comm_time measures only
     # waiting + transfer.
     sync_before_timing = False

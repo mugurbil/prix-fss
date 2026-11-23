@@ -69,7 +69,7 @@ _TOL = {
 def _replay_party(fused):
     import prix.dealer as dealer
     import prix.dealer.base as dealer_base
-    import prix.dealer.bundles as dealer_bundles
+    import prix.dealer.bundle_replay as dealer_bundles
     import prix.dealer.simulated as dealer_sim
 
     if fused == "mixed":  # party 0 fused on-device kernels, party 1 host path
@@ -323,10 +323,10 @@ class TestBundlesSnapshot(unittest.TestCase):
 
 
 def _offline_online_party():
-    import prix.profiling
+    import prix.diagnostics.profiling
 
     _, _, x, w = _inputs()
-    r = prix.profiling.offline_online(
+    r = prix.diagnostics.profiling.offline_online(
         lambda: (x @ w).relu().gelu().reconstruct()
     )
     return dict(
@@ -341,6 +341,83 @@ def _offline_online_party():
         nbytes=r["nbytes"],
         shape=np.asarray(r["result"]).shape,
     )
+
+
+def _record_time_party():
+    import time
+
+    import prix.dealer as dealer
+
+    x = prix.array(np.ones((4, 8), dtype=np.float32), src=0)
+    sleep_s = 0.5
+
+    def step():  # online-only work the offline time must not include
+        time.sleep(sleep_s)
+        return (x * x).gelu().reconstruct()
+
+    step()  # compile
+    prix.comm.get().barrier()
+    t0 = time.perf_counter()
+    pre = dealer.record(step)
+    wall_ms = 1e3 * (time.perf_counter() - t0)
+    with dealer.replay(pre):
+        y = np.asarray(step())
+    return dict(
+        offline_ms=pre.offline_ms,
+        wall_ms=wall_ms,
+        sleep_ms=1e3 * sleep_s,
+        n_requests=pre.n_requests,
+        y=y,
+    )
+
+
+class TestRecordOfflineTime(unittest.TestCase):
+    """`Bundle.offline_ms` from `record` times only the stored material."""
+
+    def test_recorder_excludes_the_live_dealer_call(self):
+        import time
+
+        import jax.numpy as jnp
+
+        from prix.dealer import bundle_replay as bundles
+
+        def gen(shape):
+            time.sleep(0.2)
+            return jnp.zeros(shape, jnp.int64)
+
+        pre = bundles.Bundle()
+        rec = bundles._Recorder(pre)
+        rec.call(None, "generate_additive_triple", gen, (4,))
+        # The live call (consumed by the record run) and the fresh call each
+        # take 0.2 s; only the fresh, stored one is offline work.
+        self.assertGreaterEqual(pre.offline_ms, 200.0)
+        self.assertLess(pre.offline_ms, 390.0)
+
+        trace = bundles.Bundle()
+        bundles._Recorder(trace, store=False).call(
+            None, "generate_additive_triple", gen, (4,)
+        )
+        self.assertEqual(trace.offline_ms, 0.0)
+
+    def test_record_excludes_the_live_pass(self):
+        for dealer_mode in ("online", "simulated"):
+            with self.subTest(dealer=dealer_mode):
+                ov = {"mpc.dealer": dealer_mode}
+                if dealer_mode == "simulated":
+                    ov["mpc.simulated_dealer"] = True
+                with prix.cfg.temp_override({}):
+                    prix.cfg.load_config("spline")
+                    for k, v in ov.items():
+                        setattr(prix.cfg, k, v)
+                    r = prix.run(_record_time_party, world_size=2, timeout=600)
+                self.assertGreater(r["n_requests"], 0)
+                self.assertGreater(r["offline_ms"], 0.0)
+                # The record run sleeps in its live pass; the offline time
+                # (generation and staging of the stored keys) does not.
+                self.assertGreaterEqual(r["wall_ms"], r["sleep_ms"])
+                self.assertLess(r["offline_ms"], r["sleep_ms"])
+                ref = 0.5 * (1 + erf(1 / np.sqrt(2)))
+                np.testing.assert_allclose(r["y"], ref, atol=2e-2)
 
 
 class TestOfflineOnline(unittest.TestCase):
@@ -386,7 +463,7 @@ def _leaf_types(v, jax_types=None):
     import jax
 
     from prix.array import Array
-    from prix.dealer.bundles import _StagedArray
+    from prix.dealer.staging import _StagedArray
 
     if jax_types is None:
         jax_types = []
@@ -407,7 +484,7 @@ def _leaf_types(v, jax_types=None):
 
 def _host_staging_party():
     import prix.dealer as dealer
-    import prix.dealer.bundles as bundles
+    import prix.dealer.bundle_replay as bundles
 
     xa, xb, x, w = _inputs()
     mid_types = []
@@ -428,21 +505,24 @@ def _host_staging_party():
         host_types = []
         for _, _, (_, payload) in pre.items:
             _leaf_types(payload, host_types)
-        blob = dealer.dumps(pre)
+        nbytes = pre.nbytes
+        with dealer.replay(pre):
+            replayed = _step()
+        pre_ser = dealer.record(_step)
+        blob = dealer.dumps(pre_ser)
         loaded = dealer.loads(blob)
         loaded_types = []
         for _, _, (_, payload) in loaded.items:
             _leaf_types(payload, loaded_types)
-        nbytes = pre.nbytes
-        with dealer.replay(pre):
-            replayed = _step()
         with dealer.replay(loaded):
             loaded_replayed = _step()
 
         # Simulate VRAM pressure during restaging: promote element 0, fail next,
         # and verify _restage_to_device rolls all items back to _StagedArray.
+        import prix.dealer.staging as dealer_staging
+
         os.environ["PRIX_BUNDLE_HOST"] = "0"
-        orig_unstage = bundles._unstage_device
+        orig_unstage = dealer_staging._unstage_device
         calls = 0
 
         def _failing_unstage(v):
@@ -452,11 +532,11 @@ def _host_staging_party():
                 raise RuntimeError("CUDA out of memory")
             return orig_unstage(v)
 
-        bundles._unstage_device = _failing_unstage
+        dealer_staging._unstage_device = _failing_unstage
         try:
             pre_oom = dealer.record(_step)
         finally:
-            bundles._unstage_device = orig_unstage
+            dealer_staging._unstage_device = orig_unstage
         oom_types = []
         for _, _, (_, payload) in pre_oom.items:
             _leaf_types(payload, oom_types)
@@ -550,7 +630,7 @@ class TestHostStagingAndOomFallback(unittest.TestCase):
 
 def _collect_staged_info(v, out):
     from prix.array import Array
-    from prix.dealer.bundles import _StagedArray
+    from prix.dealer.staging import _StagedArray
 
     if isinstance(v, _StagedArray):
         out.append((v.nbytes, v._data is None, v._file is not None))
@@ -566,7 +646,6 @@ def _collect_staged_info(v, out):
 
 def _disk_spill_and_key_stats_party():
     import prix.dealer as dealer
-    import prix.dealer.bundles as bundles
 
     rng = np.random.default_rng(7)
     xa = rng.uniform(-1.5, 1.5, size=(16, 64)).astype(np.float32)
@@ -602,20 +681,22 @@ def _disk_spill_and_key_stats_party():
             rec_spilled = []
             for _, _, (_, p) in pre.items:
                 _collect_staged_info(p, rec_spilled)
+            with dealer.replay(pre):
+                replayed = _step()
 
-            blob = dealer.dumps(pre)
+            pre_ser = dealer.record(_step)
+            blob = dealer.dumps(pre_ser)
             loaded = dealer.loads(blob)
             loaded_spilled = []
             for _, _, (_, p) in loaded.items:
                 _collect_staged_info(p, loaded_spilled)
-
-            with dealer.replay(pre):
-                replayed = _step()
             with dealer.replay(loaded):
                 loaded_replayed = _step()
 
+            import prix.dealer.staging as dealer_staging
+
             os.environ["PRIX_BUNDLE_HOST"] = "0"
-            orig_unstage = bundles._unstage_device
+            orig_unstage = dealer_staging._unstage_device
             calls = 0
 
             def _failing_unstage(v):
@@ -625,11 +706,11 @@ def _disk_spill_and_key_stats_party():
                     raise RuntimeError("CUDA out of memory")
                 return orig_unstage(v)
 
-            bundles._unstage_device = _failing_unstage
+            dealer_staging._unstage_device = _failing_unstage
             try:
                 pre_oom = dealer.record(_step)
             finally:
-                bundles._unstage_device = orig_unstage
+                dealer_staging._unstage_device = orig_unstage
             oom_spilled = []
             for _, _, (_, p) in pre_oom.items:
                 _collect_staged_info(p, oom_spilled)

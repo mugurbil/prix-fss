@@ -10,13 +10,14 @@ Unit tests for post-v0.3.0 roadmap features:
   - Workstream 3: Private `KVCache`, `CachedDecoderLM`, and
     `speculative_decode` (`prix.nn.generation`)
   - Workstream 4: Malicious transcript auditing
-    (`prix.security.malicious_audit`)
-  - Workstream 5: Private LoRA (`prix.nn.LoRALinear`, `inject_lora`) and
-    INT8 GEMMs (`prix.nn.Int8Linear`)
+    (`prix.diagnostics.security.malicious_audit`)
+  - Workstream 5: Private LoRA (`prix.nn.experimental.LoRALinear`,
+    `inject_lora`) and
+    INT8 GEMMs (`prix.nn.experimental.Int8Linear`)
   - Workstream 6: FlashAttention tiled online softmax & branch coalescing
-    (`prix.nn.flash_attention`)
+    (`prix.nn.experimental.flash_attention`, `prix.nn.coalesced_linear`)
   - Workstream 7: Private RAG oblivious top-k retrieval
-    (`prix.rag.ObliviousRetriever`)
+    (`prix.nn.experimental.rag.ObliviousRetriever`)
 """
 
 import unittest
@@ -122,7 +123,9 @@ def _worker_lora_and_int8():
 
     # 1. Private LoRA: verify 0 rounds when lora_B == 0 and private training.
     base_lin = nn.Linear(8, 6, bias=True)
-    lora_lin = nn.LoRALinear.from_linear(base_lin, rank=2, alpha=4.0)
+    lora_lin = nn.experimental.LoRALinear.from_linear(
+        base_lin, rank=2, alpha=4.0
+    )
     base_lin.make_private()
     lora_lin.make_private()
 
@@ -138,7 +141,7 @@ def _worker_lora_and_int8():
     )
 
     # Private fine-tuning step on LoRA parameters only
-    params = nn.lora_parameters(lora_lin, requires_grad=True)
+    params = nn.experimental.lora_parameters(lora_lin, requires_grad=True)
     opt = prix.optim.SGD(params, lr=0.5)
     y_target = prix.array(y_target_np)
     with prix.enable_grad():
@@ -154,10 +157,10 @@ def _worker_lora_and_int8():
 
     # 2. Int8Linear (public INT8 MXU/TensorCore path and private INT8 path).
     lin_fp = nn.Linear(8, 6, bias=True)
-    int8_pub = nn.Int8Linear.from_linear(
+    int8_pub = nn.experimental.Int8Linear.from_linear(
         lin_fp, private_weights=False
     ).make_private()
-    int8_priv = nn.Int8Linear.from_linear(
+    int8_priv = nn.experimental.Int8Linear.from_linear(
         lin_fp, private_weights=True
     ).make_private()
     lin_fp.make_private()
@@ -191,7 +194,7 @@ def _worker_audit_and_flash_and_rag():
     x_np = rng.standard_normal((2, 8, 8)).astype(np.float32) * 0.4
 
     # 1. Malicious transcript auditor
-    with prix.security.malicious_audit() as auditor:
+    with prix.diagnostics.security.malicious_audit() as auditor:
         a = prix.array(x_np)
         b = (a * a).gelu()
         _ = b.reconstruct()
@@ -199,18 +202,18 @@ def _worker_audit_and_flash_and_rag():
 
     # Verify tampering raises SecurityError
     tamper_detected = False
-    aud2 = prix.security.TranscriptAuditor()
+    aud2 = prix.diagnostics.security.TranscriptAuditor()
     aud2.record(np.array([1, 2, 3], dtype=np.int64))
     if comm.get().get_rank() == 1:
         aud2.record(np.array([999], dtype=np.int64))
     try:
         aud2.verify()
-    except prix.security.SecurityError:
+    except prix.diagnostics.security.SecurityError:
         tamper_detected = True
 
     # 2. FlashMultiheadAttention & coalesced_linear vs MultiheadAttention
     mha_ref = nn.MultiheadAttention(embed_dim=8, num_heads=2, bias=True)
-    mha_flash = nn.FlashMultiheadAttention(
+    mha_flash = nn.experimental.FlashMultiheadAttention(
         embed_dim=8, num_heads=2, block_size=4, bias=True
     )
     for name in ("q_proj", "k_proj", "v_proj", "out_proj"):
@@ -256,8 +259,10 @@ def _worker_audit_and_flash_and_rag():
         dtype=np.float32,
     )
     docs_ctx = np.arange(4 * 2 * 4, dtype=np.float32).reshape(4, 2, 4)
-    retriever_plain = prix.rag.ObliviousRetriever(docs_emb, docs_ctx, top_k=2)
-    retriever_enc = prix.rag.ObliviousRetriever(
+    retriever_plain = prix.nn.experimental.rag.ObliviousRetriever(
+        docs_emb, docs_ctx, top_k=2
+    )
+    retriever_enc = prix.nn.experimental.rag.ObliviousRetriever(
         docs_emb, docs_ctx, top_k=2
     ).make_private()
 
@@ -284,10 +289,10 @@ def _worker_audit_and_flash_and_rag():
         c_tr.share = c_tr.share + jnp.int64(1)
     sacrifice_tamper_caught = False
     try:
-        prix.security.verify_beaver_sacrifice(
+        prix.diagnostics.security.verify_beaver_sacrifice(
             a, b, c_tr, f_tr, g_tr, h_tr, "matmul"
         )
-    except prix.security.SecurityError:
+    except prix.diagnostics.security.SecurityError:
         sacrifice_tamper_caught = True
 
     return {
@@ -305,7 +310,7 @@ def _worker_audit_and_flash_and_rag():
 def test_audit_flash_and_rag():
     # Verify hardware AES-NI/VAES/NEON PRNG (`libprix_aes.so`) determinism.
     from prix.random import aes128_ctr_np
-    from prix.random import aes_info
+    from prix.runtime.csrc_loader import aes_info
 
     stream_full = aes128_ctr_np(123456789, 0, (16,))
     stream_part1 = aes128_ctr_np(123456789, 0, (3,))

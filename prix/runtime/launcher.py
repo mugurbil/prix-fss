@@ -17,9 +17,11 @@ import multiprocessing
 import multiprocessing.connection
 import os
 import pickle
+import platform
 import secrets
 import signal
 import socket
+import sys
 import threading
 import time
 import traceback
@@ -63,7 +65,7 @@ def _jax_backend_initialized():
 
 
 def _openmp_fork_unsafe():
-    from prix.random import openmp_fork_unsafe
+    from prix.runtime.csrc_loader import openmp_fork_unsafe
 
     return openmp_fork_unsafe()
 
@@ -75,7 +77,7 @@ def _resolve_start_method(start_method):
     notebooks and interactive sessions) unless this process has already
     initialized JAX or runs other OS threads that do not survive fork (an
     OpenMP pool: the AES library is loaded or torch is imported, see
-    `prix.random.openmp_fork_unsafe`). Forking a process whose XLA / OpenMP
+    `prix.runtime.openmp_fork_unsafe`). Forking a process whose XLA / OpenMP
     runtime threads are live can deadlock the children, so in that case 'auto'
     falls back to 'spawn'. Override with the `start_method` argument or the
     PRIX_START_METHOD environment variable.
@@ -206,6 +208,18 @@ def _cuda_gpu_env(gpu_id):
 
 
 _CPU_ENV = {"JAX_PLATFORMS": "cpu"}
+_METAL_ENV = {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": "metal"}
+
+
+def _metal_host_supported():
+    """Return True if this host can run Metal parties without initing Metal."""
+    override = os.environ.get("PRIX_METAL_AVAILABLE")
+    if override is not None:
+        return override.strip().lower() in ("1", "true", "yes", "on")
+    return sys.platform == "darwin" and platform.machine().lower() in (
+        "arm64",
+        "aarch64",
+    )
 
 
 def _default_helper_env():
@@ -213,6 +227,13 @@ def _default_helper_env():
     platforms = os.environ.get("PRIX_HELPER_PLATFORMS")
     if platforms:
         return {"JAX_PLATFORMS": platforms}
+    if os.environ.get("PRIX_HELPER_METAL", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        return dict(_METAL_ENV)
     return dict(_CPU_ENV)
 
 
@@ -279,6 +300,13 @@ def _plan_devices(device, world_size):
         if len(gpus) < world_size:
             return None
         specs = [f"cuda:{gpus[r]}" for r in range(world_size)]
+    elif str(device).lower() in ("metal", "metal:0", "mps", "mps:0"):
+        if not _metal_host_supported():
+            raise RuntimeError(
+                f"device={device!r} requires Apple Silicon (macOS arm64) "
+                "with Metal support"
+            )
+        specs = ["metal"] * world_size
     elif str(device).lower() == "cpu":
         return [("cpu", dict(_CPU_ENV))] * world_size, dict(_CPU_ENV)
     else:
@@ -318,12 +346,19 @@ def _plan_devices(device, world_size):
             if not gpu_id:
                 raise ValueError(f"empty CUDA device id in {s!r}")
             plan.append(("cuda:0", _cuda_gpu_env(gpu_id)))
+        elif s in ("metal", "metal:0", "mps", "mps:0"):
+            if not _metal_host_supported():
+                raise RuntimeError(
+                    f"device={s!r} requires Apple Silicon (macOS arm64) "
+                    "with Metal support"
+                )
+            plan.append(("metal", dict(_METAL_ENV)))
         elif s == "cpu":
             plan.append(("cpu", dict(_CPU_ENV)))
         else:
             raise ValueError(
                 "per-party device must be 'tpu', 'tpu:<chip>', 'cuda', "
-                f"'cuda:<id>' or 'cpu', got {s!r}"
+                f"'cuda:<id>', 'metal', or 'cpu', got {s!r}"
             )
     chips = [
         e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e
@@ -452,6 +487,7 @@ def _pinning_env(cpus):
             f"intra_op_parallelism_threads={n}"
         ).strip(),
         "OMP_NUM_THREADS": n,
+        "PRIX_AES_THREADS": n,
         "MKL_NUM_THREADS": n,
         "OPENBLAS_NUM_THREADS": n,
         "TF_NUM_INTRAOP_THREADS": n,
@@ -478,6 +514,8 @@ def runtime_env():
     except (AttributeError, OSError):
         affinity = None
     pinned = os.environ.get("PRIX_PINNED_CPUS")
+    from prix.runtime.metal_loader import metal_active
+
     return {
         "pinned": bool(pinned),
         "pinned_cpus": [int(c) for c in pinned.split(",")] if pinned else None,
@@ -491,6 +529,7 @@ def runtime_env():
         "transport": os.environ.get("PRIX_TRANSPORT", "tcp"),
         "net_latency_ms": os.environ.get("PRIX_NET_LATENCY_MS") or None,
         "net_bandwidth_mbps": os.environ.get("PRIX_NET_BANDWIDTH_MBPS") or None,
+        "accelerator": "metal" if metal_active() else None,
     }
 
 
@@ -604,7 +643,31 @@ class MultiProcessLauncher:
 
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
         os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
-        self.start_method = _resolve_start_method(start_method)
+        # Per-party (device, env) and helper env; helpers default to CPU so
+        # the Dealer process never preallocates GPU VRAM.
+        device_plan = _plan_devices(device, world_size)
+        if device_plan is not None:
+            party_plan, helper_env = device_plan
+            self.devices = [d for d, _ in party_plan]
+        else:
+            party_plan, helper_env = (
+                [(device, None)] * world_size,
+                _default_helper_env(),
+            )
+            self.devices = None
+        self.helper_env = helper_env
+        uses_metal = (
+            any((e or {}).get("PRIX_DEVICE") == "metal" for _, e in party_plan)
+            or (helper_env or {}).get("PRIX_DEVICE") == "metal"
+        )
+        if uses_metal and (
+            start_method is None
+            and os.environ.get("PRIX_START_METHOD", "auto") == "auto"
+        ):
+            # Apple Metal / Objective-C frameworks are not fork-safe.
+            self.start_method = "spawn"
+        else:
+            self.start_method = _resolve_start_method(start_method)
         ctx = multiprocessing.get_context(self.start_method)
         if dealer is not None:  # offline dealer (prix.dealer.Job)
             if caller_config is None:
@@ -690,20 +753,6 @@ class MultiProcessLauncher:
         def error_pipe(name):
             self._error_pipes[name] = ctx.Pipe(duplex=False)
             return self._error_pipes[name][1]
-
-        # Per-party (device, env) and helper env; helpers default to CPU so
-        # the Dealer process never preallocates GPU VRAM.
-        device_plan = _plan_devices(device, world_size)
-        if device_plan is not None:
-            party_plan, helper_env = device_plan
-            self.devices = [d for d, _ in party_plan]
-        else:
-            party_plan, helper_env = (
-                [(device, None)] * world_size,
-                _default_helper_env(),
-            )
-            self.devices = None
-        self.helper_env = helper_env
 
         for rank in range(world_size):
             new_args = copy.deepcopy(fn_args) if fn_args is not None else None

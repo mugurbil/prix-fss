@@ -11,20 +11,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from prix import ringprobe
 import prix.communicator as comm
 from prix.config import cfg
 from prix.dealer import get_dealer
+from prix.diagnostics import ringprobe
+from prix.distributed.sharding import infer_triple_devices
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
 from prix.encoder import encode
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
-from prix.random import locked_jit
 from prix.ring import _eval_ring_op
 from prix.ring import _int64_matmul
-from prix.sharding import infer_triple_devices
+from prix.runtime.jit import locked_jit
 
 
 @jax.jit
@@ -290,7 +290,7 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
     )
 
     if getattr(cfg.mpc, "active_security", False):
-        from prix.security import verify_beaver_sacrifice
+        from prix.diagnostics.security import verify_beaver_sacrifice
 
         f, g, h = dealer.generate_additive_triple(
             x.size(),
@@ -438,7 +438,7 @@ def _square_and_mul_untruncated(x, w):
     )
 
 
-@jax.jit
+@locked_jit(static_argnames=("ring_bits", "m", "is_rank0"))
 def _egk_pre_reveal(
     x_share,
     r_share,
@@ -449,16 +449,14 @@ def _egk_pre_reveal(
     is_rank0: bool,
 ):
     k = 64
-    a_p = jnp.where(
-        is_rank0, x_share + (jnp.int64(1) << (ring_bits - 1)), x_share
-    )
+    a_p = x_share + (jnp.int64(1) << (ring_bits - 1)) if is_rank0 else x_share
     rpp = (jnp.int64(1) << m) * r_share + rp_share
     return (jnp.int64(1) << (k - ring_bits - 1)) * (
         a_p + (jnp.int64(1) << ring_bits) * b_share + rpp
     )
 
 
-@jax.jit
+@locked_jit(static_argnames=("ring_bits", "m", "is_rank0"))
 def _egk_post_reveal(
     c, r_share, b_share, ring_bits: int, m: int, is_rank0: bool
 ):
@@ -467,12 +465,15 @@ def _egk_post_reveal(
     c_p = c >> (k - ring_bits - 1)
     c_pl = (c_p >> ring_bits) & jnp.int64(1)
     v_share = b_share * (jnp.int64(1) - jnp.int64(2) * c_pl)
-    v_share = jnp.where(is_rank0, v_share + c_pl, v_share)
+    if is_rank0:
+        v_share = v_share + c_pl
     base = (jnp.int64(1) << (ring_bits - m)) * v_share - r_share
-    pub_offset = -(jnp.int64(1) << (ring_bits - m - 1)) + (
-        (c_p % two_to_l) >> m
-    )
-    return jnp.where(is_rank0, base + pub_offset, base)
+    if is_rank0:
+        pub_offset = -(jnp.int64(1) << (ring_bits - m - 1)) + (
+            (c_p % two_to_l) >> m
+        )
+        return base + pub_offset
+    return base
 
 
 def masked_weights_active():
@@ -506,6 +507,8 @@ def _secure_int_div(x, y):
     y_np = np.asarray(y, dtype=np.int64)
     if np.any(y_np == 0):
         raise ZeroDivisionError("Array.div by a public zero")
+    if np.any(y_np == np.iinfo(np.int64).min):
+        raise OverflowError("Array.div does not support -2^63 divisor")
     neg = y_np < 0
     d = np.abs(y_np)
     res = x.clone()
@@ -519,6 +522,10 @@ def _secure_int_div(x, y):
             res = res.trunc_pr(62, res.precision - f)
             res.precision = f
         k = f + 4 + int(np.ceil(np.log2(float(d.max()))))
+        if k >= 62:
+            raise OverflowError(
+                f"Array.div divisor too large for 62-bit truncation (k={k})"
+            )
         r = np.round(np.ldexp(1.0, k) / d.astype(np.float64)).astype(np.int64)
         res.share = res.share * jnp.asarray(r, dtype=DATATYPE)
         res = res.trunc_pr(62, k)
@@ -551,11 +558,22 @@ def _trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
 
     trunc_mode = cfg.encoder.truncation
+    if trunc_mode not in ("egk", "sigma_ars", "sigma_ars_floor"):
+        raise ValueError(
+            f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
+            "egk, sigma_ars, sigma_ars_floor."
+        )
     if comm.fss_active(trunc_mode in ("sigma_ars", "sigma_ars_floor")):
         from prix import fss
 
         return fss.sigma_ars_trunc(
             x, m, round_nearest=(trunc_mode == "sigma_ars")
+        )
+    rb, mi = int(ring_bits), int(m)
+    if not (0 < mi < rb <= 62):
+        raise ValueError(
+            f"EGK trunc_pr requires 0 < m < ring_bits <= 62, got m={mi}, "
+            f"ring_bits={rb}"
         )
     ringprobe.record("trunc_egk", x.share)
     dealer = get_dealer()
@@ -594,6 +612,11 @@ def _trunc_pr_batch(items, ring_bits=62):
         return (_trunc_pr(x0, ring_bits, m0),)
 
     trunc_mode = cfg.encoder.truncation
+    if trunc_mode not in ("egk", "sigma_ars", "sigma_ars_floor"):
+        raise ValueError(
+            f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
+            "egk, sigma_ars, sigma_ars_floor."
+        )
     use_sigma_ars = comm.fss_active(
         trunc_mode in ("sigma_ars", "sigma_ars_floor")
     )

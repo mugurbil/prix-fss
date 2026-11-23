@@ -5,15 +5,15 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Transcript consistency checking and Beaver sacrifice checks.
+"""Transcript consistency checking and Beaver sacrifice checks.
 
 Provides `TranscriptAuditor`, `malicious_audit` and `verify_beaver_sacrifice`.
 
 1. `TranscriptAuditor` & `malicious_audit` -- a consistency / debugging check,
    NOT a security mechanism. While active, every `all_reduce` opening is hashed
    into a running Blake2b-256 state; `verify()` (run on exit from
-   `with prix.security.malicious_audit():`) exchanges the digests and raises
-   `SecurityError` if the parties' views differ. This catches bugs
+   `with prix.diagnostics.security.malicious_audit():`) exchanges digests and
+   raises `SecurityError` if the parties' views differ. This catches bugs
    (desynchronised protocols, transport corruption, mismatched code versions).
    It gives no protection against a malicious party: in 2PC a cheating party
    knows exactly what the honest party opened and can always send a matching
@@ -46,7 +46,7 @@ class TranscriptAuditor:
     not a defence against malicious parties (see the module docstring).
     """
 
-    def __init__(self, domain: bytes = b"PriX-Transcript-v1"):
+    def __init__(self, domain: bytes = b"PriX-Transcr-v1"):
         self._hasher = hashlib.blake2b(digest_size=32, person=domain[:16])
         self.num_events = 0
         self.num_bytes = 0
@@ -66,11 +66,11 @@ class TranscriptAuditor:
         else:
             arr = np.ascontiguousarray(np_arr.astype(np.int64, copy=False))
         header = f"{tag}:{arr.shape}:".encode()
-        raw = arr.tobytes()
+        view = memoryview(arr).cast("B")
         self._hasher.update(header)
-        self._hasher.update(raw)
+        self._hasher.update(view)
         self.num_events += 1
-        self.num_bytes += len(raw)
+        self.num_bytes += len(view)
 
     def _drain_pending(self):
         while self._next_commit_seq in self._pending_records:
@@ -197,7 +197,9 @@ def verify_beaver_sacrifice(a, b, c, f, g, h, op: str = "mul", *args, **kwargs):
     c_comm = comm.get()
     t_shape = a.share.shape if op == "mul" else ()
     t_share = generate_random_ring_element(t_shape, device=a.device)
-    t_ring = c_comm.all_reduce(t_share, op="sum")
+    # Force odd challenge (a unit in Z_{2^64}) so zero-divisors cannot
+    # annihilate MSB errors (+2^63) with probability 1/2.
+    t_ring = c_comm.all_reduce(t_share, op="sum") | jnp.int64(1)
 
     rho_share = t_ring * a.share - f.share
     sigma_share = b.share - g.share

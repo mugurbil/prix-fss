@@ -9,9 +9,9 @@
 
 Inside a party function (e.g. one passed to `prix.run`):
 
-    import prix.profiling
+    import prix.diagnostics.profiling
 
-    with prix.profiling.profile() as prof:
+    with prix.diagnostics.profiling.profile() as prof:
         y = model(x).reconstruct()
     parties = prof.gather()  # collective: list of PartyProfile, one per party
 

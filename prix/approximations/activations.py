@@ -15,7 +15,6 @@ import numpy as np
 
 import prix
 from prix import protocols
-from prix import ringprobe
 from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
 from prix.approximations.dispatch import _LUT_METHODS
 from prix.approximations.dispatch import _cached_fourier_coeffs
@@ -28,10 +27,11 @@ from prix.approximations.dispatch import _on_sum_of_exps
 from prix.approximations.dispatch import _poly_rows
 from prix.approximations.elementary import _puma_exp
 from prix.approximations.elementary import norm_prescale
+from prix.approximations.luts import LookupTables
 import prix.communicator as comm
 from prix.config import cfg
+from prix.diagnostics import ringprobe
 import prix.fss as fss
-from prix.luts import LookupTables
 
 # PUMA / BumbleBee GeLU (Dong et al., 2023; Lu et al., NDSS 2025):
 # 0 | F0 [-4,-1.95) | F1 [-1.95,3] | x
@@ -119,9 +119,9 @@ def _bior_wave(x, name, max_bits, size_cfg, left, right):
 
     One full-domain DPF selects among the `2^J` bins on `[-2^m, 2^m)` and the
     two tails `c + d x` (`left` below, `right` above), 2 rounds
-    (`prix.fss.wave.wave_bior_full_lut`). 2 parties.
+    (`prix.fss.wave_full.wave_bior_full_lut`). 2 parties.
     """
-    from prix.fss import wave
+    from prix.fss import wave_full
 
     comm.check_fss_parties()
     w = float(2**max_bits)
@@ -136,7 +136,7 @@ def _bior_wave(x, name, max_bits, size_cfg, left, right):
         c, d = tail
         return (c - d * w, d)
 
-    return wave.wave_bior_full_lut(
+    return wave_full.wave_bior_full_lut(
         x + w,
         luts.get_lut(f"{name}_bior_lut_only", x.device),
         truncation,
@@ -771,7 +771,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
 
     method = cfg.functions.softmax.method
     if mask is not None and method != "ode":
-        from prix.nn.module import causal_mask_value
+        from prix.nn.attention import causal_mask_value
 
         self = self + jnp.where(mask, 0.0, causal_mask_value()).astype(
             jnp.float32

@@ -256,7 +256,7 @@ def _fusefss_power_party(v_np, s_np):
 
 def _empty_fusefss_2f_party():
     """Check empty 2f matmul input and wide reciprocal under fusefss."""
-    from prix.nn.module import _reciprocal_upto
+    from prix.nn.moe import _reciprocal_upto
 
     a_empty = prix.array(np.zeros((0, 4), dtype=np.float32), src=0)
     a_one = prix.array(np.ones((1, 4), dtype=np.float32), src=0)
@@ -577,7 +577,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             r2_before = _csz(wave._wave_bior_r2_jit)
             dpf_gen_before = _csz(cmp_mod._dpf_gen_xla_jit)
             dcf_gen_before = _csz(trunc._dcf_gen_arith_xla_jit)
-            gw_prep_before = _csz(wave._sim_gated_wave_prep_jit)
+            from prix.dealer import fss_kernels as dealer_fss
+
+            gw_prep_before = _csz(dealer_fss._sim_gated_wave_prep_jit)
             msb3_before = _csz(cmp_mod.fss_msb_eval_3way_jit)
             dpf_lt_before = _csz(cmp_mod.dpf_eval_lt_jit)
             dmpf_before = _csz(fusefss_mod.dmpf_eval_jit)
@@ -632,9 +634,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         jd,
                         12,
                     )
-                    wave._wave_bior_r2_jit(
-                        hat_4, bvr_bior, jd, is_rank0=(pid == 0), shift=True
-                    )
+                    wave._wave_bior_r2_jit(hat_4, bvr_bior, is_rank0=(pid == 0))
 
             for pid in (0, 1):
                 wave._wave_haar_r1_jit(
@@ -706,7 +706,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     (47, 6, (20, 8, 0)),
                     (32, 4, (14, 6, 0)),
                 ]:
-                    wave._sim_gated_wave_key_jit(
+                    dealer_fss._sim_gated_wave_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -723,7 +723,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         2,
                     )
                 for jt, jd in ((6, 20), (4, 12)):
-                    wave._sim_wave_key_jit(
+                    dealer_fss._sim_wave_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -738,7 +738,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         2,
                     )
                 for jt, jd in ((6, 12), (4, 0)):
-                    wave._sim_wave_key_jit(
+                    dealer_fss._sim_wave_key_jit(
                         c0_u,
                         c0_u,
                         c0_u,
@@ -787,7 +787,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 _csz(trunc._dcf_gen_arith_xla_jit) - dcf_gen_before, 1
             )
             self.assertEqual(
-                _csz(wave._sim_gated_wave_prep_jit) - gw_prep_before, 1
+                _csz(dealer_fss._sim_gated_wave_prep_jit) - gw_prep_before, 1
             )
 
             dmpf_p = 3
@@ -861,7 +861,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
         # 2. Cryptographic reconstruction + K=2 stacked tables across PRGs.
         rng = np.random.RandomState(2026)
         prgs = ["chacha12"] + (
-            ["aes128-ni"] if prix.random.aes_available() else []
+            ["aes128-ni"] if prix.runtime.aes_available() else []
         )
         n_el = 16
         for prg in prgs:
@@ -1058,12 +1058,8 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                             base_j=20,
                         )
                         hat_4 = hat0 + hat1
-                        y0 = wave._wave_bior_r2_jit(
-                            hat_4, bvr_0, jd, True, shift=False
-                        )
-                        y1 = wave._wave_bior_r2_jit(
-                            hat_4, bvr_1, jd, False, shift=False
-                        )
+                        y0 = wave._wave_bior_r2_jit(hat_4, bvr_0, True)
+                        y1 = wave._wave_bior_r2_jit(hat_4, bvr_1, False)
                         c0_ref, c1_ref = wave._bior_coeffs(
                             table_j[0], table_j[1], jd, s_out, base_j=20
                         )
@@ -1307,7 +1303,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                 c_gl = np.uint64(17)
                 c_p0 = np.uint64(31)
                 c_p1 = np.uint64(53)
-                gw0 = wave._sim_gated_wave_key_jit(
+                from prix.dealer import fss_kernels as dealer_fss
+                from prix.fss import wave_gated
+
+                gw0 = dealer_fss._sim_gated_wave_key_jit(
                     c_gl,
                     c_p0,
                     c_p1,
@@ -1323,7 +1322,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     True,
                     2,
                 )
-                gw1 = wave._sim_gated_wave_key_jit(
+                gw1 = dealer_fss._sim_gated_wave_key_jit(
                     c_gl,
                     c_p1,
                     c_p0,
@@ -1339,10 +1338,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                     False,
                     2,
                 )
-                dcf0, wins0 = wave._unpack_gated_wave_key(
+                dcf0, wins0 = wave_gated._unpack_gated_wave_key(
                     gw0, "multi_5", (20, 8, 0), "bior"
                 )
-                dcf1, wins1 = wave._unpack_gated_wave_key(
+                dcf1, wins1 = wave_gated._unpack_gated_wave_key(
                     gw1, "multi_5", (20, 8, 0), "bior"
                 )
                 self.assertEqual(dcf0[2].shape, (41, 2, n_el))
@@ -1473,7 +1472,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             atol=5e-4,
             err_msg="chacha12 online vs simulated",
         )
-        if prix.random.aes_available():
+        if prix.runtime.aes_available():
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config("wave")
                 prix.cfg.mpc.dealer = "simulated"
@@ -1527,9 +1526,7 @@ with prix.cfg.temp_override(
             x, 16, s, cw_dpf, r0, p, nbits=12, early_term=True
         )
         y2 = trunc._sigma_tr_eval_jit(x, x, s, cw_dcf, vcw_dcf, gcw, p, 8)
-        y3 = wave._wave_bior_r2_jit(
-            hat, bvr, 8, is_rank0=(p == 0), shift=True
-        )
+        y3 = wave._wave_bior_r2_jit(hat, bvr, is_rank0=(p == 0))
         y4 = protocols._beaver_matmul_combine(
             m0, m0, m0, m0, m0, is_rank0=(p == 0)
         )
@@ -1898,7 +1895,7 @@ def _radix4_lengths_party():
 
 def _parity_build_model():
     import prix.nn as nn
-    import prix.nn.module as mod
+    import prix.nn.base as mod
 
     mod._PARAM_KEY = None
     return nn.Sequential(

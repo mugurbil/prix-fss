@@ -27,7 +27,7 @@ __all__ = ["Optimizer", "SGD", "Adam"]
 
 
 def _assign_(param, value):
-    from prix.nn.module import _assign_ as assign
+    from prix.nn.base import _assign_ as assign
 
     assign(param, value)
 

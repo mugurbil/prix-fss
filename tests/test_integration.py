@@ -243,7 +243,7 @@ class TestLauncherSession(unittest.TestCase):
             prix.uninit()
 
     def test_forget_inherited_session(self):
-        from prix.launcher import _forget_inherited_session
+        from prix.runtime.launcher import _forget_inherited_session
 
         prix.init()
         try:
@@ -254,7 +254,7 @@ class TestLauncherSession(unittest.TestCase):
             prix.uninit()
 
     def test_no_dealer_process_with_dealer_files(self):
-        from prix.launcher import MultiProcessLauncher
+        from prix.runtime.launcher import MultiProcessLauncher
 
         with prix.cfg.temp_override({"mpc.dealer": "files"}):
             launcher = MultiProcessLauncher(
@@ -282,7 +282,7 @@ class TestLauncherSession(unittest.TestCase):
 def _int_div_party():
     import importlib
 
-    from prix import ringprobe
+    from prix.diagnostics import ringprobe
 
     pa = importlib.import_module(
         "prix.array"

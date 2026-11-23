@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""prix.profiling: per-party breakdown is consistent and leaves no patches."""
+"""prix.diagnostics.profiling: breakdown is consistent and leaves no patches."""
 
 import unittest
 
@@ -17,14 +17,14 @@ import prix
 def _profiled():
     from prix.communicator.communicator import Communicator
     from prix.dealer import get_dealer
-    import prix.profiling
+    import prix.diagnostics.profiling
 
     cls = type(get_dealer())
     before = {n: cls.__dict__.get(n) for n in dir(cls)}
     rng = np.random.default_rng(0)
     x = prix.array(rng.uniform(-2, 2, size=(8, 32)).astype(np.float32), src=0)
     w = prix.array(rng.uniform(-1, 1, size=(32, 16)).astype(np.float32), src=1)
-    with prix.profiling.profile() as prof:
+    with prix.diagnostics.profiling.profile() as prof:
         y = (x @ w).relu().reconstruct()
     parties = prof.gather()
     after = {n: cls.__dict__.get(n) for n in dir(cls)}

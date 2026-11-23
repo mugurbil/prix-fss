@@ -16,8 +16,12 @@ import numpy as np
 
 import prix.communicator as comm
 from prix.config import cfg
-from prix.random import _require_aes
-from prix.random import check_aes_rc
+from prix.runtime.csrc_loader import _require_aes
+from prix.runtime.csrc_loader import check_aes_rc
+from prix.runtime.metal_loader import _require_metal
+from prix.runtime.metal_loader import check_metal_rc
+from prix.runtime.metal_loader import metal_active
+from prix.runtime.metal_loader import metal_min_elems  # noqa: F401
 
 DATATYPE = jnp.int64
 
@@ -107,10 +111,7 @@ _FSS_PRG_ALIASES = {
     "auto": "auto",
     "aes": "aes128-ni",
     "aes128": "aes128-ni",
-    "aes_ni": "aes128-ni",
-    "aes-ni": "aes128-ni",
     "aes128-ni": "aes128-ni",
-    "aes128_ni": "aes128-ni",
     "chacha": "chacha",
     "chacha12": "chacha12",
     "chacha20": "chacha20",
@@ -135,6 +136,7 @@ def _cfg_chacha_rounds() -> int:
 def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
     """Resolves a `cfg.mpc.fss_prg` value to a concrete tag."""
     from prix import random as _rnd
+    from prix.runtime import csrc_loader
 
     name = str(raw).strip().lower() if raw is not None else _fss_prg_name()
     if name not in _FSS_PRG_ALIASES:
@@ -146,13 +148,13 @@ def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
     if name == "auto":
         if agreed and _rnd._AGREED.get("fss_prg"):
             return _rnd._AGREED["fss_prg"]
-        if _rnd._backend_is_cpu() and _rnd.aes_available():
+        if _rnd._backend_is_cpu() and csrc_loader.aes_available():
             return "aes128-ni"
         return f"chacha{_cfg_chacha_rounds()}"
     if name == "chacha":
         return f"chacha{_cfg_chacha_rounds()}"
-    if name == "aes128-ni" and not _rnd.aes_available():
-        err = _rnd._AES_ERROR or "unknown reason"
+    if name == "aes128-ni" and not csrc_loader.aes_available():
+        err = csrc_loader._AES_ERROR or "unknown reason"
         raise RuntimeError(
             "cfg.mpc.fss_prg requests AES-128 but the AES-NI library is "
             f"unavailable ({err}); use fss_prg: 'chacha12' or 'auto'"
@@ -169,24 +171,28 @@ def _use_aes_fss() -> bool:
     return fss_prg_tag() == "aes128-ni"
 
 
-def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
-    """`jax.jit` wrapper keyed by resolved `(fss_prg, prng)` tags.
+def _use_metal_fss() -> bool:
+    return metal_active() and fss_prg_tag() in ("chacha12", "chacha20")
 
-    Changing `cfg.mpc.fss_prg` / `fss_prg_rounds` / `prng` always re-traces.
-    With `eager_aes=True`, AES active and concrete (non-traced) arguments,
-    runs `f` directly so the C AES-NI kernels read the buffers without
-    `pure_callback` copies. Use it only for evaluation kernels whose body is
-    dominated by one C call: kernels that also do a lot of XLA work (the dealer
-    key generators) must keep `eager_aes=False`, otherwise every jnp op of
-    their body is dispatched one by one.
+
+def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
+    """`jax.jit` wrapper keyed by resolved `(fss_prg, prng, metal)` tags.
+
+    Changing `cfg.mpc.fss_prg` / `fss_prg_rounds` / `prng` or Metal offload
+    always re-traces. With `eager_aes=True`, AES or Metal active and concrete
+    (non-traced) arguments, runs `f` directly so native kernels read buffers
+    without `pure_callback` copies. Use it only for evaluation kernels whose
+    body is dominated by one native call: kernels that also do a lot of XLA
+    work (the dealer key generators) must keep `eager_aes=False`, otherwise
+    every jnp op of their body is dispatched one by one.
     """
     import threading
     import types
 
-    from prix.random import _has_tracer
-    from prix.random import _locked_jit_call
-    from prix.random import _static_spec
     from prix.random import prng_tag
+    from prix.runtime.jit import _has_tracer
+    from prix.runtime.jit import _locked_jit_call
+    from prix.runtime.jit import _static_spec
 
     def deco(f):
         cache = {}
@@ -196,13 +202,20 @@ def _fss_jit(fn=None, *, static_argnames=(), eager_aes: bool = True):
 
         @functools.wraps(f)
         def wrapper(*args, **kwargs):
-            if eager_aes and _use_aes_fss() and not _has_tracer(args, kwargs):
+            if (
+                eager_aes
+                and (_use_aes_fss() or _use_metal_fss())
+                and not _has_tracer(args, kwargs)
+            ):
                 return f(*args, **kwargs)
-            tag = (fss_prg_tag(), prng_tag())
+            tag = (fss_prg_tag(), prng_tag(), _use_metal_fss())
             with cache_lock:
                 jf = cache.get(tag)
                 if jf is None:
-                    name = f"{f.__name__}_{tag[0]}_{tag[1]}".replace("-", "_")
+                    m_sfx = "_mtl" if tag[2] else ""
+                    name = f"{f.__name__}_{tag[0]}_{tag[1]}{m_sfx}".replace(
+                        "-", "_"
+                    )
                     f_copy = types.FunctionType(
                         f.__code__,
                         f.__globals__,
@@ -330,10 +343,11 @@ def _chacha_prg4(seed, barrier: bool = False):
     """Returns `(sL, tL, vL, sR, tR, vR)` from one ChaCha block."""
     w = _chacha_block(seed, 0x50524734, _chacha_rounds())  # nonce "PRG4"
     if barrier:
-        # Top-level (non-loop) use: materialise the 16 words once, otherwise
-        # XLA re-computes the cipher inside every consumer fusion (~90x slower).
-        # Inside `fori_loop` bodies the barrier is ~4x slower than letting XLA
-        # fuse, so it is off there.
+        # Materialize the 16 words once when consumers slice across stacked
+        # parties/branches or stack multiple payload words; otherwise XLA
+        # re-computes the cipher inside every consumer fusion (~100-300x
+        # slower). Single-output eval loops (e.g. `dpf_eval_lt_jit`) stay
+        # ~4x faster without the barrier.
         w = jax.lax.optimization_barrier(w)
     sL = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
     sR = _lane_select(_u64(w[4], w[5]) & _SEED_MASK, _u64(w[6], w[7]))
@@ -1141,6 +1155,641 @@ def _aes128_dpf_one_hot_eval_jax(
     )
 
 
+# ------------------------------------------------------------------------------
+# Metal GPU ChaCha12/20 FSS wrappers (mirror `_aes128_*_jax`)
+# ------------------------------------------------------------------------------
+
+
+def _metal_chacha_dpf_gen_jax(
+    alpha, k0_0, k1_0, nbits: int, early_term: bool = False
+):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+    cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
+    rounds = _chacha_rounds()
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _require_metal()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((cw_levels, 2, n), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_metal_rc(
+            lib.prix_metal_chacha_dpf_gen(
+                a.ctypes.data_as(u64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+                ctypes.c_int(1 if early_term else 0),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_dpf_gen",
+        )
+        return cw.reshape((cw_levels, 2) + rest)
+
+    if not any(isinstance(v, jax.core.Tracer) for v in (alpha, k0_0, k1_0)):
+        return _aes_out(_cb(alpha, k0_0, k1_0), alpha)
+    sh_cw = jax.ShapeDtypeStruct((cw_levels, 2) + rest, jnp.uint64)
+    return jax.pure_callback(
+        _cb, sh_cw, alpha, k0_0, k1_0, vmap_method="sequential"
+    )
+
+
+def _metal_chacha_dpf_eval_lt_jax(
+    x,
+    s_init,
+    cw_all,
+    party_id: int,
+    nbits: int,
+    early_term: bool = False,
+):
+    orig_shape = x.shape
+    cw_levels = (nbits - 6) if (early_term and nbits >= 8) else nbits
+    rounds = _chacha_rounds()
+    if x.ndim == 2 and s_init.ndim == 3 and s_init.shape[1] == 1:
+        m_queries = int(x.shape[0])
+        n_elems = int(x.shape[1])
+        x_in = x
+        s_in = s_init[:, 0, :]
+        cw_in = cw_all[:, :, 0, :]
+    else:
+        m_queries = 1
+        n_elems = int(np.prod(orig_shape)) if len(orig_shape) > 0 else 1
+        x_in = x if x.shape == (1, n_elems) else x.reshape(1, n_elems)
+        target_s = (2,) + orig_shape
+        target_cw = (cw_levels, 2) + orig_shape
+        s_b = (
+            s_init
+            if s_init.shape == target_s
+            else jnp.broadcast_to(s_init, target_s)
+        )
+        cw_b = (
+            cw_all
+            if cw_all.shape == target_cw
+            else jnp.broadcast_to(cw_all, target_cw)
+        )
+        s_in = s_b if s_b.shape == (2, n_elems) else s_b.reshape(2, n_elems)
+        cw_in = (
+            cw_b
+            if cw_b.shape == (cw_levels, 2, n_elems)
+            else cw_b.reshape(cw_levels, 2, n_elems)
+        )
+
+    def _cb(x_np, s_np, cw_np, pid_np):
+        lib = _require_metal()
+        pid_i = int(np.asarray(pid_np).item())
+        xc = _c_u64(x_np)
+        sc = _c_u64(s_np)
+        cwc = _c_u64(cw_np)
+        out = np.empty((m_queries, n_elems), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_metal_rc(
+            lib.prix_metal_chacha_dpf_eval_lt(
+                xc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                out.ctypes.data_as(u64_p),
+                ctypes.c_size_t(m_queries),
+                ctypes.c_size_t(n_elems),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(nbits),
+                ctypes.c_int(1 if early_term else 0),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_dpf_eval_lt",
+        )
+        return out.reshape(orig_shape)
+
+    if not any(
+        isinstance(v, jax.core.Tracer) for v in (x, s_init, cw_all, party_id)
+    ):
+        return _aes_out(_cb(x_in, s_in, cw_in, party_id), x)
+    sh_out = jax.ShapeDtypeStruct(orig_shape, jnp.uint64)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x_in,
+        s_in,
+        cw_in,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+    rounds = _chacha_rounds()
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _require_metal()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        vcw = np.empty((nbits, n), dtype=np.int64)
+        gcw = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_dcf_gen_arith(
+                a.ctypes.data_as(u64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p),
+                vcw.ctypes.data_as(i64_p),
+                gcw.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_dcf_gen_arith",
+        )
+        return (
+            cw.reshape((nbits, 2) + rest),
+            vcw.reshape((nbits,) + rest),
+            gcw.reshape(rest),
+        )
+
+    if not any(isinstance(v, jax.core.Tracer) for v in (alpha, k0_0, k1_0)):
+        return _aes_out(_cb(alpha, k0_0, k1_0), alpha)
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((nbits,) + rest, DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        (sh_cw, sh_vcw, sh_gcw),
+        alpha,
+        k0_0,
+        k1_0,
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_dcf_eval_arith_jax(
+    x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
+):
+    rest = x.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+    rounds = _chacha_rounds()
+
+    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np, pid_np):
+        lib = _require_metal()
+        pid_i = int(np.asarray(pid_np).item())
+        xc = _c_u64(x_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (nbits, 2, n))
+        vcwc = _c_i64(vcw_np, (nbits, n))
+        gcwc = _c_i64(gcw_np, (n,))
+        out = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_dcf_eval_arith(
+                xc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                vcwc.ctypes.data_as(i64_p),
+                gcwc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(nbits),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_dcf_eval_arith",
+        )
+        return out.reshape(rest)
+
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (x, s_init, cw_all, v_cw_all, g_cw, party_id)
+    ):
+        return _aes_out(_cb(x, s_init, cw_all, v_cw_all, g_cw, party_id), x)
+    sh_out = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+    p = int(beta.shape[-1])
+    cw_lvls = nbits - 1
+    rounds = _chacha_rounds()
+
+    def _cb(a_np, b_np, k0_np, k1_np):
+        lib = _require_metal()
+        a = _c_u64(a_np, (n,))
+        b = _c_i64(b_np, (n, p))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((cw_lvls, 2, n), dtype=np.uint64)
+        vcw = np.empty((cw_lvls, n, p), dtype=np.int64)
+        gcw = np.empty((n, 2, p), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_vdcf_gen(
+                a.ctypes.data_as(u64_p),
+                b.ctypes.data_as(i64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
+                gcw.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+                ctypes.c_int(p),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_vdcf_gen",
+        )
+        return (
+            cw.reshape((cw_lvls, 2) + rest),
+            vcw.reshape((cw_lvls,) + rest + (p,)),
+            gcw.reshape(rest + (2, p)),
+        )
+
+    if not any(
+        isinstance(v, jax.core.Tracer) for v in (alpha, beta, k0_0, k1_0)
+    ):
+        return _aes_out(_cb(alpha, beta, k0_0, k1_0), alpha)
+    sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest + (p,), DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest + (2, p), DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        (sh_cw, sh_vcw, sh_gcw),
+        alpha,
+        beta,
+        k0_0,
+        k1_0,
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_vdcf_eval_jax(
+    x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
+):
+    p = int(g_cw.shape[-1])
+    cw_lvls = nbits - 1
+    rounds = _chacha_rounds()
+    if x.ndim == 2:
+        m_queries, n_elems = int(x.shape[0]), int(x.shape[1])
+        is_2d = True
+    else:
+        n_elems = int(g_cw.shape[0])
+        m_queries = int(x.shape[0]) // n_elems if n_elems > 0 else 0
+        is_2d = False
+
+    if m_queries == 0 or n_elems == 0:
+        return jnp.zeros(x.shape + (p,), dtype=DATATYPE)
+
+    def _cb(x_np, s_np, cw_np, vcw_np, g_np, pid_np):
+        lib = _require_metal()
+        pid_i = int(np.asarray(pid_np).item())
+        xc = _c_u64(x_np, (m_queries, n_elems))
+        sc = _c_u64(s_np, (2, n_elems))
+        cwc = _c_u64(cw_np, (cw_lvls, 2, n_elems))
+        vcwc = _c_i64(vcw_np, (cw_lvls, n_elems, p))
+        gc = _c_i64(g_np, (n_elems, 2, p))
+        out = np.empty((m_queries, n_elems, p), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_vdcf_eval(
+                xc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
+                gc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(m_queries),
+                ctypes.c_size_t(n_elems),
+                ctypes.c_int(p),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(nbits),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_vdcf_eval",
+        )
+        return out if is_2d else out.reshape((m_queries * n_elems, p))
+
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (x, s_init, cw_all, v_cw_all, g_cw, party_id)
+    ):
+        return _aes_out(_cb(x, s_init, cw_all, v_cw_all, g_cw, party_id), x)
+    sh_out = jax.ShapeDtypeStruct(x.shape + (p,), DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_spline_eval_jax(
+    x_hat,
+    rho_sh,
+    s_init,
+    cw_all,
+    v_cw_all,
+    g_cw,
+    starts,
+    W,
+    W_lo,
+    W_hi,
+    a_last,
+    party_id: int,
+    nbits: int,
+    index_shift: int,
+    poly_shift: int = 0,
+    poly_nbits: int = 64,
+):
+    n_elems = int(x_hat.shape[0])
+    m_starts = int(starts.shape[0])
+    p = int(rho_sh.shape[-1])
+    cw_lvls = nbits - 1
+    rounds = _chacha_rounds()
+
+    if n_elems == 0:
+        return jnp.zeros_like(x_hat)
+
+    def _cb(
+        xh_np,
+        rho_np,
+        s_np,
+        cw_np,
+        vcw_np,
+        g_np,
+        st_np,
+        w_np,
+        wlo_np,
+        whi_np,
+        al_np,
+        pid_np,
+    ):
+        lib = _require_metal()
+        pid_i = int(np.asarray(pid_np).item())
+        xh = _c_i64(xh_np, (n_elems,))
+        rho = _c_i64(rho_np, (n_elems, p))
+        s = _c_u64(s_np, (2, n_elems))
+        cw = _c_u64(cw_np, (cw_lvls, 2, n_elems))
+        vcw = _c_i64(vcw_np, (cw_lvls, n_elems, p))
+        gc = _c_i64(g_np, (n_elems, 2, p))
+        st = _c_u64(st_np, (m_starts,))
+        w = _c_i64(w_np, (m_starts, p, p))
+        w_lo = _c_i64(wlo_np, (m_starts, p, p))
+        w_hi = _c_i64(whi_np, (m_starts, p, p))
+        al = _c_i64(al_np, (p, p))
+        out_y = np.empty((n_elems,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_spline_eval(
+                xh.ctypes.data_as(i64_p),
+                rho.ctypes.data_as(i64_p),
+                s.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
+                gc.ctypes.data_as(i64_p),
+                st.ctypes.data_as(u64_p),
+                w.ctypes.data_as(i64_p),
+                w_lo.ctypes.data_as(i64_p),
+                w_hi.ctypes.data_as(i64_p),
+                al.ctypes.data_as(i64_p),
+                out_y.ctypes.data_as(i64_p),
+                ctypes.c_size_t(m_starts),
+                ctypes.c_size_t(n_elems),
+                ctypes.c_int(p),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(nbits),
+                ctypes.c_int(index_shift),
+                ctypes.c_int(poly_shift),
+                ctypes.c_int(poly_nbits),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_spline_eval",
+        )
+        return out_y
+
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (
+            x_hat,
+            rho_sh,
+            s_init,
+            cw_all,
+            v_cw_all,
+            g_cw,
+            starts,
+            W,
+            W_lo,
+            W_hi,
+            a_last,
+            party_id,
+        )
+    ):
+        return _aes_out(
+            _cb(
+                x_hat,
+                rho_sh,
+                s_init,
+                cw_all,
+                v_cw_all,
+                g_cw,
+                starts,
+                W,
+                W_lo,
+                W_hi,
+                a_last,
+                party_id,
+            ),
+            x_hat,
+        )
+    sh_out = jax.ShapeDtypeStruct((n_elems,), DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x_hat,
+        rho_sh,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        starts,
+        W,
+        W_lo,
+        W_hi,
+        a_last,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_grotto_parities_jax(
+    x_J, z_lo, s_init, cw_all, party_id: int, J: int, j_depth: int
+):
+    n = int(x_J.size)
+    two_J = 1 << J
+    use_bool = J > 5
+    out_dtype = jnp.bool_ if use_bool else jnp.uint64
+    rounds = _chacha_rounds()
+
+    def _cb(xj_np, zlo_np, s_np, cw_np, pid_np):
+        lib = _require_metal()
+        pid_i = int(np.asarray(pid_np).item())
+        xjc = _c_u64(xj_np, (n,))
+        zloc = _c_u64(zlo_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (J + j_depth, 2, n))
+        out = np.empty((two_J, n), dtype=(np.bool_ if use_bool else np.uint64))
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_metal_rc(
+            lib.prix_metal_chacha_grotto_parities(
+                xjc.ctypes.data_as(u64_p),
+                zloc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                ctypes.c_void_p(out.ctypes.data),
+                ctypes.c_size_t(n),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(J),
+                ctypes.c_int(j_depth),
+                ctypes.c_int(1 if use_bool else 0),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_grotto_parities",
+        )
+        return out
+
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (x_J, z_lo, s_init, cw_all, party_id)
+    ):
+        return _aes_out(_cb(x_J, z_lo, s_init, cw_all, party_id), x_J)
+    sh_out = jax.ShapeDtypeStruct((two_J, n), out_dtype)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x_J,
+        z_lo,
+        s_init,
+        cw_all,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
+def _metal_chacha_dpf_one_hot_gen_jax(alpha, k0_0, k1_0, nbits: int):
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+    rounds = _chacha_rounds()
+
+    def _cb(a_np, k0_np, k1_np):
+        lib = _require_metal()
+        a = _c_u64(a_np, (n,))
+        k0 = _c_u64(k0_np, (2, n))
+        k1 = _c_u64(k1_np, (2, n))
+        cw = np.empty((nbits, 2, n), dtype=np.uint64)
+        gcw = np.empty((n,), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_dpf_one_hot_gen(
+                a.ctypes.data_as(u64_p),
+                k0.ctypes.data_as(u64_p),
+                k1.ctypes.data_as(u64_p),
+                cw.ctypes.data_as(u64_p),
+                gcw.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(nbits),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_dpf_one_hot_gen",
+        )
+        return cw.reshape((nbits, 2) + rest), gcw.reshape(rest)
+
+    if not any(isinstance(v, jax.core.Tracer) for v in (alpha, k0_0, k1_0)):
+        return _aes_out(_cb(alpha, k0_0, k1_0), alpha)
+    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
+    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    return jax.pure_callback(
+        _cb, (sh_cw, sh_gcw), alpha, k0_0, k1_0, vmap_method="sequential"
+    )
+
+
+def _metal_chacha_dpf_one_hot_eval_jax(
+    x_J, s_init, cw_all, g_cw, party_id: int, J: int, vocab_size: int
+):
+    n = int(x_J.size)
+    v = int(vocab_size)
+    rounds = _chacha_rounds()
+
+    def _cb(xj_np, s_np, cw_np, gcw_np, pid_np):
+        lib = _require_metal()
+        pid_i = int(np.asarray(pid_np).item())
+        xjc = _c_u64(xj_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (J, 2, n))
+        gcwc = _c_i64(gcw_np, (n,))
+        out = np.empty((n, v), dtype=np.int64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        check_metal_rc(
+            lib.prix_metal_chacha_dpf_one_hot_eval(
+                xjc.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                gcwc.ctypes.data_as(i64_p),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(J),
+                ctypes.c_size_t(v),
+                ctypes.c_int(rounds),
+            ),
+            "prix_metal_chacha_dpf_one_hot_eval",
+        )
+        return out
+
+    if not any(
+        isinstance(v_in, jax.core.Tracer)
+        for v_in in (x_J, s_init, cw_all, g_cw, party_id)
+    ):
+        return _aes_out(_cb(x_J, s_init, cw_all, g_cw, party_id), x_J)
+    sh_out = jax.ShapeDtypeStruct((n, v), DATATYPE)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        x_J,
+        s_init,
+        cw_all,
+        g_cw,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
 def _prg2(seed, lanes: bool = True, barrier: bool = False):
     if _use_aes_fss():
         return _aes128_prg2_jax(seed)
@@ -1148,10 +1797,10 @@ def _prg2(seed, lanes: bool = True, barrier: bool = False):
     return sL, tL, sR, tR
 
 
-def _prg4(seed, lanes: bool = True):
+def _prg4(seed, lanes: bool = True, barrier: bool = False):
     if _use_aes_fss():
         return _aes128_prg4_jax(seed)
-    return _chacha_prg4(seed)
+    return _chacha_prg4(seed, barrier)
 
 
 def seed_from_raw(raw_lo, raw_hi=None):
@@ -1199,7 +1848,7 @@ def _dpf_gen_tree_xla(
         )
         alpha_i = (alpha >> shift) & jnp.uint64(1)
         s01 = jnp.stack([s0, s1], axis=1)
-        sL, tL, sR, tR = _prg2(s01, True)
+        sL, tL, sR, tR = _prg2(s01, True, barrier=True)
         s0L, s1L = sL[:, 0], sL[:, 1]
         s0R, s1R = sR[:, 0], sR[:, 1]
         t0L, t1L = tL[0], tL[1]

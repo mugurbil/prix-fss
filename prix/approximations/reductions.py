@@ -562,7 +562,10 @@ def max_pool2d(
 ):
     """Applies a 2D max pooling over an input signal."""
     max_input = self.clone()
-    pad_shift = 24 + builtins.max(0, builtins.min(int(self.precision), 30))
+    pad_shift = builtins.min(
+        24 + builtins.max(0, builtins.min(int(self.precision), 30)),
+        int(getattr(cfg.mpc, "fss_bits", 64)) - 2,
+    )
     max_input.share, output_size = _pool2d_reshape(
         self.share,
         kernel_size,
@@ -572,14 +575,17 @@ def max_pool2d(
         ceil_mode=ceil_mode,
         pad_value=-(1 << pad_shift),
     )
-    max_vals, argmax_vals = max_input.max(dim=-1, one_hot=True)
-    max_vals = max_vals.view(output_size)
     if return_indices:
+        max_vals, argmax_vals = max_input.max(
+            dim=-1, one_hot=True, return_argmax=True
+        )
+        max_vals = max_vals.view(output_size)
         if isinstance(kernel_size, int):
             kernel_size = (kernel_size, kernel_size)
         argmax_vals = argmax_vals.view(output_size + tuple(kernel_size))
         return max_vals, argmax_vals
-    return max_vals
+    max_vals = max_input.max(dim=-1, one_hot=True, return_argmax=False)
+    return max_vals.view(output_size)
 
 
 def adaptive_avg_pool2d(self, output_size):

@@ -51,6 +51,11 @@ def resolve_device(device):
         return device
     if isinstance(device, str):
         dev_str = device.lower()
+        if dev_str in ("metal", "metal:0", "mps", "mps:0"):
+            from prix.runtime.metal_loader import _require_metal
+
+            _require_metal()
+            return jax.devices("cpu")[0]
         if ":" in dev_str:
             backend, idx = dev_str.split(":", 1)
             if backend == "cuda":
@@ -145,7 +150,7 @@ def to_jax(arr, device=None, dtype=DATATYPE):
             arr = arr.astype(dtype)
         if device is not None:
             dev = adapt_sharding(device, arr.shape)
-            if dev is not None and dev != _default_device():
+            if dev is not None:
                 if isinstance(dev, jax.sharding.Sharding):
                     if arr.sharding != dev:
                         arr = jax.device_put(arr, dev)
@@ -171,12 +176,22 @@ def encode(x, precision=None, device=None):
     if hasattr(x, "share"):
         return x
 
-    scale = int(2**precision)
+    prec = int(precision)
+    if not (0 <= prec < 63):
+        raise ValueError(f"precision must be in [0, 62], got {prec}")
+    scale = 1 << prec
     if isinstance(x, (int, float, np.number)):
+        if isinstance(x, (int, np.integer)) and prec == 0:
+            return to_jax(int(x), device=device, dtype=DATATYPE)
         return to_jax(np.round(scale * x), device=device, dtype=DATATYPE)
     elif isinstance(x, (list, tuple)):
+        arr_np = np.asarray(x)
+        if np.issubdtype(arr_np.dtype, np.integer):
+            return to_jax(
+                arr_np.astype(np.int64) * scale, device=device, dtype=DATATYPE
+            )
         return to_jax(
-            np.round(np.asarray(x, dtype=np.float64) * scale),
+            np.round(arr_np.astype(np.float64) * scale),
             device=device,
             dtype=DATATYPE,
         )
@@ -192,7 +207,7 @@ def encode(x, precision=None, device=None):
                 x.astype(np.int64) * scale, device=device, dtype=DATATYPE
             )
     elif hasattr(x, "dtype"):
-        if x.dtype == DATATYPE and precision == 0:
+        if x.dtype == DATATYPE and prec == 0:
             arr = x
         elif jnp.issubdtype(x.dtype, jnp.floating):
             arr = jnp.round(x.astype(jnp.float64) * scale).astype(DATATYPE)
@@ -213,15 +228,17 @@ def decode(x, precision=None):
         return None
     if precision is None:
         precision = cfg.encoder.precision_bits
+    prec = int(precision)
+    if not (0 <= prec < 63):
+        raise ValueError(f"precision must be in [0, 62], got {prec}")
 
-    assert jnp.issubdtype(x.dtype, jnp.integer), (
-        f"input must be an int array, got {x.dtype}"
-    )
+    if not jnp.issubdtype(x.dtype, jnp.integer):
+        raise TypeError(f"input must be an int array, got {x.dtype}")
     x = x.astype(DATATYPE)
 
-    if precision > 0:
-        scale = int(2**precision)
-        dividend = x >> precision
+    if prec > 0:
+        scale = 1 << prec
+        dividend = x >> prec
         remainder = x & (scale - 1)
         # Decode in float64: float32 has a 24-bit mantissa, so for
         # |x| >= 2^(24 - precision) (|x| >= 2^8 at f = 16) it would round away
