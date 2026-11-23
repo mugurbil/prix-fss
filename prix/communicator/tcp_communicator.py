@@ -222,7 +222,9 @@ def _verify_peer_cert(sock, rank, tls):
     if fps:
         expected = fps.get(rank, fps.get(str(rank)))
         got = hashlib.sha256(der).hexdigest()
-        if expected is None or got != str(expected).replace(":", "").lower():
+        if expected is None or not hmac.compare_digest(
+            got, str(expected).replace(":", "").lower()
+        ):
             raise ssl.SSLError(
                 f"PriX TLS: certificate fingerprint of rank {rank} does not "
                 "match the pinned one"
@@ -273,10 +275,12 @@ class _Peer:
         self._body_len = 0
         self._body_got = 0
         self._t_depart = 0.0
+        self._registered_events = selectors.EVENT_READ
+        self._want_write_for_read = False
 
     def wants_write(self):
         """Return whether there is queued outgoing data to send."""
-        return bool(self.out)
+        return bool(self.out) or self._want_write_for_read
 
     def flush_some(self):
         """Send as much pending data as the socket accepts without blocking."""
@@ -289,6 +293,8 @@ class _Peer:
                 ssl.SSLWantWriteError,
                 ssl.SSLWantReadError,
             ):
+                return
+            if n == 0:
                 return
             if n == len(buf):
                 self.out.popleft()
@@ -313,7 +319,13 @@ class _Peer:
             and isinstance(data[0], bytes)
             and data[0] == _TAG_MAGIC
         ):
-            self.tagged[data[1]] = (data[2], t_deliver, len(body))
+            tag = data[1]
+            if tag in self.tagged:
+                raise ConnectionError(
+                    f"PriX TCP: duplicate message tag {tag!r} from rank "
+                    f"{self.rank}"
+                )
+            self.tagged[tag] = (data[2], t_deliver, len(body))
         else:
             self.untagged.append((data, t_deliver, len(body)))
 
@@ -329,6 +341,7 @@ class _Peer:
 
     def read_some(self):
         """Read available data without blocking and parse complete frames."""
+        self._want_write_for_read = False
         while not self.eof:
             try:
                 if self._body is None:
@@ -341,16 +354,18 @@ class _Peer:
                     ):  # grow only as data actually arrives
                         grow = min(
                             self._body_len - len(self._body),
-                            max(len(self._body), _RECV_CHUNK),
+                            _RECV_CHUNK,
                         )
-                        self._body += bytes(grow)
+                        self._body += bytearray(grow)
                     n = self.sock.recv_into(
                         memoryview(self._body)[self._body_got :]
                     )
+            except ssl.SSLWantWriteError:
+                self._want_write_for_read = True
+                return
             except (
                 BlockingIOError,
                 ssl.SSLWantReadError,
-                ssl.SSLWantWriteError,
             ):
                 return
             except (
@@ -577,6 +592,11 @@ class TCPCommunicator(PeerCommunicator):
                 "isolated network for cost measurements."
             )
         self.tls = None if tls is False else tls
+        self._tls_verify_rank = (
+            bool(self.tls.get("verify_rank", True))
+            if isinstance(self.tls, dict)
+            else True
+        )
         self.multi_host = multi_host
         self.plaintext_multi_host = multi_host and self.tls is None
         self._selector = selectors.DefaultSelector()
@@ -596,8 +616,14 @@ class TCPCommunicator(PeerCommunicator):
         )
         host, port = self.addresses[self.rank]
         bind_host = self._bind_host if self._bind_host is not None else host
+        family = socket.AF_INET
+        try:
+            if ipaddress.ip_address(bind_host).version == 6:
+                family = socket.AF_INET6
+        except ValueError:
+            pass
         listener = socket.create_server(
-            (bind_host, port), reuse_port=False, backlog=total
+            (bind_host, port), family=family, reuse_port=False, backlog=total
         )
         listener.settimeout(1.0)
         deadline = time.monotonic() + self._CONNECT_TIMEOUT_S
@@ -758,7 +784,9 @@ class TCPCommunicator(PeerCommunicator):
                 events = selectors.EVENT_READ | (
                     selectors.EVENT_WRITE if peer.wants_write() else 0
                 )
-                self._selector.modify(peer.sock, events, peer)
+                if events != peer._registered_events:
+                    self._selector.modify(peer.sock, events, peer)
+                    peer._registered_events = events
             if any(p.pending_tls() for p in self._peers.values()):
                 continue
             remaining = deadline - time.monotonic()
@@ -785,20 +813,43 @@ class TCPCommunicator(PeerCommunicator):
             latency, rate = self._net
             t_depart = max(time.monotonic(), self._uplink_free)
             self._uplink_free = t_depart + (body_len + _NET_HDR.size) / rate
-            peer.out.append(_NET_HDR.pack(body_len, t_depart))
-            hdr = _NET_HDR.size
+            hdr_bytes = _NET_HDR.pack(body_len, t_depart)
         else:
-            peer.out.append(_LEN.pack(body_len))
-            hdr = _LEN.size
-        peer.out.extend(
-            p if isinstance(p, memoryview) else memoryview(p) for p in parts
-        )
+            hdr_bytes = _LEN.pack(body_len)
+        hdr = len(hdr_bytes)
+        # Coalesce small frames (and small header prefixes) so TCP_NODELAY /
+        # TLS doesn't split one logical message into 7 tiny packets/records.
+        if body_len + hdr <= 65536:
+            frame = bytearray(body_len + hdr)
+            frame[:hdr] = hdr_bytes
+            pos = hdr
+            for p in parts:
+                n = len(p)
+                frame[pos : pos + n] = p
+                pos += n
+            peer.out.append(memoryview(bytes(frame)))
+        else:
+            # Coalesce small metadata chunks before large array payloads.
+            meta = bytearray(hdr_bytes)
+            for p in parts:
+                if len(p) <= 4096:
+                    meta += p
+                else:
+                    if meta:
+                        peer.out.append(memoryview(bytes(meta)))
+                        meta = bytearray()
+                    peer.out.append(
+                        p if isinstance(p, memoryview) else memoryview(p)
+                    )
+            if meta:
+                peer.out.append(memoryview(bytes(meta)))
         self._account_send(dst, payload, wire_bytes=body_len + hdr)
         self._pump_once()
         # Whatever is still queued must not alias buffers the caller may
         # modify later.
         if peer.out:
-            for i, buf in enumerate(peer.out):
+            for i in range(len(peer.out)):
+                buf = peer.out[i]
                 if isinstance(buf, memoryview) and not buf.readonly:
                     peer.out[i] = memoryview(bytes(buf))
 
@@ -836,7 +887,14 @@ class TCPCommunicator(PeerCommunicator):
                 rem = t_deliver - time.monotonic()
                 if rem <= 0:
                     break
-                time.sleep(min(rem, 2e-4))
+                for p in self._peers.values():
+                    ev = selectors.EVENT_READ | (
+                        selectors.EVENT_WRITE if p.wants_write() else 0
+                    )
+                    if ev != p._registered_events:
+                        self._selector.modify(p.sock, ev, p)
+                        p._registered_events = ev
+                self._selector.select(min(rem, 0.05))
         self._account_wait(src)
         return payload
 
@@ -1010,16 +1068,18 @@ class TCPCommunicator(PeerCommunicator):
     @_logging
     def broadcast(self, array, src, group=None, async_op=False):
         """Broadcast an array from `src` to all parties in `group`."""
+        targets = range(self.world_size) if group is None else tuple(group)
         seq_id = self._next_seq_id()
         device = self._get_device(array)
         if self.rank == src:
             payload = self._host_payload(array, batched=False)
-            for dst in range(self.world_size):
+            for dst in targets:
                 if dst != self.rank:
                     self._send_msg(self.rank, dst, payload, tag=seq_id)
+            out = self._device_put(payload, device)
             if async_op:
-                return AsyncCommHandle(lambda: array, lambda: True)
-            return array
+                return AsyncCommHandle(lambda: out, lambda: True)
+            return out
         else:
 
             def _do_wait():
@@ -1111,7 +1171,13 @@ class TCPCommunicator(PeerCommunicator):
             for peer in self._peers.values():
                 try:
                     peer.read_some()
-                except (OSError, ConnectionError, ssl.SSLError):
+                except (
+                    OSError,
+                    ConnectionError,
+                    ssl.SSLError,
+                    ValueError,
+                    TypeError,
+                ):
                     peer.eof = True
             self._selector.select(0.05)
         for peer in self._peers.values():
