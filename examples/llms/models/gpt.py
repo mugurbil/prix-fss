@@ -8,7 +8,7 @@ import jax.numpy as jnp
 
 import prix
 import prix.nn as nn
-from prix.nn.module import _next_init_key
+from prix.nn.base import _next_init_key
 
 
 class GPTLinear(nn.Module):

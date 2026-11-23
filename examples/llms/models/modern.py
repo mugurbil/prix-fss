@@ -85,13 +85,13 @@ def _causal(scores):
     """Apply public causal mask on (b, h, t, t) scores.
 
     Masked logits get a public additive -1024 (-128 under CrypTen's `limit` exp,
-    see `prix.nn.module.causal_mask_value`).
+    see `prix.nn.causal_mask_value`).
     """
     t = scores.shape[-1]
     mask = jnp.where(
         jnp.tril(jnp.ones((t, t), dtype=bool)),
         0.0,
-        nn.module.causal_mask_value(),
+        nn.causal_mask_value(),
     ).astype(jnp.float32)
     return scores + mask
 

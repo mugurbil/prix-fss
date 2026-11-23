@@ -970,3 +970,308 @@ def load_moe_layer(name, layer, seq_len=32, text=None):
         "n_moe_layers": n_moe,
     }
     return weights, _np(x), _np(h), meta
+
+
+# ---------------------------------------------------------------------------
+# Inkling 2 Mini (`inkling2_loop`, NVFP4 / MXFP8 single-file checkpoint)
+# ---------------------------------------------------------------------------
+INKLING_REPOS = {
+    "inkling2_mini": "thinkingmachines/Inkling-2-Mini",
+}
+
+
+def _inkling_cfg(name):
+    from examples.llms.models import inkling
+
+    return {"inkling2_mini": inkling.INKLING2_MINI}[name]
+
+
+def _safetensors_dtype(code):
+    import torch
+
+    return {
+        "F32": (torch.float32, 4),
+        "BF16": (torch.bfloat16, 2),
+        "F16": (torch.float16, 2),
+        "U8": (torch.uint8, 1),
+        "I8": (torch.int8, 1),
+        "F8_E4M3": (torch.float8_e4m3fn, 1),
+    }[code]
+
+
+def _range_get(url, start, end, token=None):
+    """Fetch inclusive byte range `[start, end]` from `url`."""
+    import urllib.request
+
+    hdrs = {"Range": f"bytes={start}-{end}"}
+    if token:
+        hdrs["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        return resp.read()
+
+
+def _safetensors_header(repo, filename, cache_dir, token=None):
+    """Return `(data_base_offset, header_dict)` cached under `cache_dir`."""
+    import json
+    import os
+    import struct
+
+    from huggingface_hub import hf_hub_url
+
+    os.makedirs(cache_dir, exist_ok=True)
+    hdr_path = os.path.join(cache_dir, f"{filename}.header.json")
+    if os.path.exists(hdr_path):
+        d = json.load(open(hdr_path))
+        return int(d["base"]), d["meta"]
+    url = hf_hub_url(repo, filename)
+    hdr_len = struct.unpack("<Q", _range_get(url, 0, 7, token=token))[0]
+    meta = json.loads(_range_get(url, 8, 8 + hdr_len - 1, token=token))
+    base = 8 + hdr_len
+    with open(hdr_path, "w") as f:
+        json.dump({"base": base, "meta": meta}, f)
+    return base, meta
+
+
+def _fetch_safetensors_slices(
+    repo, filename, keys, embed_rows=None, cache_dir=None, return_files=False
+):
+    """Stream selected tensors (and optional embed rows) via HTTP Range.
+
+    Avoids downloading the full 19.5 GB single-file checkpoint when loading
+    one layer. Fetched layer tensors are cached in `cache_dir` (default
+    `~/.cache/prix/hf_slices/<repo>/`) so repeat calls are local. When
+    `return_files=True`, returns `(tensors, file_descriptors)`.
+    """
+    import os
+
+    from huggingface_hub import get_token
+    from huggingface_hub import hf_hub_url
+    from huggingface_hub import try_to_load_from_cache
+    from safetensors import safe_open
+    import torch
+
+    local = try_to_load_from_cache(repo, filename)
+    if isinstance(local, str) and os.path.exists(local):
+        out, files = {}, {}
+        with safe_open(local, framework="pt") as f:
+            for k in keys:
+                t = f.get_tensor(k)
+                out[k] = t
+                files[k] = {
+                    "safetensors": True,
+                    "path": local,
+                    "key": k,
+                    "shape": list(t.shape),
+                }
+            if embed_rows is not None:
+                ek, rows = embed_rows
+                out[ek] = f.get_slice(ek)[rows]
+        return (out, files) if return_files else out
+
+    if cache_dir is None:
+        slug = repo.replace("/", "__")
+        cache_dir = os.path.expanduser(f"~/.cache/prix/hf_slices/{slug}")
+    token = get_token()
+    base, meta = _safetensors_header(repo, filename, cache_dir, token=token)
+    url = hf_hub_url(repo, filename)
+    out, files = {}, {}
+
+    for k in keys:
+        info = meta[k]
+        dt, _ = _safetensors_dtype(info["dtype"])
+        start, end = info["data_offsets"]
+        safe_name = k.replace("/", "_") + ".bin"
+        cpath = os.path.join(cache_dir, safe_name)
+        if os.path.exists(cpath) and os.path.getsize(cpath) == (end - start):
+            raw = open(cpath, "rb").read()
+        else:
+            raw = _range_get(url, base + start, base + end - 1, token=token)
+            tmp = cpath + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, cpath)
+        files[k] = {
+            "safetensors": False,
+            "path": cpath,
+            "shape": list(info["shape"]),
+            "dtype": info["dtype"],
+        }
+        out[k] = (
+            torch.frombuffer(bytearray(raw), dtype=dt)
+            .reshape(info["shape"])
+            .clone()
+        )
+
+    if embed_rows is not None:
+        ek, rows = embed_rows
+        info = meta[ek]
+        dt, itemsize = _safetensors_dtype(info["dtype"])
+        row_bytes = int(info["shape"][1]) * itemsize
+        start0 = base + info["data_offsets"][0]
+        uniq = sorted({int(r) for r in rows})
+        row_map = {}
+        for r in uniq:
+            r0 = start0 + r * row_bytes
+            raw = _range_get(url, r0, r0 + row_bytes - 1, token=token)
+            row_map[r] = (
+                torch.frombuffer(bytearray(raw), dtype=dt)
+                .reshape(info["shape"][1])
+                .clone()
+            )
+        out[ek] = torch.stack([row_map[int(r)] for r in rows], dim=0)
+
+    return (out, files) if return_files else out
+
+
+def load_inkling_layer(name, layer, seq_len=16, text=None, lazy_experts=False):
+    """Load one layer of `thinkingmachines/Inkling-2-Mini` via range slicing.
+
+    Streams only the needed embedding rows and layers `0..layer` from the
+    single-file checkpoint (`~628 MB` per layer instead of `19.5 GB`), runs
+    layers `0..layer` in `transformers.models.inkling2_loop` (fp32) to
+    compute exact reference `(x, block_states, y_ref)`, and returns
+    `(weights, x, y_ref, meta)` with `meta["block_states"]` (numpy array or
+    `None`). When `lazy_experts=True`, the 4 GB expert matrices are omitted
+    from `weights` and `meta["expert_files"]` points to the cached raw
+    NVFP4/MXFP8 slice files for `inkling.DiskExpertLoader`.
+    """
+    import gc
+    import json
+
+    from huggingface_hub import hf_hub_download
+    import torch
+    from transformers import AutoTokenizer
+    from transformers.models.inkling2_loop.modeling_inkling2_loop import (
+        Inkling2LoopFullDecoderLayer,
+    )
+    from transformers.models.inkling2_loop.modeling_inkling2_loop import (
+        Inkling2LoopRMSNorm,
+    )
+    from transformers.models.inkling2_loop.modeling_inkling2_loop import (
+        Inkling2LoopSlidingDecoderLayer,
+    )
+    from transformers.models.inkling2_loop.modeling_inkling2_loop import (
+        get_relative_distance,
+    )
+
+    from examples.llms.models import inkling
+
+    repo = INKLING_REPOS[name]
+    c = _inkling_cfg(name)
+    if not (0 <= layer < c.loop_start):
+        raise ValueError(
+            f"load_inkling_layer currently supports prelude layers "
+            f"0..{c.loop_start - 1} (got {layer})"
+        )
+
+    hc = inkling.hf_config(c)
+    hc._attn_implementation = "eager"
+    hc._experts_implementation = "eager"
+
+    wm = json.load(open(hf_hub_download(repo, "model.safetensors.index.json")))[
+        "weight_map"
+    ]
+    shard = wm["model.llm.embed.weight"]
+    tok = AutoTokenizer.from_pretrained(repo)
+    ids = _decoder_inputs(tok, seq_len, text)
+    row_list = ids[0].tolist()
+
+    # Fetch embed rows + embed_norm (tiny: ~150 KB).
+    emb_sd = _fetch_safetensors_slices(
+        repo,
+        shard,
+        ["model.llm.embed_norm.weight"],
+        embed_rows=("model.llm.embed.weight", row_list),
+    )
+    with torch.no_grad():
+        emb_norm = Inkling2LoopRMSNorm(c.dim, eps=c.norm_eps).eval()
+        emb_norm.weight.copy_(emb_sd["model.llm.embed_norm.weight"].float())
+        h = emb_norm(emb_sd["model.llm.embed.weight"].float().unsqueeze(0))
+        del emb_sd, emb_norm
+
+        t = ids.shape[1]
+        pos = torch.arange(t)[None]
+        rel_dist = get_relative_distance(h, None, is_sliding=False)
+        dist_mat = pos[0][:, None] - pos[0][None, :]
+        full_mask = torch.where(dist_mat >= 0, 0.0, float("-inf"))[None, None]
+        swa_mask = torch.where(
+            (dist_mat >= 0) & (dist_mat < c.sliding_window),
+            0.0,
+            float("-inf"),
+        )[None, None]
+
+        block_states = h.new_zeros(1, t, 0, c.dim)
+        target_hf_sd = None
+        expert_files = None
+        for i in range(layer + 1):
+            lkeys = [k for k in wm if k.startswith(f"model.llm.layers.{i}.")]
+            lkeys.append(f"model.llm.attn_res.mlp_queries.{i}")
+            if i > 0:
+                lkeys.append(f"model.llm.attn_res.attn_queries.{i - 1}")
+            raw_sd, raw_files = _fetch_safetensors_slices(
+                repo, shard, lkeys, return_files=True
+            )
+            hf_sd = inkling.checkpoint_layer_to_hf(raw_sd, c, i)
+            del raw_sd
+
+            is_sliding = c.resolved_layer_types()[i] == "hybrid_sliding"
+            cls = (
+                Inkling2LoopSlidingDecoderLayer
+                if is_sliding
+                else Inkling2LoopFullDecoderLayer
+            )
+            mod = cls(hc, i).eval()
+            missing, unexpected = mod.load_state_dict(hf_sd, strict=True)
+            if missing or unexpected:
+                raise ValueError(
+                    f"layer {i}: missing={missing}, unexpected={unexpected}"
+                )
+            x = h
+            bs_in = block_states
+            h = mod(
+                h,
+                block_states,
+                attention_mask=swa_mask if is_sliding else full_mask,
+                relative_distance=rel_dist,
+                position_ids=pos,
+            )
+            if mod.is_block_boundary:
+                block_states = torch.cat(
+                    [block_states, x.unsqueeze(-2)], dim=-2
+                )
+            if i == layer:
+                ep = f"model.llm.layers.{i}.mlp.experts."
+                expert_files = {
+                    k[len(ep) :]: v
+                    for k, v in raw_files.items()
+                    if k.startswith(ep)
+                }
+                if lazy_experts:
+                    target_hf_sd = {
+                        k: v.numpy()
+                        for k, v in hf_sd.items()
+                        if not k.startswith("mlp.experts.")
+                    }
+                else:
+                    target_hf_sd = {k: v.numpy() for k, v in hf_sd.items()}
+            del mod, hf_sd
+            gc.collect()
+
+    weights = inkling.hf_layer_weights(target_hf_sd, c, layer)
+    del target_hf_sd
+    gc.collect()
+    meta = {
+        "repo": repo,
+        "layer": layer,
+        "input": _text_tag(text),
+        "seq_len": int(ids.shape[1]),
+        "is_sliding": c.resolved_layer_types()[layer] == "hybrid_sliding",
+        "block_states": _np(bs_in) if bs_in.shape[-2] > 0 else None,
+        "expert_files": expert_files if lazy_experts else None,
+        "n_layers_physical": c.n_layers,
+        "n_layers_logical": c.total_n_layers,
+        "n_layers_total": c.total_n_layers,
+        "n_moe_layers": c.total_n_layers,
+    }
+    return weights, _np(x), _np(h), meta

@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-r"""Run PriX across multiple terminals or machines over peer-to-peer TCP.
+"""Run PriX across multiple terminals or machines over peer-to-peer TCP.
 
 Quick examples (run each line in a separate terminal):
 

@@ -7,9 +7,9 @@ from .bert import BertLargeForSequenceClassification
 from .bert import BertModel
 from .bert import BertTiny
 from .bert import BertTinyForSequenceClassification
-from .gpt2 import GPT
-from .gpt2 import GPT2
-from .gpt2 import GPT2LMHead
+from .gpt import GPT
+from .gpt import GPT2
+from .gpt import GPT2LMHead
 from .llama import Llama
 from .llama import Llama1B
 from .llama import Llama8B
