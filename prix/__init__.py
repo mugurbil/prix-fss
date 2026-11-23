@@ -402,15 +402,15 @@ def set_mode(mode, device=None, overrides=None):
       - 'grotto': Grotto (CCS 2023) spline gates: one DPF with prefix parities
         selects the piece over 64-bit inputs, then a sign-corrected product
         (3 rounds per activation, SIGMA's ARS truncation)
-      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), GMW
-        comparisons and EGK truncation, matching Curl's paper configuration
+      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), 3-round
+        OneHot comparisons (or GMW via `mpc.cmp="gmw"`) and EGK truncation
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
-        (no LUTs) with GMW comparisons; PUMA's own approximations are the
-        'puma' variant in benchmarks/variants_ablation.py
+        (no LUTs) with 3-round OneHot comparisons; PUMA's own approximations
+        are the 'puma' variant in benchmarks/variants_ablation.py
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with GMW comparisons and EGK truncation
+        with 3-round OneHot comparisons and EGK truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
-        with GMW comparisons, EGK truncation and PriX's softmax
+        with 3-round OneHot comparisons, EGK truncation and PriX's softmax
 
     HE linear layers are not a mode: set `mpc.he_linear: True` (through
     `overrides`) on a 2-party preset.

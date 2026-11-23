@@ -210,6 +210,10 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
+  cmp: "onehot"          # non-FSS comparison protocol: onehot (Pi_OneHot-3R / Pi_OneHot-Cmp, >= 2 parties) | gmw (8-round Kogge-Stone A2B/B2A)
+  cmp_rounds: 3          # rounds for mpc.cmp: onehot: 3 (Pi_OneHot-3R F2+daBit, 136 B key at 48b, default) | 2 (Pi_OneHot-Cmp, 840 B key at 48b)
+  cmp_bits: 48           # effective signed bit-width for mpc.cmp: onehot (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
+  cmp_chunk_bits: 0      # chunk width for mpc.cmp: onehot (0 = DP-balanced optimum; 1..16 = fixed width)
   masked_weights: True   # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
   fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic

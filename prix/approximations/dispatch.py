@@ -114,7 +114,12 @@ def _exact_truncmod(x, m):
     q, rem = x.truncmod_pr(62, m)
     if m <= 0:
         return q, rem
-    neg = rem._ltz()
+    from prix import protocols
+
+    if protocols._onehot_active():
+        neg = protocols._onehot_cmp(rem, "ltz", nbits=int(m) + 1, widen=True)
+    else:
+        neg = rem._ltz()
     q, rem = q.clone(), rem.clone()
     q.share = q.share - neg.share
     rem.share = rem.share + neg.share * jnp.int64(1 << int(m))
@@ -167,6 +172,9 @@ def _fss_cmp_max_real_bits():
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
         return nbits - 2 - f
+    if str(getattr(cfg.mpc, "cmp", "onehot") or "onehot").lower() == "onehot":
+        nbits = int(getattr(cfg.mpc, "cmp_bits", 48) or 48)
+        return nbits - 1 - f
     return None
 
 
@@ -217,9 +225,14 @@ def _msb_onehot_normalize(
             f"MSB normalisation range [{kmin}, {kmax}) unsupported at f={f}"
         )
     thr = list(range(kmin if below else kmin + 1, kmax))
+    from prix import protocols
+
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         raw_thr = [1 << (k + f) for k in thr]
         ge = 1 - fss.fss_lt_multi_const(x, raw_thr, thresholds_are_raw=True)
+    elif protocols._onehot_active():
+        raw_thr = [1 << (k + f) for k in thr]
+        ge = 1 - protocols._onehot_lt_multi(x, raw_thr, thresholds_are_raw=True)
     else:
         ge = 1 - (
             prix.stack([x - float(2.0**k) for k in thr]) < 0

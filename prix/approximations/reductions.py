@@ -39,6 +39,10 @@ def lt(self, y):
 
 def eq(self, y):
     """Returns self == y."""
+    from prix import protocols
+
+    if protocols._onehot_active():
+        return protocols._onehot_cmp(self - y, "eqz")
     if comm.get().get_world_size() == 2:
         return (self - y)._eqz_2pc()
     return 1 - self.ne(y)
@@ -46,6 +50,10 @@ def eq(self, y):
 
 def ne(self, y):
     """Returns self != y."""
+    from prix import protocols
+
+    if protocols._onehot_active():
+        return 1 - self.eq(y)
     if comm.get().get_world_size() == 2:
         return 1 - self.eq(y)
     difference = self - y
@@ -60,7 +68,12 @@ def sign(self):
 
 def abs(self):
     """Computes the absolute value of a tensor."""
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
+    from prix import protocols
+
+    if (
+        comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+        or protocols._onehot_active()
+    ):
         return 2 * self.relu() - self
     return self * self.sign()
 
@@ -173,7 +186,10 @@ def _argmax_helper_pairwise(enc_tensor, dim=None):
 
 
 def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
+    from prix import protocols
+
     use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+    use_onehot = (not use_fss) and protocols._onehot_active()
     if use_fss:
         from prix import fss
     enc_tensor_reduced = input_tensor.clone()
@@ -186,6 +202,8 @@ def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
         )
         if use_fss:
             pairwise_max = fss.fss_max_pairwise(x, y)
+        elif use_onehot:
+            pairwise_max = y + protocols._onehot_relu(x - y)
         else:
             pairwise_max = prix.where(x >= y, x, y)
         enc_tensor_reduced = prix.cat([pairwise_max, remainder], dim=dim)

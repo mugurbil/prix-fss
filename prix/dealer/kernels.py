@@ -278,6 +278,86 @@ def _przs_diff_chunked(s0, c0, s1, c1, start, n):
     return buf
 
 
+def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
+    """Words [start, start + n_rows * width) of PRZS as `(n_rows, width)`.
+
+    Columns below `n_xor` combine by XOR (binary shares), the rest by
+    difference/sum (arithmetic shares).
+    """
+    c0 = _offset_jax(c0) + jnp.uint64(start)
+    c1 = _offset_jax(c1) + jnp.uint64(start)
+
+    def combine(a, b, add):
+        lo = a[:, :n_xor] ^ b[:, :n_xor]
+        hi = a[:, n_xor:] + b[:, n_xor:] if add else a[:, n_xor:] - b[:, n_xor:]
+        return jnp.concatenate([lo, hi], axis=1)
+
+    def rows_at(row0, rows):
+        off = jnp.asarray(row0).astype(jnp.uint64) * jnp.uint64(width)
+        a0 = _prg_raw(s0, c0 + off, (rows * width,)).reshape(rows, width)
+        a1 = _prg_raw(s1, c1 + off, (rows * width,)).reshape(rows, width)
+        d = combine(a0, a1, add=False)
+        if val_fn is not None:
+            d = combine(d, val_fn(row0, rows), add=True)
+        return d
+
+    chunk = max(1, _PRZS_CHUNK_U64 // max(1, width))
+    if n_rows <= chunk:
+        return rows_at(0, n_rows)
+    n_full = n_rows // chunk
+
+    def body(i, buf):
+        return jax.lax.dynamic_update_slice(
+            buf, rows_at(i * chunk, chunk), (i * chunk, 0)
+        )
+
+    buf = jax.lax.fori_loop(
+        0, n_full, body, jnp.zeros((n_rows, width), dtype=DATATYPE)
+    )
+    rem = n_rows - n_full * chunk
+    if rem:
+        buf = jax.lax.dynamic_update_slice(
+            buf, rows_at(n_full * chunk, rem), (n_full * chunk, 0)
+        )
+    return buf
+
+
+@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
+def _sim_onehot_cmp_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
+    from prix import onehot_cmp
+
+    k_masks, _ = onehot_cmp.mode_k_and_neg(mode)
+    is_vec_m = mode not in ("cmp", "relu")
+    m_shape = (n, k_masks) if is_vec_m else (n,)
+    width = onehot_cmp.block_width(lay, mode)
+    n_xor = onehot_cmp.block_xor_words(lay, mode)
+
+    d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
+    d_m = _przs_block_chunked(
+        s0, c0, s1, c1, n, n, k_masks, k_masks, None
+    ).reshape(m_shape)
+    val_fn = None
+    if is_rank0:
+        rm = _prg_raw(s_loc, c_loc, (n * (1 + k_masks),))
+        r = rm[:n]
+        m = rm[n:].reshape(m_shape)
+
+        def val_fn(row0, rows):
+            return onehot_cmp.dealer_material(
+                jax.lax.dynamic_slice_in_dim(r, row0, rows),
+                jax.lax.dynamic_slice_in_dim(m, row0, rows),
+                lay,
+                mode,
+            )
+
+    blk = _przs_block_chunked(
+        s0, c0, s1, c1, n * (1 + k_masks), n, width, n_xor, val_fn
+    )
+    if is_rank0:
+        return d_r + r, d_m ^ m, blk
+    return d_r, d_m, blk
+
+
 @prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
 def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
     n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1

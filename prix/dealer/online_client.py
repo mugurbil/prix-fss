@@ -234,6 +234,60 @@ class OnlineDealer(Dealer):
         one_hot_r = Array.from_shares(one_hot_r, precision=0, device=dev_oh)
         return r, one_hot_r
 
+    def generate_onehot_cmp(
+        self,
+        n,
+        kind,
+        nbits,
+        chunk_bits=0,
+        mode="cmp",
+        f2_monos=True,
+        device=None,
+    ):
+        """Generate one-hot comparison material via the online dealer."""
+        from prix import onehot_cmp
+        from prix.array import Array
+
+        if device is None:
+            device = self.device
+        n = int(n)
+        lay = onehot_cmp.resolve_layout(
+            kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
+        )
+        k_masks, _ = onehot_cmp.mode_k_and_neg(mode)
+        m_shape = (n,) if mode in ("cmp", "relu") else (n, k_masks)
+        width = onehot_cmp.block_width(lay, mode)
+        bits = onehot_cmp.preproc_bits(lay, n, mode)
+
+        _acct_preproc(bits)
+        generator = OnlineDealerClient.get().get_generator(device=device)
+        r = generate_random_ring_element(
+            (n,), generator=generator, device=device
+        )
+        m = generate_kbit_random_tensor(
+            m_shape, generator=generator, device=device
+        )
+        if comm.get().get_rank() == 0:
+            blk = OnlineDealerClient.get().request(
+                "onehot_cmp",
+                device,
+                (n,),
+                kind,
+                int(nbits),
+                int(chunk_bits),
+                str(mode),
+                bool(f2_monos),
+            )
+        else:
+            blk = generate_random_ring_element(
+                (n, width), generator=generator, device=device
+            )
+        return (
+            Array.from_shares(r, precision=0, device=device),
+            Array.from_shares(m, precision=0, device=device, ptype="binary"),
+            Array.from_shares(blk, precision=0, device=device),
+        )
+
     def egk_trunc_pr_rng(self, size, l_bits, m, device=None):
         """Generate EGK probabilistic truncation masks via the online dealer."""
         from prix.array import Array

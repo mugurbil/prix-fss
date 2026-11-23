@@ -217,6 +217,7 @@ METHOD_KEYS = {
 
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
+_CMP_MODES = ("onehot", "gmw")
 _TRUNCATION_MODES = ("egk", "sigma_ars", "sigma_ars_floor")
 _LUT_INDEXING_MODES = ("exact", "egk", "wave", "sigma")
 
@@ -230,6 +231,31 @@ def _validate_mpc_entry(key, value):
                 f"(expected one of {_DEALER_MODES})"
             )
         return norm
+    if key == "cmp":
+        norm = value.strip().lower() if isinstance(value, str) else None
+        if norm not in _CMP_MODES:
+            raise ValueError(
+                f"unknown cfg.mpc.cmp {value!r} (expected one of {_CMP_MODES})"
+            )
+        return norm
+    if key == "cmp_rounds":
+        if isinstance(value, bool) or int(value) not in (2, 3):
+            raise ValueError(
+                f"cfg.mpc.cmp_rounds must be 2 or 3, got {value!r}"
+            )
+        return int(value)
+    if key == "cmp_bits":
+        if isinstance(value, bool) or not 2 <= int(value) <= 64:
+            raise ValueError(
+                f"cfg.mpc.cmp_bits must be in [2, 64], got {value!r}"
+            )
+        return int(value)
+    if key == "cmp_chunk_bits":
+        if isinstance(value, bool) or not 0 <= int(value) <= 16:
+            raise ValueError(
+                f"cfg.mpc.cmp_chunk_bits must be in [0, 16], got {value!r}"
+            )
+        return int(value)
     return value
 
 

@@ -401,7 +401,7 @@ We implement each family from its paper and released code and use the family's o
 \begin{itemize}
     \item \textbf{Truncation.} Every preset uses interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$; Appendix~\ref{app:truncation}) rather than local share shifts~\cite{mohassel2017secureml,gupta2024sigma}, which PriX rejects unconditionally.
     \item \textbf{Gate and Fourier instantiations.} The \texttt{fusefss} preset evaluates FuseFSS's $m$-cutpoint DMPF piecewise-polynomial gates---sorting the $m$ masked cutpoints per element and secreting step deltas inside $m$ leaf-folded vector DCFs with fresh per-element masks and $\Pi^{\text{ARS}}$ truncation---and \texttt{shaft} samples its Fourier mask uniformly modulo $P \cdot 2^f$.
-    \item \textbf{Comparisons without FSS.} Presets of protocols that do not use FSS (\texttt{curl}, \texttt{shaft}, \texttt{poly}, \texttt{crypten}) compare with the standard A2B, carry-lookahead and B2A circuit (8 rounds; Appendix~\ref{app:kogge_stone}).
+    \item \textbf{Comparisons without FSS.} Presets of protocols that do not use FSS (\texttt{curl}, \texttt{shaft}, \texttt{poly}, \texttt{crypten}) compare with the 3-round $N$-party ring comparison protocol $\Pi_{\mathsf{OneHot\text{-}3R}}$ of Ugurbil~\cite{ugurbil2026onehot} (Appendix~\ref{app:onehot_cmp}); the 2-round variant $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ (\texttt{mpc.cmp\_rounds: 2}) and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remain selectable.
 \end{itemize}
 
 \paragraph{Common settings and their cost to the baselines.}
@@ -438,10 +438,10 @@ Models are written against a \texttt{torch.nn}-like module API or imported from 
 \texttt{sigma}~\cite{gupta2024sigma} & point-sampled DPF tables, 13-bit floating-point $x^{-1/2}$ table & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing, full-domain activations with exact tails (Wave \S 6.2) & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{grotto}~\cite{storrier2023grotto} & one-DPF prefix-parity piece selection with sign-corrected product over 64-bit inputs (degree-2 PriX pieces; Grotto uses degree 3) & $\Pi^{\text{ARS}}$ / DCF \\
-\texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\mathsf{TruncPr}$ / GMW \\
-\texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\mathsf{TruncPr}$ / GMW \\
-\texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\mathsf{TruncPr}$ / GMW \\
-\texttt{crypten}~\cite{knott2021crypten} & limit $\exp$, Newton reciprocal and $x^{-1/2}$ & $\mathsf{TruncPr}$ / GMW \\
+\texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\mathsf{TruncPr}$ / $\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot} \\
+\texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\mathsf{TruncPr}$ / $\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot} \\
+\texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\mathsf{TruncPr}$ / $\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot} \\
+\texttt{crypten}~\cite{knott2021crypten} & limit $\exp$, Newton reciprocal and $x^{-1/2}$ & $\mathsf{TruncPr}$ / $\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot} \\
 \bottomrule
 \end{tabular}
 \end{table*}
@@ -655,7 +655,7 @@ This adds a round and widens the 32-bit openings to $\Zring$, so the first facto
 Moving from upstream's ChaCha20 scalar DCFs to PriX's leaf-folded AES-NI DMPF keys (\texttt{fusefss}) and then to one shared vector DCF across all boundaries (\texttt{spline}) changes unreused gate keys by \res{DecompFuseImplKeyX}$\times$ and \res{DecompFuseProtKeyX}$\times$ (\res{DecompFuseTotKeyX}$\times$ in total) and CPU gate time by \res{DecompFuseImplCpuX}$\times$ (\res{DecompFuseImplCpuOfflineX}$\times$ offline, \res{DecompFuseImplCpuOnlineX}$\times$ online; \res{DecompFuseTotCpuX}$\times$ in total). Appendix~\ref{app:fss_artifacts} gives all five scalar gates in Table~\ref{tab:baselines_fss}.
 
 \paragraph{Curl and SHAFT (PyTorch vs.\ JAX/XLA).}
-On 1-block BERT-base ($L=16$), PriX's \texttt{curl} keeps Curl's wavelet LUTs, GMW comparisons, and $\mathsf{TruncPr}$, so its rounds and online traffic are within factors of \res{DecompCurlImplRoundsX} and \res{DecompCurlImplOnlineX} of the artifact's and the first factor measures compilation and transport: \res{DecompCurlImplCpuX}$\times$ on CPU time and \res{DecompCurlImplGpuX}$\times$ on GPU, with randomness generated inline on both sides.
+On 1-block BERT-base ($L=16$), PriX's \texttt{curl} keeps Curl's wavelet LUTs and $\mathsf{TruncPr}$ while replacing GMW comparisons with $\Pi_{\mathsf{OneHot\text{-}3R}}$~\cite{ugurbil2026onehot} (or \texttt{mpc.cmp: "gmw"} for equal-round GMW isolation), changing rounds and online traffic by factors of \res{DecompCurlImplRoundsX} and \res{DecompCurlImplOnlineX} relative to the artifact and runtime by \res{DecompCurlImplCpuX}$\times$ on CPU and \res{DecompCurlImplGpuX}$\times$ on GPU, with randomness generated inline on both sides.
 PriX can also generate that randomness ahead of time, which the artifact cannot: against PriX's online phase alone, the artifact's run is \res{DecompCurlImplCpuOnlineX}$\times$ longer on CPU for \texttt{curl} and \res{DecompCurlTotCpuOnlineX}$\times$ for \texttt{spline}.
 From \texttt{curl} to \texttt{spline}, the protocol factors are \res{DecompCurlProtRoundsX}$\times$ on rounds, \res{DecompCurlProtOnlineX}$\times$ on online traffic, \res{DecompCurlProtKeyX}$\times$ on key size, and \res{DecompCurlProtMaeX}$\times$ on block error, for totals of \res{DecompCurlTotRoundsX}$\times$ on rounds, \res{DecompCurlTotOnlineX}$\times$ on online traffic, and \res{DecompCurlTotCpuX}$\times$ on CPU time (Appendix~\ref{app:crypten} details five architectures).
 Against PyTorch SHAFT, PriX's \texttt{shaft} replaces the artifact's 0-round local share truncation by interactive $\mathsf{TruncPr}$ (for the cutoff-revealing functionality of \S\ref{sec:background}), so the first factor on rounds (\res{DecompShaftImplRoundsX}$\times$) reflects that truncation difference; masked-weight linear layers change online traffic by \res{DecompShaftImplOnlineX}$\times$.
@@ -817,10 +817,12 @@ Since $c \in \{0, 1\}$, $x^*$ lies in the piece of $x$ or, in the last index ste
 \end{enumerate}
 }
 
-\subsection{GMW Comparison}
-\label{app:kogge_stone}
-Without FSS, comparing a shared $x$ with $0$ converts it to Boolean shares (A2B), computes the borrow with a Kogge--Stone carry-lookahead network, $(G, P) \circ (G', P') = (G \oplus (P \wedge G'), P \wedge P')$ in $\lceil \log_2 64 \rceil = 6$ rounds of Boolean products, and converts the sign bit back (B2A): 8 rounds in total.
-The presets \texttt{curl}, \texttt{shaft}, \texttt{poly} and \texttt{crypten} use it, as their systems do.
+\subsection{Non-FSS Comparison}
+\label{app:onehot_cmp}
+Without FSS, PriX defaults (\texttt{mpc.cmp: "onehot"}, \texttt{mpc.cmp\_rounds: 3}, \texttt{mpc.cmp\_bits: 48}) to the 3-round $N$-party dishonest-majority comparison protocol $\Pi_{\mathsf{OneHot\text{-}3R}}$ of Ugurbil~\cite{ugurbil2026onehot}.
+After opening $c = (x + r) \bmod 2^{64}$ in Round~1, parties extract XOR shares of per-chunk less-than and equality predicates across $C = 8$ balanced chunks in $O(1)$ bit lookups from cumulative step bitmasks, open $15$ masked bits in Round~2 to evaluate the disjoint borrow polynomial over $\mathbb{F}_2$ against $383$ bit-packed Horner monomials ($6$ words), and convert the resulting sign bit to $\Zring$ in Round~3 with a 1-bit daBit ($10.00\text{ B/elem}$ online, $136.125\text{ B/elem}$ storage per party; $+8\text{ B}$ for $\share{r \cdot d}$ yields 3-round Beaver-free $\operatorname{ReLU}$, and sharing $(r, \mathrm{cdf})$ across $K$ public shifts evaluates multi-threshold gating in 3 rounds).
+Setting \texttt{mpc.cmp\_rounds: 2} selects the 2-round ring-monomial variant $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ ($9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$), while \texttt{mpc.cmp: "gmw"} retains the classical 8-round A2B, Kogge--Stone carry-lookahead, and B2A circuit for backward baseline isolation.
+The presets \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten} inherit the 3-round $\Pi_{\mathsf{OneHot\text{-}3R}}$ default.
 
 \subsection{Truncation}
 \label{app:truncation}

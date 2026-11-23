@@ -857,8 +857,8 @@ class TestMPCNumerics(unittest.TestCase):
 
         rounds, got = run("curl", _SCALED)
         self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
-        # 4 rounds of LUT + the batched comparison (8 GMW rounds) + 1 mux round
-        self.assertLessEqual(rounds, 14, rounds)
+        # 4 rounds of LUT + batched 3-round OneHot-3R comparison + 1 mux round
+        self.assertLessEqual(rounds, 9, rounds)
 
     def test_puma_variant(self):
         r = _run(_party_puma, "poly", overrides=_puma_overrides())

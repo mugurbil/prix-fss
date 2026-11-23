@@ -1,4 +1,4 @@
-# Preset poly: piecewise-polynomial approximations (PUMA / BumbleBee / BOLT / Nimbus style) with Beaver comparisons.
+# Preset poly: piecewise-polynomial approximations (PUMA / BumbleBee / BOLT / Nimbus style) with OneHot comparisons.
 # PUMA / BumbleBee's own approximations are the `puma` variant (benchmarks/variants_ablation.py).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:

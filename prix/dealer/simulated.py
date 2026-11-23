@@ -37,6 +37,7 @@ from prix.dealer.kernels import _sim_matmul_triple_jit
 from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
+from prix.dealer.kernels import _sim_onehot_cmp_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
@@ -360,6 +361,41 @@ class SimulatedDealer(Dealer):
             (r_sh, oh_sh),
             ("arithmetic", "arithmetic"),
             device=(device, replicated_device(device)),
+        )
+
+    def generate_onehot_cmp(
+        self,
+        n,
+        kind,
+        nbits,
+        chunk_bits=0,
+        mode="cmp",
+        f2_monos=True,
+        device=None,
+    ):
+        """Generate one-hot comparison material for `n` elements."""
+        from prix import onehot_cmp
+
+        if device is None:
+            device = self.device
+        n = int(n)
+        lay = onehot_cmp.resolve_layout(
+            kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
+        )
+        k_masks, _ = onehot_cmp.mode_k_and_neg(mode)
+        width = onehot_cmp.block_width(lay, mode)
+        bits = onehot_cmp.preproc_bits(lay, n, mode)
+        is_rank0 = self.rank == 0
+        _acct_preproc(bits)
+        tot = n * (1 + k_masks + width)
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, n * (1 + k_masks) if is_rank0 else 0
+        )
+        shares = _sim_onehot_cmp_jit(
+            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
+        )
+        return _wrap_shares(
+            shares, ("arithmetic", "binary", "arithmetic"), device=device
         )
 
     def egk_trunc_pr_rng(self, size, l_bits, m, device=None):

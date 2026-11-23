@@ -65,6 +65,8 @@ def _puma_gelu(self):
         from prix import fss
 
         bits = fss.fss_lt_multi_const(self, [-4.0, -1.95, 3.0])
+    elif protocols._onehot_active():
+        bits = protocols._onehot_lt_multi(self, [-4.0, -1.95, 3.0])
     else:
         bits = prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0
     polys = _poly_rows(
@@ -88,6 +90,9 @@ def _puma_sigmoid(self):
 
         relu_x, ltz = fss.fss_relu(self, return_ltz=True)
         abs_x = 2 * relu_x - self
+    elif protocols._onehot_active():
+        relu_x, ltz = protocols._onehot_relu(self, return_ltz=True)
+        abs_x = 2 * relu_x - self
     else:
         ltz = self < 0
         abs_x = self - 2 * (ltz * self)
@@ -105,6 +110,10 @@ def _ltz_and_abs_lt(self, width, return_neg_part=False):
         from prix import fss
 
         return fss.fss_ltz_and_abs_lt(
+            self, width, return_neg_part=return_neg_part
+        )
+    if protocols._onehot_active():
+        return protocols._onehot_ltz_and_abs_lt(
             self, width, return_neg_part=return_neg_part
         )
     ltz_all = prix.stack([self, self - width, -self - width])._ltz()
@@ -748,6 +757,8 @@ def relu(self):
         from prix import fss
 
         return fss.fss_relu(self)
+    if protocols._onehot_active():
+        return protocols._onehot_relu(self)
     return self * self.ge(0)
 
 

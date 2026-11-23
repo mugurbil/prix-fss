@@ -552,7 +552,12 @@ def _lift_plain_bits_limit():
 
 def _lift_ltz(D, plain_bits):
     """Returns shares of [D < 0] for D in [-2^plain_bits, 2^plain_bits)."""
-    del plain_bits
+    from prix import protocols
+
+    if protocols._onehot_active():
+        return protocols._onehot_cmp(
+            D, "ltz", nbits=int(plain_bits) + 2, widen=True
+        )
     return D._ltz()
 
 

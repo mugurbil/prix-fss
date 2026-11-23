@@ -500,6 +500,10 @@ def ltz(self):
         from prix import fss
 
         return fss.fss_ltz(self)
+    from prix import protocols
+
+    if protocols._onehot_active():
+        return protocols._onehot_cmp(self, "ltz")
     if comm.get().get_world_size() == 2:
         dealer = get_dealer()
         if hasattr(dealer, "generate_ltz_rng_and_pre"):
