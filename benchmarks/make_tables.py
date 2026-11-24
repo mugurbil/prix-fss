@@ -1301,10 +1301,12 @@ def fss_ablation_table(d):
             r"Grotto DPF selection instead of the vector DCF "
             r"(\texttt{spline\_grotto})",
         ),
+        ("wave", r'Wave (\texttt{mode="wave"})'),
         (
             "wave_egk",
             r"\texttt{wave} with $\mathsf{TruncPr}$ (\texttt{wave\_egk})",
         ),
+        ("fusefss", r'FuseFSS (\texttt{mode="fusefss"})'),
         (
             "fusefss_egk",
             r"\texttt{fusefss} with $\mathsf{TruncPr}$ "
@@ -1350,6 +1352,29 @@ def fss_ablation_table(d):
             "curl_2r",
             r"\texttt{curl} with 2-round $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ "
             r"(\texttt{curl\_2r})",
+        ),
+        (
+            "curl_ars",
+            r"\texttt{curl} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"(\texttt{curl\_ars})",
+        ),
+        ("poly", r'Polynomials (\texttt{mode="poly"})'),
+        (
+            "poly_ars",
+            r"\texttt{poly} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"(\texttt{poly\_ars})",
+        ),
+        ("shaft", r'SHAFT (\texttt{mode="shaft"})'),
+        (
+            "shaft_ars",
+            r"\texttt{shaft} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"(\texttt{shaft\_ars})",
+        ),
+        ("crypten", r'CrypTen (\texttt{mode="crypten"})'),
+        (
+            "crypten_ars",
+            r"\texttt{crypten} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"(\texttt{crypten\_ars})",
         ),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]

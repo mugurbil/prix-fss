@@ -17,8 +17,10 @@
 #   smoke            end-to-end sanity: FSS bench + real-weights + make_tables on the results    (~5 min)
 #   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_large, gpt2_64,
 #                    gpt2_128}, primitives + sublayers, 10 repeats (--online-only on GPU/TPU)   (~5 h)
-#   ablation         spline ablation variants (benchmarks/variants_ablation.py)
-#                    + sigma on bert_base and bert_base_full, 3 sessions x 5 repeats            (~4 h)
+#   ablation         every variant in benchmarks/variants_ablation.py (spline ablations and
+#                    controls, FSS _egk and non-FSS _ars truncation axes, curl comparison axis,
+#                    paper settings) + their base presets on bert_base and bert_base_full,
+#                    3 sessions x 5 repeats                                                     (~6 h)
 #   glue_full        full GLUE validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
 #                    spline, fusefss, sigma, crypten, 8 shards (>=64 cores) / 4 shards, resumable (~4-5 d)
 #   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {spline,
@@ -104,11 +106,20 @@ else
   PRG_FLAGS="${PRG_FLAGS:---fss-prg auto --prng auto}"
 fi
 LOADF=""; [[ "$IGNORE_LOAD" == "1" ]] && LOADF="--ignore-load"
+_loadavg() {  # 1-minute load average (Linux /proc, else sysctl / uptime)
+  if [[ -r /proc/loadavg ]]; then
+    cut -d' ' -f1 /proc/loadavg
+  elif command -v sysctl >/dev/null 2>&1 && sysctl -n vm.loadavg >/dev/null 2>&1; then
+    sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}'
+  else
+    uptime | sed -E 's/.*load averages?: *//' | tr -d ',' | awk '{print $1}'
+  fi
+}
 _wait_load() {
   local maxl="${1:-0}" waited=0 limit="${PRIX_LOAD_WAIT_S:-900}"
   [[ "$IGNORE_LOAD" == "1" ]] && return 0
   awk -v m="$maxl" 'BEGIN { exit !(m + 0 > 0) }' || return 0
-  while awk -v m="$maxl" '{ exit !($1 > m) }' /proc/loadavg; do
+  while awk -v m="$maxl" -v l="$(_loadavg)" 'BEGIN { exit !(l + 0 > m + 0) }'; do
     (( waited >= limit )) && break
     sleep 5
     (( waited += 5 ))
@@ -133,12 +144,12 @@ fi
 FSS="$PY benchmarks/benchmark_fss_modes.py"
 LOG="$OUT/run_studies.log"
 
-ablation_variants() {  # spline ablation variants (benchmarks/variants_ablation.py)
+ablation_variants() {  # every preset the ablation table compares against + benchmarks/variants_ablation.py
   "$PY" - <<'EOF'
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["spline", "sigma", "grotto", "curl", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["spline", "sigma", "fusefss", "wave", "grotto", "curl", "poly", "shaft", "crypten", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -579,7 +590,7 @@ STAGES_ALL="smoke fss_main throughput dealer ablation glue_full prg training_fin
 run_stage() {
   local s="$1" t0 t1 rc
   if ! declare -F "stage_$s" >/dev/null; then echo "unknown stage: $s (known: $STAGES_ALL)"; return 2; fi
-  echo "=== [$(date -u +%FT%TZ)] stage $s (SMOKE=$SMOKE, OUT=$OUT, load $(cut -d' ' -f1 /proc/loadavg))" | tee -a "$LOG"
+  echo "=== [$(date -u +%FT%TZ)] stage $s (SMOKE=$SMOKE, OUT=$OUT, load $(_loadavg))" | tee -a "$LOG"
   t0=$(date +%s)
   "stage_$s" 2>&1 | tee -a "$OUT/stage_$s.log"
   rc=${PIPESTATUS[0]}

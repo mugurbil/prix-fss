@@ -318,6 +318,10 @@ class TestPresetConfigs(unittest.TestCase):
             "grotto_egk",
             "curl_gmw",
             "curl_2r",
+            "curl_ars",
+            "poly_ars",
+            "shaft_ars",
+            "crypten_ars",
         }
         self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -890,6 +894,10 @@ class TestMPCNumerics(unittest.TestCase):
         known = {
             "curl_gmw.softmax": (0.15, None),
             "curl_2r.softmax": (0.15, None),
+            "curl_ars.softmax": (0.15, None),
+            # crypten's 8-term Taylor erf diverges for |x| > ~2 under any
+            # truncation (the crypten preset itself returns GeLU(-3.5) ~ -12).
+            "crypten_ars.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
         }
         bad = []
         for mode, names in groups.items():

@@ -36,6 +36,10 @@ Groups:
     fusefss_egk also take what that functionality allows their gates: reading
     the producing matmul's untruncated output and, for spline, a coarse gate
     index with a deferred 1-round output;
+  * truncation axis (non-FSS): every non-FSS preset truncates with [EGK+20]
+    TruncPr (Curl's cutoff-revealing functionality); <preset>_ars (curl_ars,
+    poly_ars, shaft_ars, crypten_ars) swaps in PriX's N-party 2-round
+    Pi_OneHot-ARS and exact LUT indexing (the standard functionality);
   * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_OneHot-3R back to
     8-round GMW carry-lookahead comparisons (matching upstream jimouris/curl
     for pure compiler-isolation decomposition), and `curl_2r` selects the
@@ -150,6 +154,14 @@ _FUSEFSS_EGK = {
 }
 for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
     _FUSEFSS_EGK[f"functions.{_fn}.dmpf_poly_bits"] = 11
+
+# <preset>_ars: the standard truncation functionality without FSS. OneHot-ARS
+# (round-half-up) for every product and gate output, and the exact OneHot-ARS
+# floor for LUT indices in place of TruncPr's probabilistic index.
+_ONEHOT_ARS = {
+    "encoder.truncation": "onehot_ars",
+    "encoder.lut_indexing": "exact",
+}
 
 ABLATION_VARIANTS = {
     # ---------------- spline ablations ----------------
@@ -289,6 +301,17 @@ ABLATION_VARIANTS = {
         "SIGMA's protocols at table sizes that approach spline's error, for a "
         "cost comparison at similar accuracy",
     ),
+    # ---------------- non-FSS truncation axis ----------------
+    **{
+        f"{_p}_ars": (
+            _p,
+            dict(_ONEHOT_ARS),
+            f"{_p} with 2-round Pi_OneHot-ARS (deterministic round-half-up, "
+            "standard functionality, any N >= 2) in place of TruncPr, and "
+            "exact OneHot-ARS LUT indexing in place of TruncPr indexing",
+        )
+        for _p in ("curl", "poly", "shaft", "crypten")
+    },
     # ---------------- non-FSS comparison axis ----------------
     "curl_gmw": (
         "curl",

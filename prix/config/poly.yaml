@@ -3,7 +3,7 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"  # probabilistic TruncPr after every product (paper Table 1); was "crypten" (local truncation)
+  truncation: "egk"  # probabilistic TruncPr after every product (paper Table 1); variant poly_ars: OneHot-ARS
   lut_indexing: "egk"
 functions:
   max:

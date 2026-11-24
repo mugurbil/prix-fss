@@ -7,7 +7,7 @@ debug:
   debug_mode: False   # repr() of an Array opens its value (collective; reveals it): debugging only
 encoder:
   precision_bits: 16
-  truncation: "egk"          # interactive truncation & product rescaling: egk ([EGK+20] TruncPr, 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | onehot_ars / onehot_ars_floor (N-party 2-round fused OneHot-ARS, deterministic round-half-up / exact floor, standard security, 128 B storage at m=16) | onehot_ars_3r / onehot_ars_3r_floor (N-party 3-round F2+daBit OneHot-ARS, 72 B storage at m=16)
+  truncation: "onehot_ars"   # interactive truncation & product rescaling: egk ([EGK+20] TruncPr, 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | onehot_ars / onehot_ars_floor (N-party 2-round fused OneHot-ARS, deterministic round-half-up / exact floor, standard security, 128 B storage at m=16) | onehot_ars_3r / onehot_ars_3r_floor (N-party 3-round F2+daBit OneHot-ARS, 72 B storage at m=16)
   lut_indexing: "exact"      # LUT input -> bin index (>> j) before lookup: exact | egk | wave | sigma
   haar_sampling: "left"      # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
   lut_scale_bits: null       # Wave first-order LUTs (spline_lut / bior): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
