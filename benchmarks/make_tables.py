@@ -1346,34 +1346,34 @@ def fss_ablation_table(d):
         ),
         (
             "curl",
-            r"\texttt{curl} with 3-round $\Pi_{\mathsf{OneHot\text{-}3R}}$",
+            r"\texttt{curl} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$",
         ),
         (
             "curl_2r",
-            r"\texttt{curl} with 2-round $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ "
+            r"\texttt{curl} with 2-round $\Pi_{\mathsf{Cmp}}$ "
             r"(\texttt{curl\_2r})",
         ),
         (
             "curl_ars",
-            r"\texttt{curl} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"\texttt{curl} with $\Pi_{\mathsf{Trunc}}$ "
             r"(\texttt{curl\_ars})",
         ),
         ("poly", r'Polynomials (\texttt{mode="poly"})'),
         (
             "poly_ars",
-            r"\texttt{poly} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"\texttt{poly} with $\Pi_{\mathsf{Trunc}}$ "
             r"(\texttt{poly\_ars})",
         ),
         ("shaft", r'SHAFT (\texttt{mode="shaft"})'),
         (
             "shaft_ars",
-            r"\texttt{shaft} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"\texttt{shaft} with $\Pi_{\mathsf{Trunc}}$ "
             r"(\texttt{shaft\_ars})",
         ),
         ("crypten", r'CrypTen (\texttt{mode="crypten"})'),
         (
             "crypten_ars",
-            r"\texttt{crypten} with $\Pi_{\mathsf{OneHot\text{-}ARS}}$ "
+            r"\texttt{crypten} with $\Pi_{\mathsf{Trunc}}$ "
             r"(\texttt{crypten\_ars})",
         ),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
