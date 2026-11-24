@@ -35,9 +35,7 @@ git clone https://github.com/mugurbil/prix.git && cd prix
 python -m venv .venv && source .venv/bin/activate   # Python >= 3.10
 pip install -e ".[torch,test]"
 
-make test-changed                                                # tests relevant to your diff, as in PR CI
-make test-quick                                                  # every test file, without the slow matrices
-make test-full                                                   # everything, including the slow matrices
+make test                                                        # full test suite (each file in its own process)
 python benchmarks/make_tables.py --check                         # generated numbers are up to date
 ```
 

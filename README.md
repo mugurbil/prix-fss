@@ -146,7 +146,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Tutorials](examples/README.md) *(local CPU or Colab)* | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Real Hugging Face model](examples/04_real_model_accuracy.ipynb) · [05 Private training](examples/05_private_training.ipynb) |
 | Colab GPU & TPU demos | [06 Protocols on GPU](examples/06_colab_protocols_gpu.ipynb) · [07 PriX vs. CrypTen on GPU](examples/07_colab_prix_vs_crypten_gpu.ipynb) · [08 TPU](examples/08_colab_tpu.ipynb) |
 
-Tests & lint: `make test-changed` (relevant to your diff), `make test-quick`, `make test-full`, `make lint` / `make format`; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Tests & lint: `make test`, `make lint` / `make format`; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Citing PriX
 

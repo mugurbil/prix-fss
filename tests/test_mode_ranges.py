@@ -14,17 +14,9 @@ range, either the code or the docs must change.
 
 import functools
 import math
-import os
 import unittest
 
 import numpy as np
-
-# Presets outside FAST_MODES run in the full CI job (PRIX_SLOW_TESTS=1) and
-# locally by default.
-slow = unittest.skipIf(
-    os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
-    "slow test (PRIX_SLOW_TESTS=0)",
-)
 
 MODES = (
     "spline",
@@ -192,12 +184,9 @@ class TestModeRanges(unittest.TestCase):
         self.assertFalse(bad, f"{mode}: " + "; ".join(bad))
 
 
-# spline (the default), sigma and crypten (the Beaver + GMW path) run in
-# every tier; the other presets with the slow tests.
-FAST_MODES = ("spline", "sigma", "crypten")
 for _m in MODES:
     _t = lambda self, m=_m: self._mode(m)  # noqa: E731
-    setattr(TestModeRanges, f"test_{_m}", _t if _m in FAST_MODES else slow(_t))
+    setattr(TestModeRanges, f"test_{_m}", _t)
 
 
 if __name__ == "__main__":

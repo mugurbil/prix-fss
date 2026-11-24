@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: lint format test test-changed test-quick test-full paper-figures accuracy-sweep paper tables studies-smoke studies
+.PHONY: lint format test paper-figures accuracy-sweep paper tables studies-smoke studies
 
 # style checks, writing nothing (pip install -e ".[lint]")
 lint:
@@ -12,17 +12,9 @@ format:
 	ruff check --fix .
 	ruff format .
 
-# relevant tests for the diff from origin/main (working tree included), plus the security invariants
-test test-changed:
-	$(PYTHON) tests/run_tiers.py changed
-
-# every test file, without the slow matrices
-test-quick:
-	$(PYTHON) tests/run_tiers.py quick
-
-# everything, slow matrices included
-test-full:
-	$(PYTHON) tests/run_tiers.py full
+# full test suite (each test file in its own process)
+test:
+	$(PYTHON) tests/run.py
 
 accuracy-sweep:
 	JAX_PLATFORMS=cpu $(PYTHON) benchmarks/accuracy_sweep.py

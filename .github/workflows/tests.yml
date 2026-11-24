@@ -6,10 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
-      tier:
-        type: choice
-        options: [full, quick, changed]
-        default: full
+      all_python_versions:
+        description: "Test Python 3.10-3.13 instead of 3.12 only"
+        type: boolean
+        default: true
 
 jobs:
   test:
@@ -18,24 +18,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pushes and PRs have no tier input: relevant tests on one Python. Full runs cover every version.
-        python-version: ${{ fromJSON(inputs.tier == 'full' && '["3.10", "3.11", "3.12", "3.13"]' || '["3.12"]') }}
+        # Pushes and PRs test Python 3.12; manual runs cover every supported version.
+        python-version: ${{ fromJSON(inputs.all_python_versions && '["3.10", "3.11", "3.12", "3.13"]' || '["3.12"]') }}
     env:
       JAX_PLATFORMS: cpu
       # Persistent XLA cache: parties and test runs reuse compiled kernels (ChaCha compiles slowly).
       JAX_COMPILATION_CACHE_DIR: /tmp/jax_cache
-      # The heavy mode x feature matrix tests run on one Python version of a full run only.
-      PRIX_SLOW_TESTS: ${{ inputs.tier == 'full' && matrix.python-version == '3.12' && '1' || '0' }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0  # the changed tier diffs against the base commit
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+
+      - name: Restore XLA compilation cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/jax_cache
+          key: jax-cache-${{ runner.os }}-py${{ matrix.python-version }}-${{ hashFiles('pyproject.toml', 'prix/**/*.py', 'prix/csrc/*') }}
+          restore-keys: |
+            jax-cache-${{ runner.os }}-py${{ matrix.python-version }}-
 
       - name: Install package
         run: |
@@ -49,13 +53,10 @@ jobs:
           ruff check .
 
       - name: Run tests
-        env:
-          TIER: ${{ inputs.tier || 'changed' }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: python tests/run_tiers.py "$TIER" --jobs 2 ${BASE:+--base "$BASE"}
+        run: python tests/run.py --jobs 2
 
       - name: Generated tables match the results files
-        if: inputs.tier == 'full' && matrix.python-version == '3.12'
+        if: matrix.python-version == '3.12'
         run: python benchmarks/make_tables.py --check
 
       - name: Build and verify wheel outside source tree

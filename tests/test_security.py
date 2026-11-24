@@ -28,25 +28,17 @@ from prix.runtime import csrc_loader
 
 # Presets checked for the dealer's view.
 DEALER_VIEW_MODES = (
-    (
-        "sigma",
-        "curl",
-        "wave",
-        "fusefss",
-        "poly",
-        "shaft",
-        "crypten",
-    )
-    if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
-    else ("fusefss", "crypten")
+    "sigma",
+    "curl",
+    "wave",
+    "fusefss",
+    "poly",
+    "shaft",
+    "crypten",
 )
 # Presets checked for what a party receives.
 VIEW_MODES = DEALER_VIEW_MODES
-COST_EQUALITY_MODES = (
-    DEALER_VIEW_MODES
-    if os.environ.get("PRIX_SLOW_TESTS", "1") != "0"
-    else ("crypten", "sigma", "fusefss")
-)
+COST_EQUALITY_MODES = DEALER_VIEW_MODES
 SIM = {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
 # Bundle-file mode: parties replay pre-generated bundles with no dealer process.
 FILES = {"mpc.dealer": "files"}

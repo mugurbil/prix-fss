@@ -1009,13 +1009,6 @@ def _prg_checks():
     }
 
 
-slow = unittest.skipIf(
-    os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
-    "slow test (PRIX_SLOW_TESTS=0)",
-)
-
-
-@slow
 class TestChaChaPRG(unittest.TestCase):
     """128-bit-seed ChaCha PRG for DPF/DCF trees (`cfg.mpc.fss_prg`)."""
 
@@ -1711,7 +1704,6 @@ def _ranges_party():
     return out
 
 
-@slow
 class TestRangeFixes(unittest.TestCase):
     def test_long_softmax_large_xent_small_inv_sqrt(self):
         for mode in ("fusefss", "crypten", "sigma", "wave", "curl"):
@@ -1749,7 +1741,6 @@ def _masked_softmax_party():
     )
 
 
-@slow
 class TestSoftmaxMask(unittest.TestCase):
     def test_mask_in_every_softmax_method(self):
         for mode in (

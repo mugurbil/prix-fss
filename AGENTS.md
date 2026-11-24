@@ -10,17 +10,14 @@ Read before changing the matching area: `docs/security.md` (threat model, dealer
 source .venv/bin/activate                # Python 3.12; dev install: pip install -e ".[torch,test]"
 
 JAX_PLATFORMS=cpu python -m pytest tests/test_<area>.py -q   # one file
-make test-changed                                            # default: invariants + tests relevant to the diff from origin/main
-make test-quick                                              # every file, slow tests off
-make test-full                                               # everything, slow matrices included
+make test                                                    # full test suite (each file in its own process)
 
 SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path on tiny inputs; results go to /tmp
 ```
 
 - Always set `JAX_PLATFORMS=cpu` unless testing an accelerator. Most tests spawn party processes and compile XLA kernels, so even two small files take about a minute. `import prix` caches compiled kernels in `~/.cache/prix/jax` (`JAX_COMPILATION_CACHE_DIR` overrides, `PRIX_COMPILATION_CACHE=0` disables).
-- `PRIX_SLOW_TESTS` defaults to **on** under plain `pytest`, so set `PRIX_SLOW_TESTS=0` to skip the slow tests. `tests/run_tiers.py` sets it to 0 except in the `full` tier.
-- Pushes and PRs run the `changed` tier on Python 3.12; manual `workflow_dispatch` runs can select the `full` tier on 3.10-3.13 (slow tests and `make_tables --check` on 3.12 only). Nothing else runs the rest of the suite automatically, so run `make test-full` after a risky change.
-- `tests/run_tiers.py` holds the path-to-tests rules. A path no rule matches selects every file, and a new test file must be added to a rule (`tests/test_tiers.py` enforces it). It runs each file in its own process and kills a file after `--timeout`.
+- `make test` runs `tests/run.py`, which runs every `tests/test_*.py` file in its own process in parallel (`--jobs`) and kills a file after `--timeout`.
+- Pushes and PRs run the full test suite and `make_tables --check` on Python 3.12 (with `/tmp/jax_cache` cached across runs); manual `workflow_dispatch` runs can test Python 3.10–3.13.
 - Style follows the [Google Python Style Guide](https://google.github.io/styleguide/pyguide.html) through Ruff, configured in `pyproject.toml`: 80 columns, Google docstrings, one import per line. Install it with `pip install -e ".[lint]"`. `make lint` writes nothing; `make format` rewrites files. CI enforces `make lint` on Python 3.12; run `make format` before committing.
 
 ## Layout

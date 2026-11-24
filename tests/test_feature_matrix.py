@@ -103,13 +103,6 @@ def _workload(fused):
     return out
 
 
-slow = unittest.skipIf(
-    os.environ.get("PRIX_SLOW_TESTS", "1") == "0",
-    "slow test (PRIX_SLOW_TESTS=0)",
-)
-
-
-@slow
 class TestFeatureMatrix(unittest.TestCase):
     def test_configs(self):
         bad = []

@@ -8,7 +8,6 @@
 """Private training: losses go down, gradients match JAX, replay works."""
 
 import functools
-import os
 import unittest
 
 import jax
@@ -85,7 +84,6 @@ class TestTrainingConverges(unittest.TestCase):
         losses = _run(functools.partial(_train_party, "sgd", 15), mode="sigma")
         self.assertLess(losses[-1], 0.6 * losses[0], losses)
 
-    @unittest.skipIf(os.environ.get("PRIX_SLOW_TESTS", "1") == "0", "slow test")
     def test_every_mode_trains(self):
         """The same SGD run in every preset using each mode's approximations."""
         bad = []
