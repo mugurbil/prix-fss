@@ -234,7 +234,7 @@ class OnlineDealer(Dealer):
         one_hot_r = Array.from_shares(one_hot_r, precision=0, device=dev_oh)
         return r, one_hot_r
 
-    def generate_onehot(
+    def generate_step(
         self,
         n,
         kind,
@@ -244,20 +244,20 @@ class OnlineDealer(Dealer):
         f2_monos=True,
         device=None,
     ):
-        """Generate OneHot comparison / ARS material via the online dealer."""
+        """Generate Step comparison / ARS material via the online dealer."""
         from prix.array import Array
-        from prix.onehot import kernels as onehot_kernels
+        from prix.step import kernels as step_kernels
 
         if device is None:
             device = self.device
         n = int(n)
-        lay = onehot_kernels.resolve_layout(
+        lay = step_kernels.resolve_layout(
             kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
         )
-        k_masks, _ = onehot_kernels.mode_k_and_neg(mode)
+        k_masks, _ = step_kernels.mode_k_and_neg(mode)
         m_shape = (n,) if mode in ("cmp", "relu", "ars") else (n, k_masks)
-        width = onehot_kernels.block_width(lay, mode)
-        bits = onehot_kernels.preproc_bits(lay, n, mode)
+        width = step_kernels.block_width(lay, mode)
+        bits = step_kernels.preproc_bits(lay, n, mode)
 
         _acct_preproc(bits)
         generator = OnlineDealerClient.get().get_generator(device=device)
@@ -269,7 +269,7 @@ class OnlineDealer(Dealer):
         )
         if comm.get().get_rank() == 0:
             blk = OnlineDealerClient.get().request(
-                "onehot",
+                "step",
                 device,
                 (n,),
                 kind,

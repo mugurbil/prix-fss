@@ -13,8 +13,8 @@ import numpy as np
 
 import prix.communicator as comm
 from prix.config import cfg
-from prix.config.config import ONEHOT_ARS_MODES
 from prix.config.config import SIGMA_ARS_MODES
+from prix.config.config import STEP_ARS_MODES
 from prix.config.config import TRUNCATION_MODES
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
@@ -541,9 +541,7 @@ def masked_weights_active():
                 f"mpc.masked_weights must be auto, true or false, got {mode!r}"
             )
         mode = mode == "true"
-    if not mode:
-        return False
-    return True
+    return bool(mode)
 
 
 def _secure_int_div(x, y):
@@ -586,7 +584,7 @@ def _trunc_pr(x, ring_bits, m, impl_fn=None):
         sig = (
             cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
-        ) or cfg.encoder.truncation in ONEHOT_ARS_MODES
+        ) or cfg.encoder.truncation in STEP_ARS_MODES
         ringprobe.record_trunc_outcome(
             ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_prob"),
             x.share,
@@ -607,10 +605,10 @@ def _trunc_pr_impl(x, ring_bits, m):
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
             f"{', '.join(TRUNCATION_MODES)}."
         )
-    if trunc_mode in ONEHOT_ARS_MODES:
-        from prix import onehot
+    if trunc_mode in STEP_ARS_MODES:
+        from prix import step
 
-        return onehot.onehot_ars(x, int(m), **ONEHOT_ARS_MODES[trunc_mode])
+        return step.step_ars(x, int(m), **STEP_ARS_MODES[trunc_mode])
     if comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
         from prix import fss
 
@@ -667,10 +665,10 @@ def _trunc_pr_batch(items, ring_bits=62):
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
             f"{', '.join(TRUNCATION_MODES)}."
         )
-    if trunc_mode in ONEHOT_ARS_MODES:
-        from prix import onehot
+    if trunc_mode in STEP_ARS_MODES:
+        from prix import step
 
-        outs = onehot.onehot_ars_batch(items, **ONEHOT_ARS_MODES[trunc_mode])
+        outs = step.step_ars_batch(items, **STEP_ARS_MODES[trunc_mode])
         if ringprobe.ENABLED:
             tag = ringprobe.trunc_tag("trunc_sigma")
             for (x, m), y in zip(items, outs, strict=True):

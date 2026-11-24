@@ -1,6 +1,6 @@
 # Preset curl: reproduces jimouris/curl's published wavelet approximations
 # (configs/default.yaml: bior2.2 wavelet one-hot LUTs and [EGK+20] TruncPr)
-# with 3-round OneHot comparisons (set mpc.cmp: "gmw" for 8-round GMW) on
+# with 3-round Step comparisons (set mpc.cmp: "gmw" for 8-round GMW) on
 # PriX's masked-weight linear layers.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:

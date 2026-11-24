@@ -40,12 +40,12 @@ Groups:
   * truncation axis (non-FSS): every non-FSS preset truncates with
     probabilistic TruncPr [CdH10, EGK+20] (Curl's cutoff-revealing
     functionality); <preset>_ars (curl_ars, poly_ars, shaft_ars, crypten_ars)
-    swaps in PriX's N-party 2-round Pi_OneHot-ARS and exact LUT indexing (the
+    swaps in PriX's N-party 2-round Pi_Trunc and exact LUT indexing (the
     standard functionality);
-  * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_OneHot-3R back to
+  * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_Cmp^(3) back to
     8-round GMW carry-lookahead comparisons (matching upstream jimouris/curl
     for pure compiler-isolation decomposition), and `curl_2r` selects the
-    2-round ring-monomial Pi_OneHot-Cmp variant;
+    2-round ring-monomial Pi_Cmp variant;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations on top of `poly`).
 
@@ -157,11 +157,11 @@ _FUSEFSS_PROB = {
 for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
     _FUSEFSS_PROB[f"functions.{_fn}.dmpf_poly_bits"] = 11
 
-# <preset>_ars: the standard truncation functionality without FSS. OneHot-ARS
-# (round-half-up) for every product and gate output, and the exact OneHot-ARS
+# <preset>_ars: the standard truncation functionality without FSS. Step-ARS
+# (round-half-up) for every product and gate output, and the exact Step-ARS
 # floor for LUT indices in place of TruncPr's probabilistic index.
-_ONEHOT_ARS = {
-    "encoder.truncation": "onehot_ars",
+_STEP_ARS = {
+    "encoder.truncation": "step_ars",
     "encoder.lut_indexing": "exact",
 }
 
@@ -307,10 +307,10 @@ ABLATION_VARIANTS = {
     **{
         f"{_p}_ars": (
             _p,
-            dict(_ONEHOT_ARS),
-            f"{_p} with 2-round Pi_OneHot-ARS (deterministic round-half-up, "
+            dict(_STEP_ARS),
+            f"{_p} with 2-round Pi_Trunc (deterministic round-half-up, "
             "standard functionality, any N >= 2) in place of TruncPr, and "
-            "exact OneHot-ARS LUT indexing in place of TruncPr indexing",
+            "exact Step-ARS LUT indexing in place of TruncPr indexing",
         )
         for _p in ("curl", "poly", "shaft", "crypten")
     },
@@ -319,14 +319,14 @@ ABLATION_VARIANTS = {
         "curl",
         {"mpc.cmp": "gmw"},
         "curl with 8-round GMW carry-lookahead comparisons instead of 3-round "
-        "Pi_OneHot-3R (same nonlinearities, GMW comparisons, and TruncPr as "
+        "Pi_Cmp^(3) (same nonlinearities, GMW comparisons, and TruncPr as "
         "upstream jimouris/curl; keeps PriX masked-weight linear layers)",
     ),
     "curl_2r": (
         "curl",
-        {"mpc.cmp": "onehot_2r"},
-        "curl with 2-round ring-monomial Pi_OneHot-Cmp comparisons instead of "
-        "3-round F_2+daBit Pi_OneHot-3R",
+        {"mpc.cmp": "step_2r"},
+        "curl with 2-round ring-monomial Pi_Cmp comparisons instead of "
+        "3-round F_2+daBit Pi_Cmp^(3)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (
@@ -345,7 +345,7 @@ ABLATION_VARIANTS = {
     # share these exact approximations (4-segment GeLU on [-4, -1.95, 3],
     # -14-clipped limit exp, and SPU MSB-normalized Newton rsqrt/reciprocal).
     # Here they run in PriX's 2PC + dealer setting (Beaver triples, 3-round
-    # Pi_OneHot-3R comparisons, probabilistic TruncPr), so costs are not PUMA's
+    # Pi_Cmp^(3) comparisons, probabilistic TruncPr), so costs are not PUMA's
     # or BumbleBee's.
     "puma": (
         "poly",

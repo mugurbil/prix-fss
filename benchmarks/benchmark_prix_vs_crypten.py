@@ -8,7 +8,7 @@
 """Head-to-head benchmark: PyTorch CrypTen/Curl/SHAFT vs PriX non-FSS presets.
 
 Compares all four non-FSS protocol presets (`curl`, `shaft`, `poly`, `crypten`)
-in PriX (3-round Pi_OneHot-3R comparisons by default) against their PyTorch
+in PriX (3-round Pi_Cmp^(3) comparisons by default) against their PyTorch
 CrypTen counterparts (8-round GMW comparisons):
   - `curl`: official jimouris/curl (`configs/default.yaml`: bior2.2 wavelet
     one-hot LUTs + [EGK+20] TruncPr)

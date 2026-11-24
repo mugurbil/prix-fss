@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Tests for N-party OneHot protocols (comparisons, ReLU, gating, ARS)."""
+"""Tests for N-party Step protocols (comparisons, ReLU, gating, ARS)."""
 
 import os
 import tempfile
@@ -21,7 +21,7 @@ from prix.dealer import bundle_gen
 from prix.dealer import bundle_replay
 from prix.dealer import get_preproc_stats
 from prix.dealer import reset_preproc_stats
-from prix.onehot import kernels as onehot_kernels
+from prix.step import kernels as step_kernels
 
 
 def _edge_values():
@@ -183,7 +183,7 @@ def _ars_test_ints(m: int) -> np.ndarray:
     return np.asarray(vals, dtype=np.int64)
 
 
-def _party_onehot_ars_sweep():
+def _party_step_ars_sweep():
     out = {}
     for m in (1, 5, 13, 16, 20, 30):
         vals = _ars_test_ints(m)
@@ -206,7 +206,7 @@ def _party_onehot_ars_sweep():
     return out
 
 
-def _party_onehot_ars_batch():
+def _party_step_ars_batch():
     from prix.protocols import _trunc_pr_batch
 
     shifts = (5, 13, 16, 20)
@@ -229,7 +229,7 @@ def _party_onehot_ars_batch():
     return got, rounds
 
 
-def _party_onehot_ars_record_replay():
+def _party_step_ars_record_replay():
     vals = _ars_test_ints(16)
     x = prix.Array.from_shares(
         vals if comm.get().get_rank() == 0 else np.zeros_like(vals),
@@ -260,7 +260,7 @@ def _party_onehot_ars_record_replay():
     }
 
 
-def _party_onehot_ars_mul_matmul():
+def _party_step_ars_mul_matmul():
     a = np.asarray([[-2.75, 0.5, 3.125], [1.25, -4.5, 0.0]], dtype=np.float64)
     b = np.asarray([[1.5, -0.25], [2.0, 3.5], [-1.0, 0.75]], dtype=np.float64)
     pa = prix.array(a, src=0)
@@ -340,69 +340,65 @@ def _trace_relu_step():
     return x.relu()
 
 
-class TestOneHotLayoutAndConfig(unittest.TestCase):
+class TestStepLayoutAndConfig(unittest.TestCase):
     def test_balanced_layout_sizes(self):
         # 3-round F2+daBit at n=48: C=8, (5,6^7), 136.125 B ltz / 144.125 B relu
-        lay3 = onehot_kernels.resolve_layout("ltz", 48, 0, f2_monos=True)
+        lay3 = step_kernels.resolve_layout("ltz", 48, 0, f2_monos=True)
         self.assertEqual(lay3.chunk_widths, (5, 6, 6, 6, 6, 6, 6, 6))
-        self.assertEqual(onehot_kernels.preproc_bits(lay3, 1, "cmp"), 1089)
-        self.assertEqual(onehot_kernels.preproc_bits(lay3, 1, "relu"), 1153)
+        self.assertEqual(step_kernels.preproc_bits(lay3, 1, "cmp"), 1089)
+        self.assertEqual(step_kernels.preproc_bits(lay3, 1, "relu"), 1153)
         self.assertEqual(
-            onehot_kernels.preproc_bits(lay3, 1, "ltz_abs_lt_neg"), 2179
+            step_kernels.preproc_bits(lay3, 1, "ltz_abs_lt_neg"), 2179
         )
 
         # 3-round F2+daBit at n=64: C=9, (7,)*9, 264.125 B ltz / 272.125 B relu
-        lay3_64 = onehot_kernels.resolve_layout("ltz", 64, 0, f2_monos=True)
+        lay3_64 = step_kernels.resolve_layout("ltz", 64, 0, f2_monos=True)
         self.assertEqual(lay3_64.chunk_widths, (7,) * 9)
-        self.assertEqual(onehot_kernels.preproc_bits(lay3_64, 1, "cmp"), 2113)
-        self.assertEqual(onehot_kernels.preproc_bits(lay3_64, 1, "relu"), 2177)
+        self.assertEqual(step_kernels.preproc_bits(lay3_64, 1, "cmp"), 2113)
+        self.assertEqual(step_kernels.preproc_bits(lay3_64, 1, "relu"), 2177)
 
         # 2-round Z_{2^64} at n=48: C=5, (9,9,9,10,10), 840 B ltz / 1216 B relu
-        lay2 = onehot_kernels.resolve_layout("ltz", 48, 0, f2_monos=False)
+        lay2 = step_kernels.resolve_layout("ltz", 48, 0, f2_monos=False)
         self.assertEqual(lay2.chunk_widths, (9, 9, 9, 10, 10))
-        self.assertEqual(onehot_kernels.preproc_bits(lay2, 1, "cmp"), 840 * 8)
-        self.assertEqual(onehot_kernels.preproc_bits(lay2, 1, "relu"), 1216 * 8)
+        self.assertEqual(step_kernels.preproc_bits(lay2, 1, "cmp"), 840 * 8)
+        self.assertEqual(step_kernels.preproc_bits(lay2, 1, "relu"), 1216 * 8)
 
-        # Fused OneHot-ARS layouts (2R vs 3R):
+        # Fused Step-ARS layouts (2R vs 3R):
         # m=13: 2R C=2 (6,7) 88 B; 3R C=2 (6,7) 72.125 B
-        ars2_13 = onehot_kernels.resolve_layout("ars", 13, 0, f2_monos=False)
+        ars2_13 = step_kernels.resolve_layout("ars", 13, 0, f2_monos=False)
         self.assertEqual(ars2_13.chunk_widths, (6, 7))
-        self.assertEqual(onehot_kernels.preproc_bits(ars2_13, 1, "ars"), 88 * 8)
-        ars3_13 = onehot_kernels.resolve_layout("ars", 13, 0, f2_monos=True)
+        self.assertEqual(step_kernels.preproc_bits(ars2_13, 1, "ars"), 88 * 8)
+        ars3_13 = step_kernels.resolve_layout("ars", 13, 0, f2_monos=True)
         self.assertEqual(ars3_13.chunk_widths, (6, 7))
         self.assertEqual(
-            onehot_kernels.preproc_bits(ars3_13, 1, "ars"), 72 * 8 + 1
+            step_kernels.preproc_bits(ars3_13, 1, "ars"), 72 * 8 + 1
         )
 
         # m=16: 2R C=2 (8,8) 128 B; 3R C=3 (5,5,6) 72.125 B
-        ars2_16 = onehot_kernels.resolve_layout("ars", 16, 0, f2_monos=False)
+        ars2_16 = step_kernels.resolve_layout("ars", 16, 0, f2_monos=False)
         self.assertEqual(ars2_16.chunk_widths, (8, 8))
-        self.assertEqual(
-            onehot_kernels.preproc_bits(ars2_16, 1, "ars"), 128 * 8
-        )
-        ars3_16 = onehot_kernels.resolve_layout("ars", 16, 0, f2_monos=True)
+        self.assertEqual(step_kernels.preproc_bits(ars2_16, 1, "ars"), 128 * 8)
+        ars3_16 = step_kernels.resolve_layout("ars", 16, 0, f2_monos=True)
         self.assertEqual(ars3_16.chunk_widths, (5, 5, 6))
         self.assertEqual(
-            onehot_kernels.preproc_bits(ars3_16, 1, "ars"), 72 * 8 + 1
+            step_kernels.preproc_bits(ars3_16, 1, "ars"), 72 * 8 + 1
         )
 
         # m=30: 2R C=4 (7,7,8,8) 304 B; 3R C=5 (6,)*5 88.125 B
-        ars2_30 = onehot_kernels.resolve_layout("ars", 30, 0, f2_monos=False)
+        ars2_30 = step_kernels.resolve_layout("ars", 30, 0, f2_monos=False)
         self.assertEqual(ars2_30.chunk_widths, (7, 7, 8, 8))
-        self.assertEqual(
-            onehot_kernels.preproc_bits(ars2_30, 1, "ars"), 304 * 8
-        )
-        ars3_30 = onehot_kernels.resolve_layout("ars", 30, 0, f2_monos=True)
+        self.assertEqual(step_kernels.preproc_bits(ars2_30, 1, "ars"), 304 * 8)
+        ars3_30 = step_kernels.resolve_layout("ars", 30, 0, f2_monos=True)
         self.assertEqual(ars3_30.chunk_widths, (6, 6, 6, 6, 6))
         self.assertEqual(
-            onehot_kernels.preproc_bits(ars3_30, 1, "ars"), 88 * 8 + 1
+            step_kernels.preproc_bits(ars3_30, 1, "ars"), 88 * 8 + 1
         )
 
     def test_config_validation(self):
         with self.assertRaises(ValueError):
             cfg.check_known_keys({"mpc.cmp": "bogus"})
         with self.assertRaises(ValueError):
-            cfg.check_known_keys({"mpc.cmp": "onehot"})
+            cfg.check_known_keys({"mpc.cmp": "step"})
         with self.assertRaises(ValueError):
             cfg.check_known_keys({"mpc.cmp_rounds": 3})
         # The removed key is rejected on every path, not just overrides.
@@ -424,7 +420,7 @@ class TestOneHotLayoutAndConfig(unittest.TestCase):
             cfg.check_known_keys({"mpc.cmp_chunk_bits": 17})
 
 
-class TestOneHotComparison(unittest.TestCase):
+class TestStepComparison(unittest.TestCase):
     def _assert_ops(self, res, expected_rounds):
         x = _edge_values()
         y = np.asarray(
@@ -467,7 +463,7 @@ class TestOneHotComparison(unittest.TestCase):
         res = _run_crypten(
             _party_cmp_and_ops,
             world_size=2,
-            overrides={"mpc.cmp": "onehot_2r"},
+            overrides={"mpc.cmp": "step_2r"},
         )
         self._assert_ops(res, expected_rounds=2)
 
@@ -485,7 +481,7 @@ class TestOneHotComparison(unittest.TestCase):
         res = _run_crypten(
             _party_cmp_and_ops,
             world_size=3,
-            overrides={"mpc.cmp": "onehot_2r"},
+            overrides={"mpc.cmp": "step_2r"},
         )
         self._assert_ops(res, expected_rounds=2)
 
@@ -516,7 +512,7 @@ class TestOneHotComparison(unittest.TestCase):
             ],
             dtype=np.int64,
         )
-        for cmp_mode in ("onehot_3r", "onehot_2r"):
+        for cmp_mode in ("step_3r", "step_2r"):
             q, rem, rounds = _run_crypten(
                 _party_exact_truncmod,
                 world_size=2,
@@ -524,22 +520,22 @@ class TestOneHotComparison(unittest.TestCase):
             )
             np.testing.assert_array_equal(q, vals >> 13)
             np.testing.assert_array_equal(rem, vals - ((vals >> 13) << 13))
-            # Fused OneHot-ARS exact floor completes in 2 rounds.
+            # Fused Step-ARS exact floor completes in 2 rounds.
             self.assertEqual(rounds, 2)
         q3, rem3, r3 = _run_crypten(
             _party_exact_truncmod,
             world_size=3,
-            overrides={"encoder.truncation": "onehot_ars_3r"},
+            overrides={"encoder.truncation": "step_ars_3r"},
         )
         np.testing.assert_array_equal(q3, vals >> 13)
         np.testing.assert_array_equal(rem3, vals - ((vals >> 13) << 13))
         self.assertEqual(r3, 3)
-        # OneHot-ARS truncation picks the fused path whatever `mpc.cmp` is,
+        # Step-ARS truncation picks the fused path whatever `mpc.cmp` is,
         # so GMW comparisons add no `[rem < 0]` correction rounds.
         for trunc, exp_rounds in (
-            ("onehot_ars_floor", 2),
-            ("onehot_ars_3r_floor", 3),
-            ("onehot_ars", 2),
+            ("step_ars_floor", 2),
+            ("step_ars_3r_floor", 3),
+            ("step_ars", 2),
         ):
             qg, remg, rg = _run_crypten(
                 _party_exact_truncmod,
@@ -552,18 +548,18 @@ class TestOneHotComparison(unittest.TestCase):
             )
             self.assertEqual(rg, exp_rounds, trunc)
 
-    def test_onehot_ars_2r_and_3r_exact_2pc_and_3pc(self):
+    def test_step_ars_2r_and_3r_exact_2pc_and_3pc(self):
         cases = (
-            ("onehot_ars", True, 2, 2),
-            ("onehot_ars_floor", False, 2, 2),
-            ("onehot_ars_3r", True, 3, 2),
-            ("onehot_ars_3r_floor", False, 3, 2),
-            ("onehot_ars", True, 2, 3),
-            ("onehot_ars_3r_floor", False, 3, 3),
+            ("step_ars", True, 2, 2),
+            ("step_ars_floor", False, 2, 2),
+            ("step_ars_3r", True, 3, 2),
+            ("step_ars_3r_floor", False, 3, 2),
+            ("step_ars", True, 2, 3),
+            ("step_ars_3r_floor", False, 3, 3),
         )
         for mode, round_nearest, exp_rounds, ws in cases:
             res = _run_crypten(
-                _party_onehot_ars_sweep,
+                _party_step_ars_sweep,
                 world_size=ws,
                 overrides={"encoder.truncation": mode},
             )
@@ -576,13 +572,13 @@ class TestOneHotComparison(unittest.TestCase):
                 )
                 self.assertEqual(stats[0], exp_rounds)
 
-    def test_onehot_ars_batch_and_dealer_parity(self):
+    def test_step_ars_batch_and_dealer_parity(self):
         for mode, round_nearest, exp_rounds in (
-            ("onehot_ars", True, 2),
-            ("onehot_ars_3r_floor", False, 3),
+            ("step_ars", True, 2),
+            ("step_ars_3r_floor", False, 3),
         ):
             got, rds = _run_crypten(
-                _party_onehot_ars_batch,
+                _party_step_ars_batch,
                 world_size=3,
                 overrides={"encoder.truncation": mode},
             )
@@ -593,12 +589,12 @@ class TestOneHotComparison(unittest.TestCase):
                 np.testing.assert_array_equal(arr, (vals + off) >> m)
 
             on = _run_crypten(
-                _party_onehot_ars_record_replay,
+                _party_step_ars_record_replay,
                 world_size=2,
                 overrides={"encoder.truncation": mode},
             )
             sim = _run_crypten(
-                _party_onehot_ars_record_replay,
+                _party_step_ars_record_replay,
                 world_size=2,
                 overrides={
                     "encoder.truncation": mode,
@@ -621,9 +617,9 @@ class TestOneHotComparison(unittest.TestCase):
         b = np.asarray(
             [[1.5, -0.25], [2.0, 3.5], [-1.0, 0.75]], dtype=np.float64
         )
-        for mode in ("onehot_ars", "onehot_ars_3r"):
+        for mode in ("step_ars", "step_ars_3r"):
             prod, mm = _run_crypten(
-                _party_onehot_ars_mul_matmul,
+                _party_step_ars_mul_matmul,
                 world_size=3,
                 overrides={"encoder.truncation": mode},
             )
@@ -636,7 +632,7 @@ class TestOneHotComparison(unittest.TestCase):
             with cfg.temp_override(
                 {
                     "communicator.verbose": True,
-                    "encoder.truncation": "onehot_ars",
+                    "encoder.truncation": "step_ars",
                 }
             ):
                 tr = bundle_gen.trace(_trace_ars_step, world_size=2)
@@ -648,7 +644,7 @@ class TestOneHotComparison(unittest.TestCase):
                 world_size=2,
                 overrides={
                     "mpc.dealer": "files",
-                    "encoder.truncation": "onehot_ars",
+                    "encoder.truncation": "step_ars",
                 },
             )
             self.assertEqual(rds, 2)
@@ -656,7 +652,7 @@ class TestOneHotComparison(unittest.TestCase):
             self.assertEqual(got.shape, (4,))
 
     def test_dealer_mode_parity_3round_and_2round(self):
-        for cmp_mode, rounds in (("onehot_3r", 3), ("onehot_2r", 2)):
+        for cmp_mode, rounds in (("step_3r", 3), ("step_2r", 2)):
             on = _run_crypten(
                 _party_record_replay_parity,
                 world_size=2,
@@ -700,13 +696,13 @@ class TestOneHotComparison(unittest.TestCase):
     def test_layout_validation_guards(self):
         # Must reject tiny chunk sizes before allocating exponential monomials.
         with self.assertRaises(ValueError):
-            onehot_kernels.fixed_layout("ltz", 48, 1, f2_monos=True)
+            step_kernels.fixed_layout("ltz", 48, 1, f2_monos=True)
         with self.assertRaises(ValueError):
-            onehot_kernels.fixed_layout("eqz", 48, 1, f2_monos=False)
+            step_kernels.fixed_layout("eqz", 48, 1, f2_monos=False)
         with self.assertRaises(ValueError):
-            onehot_kernels.mode_k_and_neg("multi_0")
+            step_kernels.mode_k_and_neg("multi_0")
         with self.assertRaises(ValueError):
-            onehot_kernels.mode_k_and_neg("multi_-2")
+            step_kernels.mode_k_and_neg("multi_-2")
 
 
 if __name__ == "__main__":

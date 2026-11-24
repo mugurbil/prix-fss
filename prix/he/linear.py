@@ -533,7 +533,7 @@ def _lift_plain_bits_limit():
 
     The lift takes the sign of D in [-t, t), so t = 2^plain_bits must fit the
     comparison's exact range. FSS is exact for |x| < 2^(fss_bits - 2). The
-    one-hot comparison is sized per call to plain_bits + 2 bits and GMW covers
+    step comparison is sized per call to plain_bits + 2 bits and GMW covers
     the whole ring, so neither limits t below the ring. Returns (limit, config
     key that sets it).
     """

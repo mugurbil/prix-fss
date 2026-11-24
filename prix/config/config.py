@@ -217,17 +217,17 @@ METHOD_KEYS = {
 
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
-_CMP_MODES = ("onehot_3r", "onehot_2r", "gmw")
-# The single source of truth for `encoder.truncation` modes. Each OneHot-ARS
-# mode maps to the `prix.onehot.onehot_ars` keyword arguments it selects.
+_CMP_MODES = ("step_3r", "step_2r", "gmw")
+# The single source of truth for `encoder.truncation` modes. Each Step-ARS
+# mode maps to the `prix.step.step_ars` keyword arguments it selects.
 SIGMA_ARS_MODES = ("sigma_ars", "sigma_ars_floor")
-ONEHOT_ARS_MODES = {
-    "onehot_ars": {"round_nearest": True, "f2_monos": False},
-    "onehot_ars_floor": {"round_nearest": False, "f2_monos": False},
-    "onehot_ars_3r": {"round_nearest": True, "f2_monos": True},
-    "onehot_ars_3r_floor": {"round_nearest": False, "f2_monos": True},
+STEP_ARS_MODES = {
+    "step_ars": {"round_nearest": True, "f2_monos": False},
+    "step_ars_floor": {"round_nearest": False, "f2_monos": False},
+    "step_ars_3r": {"round_nearest": True, "f2_monos": True},
+    "step_ars_3r_floor": {"round_nearest": False, "f2_monos": True},
 }
-TRUNCATION_MODES = ("prob", *SIGMA_ARS_MODES, *ONEHOT_ARS_MODES)
+TRUNCATION_MODES = ("prob", *SIGMA_ARS_MODES, *STEP_ARS_MODES)
 LUT_INDEXING_MODES = ("exact", "prob", "wave", "sigma")
 
 

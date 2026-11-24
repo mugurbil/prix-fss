@@ -23,7 +23,7 @@ except ImportError:
 import prix
 import prix.communicator as comm
 from prix.config import cfg
-from prix.config.config import ONEHOT_ARS_MODES
+from prix.config.config import STEP_ARS_MODES
 from prix.encoder import DATATYPE
 from prix.encoder import to_jax
 
@@ -102,19 +102,19 @@ def _eval_bior_lut(x, lut_table, truncation):
     return msb.evaluate_bior_lut(lut_table, lsb, truncation)
 
 
-_ONEHOT_ARS_FLOOR_MODES = tuple(
-    k for k, v in ONEHOT_ARS_MODES.items() if not v["round_nearest"]
+_STEP_ARS_FLOOR_MODES = tuple(
+    k for k, v in STEP_ARS_MODES.items() if not v["round_nearest"]
 )
 
 
 def _exact_truncmod(x, m):
     """Returns `(floor(x / 2^m), x mod 2^m)` without FSS (`lut_indexing=exact`).
 
-    With N >= 2 parties and either OneHot comparisons or an
-    `encoder.truncation` OneHot-ARS mode active (whatever `mpc.cmp` is), uses
-    fused $N$-party OneHot-ARS (exact floor) directly on the single Round-1
+    With N >= 2 parties and either Step comparisons or an
+    `encoder.truncation` Step-ARS mode active (whatever `mpc.cmp` is), uses
+    fused $N$-party Step-ARS (exact floor) directly on the single Round-1
     opening `c` (2 rounds and `8 + (2C-1)/8` B/elem online, or 3 rounds under
-    `onehot_ars_3r*`), then derives the exact remainder `x - 2^m * q` locally.
+    `step_ars_3r*`), then derives the exact remainder `x - 2^m * q` locally.
     Otherwise falls back to the configured TruncPr corrected by `[rem < 0]`.
     """
     m_i = int(m)
@@ -126,14 +126,14 @@ def _exact_truncmod(x, m):
     from prix import comparisons
 
     trunc_mode = cfg.encoder.truncation
-    ars_mode = ONEHOT_ARS_MODES.get(trunc_mode)
-    if comparisons.onehot_active() or (
+    ars_mode = STEP_ARS_MODES.get(trunc_mode)
+    if comparisons.step_active() or (
         ars_mode is not None and comm.get().get_world_size() >= 2
     ):
-        from prix import onehot
+        from prix import step
 
         use_f2 = ars_mode is not None and ars_mode["f2_monos"]
-        q = onehot.onehot_ars(x, m_i, round_nearest=False, f2_monos=use_f2)
+        q = step.step_ars(x, m_i, round_nearest=False, f2_monos=use_f2)
         rem = x.clone()
         rem.share = x.share - q.share * jnp.int64(1 << m_i)
         return q, rem
@@ -255,14 +255,14 @@ def _msb_onehot_normalize(
     with IgnoreEncodings([xs, S]):
         prod = xs * S
     shift = f + P - int(out_bits)
-    # sigma_ars and onehot_ars[_3r] already add half-ULP for round-half-up
+    # sigma_ars and step_ars[_3r] already add half-ULP for round-half-up
     # inside trunc_pr; floor-mode ARS still needs an explicit half-ULP shift.
     if (
         round_nearest
         and shift > 0
         and (
             comm.fss_active(cfg.encoder.truncation == "sigma_ars_floor")
-            or cfg.encoder.truncation in _ONEHOT_ARS_FLOOR_MODES
+            or cfg.encoder.truncation in _STEP_ARS_FLOOR_MODES
         )
     ):
         if comm.get().get_rank() == 0:

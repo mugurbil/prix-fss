@@ -5,14 +5,14 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Dealer-assisted 2- and 3-round N-party OneHot kernels over Z_{2^64}.
+"""Dealer-assisted 2- and 3-round N-party Step kernels over Z_{2^64}.
 
-Implements Pi_OneHot-3R (3-round F_2+daBit, small key default: `mpc.cmp:
-"onehot_3r"`) and Pi_OneHot-Cmp (2-round Z_{2^64} monomials: `mpc.cmp:
-"onehot_2r"`) from "Two-Round Dishonest-Majority Comparisons over Z_{2^l} in
-the Preprocessing Model" (Ugurbil, 2026), together with Beaver-free fused ReLU,
-shared-r multi-threshold gating, and fused faithful deterministic truncation
-(Pi_OneHot-ARS / Pi_OneHot-3R-ARS) for any N >= 2 computing parties.
+Implements Pi_Cmp^(3) (3-round F_2+daBit, small key default:
+`mpc.cmp: "step_3r"`) and Pi_Cmp (2-round Z_{2^64} monomials:
+`mpc.cmp: "step_2r"`) from "Two-Round Dishonest-Majority Comparisons over
+Z_{2^l} in the Preprocessing Model" (Ugurbil, 2026), together with Beaver-free
+fused ReLU, shared-r multi-threshold gating, and fused faithful deterministic
+truncation (Pi_Trunc / Pi_Trunc^(3)) for any N >= 2 computing parties.
 
 Packed dealer block layout (`blk`, shape `(n, width)`):
   - 2-round (`f2_monos=False`):
@@ -36,7 +36,7 @@ import jax.numpy as jnp
 import numpy as np
 
 DATATYPE = jnp.int64
-_ONEHOT_EVAL_CHUNK = 1 << 15
+_STEP_EVAL_CHUNK = 1 << 15
 
 
 class Layout(NamedTuple):
@@ -220,9 +220,9 @@ def mode_k_and_neg(mode: str) -> tuple[int, bool]:
     if mode_s.startswith("multi_"):
         k = int(mode_s[6:])
         if k < 1:
-            raise ValueError(f"Unknown onehot mode: {mode!r}")
+            raise ValueError(f"Unknown step mode: {mode!r}")
         return k, False
-    raise ValueError(f"Unknown onehot mode: {mode!r}")
+    raise ValueError(f"Unknown step mode: {mode!r}")
 
 
 def block_xor_words(lay: Layout, mode: str) -> int:
@@ -445,7 +445,7 @@ def _cdf_masked_bits_chunked(
 
 def cdf_masked_bits(c, cdf_share, m_share, lay: Layout):
     """Local round-1 step: XOR shares of e_k = y_k ^ m_k using CDF."""
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_masked_bits_block(c, cdf_share, m_share, lay)
     return _cdf_masked_bits_chunked(c, cdf_share, m_share, lay, chunk_size)
@@ -507,7 +507,7 @@ def cdf_multi_masked_bits(c_list, cdf_share, m_multi_share, lay: Layout):
     """Shared-r round-1 step with independent masks per threshold."""
     if not c_list:
         return jnp.zeros((0, cdf_share.shape[0], lay.nvars), dtype=DATATYPE)
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c_list[0].shape[0] <= chunk_size:
         return _cdf_multi_masked_bits_block(
             c_list, cdf_share, m_multi_share, lay
@@ -564,7 +564,7 @@ def _coeffs_arith(e, lay: Layout):
 
 
 # ------------------------------------------------------------------------------
-# 3-round F_2 + daBit local evaluation (Pi_OneHot-3R, default)
+# 3-round F_2 + daBit local evaluation (Pi_Cmp^(3), default)
 # ------------------------------------------------------------------------------
 
 
@@ -674,7 +674,7 @@ def f2_output_xor_share(
     c, e, blk_share, lay: Layout, is_rank0: bool, col_offset: int = 0
 ):
     """Local round-2 step for 3-round F_2 variant: XOR share of [x<0]/[x==0]."""
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _f2_output_xor_block(
             c, e, blk_share, lay, is_rank0, col_offset=col_offset
@@ -748,7 +748,7 @@ def ars_finish(
 
 
 # ------------------------------------------------------------------------------
-# 2-round Z_{2^64} monomial local evaluation (Pi_OneHot-Cmp)
+# 2-round Z_{2^64} monomial local evaluation (Pi_Cmp)
 # ------------------------------------------------------------------------------
 
 
@@ -822,7 +822,7 @@ def cdf_output_share(
     c, e, g_share, lay: Layout, is_rank0: bool, col_offset: int = 0
 ):
     """Local round-2 step: arithmetic share of [x < 0] or [x == 0]."""
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_output_share_block(
             c, e, g_share, lay, is_rank0, col_offset=col_offset
@@ -971,7 +971,7 @@ def cdf_relu_output_shares(
     g_col_offset: int = 0,
 ):
     """Local round-2 step for fused 2-round ReLU without Beaver mul."""
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_relu_output_block(
             c,
@@ -1087,7 +1087,7 @@ def cdf_multi_output_shares(
     """Evaluate 2-round arithmetic output shares for K thresholds."""
     if not c_list:
         return jnp.zeros((0, g_concat_share.shape[0]), dtype=DATATYPE)
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c_list[0].shape[0] <= chunk_size:
         return _cdf_multi_output_block(
             c_list,
@@ -1298,7 +1298,7 @@ def cdf_ltz_abs_lt_output_shares(
     col_offset: int = 0,
 ):
     """Reconstruct 2-round output shares for (ltz, check[, neg_part])."""
-    chunk_size = int(_ONEHOT_EVAL_CHUNK)
+    chunk_size = int(_STEP_EVAL_CHUNK)
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_ltz_abs_lt_output_block(
             c,

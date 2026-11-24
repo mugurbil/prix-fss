@@ -35,13 +35,13 @@ from prix.dealer.kernels import _sim_matmul_triple_jit
 from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
-from prix.dealer.kernels import _sim_onehot_jit
 from prix.dealer.kernels import _sim_prob_trunc_rng_and_pre_jit
 from prix.dealer.kernels import _sim_prob_trunc_rng_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
+from prix.dealer.kernels import _sim_step_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
 from prix.dealer.kernels import _sim_wave_full_key_jit
 from prix.encoder import DATATYPE
@@ -363,7 +363,7 @@ class SimulatedDealer(Dealer):
             device=(device, replicated_device(device)),
         )
 
-    def generate_onehot(
+    def generate_step(
         self,
         n,
         kind,
@@ -373,25 +373,25 @@ class SimulatedDealer(Dealer):
         f2_monos=True,
         device=None,
     ):
-        """Generate OneHot comparison / ARS material for `n` elements."""
-        from prix.onehot import kernels as onehot_kernels
+        """Generate Step comparison / ARS material for `n` elements."""
+        from prix.step import kernels as step_kernels
 
         if device is None:
             device = self.device
         n = int(n)
-        lay = onehot_kernels.resolve_layout(
+        lay = step_kernels.resolve_layout(
             kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
         )
-        k_masks, _ = onehot_kernels.mode_k_and_neg(mode)
-        width = onehot_kernels.block_width(lay, mode)
-        bits = onehot_kernels.preproc_bits(lay, n, mode)
+        k_masks, _ = step_kernels.mode_k_and_neg(mode)
+        width = step_kernels.block_width(lay, mode)
+        bits = step_kernels.preproc_bits(lay, n, mode)
         is_rank0 = self.rank == 0
         _acct_preproc(bits)
         tot = n * (1 + k_masks + width)
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             tot, n * (1 + k_masks) if is_rank0 else 0
         )
-        shares = _sim_onehot_jit(
+        shares = _sim_step_jit(
             c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
         )
         return _wrap_shares(

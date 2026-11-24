@@ -323,14 +323,14 @@ def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
 
 
 @prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
-def _sim_onehot_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
-    from prix.onehot import kernels as onehot_kernels
+def _sim_step_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
+    from prix.step import kernels as step_kernels
 
-    k_masks, _ = onehot_kernels.mode_k_and_neg(mode)
+    k_masks, _ = step_kernels.mode_k_and_neg(mode)
     is_vec_m = mode not in ("cmp", "relu", "ars")
     m_shape = (n, k_masks) if is_vec_m else (n,)
-    width = onehot_kernels.block_width(lay, mode)
-    n_xor = onehot_kernels.block_xor_words(lay, mode)
+    width = step_kernels.block_width(lay, mode)
+    n_xor = step_kernels.block_xor_words(lay, mode)
 
     d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
     d_m = _przs_block_chunked(
@@ -343,7 +343,7 @@ def _sim_onehot_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         m = rm[n:].reshape(m_shape)
 
         def val_fn(row0, rows):
-            return onehot_kernels.dealer_material(
+            return step_kernels.dealer_material(
                 jax.lax.dynamic_slice_in_dim(r, row0, rows),
                 jax.lax.dynamic_slice_in_dim(m, row0, rows),
                 lay,

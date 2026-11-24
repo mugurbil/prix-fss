@@ -404,15 +404,15 @@ def set_mode(mode, device=None, overrides=None):
         selects the piece over 64-bit inputs, then a sign-corrected product
         (3 rounds per activation, SIGMA's ARS truncation)
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), 3-round
-        OneHot comparisons (or GMW via `mpc.cmp="gmw"`) and probabilistic
+        Step comparisons (or GMW via `mpc.cmp="gmw"`) and probabilistic
         truncation (`TruncPr`)
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
-        (no LUTs) with 3-round OneHot comparisons; PUMA's own approximations
+        (no LUTs) with 3-round Step comparisons; PUMA's own approximations
         are the 'puma' variant in benchmarks/variants_ablation.py
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with 3-round OneHot comparisons and probabilistic truncation
+        with 3-round Step comparisons and probabilistic truncation
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
-        with 3-round OneHot comparisons, probabilistic truncation and PriX's
+        with 3-round Step comparisons, probabilistic truncation and PriX's
         softmax
 
     HE linear layers are not a mode: set `mpc.he_linear: True` (through

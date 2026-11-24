@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Faithful N-party deterministic truncation (Pi_OneHot-ARS / 3R-ARS)."""
+"""Faithful N-party deterministic truncation (Pi_Trunc / Pi_Trunc^(3))."""
 
 import jax
 import jax.numpy as jnp
@@ -17,7 +17,7 @@ from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
 from prix.encoder import DATATYPE
 from prix.encoder import to_jax
-from prix.onehot import kernels as onehot_kernels
+from prix.step import kernels as step_kernels
 
 _ARS_GAP_BITS = 62
 
@@ -25,10 +25,10 @@ _ARS_GAP_BITS = 62
 def _ars_single_finish(c, b_lo_sh, blk_sh, lay, m_i, is_rank0):
     """Extract `(r_hi, r_msb)` columns from `blk_sh` and finish ARS."""
     if lay.f2_monos:
-        hi_col = lay.total_words + onehot_kernels.mono_words(lay) + 1
+        hi_col = lay.total_words + step_kernels.mono_words(lay) + 1
     else:
         hi_col = lay.total_words + len(lay.monos)
-    return onehot_kernels.ars_finish(
+    return step_kernels.ars_finish(
         c,
         b_lo_sh,
         blk_sh[:, hi_col],
@@ -38,14 +38,14 @@ def _ars_single_finish(c, b_lo_sh, blk_sh, lay, m_i, is_rank0):
     )
 
 
-def onehot_ars(
+def step_ars(
     x,
     shift: int,
     *,
     round_nearest: bool = True,
     f2_monos: bool = False,
 ):
-    """Exact $N$-party faithful deterministic ARS via fused OneHot borrow.
+    """Exact $N$-party faithful deterministic ARS via fused Step borrow.
 
     Computes `floor((x + 2^(m-1)) / 2^m)` (`round_nearest=True`) or exact
     `floor(x / 2^m)` (`round_nearest=False`) for signed `x` within the 1-bit
@@ -58,20 +58,20 @@ def onehot_ars(
     - `f2_monos=True`: 3 rounds (`F_2` + daBit), `8 + 2C/8` B/elem online
       (72.125 B storage and 8.75 B online at `m=16`).
     """
-    return onehot_ars_batch(
+    return step_ars_batch(
         [(x, shift)], round_nearest=round_nearest, f2_monos=f2_monos
     )[0]
 
 
-def onehot_ars_batch(
+def step_ars_batch(
     items,
     *,
     round_nearest: bool = True,
     f2_monos: bool = False,
 ):
-    """Truncate `(x, m)` pairs together in 2 (or 3) rounds via OneHot-ARS.
+    """Truncate `(x, m)` pairs together in 2 (or 3) rounds via Step-ARS.
 
-    Each pair follows `onehot_ars`; all pairs share each round's opening.
+    Each pair follows `step_ars`; all pairs share each round's opening.
     """
     from prix.array import Array
     from prix.array import Ptype
@@ -81,7 +81,7 @@ def onehot_ars_batch(
         ringprobe.record("trunc_prob", x.share)
         if int(m) > max_shift:
             raise ValueError(
-                f"onehot_ars requires 0 < shift <= {max_shift}, got shift={m}"
+                f"step_ars requires 0 < shift <= {max_shift}, got shift={m}"
             )
 
     if comm.get().get_world_size() == 1:
@@ -119,10 +119,10 @@ def onehot_ars_batch(
         if m_i <= 0 or n_i == 0:
             meta.append(("noop", x, None))
             continue
-        lay = onehot_kernels.resolve_layout(
+        lay = step_kernels.resolve_layout(
             "ars", m_i, chunk_bits, f2_monos=use_f2
         )
-        r, m_sh, blk = dealer.generate_onehot(
+        r, m_sh, blk = dealer.generate_step(
             n_i,
             "ars",
             m_i,
@@ -158,7 +158,7 @@ def onehot_ars_batch(
         r1_off += n_i
         c_list.append(c_i)
         r2_parts.append(
-            onehot_kernels.cdf_masked_bits(
+            step_kernels.cdf_masked_bits(
                 c_i, blk.share, m_sh.share, lay
             ).reshape(-1)
         )
@@ -175,10 +175,10 @@ def onehot_ars_batch(
             nb = n_i * lay.nvars
             e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
             r2_off += nb
-            b_xor = onehot_kernels.f2_output_xor_share(
+            b_xor = step_kernels.f2_output_xor_share(
                 c_i, e_i, blk.share, lay, is_rank0, col_offset=lay.total_words
             )
-            d_bit = onehot_kernels.extract_dabit_bit(m_sh.share)
+            d_bit = step_kernels.extract_dabit_bit(m_sh.share)
             r3_parts.append(b_xor ^ d_bit)
         u_cat = reveal_packed_bits(jnp.concatenate(r3_parts, axis=0))
 
@@ -191,8 +191,8 @@ def onehot_ars_batch(
             m_i, n_i, lay, _, blk = info
             u_i = u_cat[r3_off : r3_off + n_i]
             r3_off += n_i
-            d_off = lay.total_words + onehot_kernels.mono_words(lay)
-            b_lo = onehot_kernels.f2_b2a_finish(
+            d_off = lay.total_words + step_kernels.mono_words(lay)
+            b_lo = step_kernels.f2_b2a_finish(
                 u_i, blk.share[:, d_off], is_rank0
             )
             y_flat = _ars_single_finish(
@@ -218,7 +218,7 @@ def onehot_ars_batch(
         nb = n_i * lay.nvars
         e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
         r2_off += nb
-        b_lo = onehot_kernels.cdf_output_share(
+        b_lo = step_kernels.cdf_output_share(
             c_i, e_i, blk.share, lay, is_rank0, col_offset=lay.total_words
         )
         y_flat = _ars_single_finish(c_i, b_lo, blk.share, lay, m_i, is_rank0)

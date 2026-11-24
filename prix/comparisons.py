@@ -5,24 +5,24 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Unified MPC comparison dispatcher across FSS, OneHot, and GMW backends."""
+"""Unified MPC comparison dispatcher across FSS, Step, and GMW backends."""
 
 import prix.communicator as comm
 from prix.config import cfg
 
-CMP_MODES = ("onehot_3r", "onehot_2r", "gmw")
+CMP_MODES = ("step_3r", "step_2r", "gmw")
 
 
 def cmp_method() -> str:
-    """Return `mpc.cmp`: 'onehot_3r' (default), 'onehot_2r', or 'gmw'."""
-    m = str(getattr(cfg.mpc, "cmp", "onehot_3r") or "onehot_3r").strip().lower()
+    """Return `mpc.cmp`: 'step_3r' (default), 'step_2r', or 'gmw'."""
+    m = str(getattr(cfg.mpc, "cmp", "step_3r") or "step_3r").strip().lower()
     if m not in CMP_MODES:
         raise ValueError(f"mpc.cmp must be one of {CMP_MODES}, got {m!r}")
     return m
 
 
 def active_backend() -> str:
-    """Return active backend: 'fss', 'onehot_3r', 'onehot_2r', or 'gmw'."""
+    """Return active backend: 'fss', 'step_3r', 'step_2r', or 'gmw'."""
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         return "fss"
     if comm.get().get_world_size() < 2:
@@ -30,9 +30,9 @@ def active_backend() -> str:
     return cmp_method()
 
 
-def onehot_active() -> bool:
-    """Return True when comparisons use 2- or 3-round OneHot (N >= 2)."""
-    return active_backend() in ("onehot_3r", "onehot_2r")
+def step_active() -> bool:
+    """Return True when comparisons use 2- or 3-round Step (N >= 2)."""
+    return active_backend() in ("step_3r", "step_2r")
 
 
 def max_real_bits():
@@ -41,7 +41,7 @@ def max_real_bits():
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
         return nbits - 2 - f
-    if cmp_method() in ("onehot_3r", "onehot_2r"):
+    if cmp_method() in ("step_3r", "step_2r"):
         nbits = int(getattr(cfg.mpc, "cmp_bits", 48) or 48)
         return nbits - 1 - f
     return None
@@ -49,7 +49,7 @@ def max_real_bits():
 
 def cmp_bit_bound() -> int:
     """Return the active comparison bit width bound for padding calculations."""
-    if onehot_active():
+    if step_active():
         return int(getattr(cfg.mpc, "cmp_bits", 48))
     return int(getattr(cfg.mpc, "fss_bits", 64))
 
@@ -63,15 +63,15 @@ def ltz(x, nbits=None, widen: bool = False):
 
         ringprobe.record("cmp", x.share)
         return fss.fss_ltz(x)
-    if backend in ("onehot_3r", "onehot_2r"):
-        from prix import onehot
+    if backend in ("step_3r", "step_2r"):
+        from prix import step
 
-        return onehot.onehot_cmp(
+        return step.step_cmp(
             x,
             "ltz",
             nbits=nbits,
             widen=widen,
-            f2_monos=(backend == "onehot_3r"),
+            f2_monos=(backend == "step_3r"),
         )
     from prix import circuit
 
@@ -81,15 +81,15 @@ def ltz(x, nbits=None, widen: bool = False):
 def eqz(x, nbits=None, widen: bool = False):
     """Return 1 for elements == 0 and 0 otherwise (precision=0)."""
     backend = active_backend()
-    if backend in ("onehot_3r", "onehot_2r"):
-        from prix import onehot
+    if backend in ("step_3r", "step_2r"):
+        from prix import step
 
-        return onehot.onehot_cmp(
+        return step.step_cmp(
             x,
             "eqz",
             nbits=nbits,
             widen=widen,
-            f2_monos=(backend == "onehot_3r"),
+            f2_monos=(backend == "step_3r"),
         )
     from prix import circuit
 
@@ -99,7 +99,7 @@ def eqz(x, nbits=None, widen: bool = False):
 def neq(x, nbits=None, widen: bool = False):
     """Return 1 for elements != 0 and 0 otherwise (precision=0)."""
     backend = active_backend()
-    if backend in ("onehot_3r", "onehot_2r"):
+    if backend in ("step_3r", "step_2r"):
         return 1 - eqz(x, nbits=nbits, widen=widen)
     from prix import circuit
 
@@ -113,11 +113,11 @@ def relu(x, return_ltz: bool = False):
         from prix import fss
 
         return fss.fss_relu(x, return_ltz=return_ltz)
-    if backend in ("onehot_3r", "onehot_2r"):
-        from prix import onehot
+    if backend in ("step_3r", "step_2r"):
+        from prix import step
 
-        return onehot.onehot_relu(
-            x, return_ltz=return_ltz, f2_monos=(backend == "onehot_3r")
+        return step.step_relu(
+            x, return_ltz=return_ltz, f2_monos=(backend == "step_3r")
         )
     from prix import circuit
 
@@ -127,7 +127,7 @@ def relu(x, return_ltz: bool = False):
 def abs_val(x, return_ltz: bool = False):
     """Return `|x|` (and optionally `x < 0`)."""
     backend = active_backend()
-    if backend in ("fss", "onehot_3r", "onehot_2r"):
+    if backend in ("fss", "step_3r", "step_2r"):
         if return_ltz:
             relu_x, is_neg = relu(x, return_ltz=True)
             return 2 * relu_x - x, is_neg
@@ -144,14 +144,14 @@ def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
         from prix import fss
 
         return fss.fss_ltz_and_abs_lt(x, width, return_neg_part=return_neg_part)
-    if backend in ("onehot_3r", "onehot_2r"):
-        from prix import onehot
+    if backend in ("step_3r", "step_2r"):
+        from prix import step
 
-        return onehot.onehot_ltz_and_abs_lt(
+        return step.step_ltz_and_abs_lt(
             x,
             width,
             return_neg_part=return_neg_part,
-            f2_monos=(backend == "onehot_3r"),
+            f2_monos=(backend == "step_3r"),
         )
     from prix import circuit
 
@@ -173,16 +173,16 @@ def lt_multi(
         return fss.fss_lt_multi_const(
             x, thresholds, thresholds_are_raw=thresholds_are_raw
         )
-    if backend in ("onehot_3r", "onehot_2r"):
-        from prix import onehot
+    if backend in ("step_3r", "step_2r"):
+        from prix import step
 
-        return onehot.onehot_lt_multi(
+        return step.step_lt_multi(
             x,
             thresholds,
             thresholds_are_raw=thresholds_are_raw,
             nbits=nbits,
             widen=widen,
-            f2_monos=(backend == "onehot_3r"),
+            f2_monos=(backend == "step_3r"),
         )
     from prix import circuit
 
@@ -198,10 +198,10 @@ def max_pairwise(x, y):
         from prix import fss
 
         return fss.fss_max_pairwise(x, y)
-    if backend in ("onehot_3r", "onehot_2r"):
-        from prix import onehot
+    if backend in ("step_3r", "step_2r"):
+        from prix import step
 
-        return y + onehot.onehot_relu(x - y, f2_monos=(backend == "onehot_3r"))
+        return y + step.step_relu(x - y, f2_monos=(backend == "step_3r"))
     from prix import circuit
 
     return circuit.gmw_max_pairwise(x, y)
