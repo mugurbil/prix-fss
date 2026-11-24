@@ -294,11 +294,11 @@ stage_inkling() {
 
 stage_comparisons() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --n 64 --repeats 2 $PRG_FLAGS $LOADF \
+    "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --n 64 --repeats 2 --online-only $PRG_FLAGS $LOADF \
       --out "$OUT/comparisons_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks local,lan,wan --n 4096 --repeats 10 $PRG_FLAGS $LOADF \
+  "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks local,lan,wan --n 4096 --repeats 10 --online-only $PRG_FLAGS $LOADF \
     --out "$OUT/comparisons_cpu_${CPU}.json"
 }
 
@@ -587,7 +587,7 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
     --out "$OUT/fss_baselines_prix_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device cpu \
     --modes curl_gmw,curl,shaft,spline --prix-inline --prix-online-only --comm-stats \
-    --llm-models BertBase \
+    --skip-micro --llm-models BertBase \
     --max-load "${PRIX_MAX_LOAD:-2.0}" $PRG_FLAGS $LOADF \
     --warmup 2 --repeats 5 --llm-warmup 1 --llm-repeats 5 \
     --crypten-root "$ROOT/baselines/third_party/curl" \

@@ -93,10 +93,10 @@ MUTED = "#888888"
 
 def load_json(filename):
     """Load a benchmark result JSON file from `RESULTS`, or return None."""
+    import make_tables
+
     p = os.path.join(RESULTS, filename)
     if not os.path.exists(p):
-        import make_tables
-
         p = make_tables.resolve(filename)
     if not p or not os.path.exists(p):
         print(
@@ -105,7 +105,7 @@ def load_json(filename):
         )
         return None
     with open(p) as f:
-        return json.load(f)
+        return make_tables._alias_extrapolated(json.load(f))
 
 
 def _load_cpu_crypten():

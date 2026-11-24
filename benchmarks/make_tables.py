@@ -3406,12 +3406,23 @@ CMP_BACKENDS = [
 CMP_OPS = [("ltz", "sign"), ("relu", "ReLU"), ("trunc", "trunc.")]
 
 
+def _fmt_rhu(val, ndigits):
+    """Format `val` with round-half-up to `ndigits` decimal places."""
+    from decimal import ROUND_HALF_UP
+    from decimal import Decimal
+
+    q = Decimal(10) ** (-int(ndigits))
+    return str(Decimal(str(float(val))).quantize(q, rounding=ROUND_HALF_UP))
+
+
 def cmp_micro_table(d, name="comparisons_cpu.json"):
     r"""Write paper/tables/cmp_micro.tex for paper/comparison.tex.
 
     One row per (backend, op) from benchmark_comparisons.py: rounds, online
-    bytes sent per party, preprocessing bytes per party, and median wall-clock
-    latency on emulated LAN and WAN across the measured party counts N.
+    bytes sent per party, materialized preprocessing storage per party,
+    optional offline generation time (when run with --online-only), and median
+    wall-clock latency on emulated LAN and WAN across the measured party
+    counts N.
     """
     if not d:
         return
@@ -3423,8 +3434,19 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
         v = d.get(f"{net}/N{n}/{backend}") or {}
         return (v.get("ops") or {}).get(op)
 
-    def ms(st):
-        return "--" if not st else f"{st['time_s'] * 1e3:.1f}"
+    def ref_of(n, backend, op):
+        for net in ("local", "lan", "wan"):
+            st = get(net, n, backend, op)
+            if st is not None:
+                return st
+        return None
+
+    def ms(st, key="time_s"):
+        return (
+            "--"
+            if (not st or st.get(key) is None)
+            else _fmt_rhu(st[key] * 1e3, 1)
+        )
 
     parties = sorted(
         {
@@ -3436,11 +3458,18 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
     if not parties:
         parties = [2, 3]
     has_lan = any(k.startswith("lan/") for k in d)
+    has_offline = any(
+        (ref_of(n, b, o) or {}).get("time_offline_s") is not None
+        for n in parties
+        for b, _ in CMP_BACKENDS
+        for o, _ in CMP_OPS
+    )
 
     lines = []
+    preproc_varies = False
     for backend, label in CMP_BACKENDS:
         for op, op_label in CMP_OPS:
-            refs = [get("local", n, backend, op) for n in parties]
+            refs = [ref_of(n, backend, op) for n in parties]
             ref = next((r for r in refs if r is not None), None)
             if not ref:
                 continue
@@ -3448,18 +3477,31 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
             r_non = [x for x in r_vals if x != "--"]
             rounds_s = r_non[0] if len(set(r_non)) <= 1 else " / ".join(r_vals)
             p_vals = [
-                f"{r['key_bytes_per_elem']:.1f}" if r else "--" for r in refs
+                _fmt_rhu(r["key_bytes_per_elem"], 1) if r else "--"
+                for r in refs
             ]
             p_non = [x for x in p_vals if x != "--"]
+            if len(set(p_non)) > 1:
+                preproc_varies = True
             preproc_s = p_non[0] if len(set(p_non)) <= 1 else " / ".join(p_vals)
             on_cols = [
-                f"{r['online_bytes_per_elem']:.2f}" if r else "--" for r in refs
+                _fmt_rhu(r["online_bytes_per_elem"], 2) if r else "--"
+                for r in refs
             ]
+            off_cols = []
+            if has_offline:
+                off_cols.append(ms(refs[0], "time_offline_s"))
             lat_cols = []
             if has_lan:
                 lat_cols.extend(ms(get("lan", n, backend, op)) for n in parties)
             lat_cols.extend(ms(get("wan", n, backend, op)) for n in parties)
-            row = [label, op_label, rounds_s] + on_cols + [preproc_s] + lat_cols
+            row = (
+                [label, op_label, rounds_s]
+                + on_cols
+                + [preproc_s]
+                + off_cols
+                + lat_cols
+            )
             lines.append(" & ".join(row) + " \\\\")
     if not lines:
         return
@@ -3471,12 +3513,23 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
         entries=entries,
     )
     p_hdr = " / ".join(f"$N{{=}}{n}$" for n in parties)
+    preproc_hdr = (
+        f"Preproc.\\ B ({p_hdr})" if preproc_varies else r"Preproc.\ B"
+    )
+    off_hdr = [f"Offline ms ($N{{=}}{parties[0]}$)"] if has_offline else []
+    lan_prefix = "Online LAN" if has_offline else "LAN"
+    wan_prefix = "Online WAN" if has_offline else "WAN"
     head_cols = (
         ["Protocol", "Op", f"Rounds ({p_hdr})"]
         + [f"Online B ($N{{=}}{n}$)" for n in parties]
-        + [r"Preproc.\ B"]
-        + ([f"LAN ms ($N{{=}}{n}$)" for n in parties] if has_lan else [])
-        + [f"WAN ms ($N{{=}}{n}$)" for n in parties]
+        + [preproc_hdr]
+        + off_hdr
+        + (
+            [f"{lan_prefix} ms ($N{{=}}{n}$)" for n in parties]
+            if has_lan
+            else []
+        )
+        + [f"{wan_prefix} ms ($N{{=}}{n}$)" for n in parties]
     )
     n_num = len(head_cols) - 2
     head = " & ".join(head_cols) + " \\\\\n\\midrule\n"

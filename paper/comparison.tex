@@ -1189,12 +1189,12 @@ We implemented every protocol in PriX, a JAX/XLA framework for MPC over $\Zsixty
 Table~\ref{tab:cmp_micro} compares $\Pi_{\mathsf{Cmp}}$, $\Pi^{(3)}_{\mathsf{Cmp}}$, PriX's GMW carry-lookahead comparison and, at $N = 2$, SIGMA-style DCF comparison, on sign, fused ReLU and truncation by $16$ bits at $n = 48$.
 
 \paragraph{Setup.}
-Each entry is the median of $10$ timed runs on $4{,}096$ elements after one untimed warm-up, with fresh correlated randomness per run. Parties run as local processes connected either through shared memory or through TCP with an emulated network: LAN ($0.1\text{ ms}$ one-way, $10\text{ Gbit/s}$) and WAN ($20\text{ ms}$ one-way, $100\text{ Mbit/s}$). Rounds and bytes are counted by the transport; online bytes are sent by one party in total (to all $N - 1$ peers), and preprocessing bytes are what one party holds. The driver is \texttt{benchmarks/benchmark\_comparisons.py} (stage \texttt{comparisons} of \texttt{benchmarks/run\_studies.sh}); every number in the table is generated from its committed results with recorded provenance.
+Each entry is the median of $10$ timed runs on $4{,}096$ elements after one untimed warm-up, with fresh correlated randomness per run generated and staged beforehand (\texttt{dealer.record}/\texttt{replay}) so offline generation time and online LAN/WAN latency are timed separately. Parties run as local processes connected either through shared memory or through TCP with an emulated network: LAN ($0.1\text{ ms}$ one-way, $10\text{ Gbit/s}$) and WAN ($20\text{ ms}$ one-way, $100\text{ Mbit/s}$). Rounds and bytes are counted by the transport; online bytes are sent by one party in total (to all $N - 1$ peers), and preprocessing bytes are the materialized storage one party holds at $\lambda = 128$ (including the $16\text{ B}$ root seed for DCF keys, matching Tables~\ref{tab:main_comp} and~\ref{tab:fused_comp}; PriX's 1-bit DCF folds $q$ into the leaf and stores $1$ fewer bit than the unpacked count in Appendix~\ref{app:baselines}). The driver is \texttt{benchmarks/benchmark\_comparisons.py} (stage \texttt{comparisons} of \texttt{benchmarks/run\_studies.sh}); every number in the table is generated from its committed results with recorded provenance.
 
 \begin{table}[t!]
 \centering
 \small
-\caption{Measured costs per element in PriX at $n = 48$ over $\Zsixtyfour$ for $N \in \{2, 3, 4\}$: online rounds, bytes one party sends in total, preprocessing one party holds, and median latency for $4{,}096$ elements on the emulated LAN and WAN.}
+\caption{Measured costs per element in PriX at $n = 48$ over $\Zsixtyfour$ for $N \in \{2, 3, 4\}$: online rounds, bytes one party sends in total, materialized preprocessing storage one party holds, median offline preprocessing generation time ($N = 2$), and median online latency for $4{,}096$ elements on the emulated LAN and WAN.}
 \label{tab:cmp_micro}
 \restable{\textwidth}{cmp_micro}
 \end{table}

@@ -928,6 +928,7 @@ def main(argv=None):
                     else ["--max-load", str(args.max_load)]
                 ),
                 "--comm-stats",
+                "--skip-micro",
                 "--llm-models",
                 "BertBase",
                 "--crypten-root",
@@ -946,8 +947,6 @@ def main(argv=None):
                 pytorch_json,
                 "--overwrite",
             ]
-            if args.smoke:
-                pt_cmd.append("--skip-micro")
             subprocess.run(pt_cmd, env=child_env, check=True)
 
         prix_doc = _load_json(prix_json) if prix_json else None

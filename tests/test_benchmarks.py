@@ -4681,3 +4681,168 @@ def test_benchmark_audit_regression_fixes(tmp_path):
     )
     assert p_ok.returncode == 0, p_ok.stderr
     assert (td_ok / "baselines_glue.tex").exists()
+
+
+def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
+    tmp_path, monkeypatch
+):
+    """Verify fig_tradeoff aliasing, TputDec macros, and cmp_micro_table."""
+    import json
+
+    import benchmark_comparisons as bc
+    import make_tables as mt
+    import plot_paper as pp
+    import tables_throughput as ttp
+
+    # 1. plot_paper.load_json aliases *_extrapolated so fig_tradeoff renders
+    res_dir = tmp_path / "res"
+    fig_dir = tmp_path / "figs"
+    res_dir.mkdir()
+    fig_dir.mkdir()
+    fss_doc = {
+        "spline": {
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "block_rounds": 42,
+                    "total_rounds_extrapolated": 504,
+                    "total_key_gb_1p_l128_extrapolated": 7.5,
+                    "mae": 1e-4,
+                }
+            }
+        },
+        "sigma": {
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "block_rounds": 76,
+                    "total_rounds_extrapolated": 912,
+                    "total_key_gb_1p_l128_extrapolated": 24.0,
+                    "mae": 2e-3,
+                }
+            }
+        },
+    }
+    (res_dir / "fss_modes_cpu_testcpu.json").write_text(json.dumps(fss_doc))
+    monkeypatch.setattr(pp, "RESULTS", str(res_dir))
+    monkeypatch.setattr(pp, "FIGS", str(fig_dir))
+    monkeypatch.setattr(mt, "RES", str(res_dir))
+    assert pp.plot_fig_tradeoff() is True
+    assert (fig_dir / "fig_tradeoff.pdf").stat().st_size > 0
+
+    # 2. prix.tex throughput decode macros match tables_throughput.macros()
+    prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    assert "TputDecSmollmBlock" not in prix_tex
+    for key in (
+        "TputDecSmollm2BlockSplineLocalPeakTokMin",
+        "TputDecSmollm2BlockSplineWanPeakTokMin",
+        "TputDecSmollm2BlockSplineWanPipeX",
+    ):
+        assert f"\\res{{{key}}}" in prix_tex
+    assert ttp._camel("smollm2_block") == "Smollm2Block"
+
+    # 3. benchmark_comparisons --online-only and cmp_micro_table formatting
+    args = bc.parse_args(["--online-only", "--parties", "2,3"])
+    assert args.online_only is True and args.parties == [2, 3]
+    good_env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+
+    def _op(rds, on_b, key_b, t_s, off_s):
+        return {
+            "rounds": rds,
+            "online_bytes_per_elem": on_b,
+            "key_bytes_per_elem": key_b,
+            "time_s": t_s,
+            "time_offline_s": off_s,
+        }
+
+    cmp_doc = {
+        "local/N2/step_2r": {
+            "network": "local",
+            "parties": 2,
+            "backend": "step_2r",
+            "_env": good_env,
+            "ops": {
+                "ltz": _op(2, 9.125, 840.0, 0.001, 0.002),
+                "trunc": _op(2, 8.375, 128.0, 0.001, 0.0015),
+            },
+        },
+        "local/N3/step_2r": {
+            "network": "local",
+            "parties": 3,
+            "backend": "step_2r",
+            "_env": good_env,
+            "ops": {
+                "ltz": _op(2, 18.25, 840.0, 0.0012, 0.0021),
+                "trunc": _op(2, 16.75, 128.0, 0.0012, 0.0016),
+            },
+        },
+        "local/N2/gmw": {
+            "network": "local",
+            "parties": 2,
+            "backend": "gmw",
+            "_env": good_env,
+            "ops": {"ltz": _op(8, 168.0, 272.125, 0.002, 0.003)},
+        },
+        "local/N3/gmw": {
+            "network": "local",
+            "parties": 3,
+            "backend": "gmw",
+            "_env": good_env,
+            "ops": {"ltz": _op(15, 656.0, 536.125, 0.005, 0.004)},
+        },
+        "local/N2/fss": {
+            "network": "local",
+            "parties": 2,
+            "backend": "fss",
+            "_env": good_env,
+            "ops": {
+                "ltz": _op(2, 8.125, 688.25, 0.001, 0.0025),
+                "trunc": _op(1, 8.0, 432.0, 0.0008, 0.0018),
+            },
+        },
+        "lan/N2/step_2r": {
+            "network": "lan",
+            "parties": 2,
+            "backend": "step_2r",
+            "_env": good_env,
+            "ops": {
+                "ltz": _op(2, 9.125, 840.0, 0.0015, 0.002),
+                "trunc": _op(2, 8.375, 128.0, 0.0014, 0.0015),
+            },
+        },
+        "wan/N2/step_2r": {
+            "network": "wan",
+            "parties": 2,
+            "backend": "step_2r",
+            "_env": good_env,
+            "ops": {
+                "ltz": _op(2, 9.125, 840.0, 0.082, 0.002),
+                "trunc": _op(2, 8.375, 128.0, 0.081, 0.0015),
+            },
+        },
+    }
+    cmp_dir = tmp_path / "cmp"
+    cmp_dir.mkdir()
+    p_cmp, td_cmp = _run_make_tables(
+        cmp_dir, {"comparisons_cpu_test.json": cmp_doc}
+    )
+    assert p_cmp.returncode == 0, p_cmp.stderr
+    tex = (td_cmp / "cmp_micro.tex").read_text()
+    assert "Offline ms ($N{=}2$)" in tex
+    assert "Online LAN ms ($N{=}2$)" in tex
+    assert "Online WAN ms ($N{=}2$)" in tex
+    assert "Preproc.\\ B ($N{=}2$ / $N{=}3$)" in tex
+    # Round-half-up: 9.125 -> 9.13, 8.125 -> 8.13, 688.25 -> 688.3
+    assert "9.13 & 18.25 & 840.0 & 2.0 & 1.5" in tex
+    assert "8.13 & -- & 688.3 & 2.5" in tex
+    assert "DCF (FSS, $N = 2$) & trunc. & 1 & 8.00 & -- & 432.0 & 1.8" in tex
+
+    # 4. run_studies.sh passes --online-only for comparisons and --skip-micro
+    rs_src = open(os.path.join(BENCH, "run_studies.sh")).read()
+    assert "benchmark_comparisons.py" in rs_src and "--online-only" in rs_src
+    assert "--skip-micro --llm-models BertBase" in rs_src

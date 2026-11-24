@@ -16,13 +16,17 @@ inputs, with a simulated dealer (cost measurement only):
 All comparisons use n = --bits (mpc.cmp_bits / mpc.fss_bits). Operations:
   ltz       1{x < 0}
   relu      (max(x, 0), 1{x < 0}) fused
-  trunc     faithful deterministic truncation by 16 bits (Step backends only)
+  trunc     faithful deterministic truncation by 16 bits (Step & FSS/SIGMA ARS)
 
 For each (network, N, backend, op) we report medians over --repeats timed runs
 after one untimed warm-up (benchmark_fss_modes._timed): rounds, online bytes
-sent by ONE party, preprocessing bytes ONE party receives, wall-clock time and
-MAE against float64. Each variant records provenance.variant_env() in the party
-process after its overrides.
+sent by ONE party, materialized preprocessing storage ONE party holds (at
+lambda = 128; including the 16 B root seed for FSS DCF keys to match Step and
+GMW storage accounting), wall-clock time and MAE against float64. With
+--online-only, each repeat records correlated randomness via dealer.record
+first (measuring offline generation time as time_offline_s / time_offline_ms)
+and times only the replay online phase (time_s / time_ms). Each variant records
+provenance.variant_env() in the party process after its overrides.
 """
 
 import argparse
@@ -44,6 +48,11 @@ BACKENDS = ("step_2r", "step_3r", "gmw", "fss")
 OPS = ("ltz", "relu", "trunc")
 NETWORKS = ("local", "lan", "wan")
 TRUNC_SHIFT = 16
+# prix.dealer._acct_fss_key omits the 128-bit DCF root seed (seed-derivable),
+# while Step and GMW accounting report full materialized per-party storage
+# including seed-derivable masks/shares. Adding 16 B aligns FSS storage with
+# Step/GMW and with paper/comparison.tex Tables 3 and 5.
+FSS_ROOT_SEED_BYTES = 16.0
 
 
 def _apply_backend(backend, bits, prng=None, fss_prg=None):
@@ -71,6 +80,10 @@ def _op_fn(op, backend, x):
         return lambda: comparisons.ltz(x)
     if op == "relu":
         return lambda: comparisons.relu(x, return_ltz=True)[0]
+    if backend == "fss":
+        from prix import fss
+
+        return lambda: fss.sigma_ars_trunc(x, TRUNC_SHIFT, round_nearest=True)
     from prix import step
 
     return lambda: step.step_ars(
@@ -91,51 +104,76 @@ def _party_main(args, network):
     """Run every backend and op in one party session."""
     import jax
 
+    prev_online_only = _fm.ONLINE_ONLY
+    _fm.ONLINE_ONLY = bool(args.online_only)
     c = prix.comm.get()
     c.set_verbosity(True)  # count rounds and bytes
     n_parties = c.get_world_size()
     rng = np.random.RandomState(1234)
     x_np = rng.uniform(-1000.0, 1000.0, size=args.n).astype(np.float32)
     out = {}
-    for backend in args.backends:
-        if backend == "fss" and n_parties != 2:
-            continue
-        _apply_backend(backend, args.bits, args.prng, args.fss_prg)
-        key = f"{network}/N{n_parties}/{backend}"
-        res = {
-            "network": network,
-            "parties": n_parties,
-            "backend": backend,
-            "bits": int(args.bits),
-            "n": int(args.n),
-            "ops": {},
-        }
-        res["_env"] = provenance.variant_env(
-            extra={"variant": key, "network": network}
-        )
-        for op in args.ops:
-            if op == "trunc" and backend not in ("step_2r", "step_3r"):
+    try:
+        for backend in args.backends:
+            if backend == "fss" and n_parties != 2:
                 continue
-            x = prix.array(x_np, src=0)
-            _, st = _fm._timed(
-                _op_fn(op, backend, x), args.repeats, c, ref=_ref(op, x_np)
+            _apply_backend(backend, args.bits, args.prng, args.fss_prg)
+            key = f"{network}/N{n_parties}/{backend}"
+            res = {
+                "network": network,
+                "parties": n_parties,
+                "backend": backend,
+                "bits": int(args.bits),
+                "n": int(args.n),
+                "online_only": bool(args.online_only),
+                "ops": {},
+            }
+            res["_env"] = provenance.variant_env(
+                extra={
+                    "variant": key,
+                    "network": network,
+                    "online_only": bool(args.online_only),
+                }
             )
-            st["time_ms"] = st["time_s"] * 1000.0
-            st["online_bytes_per_elem"] = st["online_bytes_1p"] / args.n
-            st["key_bytes_per_elem"] = st["key_bytes_1p"] / args.n
-            res["ops"][op] = st
-            if c.get_rank() == 0:
-                print(
-                    f"{key:28s} {op:6s} rounds {st['rounds']:3d}  "
-                    f"online {st['online_bytes_per_elem']:8.3f} B  "
-                    f"preproc {st['key_bytes_per_elem']:9.2f} B  "
-                    f"{st['time_ms']:9.2f} ms",
-                    flush=True,
+            for op in args.ops:
+                if op == "trunc" and backend not in (
+                    "step_2r",
+                    "step_3r",
+                    "fss",
+                ):
+                    continue
+                x = prix.array(x_np, src=0)
+                _, st = _fm._timed(
+                    _op_fn(op, backend, x), args.repeats, c, ref=_ref(op, x_np)
                 )
-            del x
-            gc.collect()
-        out[key] = res
-        jax.clear_caches()
+                st["time_ms"] = st["time_s"] * 1000.0
+                if "time_offline_s" in st:
+                    st["time_offline_ms"] = st["time_offline_s"] * 1000.0
+                st["online_bytes_per_elem"] = st["online_bytes_1p"] / args.n
+                root_seed_b = FSS_ROOT_SEED_BYTES if backend == "fss" else 0.0
+                st["key_bytes_per_elem_cw"] = st["key_bytes_1p_l128"] / args.n
+                st["key_bytes_per_elem"] = (
+                    st["key_bytes_per_elem_cw"] + root_seed_b
+                )
+                res["ops"][op] = st
+                if c.get_rank() == 0:
+                    off_str = (
+                        f"  off {st['time_offline_ms']:8.2f} ms"
+                        if "time_offline_ms" in st
+                        else ""
+                    )
+                    print(
+                        f"{key:28s} {op:6s} rounds {st['rounds']:3d}  "
+                        f"online {st['online_bytes_per_elem']:8.3f} B  "
+                        f"preproc {st['key_bytes_per_elem']:9.2f} B  "
+                        f"{st['time_ms']:9.2f} ms{off_str}",
+                        flush=True,
+                    )
+                del x
+                gc.collect()
+            out[key] = res
+            jax.clear_caches()
+    finally:
+        _fm.ONLINE_ONLY = prev_online_only
     return out
 
 
@@ -157,6 +195,15 @@ def parse_args(argv=None):
     p.add_argument("--bits", type=int, default=48, help="comparison width n")
     p.add_argument("--n", type=int, default=4096, help="elements per op")
     p.add_argument("--repeats", type=int, default=10)
+    p.add_argument(
+        "--online-only",
+        action="store_true",
+        help=(
+            "record correlated randomness via dealer.record (measuring "
+            "offline generation as time_offline_s) and time only the replay "
+            "online phase as time_s"
+        ),
+    )
     p.add_argument(
         "--fss-prg", default=None, choices=["chacha", "aes128", "auto"]
     )
@@ -219,6 +266,7 @@ def main(argv=None):
         "bits": args.bits,
         "parties": args.parties,
         "networks": args.networks,
+        "online_only": bool(args.online_only),
         "loadavg_start": loadavg,
         "ignore_load": bool(args.ignore_load),
         "simulated_dealer": provenance.simulated_dealer(),
