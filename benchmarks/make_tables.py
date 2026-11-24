@@ -3397,6 +3397,95 @@ DOC_FILES = ("README.md", "docs/*.md")
 _BLOCK_RE = re.compile(r"<!-- generated:([A-Za-z0-9_]+):begin -->")
 
 
+CMP_BACKENDS = [
+    ("step_2r", r"$\Pi_{\mathsf{Cmp}}$ (2-round)"),
+    ("step_3r", r"$\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round)"),
+    ("gmw", "GMW carry-lookahead"),
+    ("fss", "DCF (FSS, $N = 2$)"),
+]
+CMP_OPS = [("ltz", "sign"), ("relu", "ReLU"), ("trunc", "trunc.")]
+
+
+def cmp_micro_table(d, name="comparisons_cpu.json"):
+    r"""Write paper/tables/cmp_micro.tex for paper/comparison.tex.
+
+    One row per (backend, op) from benchmark_comparisons.py: rounds, online
+    bytes sent per party, preprocessing bytes per party, and median wall-clock
+    latency on emulated LAN and WAN across the measured party counts N.
+    """
+    if not d:
+        return
+    entries = variant_entries(d)
+    if not guard("tab:cmp_micro", entries):
+        return
+
+    def get(net, n, backend, op):
+        v = d.get(f"{net}/N{n}/{backend}") or {}
+        return (v.get("ops") or {}).get(op)
+
+    def ms(st):
+        return "--" if not st else f"{st['time_s'] * 1e3:.1f}"
+
+    parties = sorted(
+        {
+            int(v["parties"])
+            for k, v in d.items()
+            if isinstance(v, dict) and "parties" in v and k != "_env"
+        }
+    )
+    if not parties:
+        parties = [2, 3]
+    has_lan = any(k.startswith("lan/") for k in d)
+
+    lines = []
+    for backend, label in CMP_BACKENDS:
+        for op, op_label in CMP_OPS:
+            refs = [get("local", n, backend, op) for n in parties]
+            ref = next((r for r in refs if r is not None), None)
+            if not ref:
+                continue
+            r_vals = [str(r["rounds"]) if r else "--" for r in refs]
+            r_non = [x for x in r_vals if x != "--"]
+            rounds_s = r_non[0] if len(set(r_non)) <= 1 else " / ".join(r_vals)
+            p_vals = [
+                f"{r['key_bytes_per_elem']:.1f}" if r else "--" for r in refs
+            ]
+            p_non = [x for x in p_vals if x != "--"]
+            preproc_s = p_non[0] if len(set(p_non)) <= 1 else " / ".join(p_vals)
+            on_cols = [
+                f"{r['online_bytes_per_elem']:.2f}" if r else "--" for r in refs
+            ]
+            lat_cols = []
+            if has_lan:
+                lat_cols.extend(ms(get("lan", n, backend, op)) for n in parties)
+            lat_cols.extend(ms(get("wan", n, backend, op)) for n in parties)
+            row = [label, op_label, rounds_s] + on_cols + [preproc_s] + lat_cols
+            lines.append(" & ".join(row) + " \\\\")
+    if not lines:
+        return
+    prov_row(
+        "tab:cmp_micro (comparison paper)",
+        "benchmark_comparisons.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    p_hdr = " / ".join(f"$N{{=}}{n}$" for n in parties)
+    head_cols = (
+        ["Protocol", "Op", f"Rounds ({p_hdr})"]
+        + [f"Online B ($N{{=}}{n}$)" for n in parties]
+        + [r"Preproc.\ B"]
+        + ([f"LAN ms ($N{{=}}{n}$)" for n in parties] if has_lan else [])
+        + [f"WAN ms ($N{{=}}{n}$)" for n in parties]
+    )
+    n_num = len(head_cols) - 2
+    head = " & ".join(head_cols) + " \\\\\n\\midrule\n"
+    write(
+        os.path.join(TABLES, "cmp_micro.tex"),
+        tabular("@{}ll" + "r" * n_num + "@{}", head + "\n".join(lines) + "\n"),
+    )
+
+
 def finalize_placeholders(docs=True):
     r"""Remove tables this run did not produce; mark unfilled docs blocks.
 
@@ -3644,6 +3733,7 @@ def main(argv=None):
     baseline_tables()
     fss_baseline_tables()
     decomp_external_table()
+    cmp_micro_table(load("comparisons_cpu.json"))
     audit_macros()
     write_macros()
     write_provenance()

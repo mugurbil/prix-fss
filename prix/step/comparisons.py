@@ -249,23 +249,22 @@ def step_ltz_and_abs_lt(x, width, return_neg_part: bool = False, f2_monos=None):
             is_rank0,
             col_offset=lay.total_words,
         )
-        d_bit_3 = step_kernels.extract_dabit_bit(m.share).T
-        u_3 = reveal_packed_bits(z_xor_3 ^ d_bit_3)
+        # 1{|x| < w} = 1{x - w < 0} ^ 1{x + (w - 1) < 0} over F_2 (for w >= 1),
+        # so only 2 daBits are needed instead of 3.
+        z_xor_2 = jnp.stack([z_xor_3[0], z_xor_3[1] ^ z_xor_3[2]], axis=0)
+        d_bit_2 = step_kernels.extract_dabit_bit(m.share[:, :2]).T
+        u_2 = reveal_packed_bits(z_xor_2 ^ d_bit_2)
         d_off = lay.total_words + 3 * step_kernels.mono_words(lay)
-        z1 = step_kernels.f2_b2a_finish(
-            u_3[1], blk.share[:, d_off + 1], is_rank0
+        check_sh = step_kernels.f2_b2a_finish(
+            u_2[1], blk.share[:, d_off + 1], is_rank0
         )
-        z2 = step_kernels.f2_b2a_finish(
-            u_3[2], blk.share[:, d_off + 2], is_rank0
-        )
-        check_sh = z1 - z2
         if return_neg_part:
             z0, _, neg_sh = step_kernels.f2_relu_finish(
                 c,
-                u_3[0],
+                u_2[0],
                 r.share,
                 blk.share[:, d_off],
-                blk.share[:, d_off + 3],
+                blk.share[:, d_off + 2],
                 x_flat,
                 is_rank0,
             )
@@ -289,7 +288,7 @@ def step_ltz_and_abs_lt(x, width, return_neg_part: bool = False, f2_monos=None):
                     ptype=Ptype.arithmetic,
                 ),
             )
-        z0 = step_kernels.f2_b2a_finish(u_3[0], blk.share[:, d_off], is_rank0)
+        z0 = step_kernels.f2_b2a_finish(u_2[0], blk.share[:, d_off], is_rank0)
         return (
             Array.from_shares(
                 z0.reshape(shape),

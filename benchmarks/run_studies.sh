@@ -27,6 +27,9 @@
 #                    fusefss, sigma, wave, grotto}, bert_base only, 10 repeats                  (~2 h)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
 #                    local, lan, wan                                                            (~15 min)
+#   comparisons      comparison paper micro-benchmark: Pi_Cmp (2-round), Pi_Cmp^(3), GMW, DCF on
+#                    sign / ReLU / truncation, N in {2,3,4}, local + emulated lan / wan, 4096 elements,
+#                    10 repeats                                                                 (~20 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
 #                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
@@ -287,6 +290,16 @@ stage_inkling() {
       --moe-routing "$r" --topk-method pairwise $PRG_FLAGS $LOADF \
       --out "$OUT/inkling_${r}_pairwise_cpu_${CPU}.json" || return 1
   done
+}
+
+stage_comparisons() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --n 64 --repeats 2 $PRG_FLAGS $LOADF \
+      --out "$OUT/comparisons_cpu_${CPU}.json"
+    return
+  fi
+  "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks local,lan,wan --n 4096 --repeats 10 $PRG_FLAGS $LOADF \
+    --out "$OUT/comparisons_cpu_${CPU}.json"
 }
 
 stage_dealer() {
@@ -587,7 +600,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main throughput dealer ablation glue_full prg training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
+STAGES_ALL="smoke fss_main throughput comparisons dealer ablation glue_full prg training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc
@@ -604,7 +617,7 @@ run_stage() {
 }
 
 if [[ $# -eq 0 ]]; then
-  sed -n '2,64p' "$0"
+  sed -n '2,67p' "$0"
   exit 2
 fi
 STAGES="$*"

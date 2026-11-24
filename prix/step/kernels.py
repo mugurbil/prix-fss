@@ -21,8 +21,12 @@ Packed dealer block layout (`blk`, shape `(n, width)`):
         (for `mode="ars"`: `[G, r_hi, r_msb]` with non-empty unsigned `G`)
   - 3-round (`f2_monos=True`):
       XOR prefix (`n_xor = total_words + K * mw`):  [cdf, G^{F2}_0..K-1]
-      Arithmetic suffix:                            [d_0, ..., d_{K-1}[, r*d_0]]
-        (for `mode="ars"`: `[d, r_hi, r_msb]`)
+        (each `G^{F2}` packs the 2^C - 1 merged values of the paper's
+        Theorem "The borrow over F_2": the Horner monomials whose F_2
+        coefficients coincide are XORed into one bit, with `q` folded into
+        the constant-coefficient group; see `Layout.f2_slot`, `Layout.f2_reps`)
+      Arithmetic suffix:                            [d_0, ..., d_{D-1}[, r*d_0]]
+        (with `D = mode_dabits(mode)`; for `mode="ars"`: `[d, r_hi, r_msb]`)
     where each daBit bit `d_t` is bit 63 of the corresponding 64-bit binary
     mask `m_t` (bits 0..nvars-1 mask Round-2 predicates; bit 63 is an
     independent uniform XOR-shared bit used only in Round 3).
@@ -53,6 +57,10 @@ class Layout(NamedTuple):
     eq_var: tuple
     monos: tuple  # monomial bitmasks T in Horner order (non-empty for "ars")
     f2_monos: bool = False
+    # F_2 merge: slot of each monomial in `monos`, and the representative
+    # monomial index of each slot (its F_2 coefficient is the slot's).
+    f2_slot: tuple = ()
+    f2_reps: tuple = ()
 
 
 def _build_layout(
@@ -87,6 +95,7 @@ def _build_layout(
         for i in range(n_c):
             eq_bit = 1 << eq_var[i]
             monos = monos + [t | eq_bit for t in monos]
+    f2_slot, f2_reps = _f2_merge(kind, n_c, eq_var, monos)
     return Layout(
         kind=kind,
         nbits=nbits,
@@ -99,7 +108,45 @@ def _build_layout(
         eq_var=eq_var,
         monos=tuple(monos),
         f2_monos=f2_monos,
+        f2_slot=f2_slot,
+        f2_reps=f2_reps,
     )
+
+
+def _f2_merge(kind: str, n_c: int, eq_var: tuple, monos: list):
+    """Group Horner monomials whose F_2 coefficients agree.
+
+    Over F_2 the coefficient of `m_{lt_i} m^U` (U in eq_{>i}) is
+    `e^W` with `W = eq_{>i} - U`, so all lt-monomials sharing `W` merge into
+    one preshared bit `Gamma_W`; eq-only monomials `m^U` stay alone, and the
+    constant slot (`q` for "ltz") joins the `W = {}` group. This gives
+    `2^C - 1` values for "ltz" and "ars" instead of `3 * 2^(C-1) - 1` (resp.
+    `- 2`), which is optimal over F_2. "eqz" is already optimal and is kept
+    one slot per monomial.
+    """
+    keys = []
+    for t in monos:
+        if kind == "eqz":
+            keys.append(("T", t))
+            continue
+        lts = [i for i in range(n_c) if (t >> i) & 1]
+        eqs = {i for i in range(1, n_c) if (t >> eq_var[i]) & 1}
+        if lts:
+            (i,) = lts
+            keys.append(("W", frozenset(range(i + 1, n_c)) - eqs))
+        elif t == 0:
+            keys.append(("W", frozenset()))
+        else:
+            keys.append(("U", t))
+    slot_of_key = {}
+    reps = []
+    slots = []
+    for idx, key in enumerate(keys):
+        if key not in slot_of_key:
+            slot_of_key[key] = len(reps)
+            reps.append(idx)
+        slots.append(slot_of_key[key])
+    return tuple(slots), tuple(reps)
 
 
 @functools.cache
@@ -135,12 +182,15 @@ def balanced_layout(
             continue
         widths = (w_lo,) * (c - rem) + (w_lo + 1,) * rem
         lut_words = sum(max(1, (1 << w) // 64) for w in widths)
-        if kind == "ltz":
-            n_monos = 3 * (1 << (c - 1)) - 1 if c >= 2 else 2
-        elif kind == "ars":
-            n_monos = 3 * (1 << (c - 1)) - 2 if c >= 2 else 1
-        else:
+        if kind == "eqz":
             n_monos = 1 << c
+        elif f2_monos:
+            # Merged F_2 values (optimal over F_2).
+            n_monos = (1 << c) - 1
+        elif kind == "ltz":
+            n_monos = 3 * (1 << (c - 1)) - 1 if c >= 2 else 2
+        else:
+            n_monos = 3 * (1 << (c - 1)) - 2 if c >= 2 else 1
         mono_words = (n_monos + 63) // 64 if f2_monos else n_monos
         cost = (lut_words + mono_words, c)
         if best_cost is None or cost < best_cost:
@@ -192,7 +242,7 @@ def resolve_layout(
     chunk_bits = int(chunk_bits)
     if chunk_bits == 0:
         return balanced_layout(
-            kind=kind, nbits=nbits, max_chunk=10, f2_monos=bool(f2_monos)
+            kind=kind, nbits=nbits, max_chunk=16, f2_monos=bool(f2_monos)
         )
     return fixed_layout(
         kind=kind, nbits=nbits, chunk_bits=chunk_bits, f2_monos=bool(f2_monos)
@@ -202,7 +252,7 @@ def resolve_layout(
 def mono_words(lay: Layout) -> int:
     """Number of 64-bit words for monomials G (bit-packed when f2_monos)."""
     if lay.f2_monos:
-        return (len(lay.monos) + 63) // 64
+        return (len(lay.f2_reps) + 63) // 64
     return len(lay.monos)
 
 
@@ -225,6 +275,20 @@ def mode_k_and_neg(mode: str) -> tuple[int, bool]:
     raise ValueError(f"Unknown step mode: {mode!r}")
 
 
+def mode_dabits(mode: str) -> int:
+    """Number of daBits needed in 3-round (`f2_monos=True`) mode.
+
+    For `ltz_abs_lt*`, the two threshold comparisons for `1{|x| < w}` are
+    XORed locally over F_2 before B2A, so only 2 daBits are needed for the
+    3 masked queries (`1{x < 0}` and `1{|x| < w}`).
+    """
+    mode_s = str(mode)
+    if mode_s in ("ltz_abs_lt", "ltz_abs_lt_neg"):
+        return 2
+    k_masks, _ = mode_k_and_neg(mode_s)
+    return k_masks
+
+
 def block_xor_words(lay: Layout, mode: str) -> int:
     """Number of leading XOR-shared words in `blk` for `(lay, mode)`."""
     k_masks, _ = mode_k_and_neg(mode)
@@ -236,11 +300,16 @@ def block_xor_words(lay: Layout, mode: str) -> int:
 def block_width(lay: Layout, mode: str) -> int:
     """Total 64-bit columns per element in `blk` for `(lay, mode)`."""
     k_masks, with_neg = mode_k_and_neg(mode)
+    k_dabits = mode_dabits(mode)
     mw = mono_words(lay)
     ars_extra = 2 if str(mode) == "ars" else 0
     if lay.f2_monos:
         return (
-            lay.total_words + k_masks * mw + k_masks + int(with_neg) + ars_extra
+            lay.total_words
+            + k_masks * mw
+            + k_dabits
+            + int(with_neg)
+            + ars_extra
         )
     return lay.total_words + (k_masks + int(with_neg)) * mw + ars_extra
 
@@ -248,8 +317,8 @@ def block_width(lay: Layout, mode: str) -> int:
 def preproc_bits(lay: Layout, n: int, mode: str) -> int:
     """Dealer bits per party for `n` elements of `(lay, mode)`."""
     k_masks, _ = mode_k_and_neg(mode)
-    # r (1 word) + m (k_masks words) + blk (width words) + k_masks daBit bits.
-    dabit_bits = k_masks if lay.f2_monos else 0
+    # r (1 word) + m (k_masks words) + blk (width words) + k_dabits daBit bits.
+    dabit_bits = mode_dabits(mode) if lay.f2_monos else 0
     return int(n) * (64 * (1 + k_masks + block_width(lay, mode)) + dabit_bits)
 
 
@@ -316,8 +385,15 @@ def _build_single_g_f2(r_u, m_single, lay: Layout):
     if lay.kind == "ltz":
         q = (r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
         g_bits = g_bits.at[:, 0].set(q)
+    # XOR each group of monomials with equal F_2 coefficients into one bit.
+    n_slots = len(lay.f2_reps)
+    g_bits = jax.ops.segment_sum(
+        g_bits.T,
+        jnp.asarray(np.asarray(lay.f2_slot, dtype=np.int32)),
+        num_segments=n_slots,
+    ).T & jnp.uint64(1)
     mw = mono_words(lay)
-    pad_len = mw * 64 - len(lay.monos)
+    pad_len = mw * 64 - n_slots
     if pad_len > 0:
         g_bits = jnp.pad(g_bits, ((0, 0), (0, pad_len)))
     shifts = jnp.arange(64, dtype=jnp.uint64)
@@ -347,8 +423,9 @@ def dealer_material(r, m, lay: Layout, mode: str = "cmp"):
     )
 
     if lay.f2_monos:
+        k_dabits = mode_dabits(mode)
         g_list = [_build_single_g_f2(r_u, mt, lay) for mt in m_cols]
-        d_list = [extract_dabit_bit(mt)[:, None] for mt in m_cols]
+        d_list = [extract_dabit_bit(mt)[:, None] for mt in m_cols[:k_dabits]]
         parts = [cdf] + g_list + d_list
         if with_neg:
             rd0 = (r * d_list[0][:, 0])[:, None]
@@ -603,7 +680,9 @@ def _f2_output_xor_block(
         b0 = c_poly[:, 0]
         coeff_bits = c_poly.at[:, 0].set(jnp.int64(0))
 
-    pad_len = mw * 64 - len(lay.monos)
+    # Coefficient of each merged slot = coefficient of its representative.
+    coeff_bits = coeff_bits[:, np.asarray(lay.f2_reps, dtype=np.int32)]
+    pad_len = mw * 64 - len(lay.f2_reps)
     c_bits = coeff_bits.astype(jnp.uint64)
     if pad_len > 0:
         c_bits = jnp.pad(c_bits, ((0, 0), (0, pad_len)))

@@ -210,7 +210,7 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
-  cmp: "step_3r"           # non-FSS comparison protocol (>= 2 parties): step_3r (3-round Pi_Cmp^(3) F2+daBit, 136 B key at 48b, default) | step_2r (2-round Pi_Cmp, 840 B key at 48b) | gmw (8-round Kogge-Stone A2B/B2A)
+  cmp: "step_3r"           # non-FSS comparison protocol (>= 2 parties): step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b, default) | step_2r (2-round Pi_Cmp, 840 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
   cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_3r / step_2r (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
   cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_3r / step_2r (0 = DP-balanced optimum; 1..16 = fixed width)
   masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)

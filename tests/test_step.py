@@ -342,26 +342,37 @@ def _trace_relu_step():
 
 class TestStepLayoutAndConfig(unittest.TestCase):
     def test_balanced_layout_sizes(self):
-        # 3-round F2+daBit at n=48: C=8, (5,6^7), 136.125 B ltz / 144.125 B relu
+        # 3-round F2+daBit at n=48: C=8, (5,6^7), 255 merged F2 values,
+        # 120.125 B ltz / 128.125 B relu
         lay3 = step_kernels.resolve_layout("ltz", 48, 0, f2_monos=True)
         self.assertEqual(lay3.chunk_widths, (5, 6, 6, 6, 6, 6, 6, 6))
-        self.assertEqual(step_kernels.preproc_bits(lay3, 1, "cmp"), 1089)
-        self.assertEqual(step_kernels.preproc_bits(lay3, 1, "relu"), 1153)
+        self.assertEqual(step_kernels.preproc_bits(lay3, 1, "cmp"), 961)
+        self.assertEqual(step_kernels.preproc_bits(lay3, 1, "relu"), 1025)
         self.assertEqual(
-            step_kernels.preproc_bits(lay3, 1, "ltz_abs_lt_neg"), 2179
+            step_kernels.preproc_bits(lay3, 1, "ltz_abs_lt_neg"), 1730
         )
 
-        # 3-round F2+daBit at n=64: C=9, (7,)*9, 264.125 B ltz / 272.125 B relu
+        # 3-round F2+daBit at n=64: C=9, (7,)*9, 232.125 B ltz / 240.125 B relu
         lay3_64 = step_kernels.resolve_layout("ltz", 64, 0, f2_monos=True)
         self.assertEqual(lay3_64.chunk_widths, (7,) * 9)
-        self.assertEqual(step_kernels.preproc_bits(lay3_64, 1, "cmp"), 2113)
-        self.assertEqual(step_kernels.preproc_bits(lay3_64, 1, "relu"), 2177)
+        self.assertEqual(step_kernels.preproc_bits(lay3_64, 1, "cmp"), 1857)
+        self.assertEqual(step_kernels.preproc_bits(lay3_64, 1, "relu"), 1921)
 
         # 2-round Z_{2^64} at n=48: C=5, (9,9,9,10,10), 840 B ltz / 1216 B relu
         lay2 = step_kernels.resolve_layout("ltz", 48, 0, f2_monos=False)
         self.assertEqual(lay2.chunk_widths, (9, 9, 9, 10, 10))
         self.assertEqual(step_kernels.preproc_bits(lay2, 1, "cmp"), 840 * 8)
         self.assertEqual(step_kernels.preproc_bits(lay2, 1, "relu"), 1216 * 8)
+
+        # 2-round at n=64 without a chunk cap: C=6, (10^3, 11^3), 1928 B
+        lay2_64 = step_kernels.resolve_layout("ltz", 64, 0, f2_monos=False)
+        self.assertEqual(lay2_64.chunk_widths, (10, 10, 10, 11, 11, 11))
+        self.assertEqual(step_kernels.preproc_bits(lay2_64, 1, "cmp"), 1928 * 8)
+
+        # Merged F2 values are 2^C - 1 (optimal over F_2) for ltz and ars.
+        for kind, nbits in (("ltz", 48), ("ltz", 64), ("ars", 16), ("ars", 30)):
+            lay = step_kernels.resolve_layout(kind, nbits, 0, f2_monos=True)
+            self.assertEqual(len(lay.f2_reps), 2 ** len(lay.chunk_widths) - 1)
 
         # Fused Step-ARS layouts (2R vs 3R):
         # m=13: 2R C=2 (6,7) 88 B; 3R C=2 (6,7) 72.125 B
