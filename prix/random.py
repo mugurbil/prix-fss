@@ -641,6 +641,8 @@ def _prg_raw(seed, offset_u64, shape, prg=None):
 _PRG_CHUNK_U64 = 1 << 22
 
 
+# `metal` is unused in the body: it is a static cache key, because `_prg_raw`
+# reads `metal_active()` at trace time and must not reuse a CPU trace.
 @functools.partial(
     jax.jit, static_argnames=("shape", "bitlength", "prg", "metal")
 )

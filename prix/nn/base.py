@@ -260,7 +260,7 @@ class Module:
 
     def to(self, *args, **kwargs):
         """Moves parameters, buffers, and child modules to the target device."""
-        device = args[0] if args else kwargs.get("device", None)
+        device = args[0] if args else kwargs.get("device")
         if device is not None and device not in ("arithmetic", "binary"):
             self._device = device
         for name, param in list(self._parameters.items()):
@@ -399,8 +399,6 @@ class Module:
 
 class Container(Module):
     """Base container module."""
-
-    pass
 
 
 class Sequential(Container):

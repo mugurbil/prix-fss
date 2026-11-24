@@ -505,7 +505,7 @@ def _crypten_prix(d):
     return d.get("prix", {}), "prix"
 
 
-def crypten_tables(d, tag, device_label):
+def crypten_tables(d, tag):
     """Write tab:<tag>_llm and tab:<tag>_ops bodies + speedup macros."""
     px_d, px_key = _crypten_prix(d)
     if not d or not all(
@@ -3501,8 +3501,8 @@ def main(argv=None):
         if obj is not None and path:
             _LOADED_FROM[id(obj)] = os.path.relpath(path, HERE)
 
-    crypten_tables(cpu, "cpu", "CPU")
-    gpu_ok = crypten_tables(gpu, "gpu", "GPU")
+    crypten_tables(cpu, "cpu")
+    gpu_ok = crypten_tables(gpu, "gpu")
     if gpu and gpu_ok:
         macro("CryptenGpuName", gpu_label(gpu, "gpu_model"))
     acc_md = accuracy_table(load("accuracy_sweep.json"))

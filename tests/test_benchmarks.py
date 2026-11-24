@@ -2613,7 +2613,7 @@ def test_crypten_outputs_accept_prix_online_only(tmp_path, monkeypatch):
         mt.MACROS.clear()
         mt.PROVENANCE.clear()
         mt.REFUSED.clear()
-        sp_llm, sp_ops = mt.crypten_tables(cpu, "cpu", "CPU")
+        sp_llm, sp_ops = mt.crypten_tables(cpu, "cpu")
         assert sp_llm and sp_ops
         assert not mt.REFUSED and len(mt.PROVENANCE) == 1
         assert (tab_dir / "cpu_llm.tex").exists()

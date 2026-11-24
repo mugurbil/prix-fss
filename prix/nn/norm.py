@@ -283,10 +283,6 @@ class _BatchNorm(Module):
 class BatchNorm1d(_BatchNorm):
     """1D batch normalization module."""
 
-    pass
-
 
 class BatchNorm2d(_BatchNorm):
     """2D batch normalization module."""
-
-    pass

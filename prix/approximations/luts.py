@@ -177,7 +177,6 @@ class LookupTables:
 
     def init(self, *args, **kwargs):
         """Initialize instance state (no-op for singleton)."""
-        pass
 
     @classmethod
     def _to_int64_np(cls, arr):
