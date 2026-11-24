@@ -299,7 +299,7 @@ ABLATION_VARIANTS = {
     ),
     "curl_2r": (
         "curl",
-        {"mpc.cmp_rounds": 2},
+        {"mpc.cmp": "onehot_2r"},
         "curl with 2-round ring-monomial Pi_OneHot-Cmp comparisons instead of "
         "3-round F_2+daBit Pi_OneHot-3R",
     ),

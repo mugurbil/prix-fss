@@ -268,7 +268,7 @@ RANDOMNESS_METHODS = (
             "generate_spk_triples",
             "B2A_rng",
             "generate_one_hot",
-            "generate_onehot_cmp",
+            "generate_onehot",
             "egk_trunc_pr_rng",
             "generate_trig_triple",
             "generate_dcf_key",

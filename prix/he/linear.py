@@ -547,13 +547,9 @@ def _lift_plain_bits_limit():
 
 def _lift_ltz(D, plain_bits):
     """Returns shares of [D < 0] for D in [-2^plain_bits, 2^plain_bits)."""
-    from prix import protocols
+    from prix import comparisons
 
-    if protocols._onehot_active():
-        return protocols._onehot_cmp(
-            D, "ltz", nbits=int(plain_bits) + 2, widen=True
-        )
-    return D._ltz()
+    return comparisons.ltz(D, nbits=int(plain_bits) + 2, widen=True)
 
 
 def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):

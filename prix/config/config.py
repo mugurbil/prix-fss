@@ -217,8 +217,16 @@ METHOD_KEYS = {
 
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
-_CMP_MODES = ("onehot", "gmw")
-_TRUNCATION_MODES = ("egk", "sigma_ars", "sigma_ars_floor")
+_CMP_MODES = ("onehot_3r", "onehot_2r", "gmw")
+_TRUNCATION_MODES = (
+    "egk",
+    "sigma_ars",
+    "sigma_ars_floor",
+    "onehot_ars",
+    "onehot_ars_floor",
+    "onehot_ars_3r",
+    "onehot_ars_3r_floor",
+)
 _LUT_INDEXING_MODES = ("exact", "egk", "wave", "sigma")
 
 
@@ -238,16 +246,6 @@ def _validate_mpc_entry(key, value):
                 f"unknown cfg.mpc.cmp {value!r} (expected one of {_CMP_MODES})"
             )
         return norm
-    if key == "cmp_rounds":
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, int)
-            or value not in (2, 3)
-        ):
-            raise ValueError(
-                f"cfg.mpc.cmp_rounds must be 2 or 3, got {value!r}"
-            )
-        return value
     if key == "cmp_bits":
         if (
             isinstance(value, bool)

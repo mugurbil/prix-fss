@@ -50,6 +50,12 @@ Simulated dealer key generation: `_sim_dcf_key_jit`, `_sim_wave_key_jit`,
 # ruff: noqa: F401
 
 import prix.communicator as comm
+from prix.communicator.bits import _BIT_SHIFTS_U64
+from prix.communicator.bits import _pack_bits_1d_jit
+from prix.communicator.bits import _unpack_bits_1d_jit
+from prix.communicator.bits import pack_bits
+from prix.communicator.bits import reveal_packed_bits
+from prix.communicator.bits import unpack_bits
 from prix.fss.comparisons import _b2a_combine_jit
 from prix.fss.comparisons import _ltz_abs_lt_combine_jit
 from prix.fss.comparisons import _radix4_e7_re7_jit
@@ -73,7 +79,6 @@ from prix.fss.embedding import dpf_one_hot_eval_jit
 from prix.fss.embedding import dpf_one_hot_gen_jit
 from prix.fss.embedding import embed_dpf_bits
 from prix.fss.embedding import fss_embed
-from prix.fss.primitives import _BIT_SHIFTS_U64
 from prix.fss.primitives import _CHACHA_ROUNDS_OK
 from prix.fss.primitives import _FSS_PRG_ALIASES
 from prix.fss.primitives import _SEED_MASK
@@ -103,21 +108,16 @@ from prix.fss.primitives import _is_lane0
 from prix.fss.primitives import _lane0
 from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
-from prix.fss.primitives import _pack_bits_1d_jit
 from prix.fss.primitives import _prg2
 from prix.fss.primitives import _prg4
 from prix.fss.primitives import _rotl32
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
-from prix.fss.primitives import _unpack_bits_1d_jit
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import fss_prg_lanes
 from prix.fss.primitives import fss_prg_tag
-from prix.fss.primitives import pack_bits
 from prix.fss.primitives import resolve_fss_prg_tag
-from prix.fss.primitives import reveal_packed_bits
 from prix.fss.primitives import seed_from_raw
-from prix.fss.primitives import unpack_bits
 from prix.fss.truncation import _ARS_GAP_BITS
 from prix.fss.truncation import SIGMA_ARS_MODES
 from prix.fss.truncation import _sigma_ars_eval_jit

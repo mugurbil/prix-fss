@@ -14,6 +14,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix
+from prix import comparisons
 from prix import protocols
 from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
 from prix.approximations.dispatch import _LUT_METHODS
@@ -61,14 +62,7 @@ _PUMA_GELU_F1 = (
 
 def _puma_gelu(self):
     """Evaluate PUMA / BumbleBee 4-segment GeLU with batched comparisons."""
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        from prix import fss
-
-        bits = fss.fss_lt_multi_const(self, [-4.0, -1.95, 3.0])
-    elif protocols._onehot_active():
-        bits = protocols._onehot_lt_multi(self, [-4.0, -1.95, 3.0])
-    else:
-        bits = prix.stack([self + 4.0, self + 1.95, self - 3.0]) < 0
+    bits = comparisons.lt_multi(self, [-4.0, -1.95, 3.0])
     polys = _poly_rows(
         self,
         [_PUMA_GELU_F0[1], _PUMA_GELU_F1[1]],
@@ -85,17 +79,7 @@ def _puma_sigmoid(self):
     [1, 2]. PUMA does not publish a SiLU/sigmoid polynomial; this is the exp +
     reciprocal sigmoid of SPU, which PUMA runs on.
     """
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        from prix import fss
-
-        relu_x, ltz = fss.fss_relu(self, return_ltz=True)
-        abs_x = 2 * relu_x - self
-    elif protocols._onehot_active():
-        relu_x, ltz = protocols._onehot_relu(self, return_ltz=True)
-        abs_x = 2 * relu_x - self
-    else:
-        ltz = self < 0
-        abs_x = self - 2 * (ltz * self)
+    abs_x, ltz = comparisons.abs_val(self, return_ltz=True)
     e = _puma_exp(-abs_x)
     d = 1 + e  # in [1, 2]
     w = 1.4571 - 0.5 * d  # (2.9142 - 2 (d/2)) / 2: initial 1/d on [1, 2]
@@ -105,22 +89,10 @@ def _puma_sigmoid(self):
 
 
 def _ltz_and_abs_lt(self, width, return_neg_part=False):
-    """Computes (self < 0, |self| < width) in a single batched _ltz() call."""
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        from prix import fss
-
-        return fss.fss_ltz_and_abs_lt(
-            self, width, return_neg_part=return_neg_part
-        )
-    if protocols._onehot_active():
-        return protocols._onehot_ltz_and_abs_lt(
-            self, width, return_neg_part=return_neg_part
-        )
-    ltz_all = prix.stack([self, self - width, -self - width])._ltz()
-    ltz, check = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
-    if return_neg_part:
-        return ltz, check, self * ltz
-    return ltz, check
+    """Computes (self < 0, |self| < width) in a single batched comparison."""
+    return comparisons.ltz_and_abs_lt(
+        self, width, return_neg_part=return_neg_part
+    )
 
 
 def _bior_wave(x, name, max_bits, size_cfg, left, right):
@@ -241,13 +213,7 @@ def sigmoid(self):
             truncation,
         )
     elif method == "reciprocal":
-        if protocols._onehot_active():
-            relu_x, ltz = protocols._onehot_relu(self, return_ltz=True)
-            pos_input = 2 * relu_x - self
-        else:
-            ltz = self._ltz()
-            sgn = 1 - 2 * ltz
-            pos_input = self.mul(sgn)
+        pos_input, ltz = comparisons.abs_val(self, return_ltz=True)
         with cfg.temp_override(
             {
                 "functions.exp.method": "limit",
@@ -756,13 +722,7 @@ def silu(self):
 
 def relu(self):
     """Computes a Rectified Linear function on the input tensor."""
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        from prix import fss
-
-        return fss.fss_relu(self)
-    if protocols._onehot_active():
-        return protocols._onehot_relu(self)
-    return self * self.ge(0)
+    return comparisons.relu(self)
 
 
 def hardtanh(self, min_value=-1, max_value=1):

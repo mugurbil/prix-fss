@@ -381,10 +381,10 @@ def _b2a_single_bit(xB):
     dealer = get_dealer()
     rA, rB = dealer.B2A_rng(xB.size(), device=xB.device)
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-        from prix import fss
+        from prix.communicator.bits import reveal_packed_bits
 
         comm.check_fss_parties()
-        z = fss.reveal_packed_bits(xB.share ^ rB.share)
+        z = reveal_packed_bits(xB.share ^ rB.share)
     else:
         z = (xB ^ rB).reveal()
     out_share = _b2a_combine(rA.share, z, comm.get().get_rank() == 0)
@@ -486,28 +486,24 @@ def b2a(self, precision=None, bits=None):
     return arithmetic_tensor
 
 
-def ltz(self):
-    """Return 1 for elements < 0 and 0 otherwise (precision=0)."""
+# ------------------------------------------------------------------------------
+# GMW carry-lookahead (SPK A2B/B2A) comparison protocols over Z_{2^64}
+# ------------------------------------------------------------------------------
+
+
+def gmw_ltz(x):
+    """Return 1 for elements < 0 and 0 otherwise via GMW SPK A2B/B2A."""
     from prix.array import Array
     from prix.array import Ptype
     import prix.communicator as comm
-    from prix.config import cfg
     from prix.dealer import get_dealer
     from prix.diagnostics import ringprobe
 
-    ringprobe.record("cmp", self.share)
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        from prix import fss
-
-        return fss.fss_ltz(self)
-    from prix import protocols
-
-    if protocols._onehot_active():
-        return protocols._onehot_cmp(self, "ltz")
+    ringprobe.record("cmp", x.share)
     if comm.get().get_world_size() == 2:
         dealer = get_dealer()
         if hasattr(dealer, "generate_ltz_rng_and_pre"):
-            is_rank0 = self.rank == 0
+            is_rank0 = x.rank == 0
             (
                 ed_share,
                 a0_sh,
@@ -518,10 +514,10 @@ def ltz(self):
                 c_all,
                 rA_sh,
                 rB_sh,
-            ) = dealer.generate_ltz_rng_and_pre(self.share, k_rounds=6)
+            ) = dealer.generate_ltz_rng_and_pre(x.share, k_rounds=6)
             ed = comm.get().all_reduce(ed_share, op="bxor")
             sp_share, ef_share = _a2b_post_and_spk_round0_pre(
-                self.share, c0_sh, ed, a0_sh, b0_sh, a_all, b_all, is_rank0
+                x.share, c0_sh, ed, a0_sh, b0_sh, a_all, b_all, is_rank0
             )
             for i in range(5):
                 ef = comm.get().all_reduce(ef_share, op="bxor")
@@ -531,7 +527,7 @@ def ltz(self):
             ef_last = comm.get().all_reduce(ef_share, op="bxor")
             z_share = _spk_round_last_and_ltz_b2a_pre(
                 sp_share,
-                self.share,
+                x.share,
                 ef_last,
                 a_all,
                 b_all,
@@ -544,27 +540,107 @@ def ltz(self):
             return Array.from_shares(
                 out_share,
                 precision=0,
-                device=self.device,
+                device=x.device,
                 ptype=Ptype.arithmetic,
             )
-    result = self._to_ptype(Ptype.binary)
+    result = x._to_ptype(Ptype.binary)
     result.share = (result.share >> jnp.int64(63)) & jnp.int64(1)
     result = _b2a_single_bit(result)
     result.precision = 0
     return result
 
 
-def eqz_2pc(self):
-    """Return 1 for elements == 0 in 2PC, 0 otherwise."""
+def gmw_eqz_2pc(x):
+    """Return 1 for elements == 0 in 2PC via propagate tree, 0 otherwise."""
     from prix.array import Array
     from prix.array import Ptype
 
-    xor_share = self.share if self.rank == 0 else -self.share
+    xor_share = x.share if x.rank == 0 else -x.share
     bitwise_equal = ~Array.from_shares(
-        xor_share, precision=0, device=self.device, ptype=Ptype.binary
+        xor_share, precision=0, device=x.device, ptype=Ptype.binary
     )
-    P = _p_circuit(bitwise_equal)
-    eq_bin = _get_sign_bit(P)
+    p_tree = _p_circuit(bitwise_equal)
+    eq_bin = _get_sign_bit(p_tree)
     result = eq_bin._to_ptype(Ptype.arithmetic, precision=0, bits=1)
     result.precision = 0
     return result
+
+
+def gmw_eqz(x):
+    """Return 1 for elements == 0 and 0 otherwise."""
+    import prix.communicator as comm
+
+    if comm.get().get_world_size() == 2:
+        return gmw_eqz_2pc(x)
+    return 1 - gmw_neq(x)
+
+
+def gmw_neq(x):
+    """Return 1 for elements != 0 and 0 otherwise."""
+    import prix.communicator as comm
+
+    if comm.get().get_world_size() == 2:
+        return 1 - gmw_eqz_2pc(x)
+    return type(x).stack([x, -x])._ltz().sum(0)
+
+
+def gmw_relu(x, return_ltz: bool = False):
+    """Return `max(x, 0)` (and optionally `x < 0`) via GMW comparison + mul."""
+    is_neg = gmw_ltz(x)
+    if return_ltz:
+        return x - x * is_neg, is_neg
+    return x * (1 - is_neg)
+
+
+def gmw_abs(x, return_ltz: bool = False):
+    """Return `|x|` (and optionally `x < 0`) via GMW comparison + mul."""
+    is_neg = gmw_ltz(x)
+    abs_x = x * (1 - 2 * is_neg)
+    if return_ltz:
+        return abs_x, is_neg
+    return abs_x
+
+
+def gmw_ltz_and_abs_lt(x, width, return_neg_part: bool = False):
+    """Compute `(x < 0, |x| < width[, x * (x < 0)])` in one batched _ltz()."""
+    import prix
+
+    ltz_all = prix.stack([x, x - width, -x - width])._ltz()
+    is_neg, check = ltz_all[0], ltz_all[1] + ltz_all[2] - 1
+    if return_neg_part:
+        return is_neg, check, x * is_neg
+    return is_neg, check
+
+
+def gmw_lt_multi(x, thresholds, thresholds_are_raw: bool = False):
+    """Compute stacked `[x < t_0, ..., x < t_{K-1}]` in one batched _ltz()."""
+    import prix
+    from prix.array import Array
+    from prix.array import Ptype
+
+    k = len(thresholds)
+    if k == 0:
+        return Array.from_shares(
+            jnp.zeros((0,) + x.size(), dtype=DATATYPE),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+    if thresholds_are_raw:
+        is_rank0 = x.rank == 0
+        rows = []
+        for t in thresholds:
+            t_i = jnp.int64(int(t))
+            sh = (x.share - t_i) if is_rank0 else x.share
+            rows.append(
+                Array.from_shares(sh, precision=x.precision, device=x.device)
+            )
+        return prix.stack(rows)._ltz()
+    return prix.stack([x - t for t in thresholds])._ltz()
+
+
+def gmw_max_pairwise(x, y):
+    """Return elementwise `max(x, y)` via GMW comparison + where."""
+    import prix
+
+    return prix.where(x >= y, x, y)

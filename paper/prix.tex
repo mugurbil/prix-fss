@@ -401,7 +401,7 @@ We implement each family from its paper and released code and use the family's o
 \begin{itemize}
     \item \textbf{Truncation.} Every preset uses interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$; Appendix~\ref{app:truncation}) rather than local share shifts~\cite{mohassel2017secureml,gupta2024sigma}, which PriX rejects unconditionally.
     \item \textbf{Gate and Fourier instantiations.} The \texttt{fusefss} preset evaluates FuseFSS's $m$-cutpoint DMPF piecewise-polynomial gates---sorting the $m$ masked cutpoints per element and secreting step deltas inside $m$ leaf-folded vector DCFs with fresh per-element masks and $\Pi^{\text{ARS}}$ truncation---and \texttt{shaft} samples its Fourier mask uniformly modulo $P \cdot 2^f$.
-    \item \textbf{Comparisons without FSS.} Presets of protocols that do not use FSS (\texttt{curl}, \texttt{shaft}, \texttt{poly}, \texttt{crypten}) compare with the 3-round $N$-party ring comparison protocol $\Pi_{\mathsf{OneHot\text{-}3R}}$ of Ugurbil~\cite{ugurbil2026onehot} (Appendix~\ref{app:onehot_cmp}); the 2-round variant $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ (\texttt{mpc.cmp\_rounds: 2}) and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remain selectable.
+    \item \textbf{Comparisons without FSS.} Presets of protocols that do not use FSS (\texttt{curl}, \texttt{shaft}, \texttt{poly}, \texttt{crypten}) compare with the 3-round $N$-party ring comparison protocol $\Pi_{\mathsf{OneHot\text{-}3R}}$ of Ugurbil~\cite{ugurbil2026onehot} (Appendix~\ref{app:onehot_cmp}); the 2-round variant $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ (\texttt{mpc.cmp: "onehot\_2r"}) and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remain selectable.
 \end{itemize}
 
 \paragraph{Common settings and their cost to the baselines.}
@@ -822,9 +822,9 @@ Since $c \in \{0, 1\}$, $x^*$ lies in the piece of $x$ or, in the last index ste
 
 \subsection{Non-FSS Comparison}
 \label{app:onehot_cmp}
-Without FSS, PriX defaults (\texttt{mpc.cmp: "onehot"}, \texttt{mpc.cmp\_rounds: 3}, \texttt{mpc.cmp\_bits: 48}) to the 3-round $N$-party dishonest-majority comparison protocol $\Pi_{\mathsf{OneHot\text{-}3R}}$ of Ugurbil~\cite{ugurbil2026onehot}.
+Without FSS, PriX defaults (\texttt{mpc.cmp: "onehot\_3r"}, \texttt{mpc.cmp\_bits: 48}) to the 3-round $N$-party dishonest-majority comparison protocol $\Pi_{\mathsf{OneHot\text{-}3R}}$ of Ugurbil~\cite{ugurbil2026onehot}.
 After opening $c = (x + r) \bmod 2^{64}$ in Round~1, parties extract XOR shares of per-chunk less-than and equality predicates across $C = 8$ balanced chunks in $O(1)$ bit lookups from cumulative step bitmasks, open $15$ masked bits in Round~2 to evaluate the disjoint borrow polynomial over $\mathbb{F}_2$ against $383$ bit-packed Horner monomials ($6$ words), and convert the resulting sign bit to $\Zring$ in Round~3 with a 1-bit daBit ($10.00\text{ B/elem}$ online, $136.125\text{ B/elem}$ storage per party; $+8\text{ B}$ for $\share{r \cdot d}$ yields 3-round Beaver-free $\operatorname{ReLU}$, and sharing $(r, \mathrm{cdf})$ across $K$ public shifts evaluates multi-threshold gating in 3 rounds).
-Setting \texttt{mpc.cmp\_rounds: 2} selects the 2-round ring-monomial variant $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ ($9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$), while \texttt{mpc.cmp: "gmw"} retains the classical 8-round A2B, Kogge--Stone carry-lookahead, and B2A circuit for backward baseline isolation.
+Setting \texttt{mpc.cmp: "onehot\_2r"} selects the 2-round ring-monomial variant $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ ($9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$), while \texttt{mpc.cmp: "gmw"} retains the classical 8-round A2B, Kogge--Stone carry-lookahead, and B2A circuit for backward baseline isolation.
 The presets \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten} inherit the 3-round $\Pi_{\mathsf{OneHot\text{-}3R}}$ default.
 
 \subsection{Truncation}

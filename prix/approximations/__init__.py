@@ -27,7 +27,6 @@ from prix.approximations.dispatch import _eval_bior_lut  # noqa: F401
 from prix.approximations.dispatch import _eval_haar_lut  # noqa: F401
 from prix.approximations.dispatch import _float_kmax  # noqa: F401
 from prix.approximations.dispatch import _fourier_series
-from prix.approximations.dispatch import _fss_cmp_max_real_bits  # noqa: F401
 from prix.approximations.dispatch import _msb_onehot_normalize  # noqa: F401
 from prix.approximations.dispatch import _mul_pow2_factor  # noqa: F401
 from prix.approximations.dispatch import _on_sum_of_exps  # noqa: F401

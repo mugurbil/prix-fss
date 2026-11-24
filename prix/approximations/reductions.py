@@ -13,6 +13,7 @@ import math
 import jax.numpy as jnp
 
 import prix
+from prix import comparisons
 import prix.communicator as comm
 from prix.config import cfg
 
@@ -39,26 +40,12 @@ def lt(self, y):
 
 def eq(self, y):
     """Returns self == y."""
-    from prix import protocols
-
-    if protocols._onehot_active():
-        return protocols._onehot_cmp(self - y, "eqz")
-    if comm.get().get_world_size() == 2:
-        return (self - y)._eqz_2pc()
-    return 1 - self.ne(y)
+    return comparisons.eqz(self - y)
 
 
 def ne(self, y):
     """Returns self != y."""
-    from prix import protocols
-
-    if protocols._onehot_active():
-        return 1 - self.eq(y)
-    if comm.get().get_world_size() == 2:
-        return 1 - self.eq(y)
-    difference = self - y
-    difference = type(difference).stack([difference, -difference])
-    return difference._ltz().sum(0)
+    return comparisons.neq(self - y)
 
 
 def sign(self):
@@ -68,14 +55,7 @@ def sign(self):
 
 def abs(self):
     """Computes the absolute value of a tensor."""
-    from prix import protocols
-
-    if (
-        comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-        or protocols._onehot_active()
-    ):
-        return 2 * self.relu() - self
-    return self * self.sign()
+    return comparisons.abs_val(self)
 
 
 def where(self, condition, y):
@@ -186,12 +166,6 @@ def _argmax_helper_pairwise(enc_tensor, dim=None):
 
 
 def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
-    from prix import protocols
-
-    use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-    use_onehot = (not use_fss) and protocols._onehot_active()
-    if use_fss:
-        from prix import fss
     enc_tensor_reduced = input_tensor.clone()
     for _ in range(steps):
         m = enc_tensor_reduced.size(dim)
@@ -200,12 +174,7 @@ def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
         x, y, remainder = enc_tensor_reduced.split(
             [m // 2, m // 2, m % 2], dim=dim
         )
-        if use_fss:
-            pairwise_max = fss.fss_max_pairwise(x, y)
-        elif use_onehot:
-            pairwise_max = y + protocols._onehot_relu(x - y)
-        else:
-            pairwise_max = prix.where(x >= y, x, y)
+        pairwise_max = comparisons.max_pairwise(x, y)
         enc_tensor_reduced = prix.cat([pairwise_max, remainder], dim=dim)
     return enc_tensor_reduced
 
@@ -579,14 +548,8 @@ def max_pool2d(
     return_indices=False,
 ):
     """Applies a 2D max pooling over an input signal."""
-    from prix import protocols
-
     max_input = self.clone()
-    cmp_bound = (
-        int(getattr(cfg.mpc, "cmp_bits", 48))
-        if protocols._onehot_active()
-        else int(getattr(cfg.mpc, "fss_bits", 64))
-    )
+    cmp_bound = comparisons.cmp_bit_bound()
     pad_shift = builtins.min(
         24 + builtins.max(0, builtins.min(int(self.precision), 30)),
         builtins.max(0, cmp_bound - 2),

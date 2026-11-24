@@ -101,7 +101,7 @@ $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ uses no FSS, no online PRG tree expansions, n
 Instead, after opening $c = x + r$ in Round~1, each party slices the low $n - 1$ bits into $C$ balanced chunks ($C = 5$ chunks of $9$--$10$ bits for $n = 48$) and extracts XOR shares of per-chunk less-than and equality predicates in $O(1)$ bit operations from preprocessed cumulative step bitmasks ($\mathrm{cdf}_i[v] = \ind{v < r_i}$).
 In Round~2, the parties open only $2C - 1$ masked bits ($9$ bits at $n = 48$) and locally re-expand the disjoint borrow polynomial over $\Zring$ against $3 \cdot 2^{C-1} - 1$ ($47$ at $n = 48$) signed mask monomials.
 On 48-bit inputs over $\Zsixtyfour$, $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ completes in \textbf{2 online rounds} and \textbf{9.125 B/elem} of online communication per party ($7.125\text{ B/elem}$ when $c$ is packed modulo $2^{48}$), using \textbf{840 B/elem} of per-party expanded storage (\textbf{412 B/elem} amortized transfer in 2PC under pseudorandom secret sharing, and \textbf{0 B} to $N - 1$ of the parties); a 3-round $\Ftwo$+daBit variant ($\Pi_{\mathsf{OneHot\text{-}3R}}$) compresses storage by $6.2\times$ to \textbf{136.125 B/elem} ($264.125\text{ B/elem}$ at $n = 64$), and an $R$-round hierarchical Horner generalization reduces asymptotic storage to $2^{O(n^{1/R})}$ (yielding $912\text{ B}$ storage at $n = 128$ in $3$ rounds).
-We prove perfect (information-theoretic) simulation security in the $\Fdealer$-hybrid model, show how to instantiate $\Fdealer$ both via a PRSS dealer and in a fully dealerless offline phase using standard Beaver/AND triples, and show that the same algebraic structure yields \textbf{Beaver-free $\operatorname{ReLU}$} (in $2$ rounds at $9.125\text{ B/elem}$ online via $H_T = r G_T$, or in $3$ rounds at $10.00\text{ B/elem}$ online and just $144.125\text{ B/elem}$ storage via a single extra word $\share{r \cdot d}$), \textbf{shared-$r$ multi-threshold gating} ($2$ rounds and $11.375\text{ B/elem}$, or $3$ rounds and $272.375\text{ B/elem}$ storage for simultaneous sign, $\ind{|x| < w}$, and $x \cdot \ind{x < 0}$), and \textbf{3-round coalesced exact-floor decomposition} restoring standard deterministic simulation security over probabilistic truncation.
+We prove perfect (information-theoretic) simulation security in the $\Fdealer$-hybrid model, show how to instantiate $\Fdealer$ both via a PRSS dealer and in a fully dealerless offline phase using standard Beaver/AND triples, and show that the same algebraic structure yields \textbf{Beaver-free $\operatorname{ReLU}$} (in $2$ rounds at $9.125\text{ B/elem}$ online via $H_T = r G_T$, or in $3$ rounds at $10.00\text{ B/elem}$ online and just $144.125\text{ B/elem}$ storage via a single extra word $\share{r \cdot d}$), \textbf{shared-$r$ multi-threshold gating} ($2$ rounds and $11.375\text{ B/elem}$, or $3$ rounds and $272.375\text{ B/elem}$ storage for simultaneous sign, $\ind{|x| < w}$, and $x \cdot \ind{x < 0}$), and \textbf{2-round faithful deterministic truncation and exact-floor decomposition} ($\Pi_{\mathsf{OneHot\text{-}ARS}}$: $2$ rounds, $8.375\text{ B/elem}$ online, and $128\text{ B/elem}$ storage at shift $m = 16$, or $3$ rounds and $72.125\text{ B/elem}$ under $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$), restoring standard simulation security over cutoff-revealing probabilistic truncation for any $N \ge 2$ parties.
 \end{abstract}
 
 \noindent\textbf{Keywords:} Secure multi-party computation (MPC), integer comparison, ring arithmetic $\mathbb{Z}_{2^\ell}$, preprocessing model, ReLU, spline lookup tables, private machine learning.
@@ -188,10 +188,10 @@ Better still, folding the secret MSB $q = \MSB_n(r)$ directly into the arithmeti
     We prove a discrete-convexity theorem characterizing globally optimal chunk partitions for any bitwidth $n \in [2, \ell]$: at $n = 48$ over $\Zsixtyfour$, $(9, 9, 9, 10, 10)$ is globally optimal at $2$ rounds, $9.125\text{ B/elem}$ online ($7.125\text{ B/elem}$ when $c$ is packed modulo $2^{48}$), and $840\text{ B/elem}$ expanded storage ($412\text{ B/elem}$ amortized transfer in 2PC under PRSS).
     We also introduce $\Pi_{\mathsf{OneHot\text{-}3R}}$, a 3-round $\Ftwo$+daBit variant that cuts storage by $6.2\times$ to $136.125\text{ B/elem}$.
 
-    \item \textbf{Beaver-Free $\operatorname{ReLU}$, Multi-Threshold Gating, and Exact-Floor Decomposition (\S\ref{sec:extensions}).}
+    \item \textbf{Beaver-Free $\operatorname{ReLU}$, Multi-Threshold Gating, and 2-Round Faithful Deterministic Truncation (\S\ref{sec:extensions}).}
     Because $c = (x + r) \bmod 2^\ell$ is already opened in Round~1 over $\Zring$, precomputing $H_T = r \cdot G_T$ yields $\share{x \cdot \ind{x < 0}} = c\share{z} - \share{r \cdot z}$ in \textbf{2 rounds and 9.125 B/elem online} with zero online Beaver triples ($\Pi_{\mathsf{OneHot\text{-}ReLU}}$); under $\Pi_{\mathsf{OneHot\text{-}3R}}$, precomputing just \emph{one} extra ring word $\share{r \cdot d}$ ($+8\text{ B}$) achieves Beaver-free $\operatorname{ReLU}$ in \textbf{3 rounds, 10.00 B/elem online, and 144.125 B/elem storage} ($272.125\text{ B/elem}$ at $n = 64$).
     Sharing $r$ and $\mathrm{cdf}$ across $K$ public shifts $c - \tau_t$ evaluates $K$ comparisons on $x$ with a single 8-byte Round-1 opening ($\Pi_{\mathsf{OneHot\text{-}Multi}}$: $2$ rounds and $11.375\text{ B/elem}$, or $3$ rounds, $14.00\text{ B/elem}$, and $272.375\text{ B/elem}$ storage under $\Pi_{\mathsf{OneHot\text{-}3R}}$, for simultaneous sign, $\ind{|x| < w}$, and $x \cdot \ind{x < 0}$).
-    Finally, pairing MSB-wrap-corrected probabilistic truncation with a narrow $(s+1)$-bit $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ on the remainder recovers $\lfloor u / 2^s \rfloor$ and $u \bmod 2^s$ in $3$ coalesced rounds with standard deterministic simulation security ($\Pi_{\mathsf{ExactFloor}}$).
+    Finally, reusing the Round-1 truncation opening $c = (x' + r) \bmod 2^\ell$ directly for the $m$-bit unsigned borrow $\ind{(c \bmod 2^m) < (r \bmod 2^m)}$ yields \textbf{2-round faithful deterministic arithmetic right shift and exact-floor decomposition} ($\Pi_{\mathsf{OneHot\text{-}ARS}}$: exact floor $\lfloor x / 2^m \rfloor$ or round-half-up $\lfloor (x + 2^{m-1}) / 2^m \rfloor$ with standard simulation security in \textbf{2 rounds}, \textbf{8.375 B/elem} online, and \textbf{128 B/elem} storage at $m = 16$---$3.4\times$ smaller than 2-party FSS ARS keys---or \textbf{3 rounds}, \textbf{8.75 B/elem} online, and \textbf{72.125 B/elem} storage under $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$; and \textbf{2 rounds} / \textbf{11.75 B/elem} when coalesced with $\Pi_{\mathsf{OneHot\text{-}Multi}}$).
 
     \item \textbf{Formal Security Proof, Offline Realizations, and $R$-Round Generalization (\S\ref{sec:security}--\S\ref{sec:comparison}).}
     We formalize both the target functionality $\Fcmp$ and preprocessing functionality $\Fdealer$, prove perfect (statistical distance $0$) simulation security in the $\Fdealer$-hybrid model (leveraging the unit invertibility of $(1 - 2p)\alpha'_\emptyset(e)$ in $(\Zring)^\times$), and show how to realize $\Fdealer$ via either a PRSS dealer (with an explicit $h$-step PRF hybrid proof) or a \textbf{fully dealerless offline protocol} using standard Boolean AND triples and ring Beaver triples.
@@ -701,38 +701,64 @@ Consequently:
 For $K = 3$ tail-safe gating $(\tau_1, \tau_2, \tau_3) = (0, w, -(w - 1))$ with $x_{\mathrm{neg}}$ at $n = 48$, $\Pi_{\mathsf{OneHot\text{-}Multi}}$ completes in \textbf{2 rounds}, $8 + 27/8 = \mathbf{11.375\text{ B/elem}}$ online (a $3.81\times$ reduction vs.\ $43.375\text{ B/elem}$ and $3$ rounds for three independent $C = 5$ comparisons plus a Beaver multiplication), and $8(1 + 3 + 56 + 4 \times 47) = \mathbf{1{,}984\text{ B/elem}}$ storage ($1{,}608\text{ B/elem}$ without $x_{\mathrm{neg}}$).
 Applying the same shared-$(r, \mathrm{cdf})$ mechanism to $\Pi_{\mathsf{OneHot\text{-}3R}}$ (with $K$ independent mask words $m^{(t)}$, $K$ bit-packed $\Ftwo$ monomial blocks $G^{\Ftwo,(t)}$, $K$ independent daBits $d^{(t)}$, and a single extra word $\share{r \cdot d^{(1)}}$ for $x_{\mathrm{neg}}$) evaluates all $K = 3$ thresholds plus $x_{\mathrm{neg}}$ in \textbf{3 rounds}, $8 + 45/8 + 3/8 = \mathbf{14.00\text{ B/elem}}$ online, and just $8(1 + 3 + 8 + 18 + 3 + 1) + 3/8 = \mathbf{272.375\text{ B/elem}}$ storage ($264.375\text{ B/elem}$ without $x_{\mathrm{neg}}$; $7.3\times$ smaller than 2-round $\Pi_{\mathsf{OneHot\text{-}Multi}}$ and $2.5\times$ smaller than 2PC 3-way FSS DCF).
 
-\subsection{3-Round Coalesced Exact-Floor Decomposition (\texorpdfstring{$\Pi_{\mathsf{ExactFloor}}$}{Pi\_ExactFloor})}
+\subsection{2-Round Faithful Deterministic Truncation and Exact-Floor Decomposition (\texorpdfstring{$\Pi_{\mathsf{OneHot\text{-}ARS}}$}{Pi\_OneHot-ARS})}
 \label{sec:exact_floor}
 
-Spline and wavelet lookup tables~\cite{santos2024curl,reis2025wave} map a secret non-negative integer $u \in [0, 2^{\ell - 1})$ to a coarse bin index $\lfloor u / 2^s \rfloor$ and an intra-bin offset $u \bmod 2^s$ ($1 \le s \le \ell - 1$).
-Given a preprocessed tuple $(\share{r_{\mathrm{tr}}}, \share{\lfloor r_{\mathrm{tr}} / 2^s \rfloor}, \share{\MSB_\ell(r_{\mathrm{tr}})})$ for uniform $r_{\mathrm{tr}} \leftarrow \Zring$, MSB-known probabilistic truncation $\TruncPr(u, s)$~\cite{catrina2010secure,escudero2020improved} opens $c_{\mathrm{tr}} = (u + r_{\mathrm{tr}}) \bmod 2^\ell$ in $1$ round ($8\text{ B}$) and locally computes
-\begin{equation}
-\label{eq:truncpr_exact_msb}
-    \share{\hat{u}} = \lfloor c_{\mathrm{tr}} / 2^s \rfloor_{P_0} - \share{\lfloor r_{\mathrm{tr}} / 2^s \rfloor} + 2^{\ell - s}\big(1 - \MSB_\ell(c_{\mathrm{tr}})\big)\share{\MSB_\ell(r_{\mathrm{tr}})} \pmod{2^\ell}.
-\end{equation}
-Because $u \in [0, 2^{\ell - 1})$, the high-bit wrap indicator $\ind{u + r_{\mathrm{tr}} \ge 2^\ell}$ equals $(1 - \MSB_\ell(c_{\mathrm{tr}}))\MSB_\ell(r_{\mathrm{tr}})$ identically, so~\eqref{eq:truncpr_exact_msb} has \textbf{zero high-bit wrap error} and satisfies
-\[
-    \hat{u} = \lfloor u / 2^s \rfloor + b_{\mathrm{round}}, \qquad b_{\mathrm{round}} := \ind{(u \bmod 2^s) + (r_{\mathrm{tr}} \bmod 2^s) \ge 2^s} \in \{0, 1\}.
-\]
-However, as proved by Li et al.~\cite{li2023efficient}, $\TruncPr$ alone does not realize the standard hidden-coin truncation functionality (because $b_{\mathrm{round}}$ is correlated with the opened residue $c_{\mathrm{tr}} \bmod 2^s$, revealing a random rounding cutoff~\cite{santos2024curl}), and on a piecewise-linear spline table a $+1$ rounding jump selects the neighboring bin's slope and extrapolates it backwards.
+Fixed-point multiplication rescaling and spline lookup-table indexing both require shifting a secret signed integer $x$ right by $m$ bits ($1 \le m \le \ell - 2$) to obtain the exact floor $\lfloor x / 2^m \rfloor$ (and optionally its exact residue $x \bmod 2^m = x - 2^m \lfloor x / 2^m \rfloor$), or the deterministic round-half-up value $\lfloor (x + 2^{m-1}) / 2^m \rfloor$.
+In dishonest-majority $N$-party MPC over $\Zring$, the standard 1-round probabilistic truncation $\TruncPr$~\cite{catrina2010secure,escudero2020improved} opens $c = (x' + r) \bmod 2^\ell$ and outputs $\hat{y} = \lfloor x' / 2^m \rfloor + b_{\mathrm{lo}}$, where $b_{\mathrm{lo}} = \ind{(c \bmod 2^m) < (r \bmod 2^m)}$.
+As proved by Li et al.~\cite{li2023efficient}, $\TruncPr$ does \emph{not} realize the standard hidden-coin truncation functionality (because $b_{\mathrm{lo}}$ is correlated with $c \bmod 2^m$, revealing a random rounding cutoff~\cite{santos2024curl}), and on piecewise-linear spline tables a $+1$ rounding jump selects the neighboring bin's slope.
+On the other hand, known faithful deterministic $N$-party alternatives over $\Zring$ either evaluate an $m$-bit Boolean carry-lookahead circuit over edabits ($1 + \lceil \log_2 m \rceil + 1 = 6$ rounds at $m = 16$)~\cite{escudero2020improved}, compose $\TruncPr$ black-box with an $(m+1)$-bit comparison on the remainder $\rho = x - 2^m \hat{y}$ (which opens a redundant second ring element $c_\rho$, costing $3$--$4$ rounds and $\ge 16.375\text{ B/elem}$ online), or rely on 2-party-only FSS DCFs (SIGMA's $\Pi^{\mathsf{ARS}}$, $1$ round and $432\text{ B}$ keys at $m = 16$)~\cite{gupta2024sigma}.
 
-Now consider the secret remainder share $\share{\rho} := \share{u} - 2^s \share{\hat{u}}$:
-\begin{itemize}[leftmargin=1.8em]
-    \item When $b_{\mathrm{round}} = 0$ ($\hat{u} = \lfloor u / 2^s \rfloor$), we have $\rho = u \bmod 2^s \in [0, 2^s)$.
-    \item When $b_{\mathrm{round}} = 1$ ($\hat{u} = \lfloor u / 2^s \rfloor + 1$), we have $\rho = (u \bmod 2^s) - 2^s \in [-2^s, 0)$.
-\end{itemize}
-Because $\rho \in [-2^s, 2^s)$ is strictly bounded in magnitude by $2^s$ with zero wrap failure, invoking $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ at the narrow bitwidth $n_\rho = s + 1 \le \ell$ with a fresh independent preprocessing tuple computes the exact carry bit $\share{\delta_{\mathrm{wrap}}} = \share{\ind{\rho < 0}} = \share{b_{\mathrm{round}}}$ cheaply (at $s = 13$, $n_\rho = 14$ bits uses $C = 2$ chunks $(6, 7)$, only $3$ bits online in Round~2, and $80\text{ B}$ storage; Table~\ref{tab:layouts}), outputting the exact floor
+\paragraph{Fusing the Round-1 truncation opening with an $m$-bit unsigned borrow.}
+Assume the standard 1-bit MSB gap $x \in [-2^{\ell - 2}, 2^{\ell - 2})$ for exact floor (or $|x| < 2^{\ell - 2} - 2^{m-1}$ for round-half-up, setting $\delta_{\mathrm{rnd}} = 2^{m-1}$ instead of $0$).
+Shifting locally on $P_0$ sets $x' := x + 2^{\ell - 2} + \delta_{\mathrm{rnd}} \in [0, 2^{\ell - 1})$, so $\MSB_\ell(x') = 0$.
+Let $\Fdealer$ sample a uniform ring mask $r \leftarrow \Zring$ and split it as $r = r_{\mathrm{hi}} \cdot 2^m + r_{\mathrm{lo}}$ with $r_{\mathrm{lo}} = r \bmod 2^m \in [0, 2^m)$ and $r_{\mathrm{msb}} = \MSB_\ell(r) \in \{0, 1\}$.
+Opening $c = (x' + r) \bmod 2^\ell$ in Round~1 satisfies the exact integer identity
+\[
+    x' + r = c + w_{\mathrm{hi}} \cdot 2^\ell, \qquad w_{\mathrm{hi}} := \ind{x' + r \ge 2^\ell} = \big(1 - \MSB_\ell(c)\big)\, r_{\mathrm{msb}},
+\]
+where the second equality holds identically because $x' \in [0, 2^{\ell - 1})$.
+Writing $c = c_{\mathrm{hi}} \cdot 2^m + c_{\mathrm{lo}}$ ($c_{\mathrm{lo}} = c \bmod 2^m$) and dividing by $2^m$, since $c_{\mathrm{lo}} - r_{\mathrm{lo}} \in (-2^m, 2^m)$ we obtain
 \begin{equation}
-\label{eq:exact_floor_out}
-    \share{\lfloor u / 2^s \rfloor} = \share{\hat{u}} - \share{\delta_{\mathrm{wrap}}},
+\label{eq:ars_exact}
+    \lfloor x' / 2^m \rfloor - 2^{\ell - 2 - m}
+    \equiv \big(c_{\mathrm{hi}} - 2^{\ell - 2 - m}\big)_{P_0}
+         - \share{r_{\mathrm{hi}}}
+         + 2^{\ell - m}\big(1 - \MSB_\ell(c)\big)\share{r_{\mathrm{msb}}}
+         - \share{b_{\mathrm{lo}}} \pmod{2^\ell},
 \end{equation}
-from which the exact residue $\share{u \bmod 2^s} = \share{u} - 2^s \share{\lfloor u / 2^s \rfloor} = \share{\rho} + 2^s \share{\delta_{\mathrm{wrap}}}$ follows as a free local linear derivation (and may optionally be re-randomized with a fresh zero-sharing $\share{0}$ at zero online cost if two independent output sharings are desired).
-Because $b_{\mathrm{round}}$ cancels identically in~\eqref{eq:exact_floor_out}, $\lfloor u / 2^s \rfloor$ is an exact deterministic function of $u$, restoring \textbf{standard simulation-based security} (Theorem~\ref{thm:security}) regardless of $\TruncPr$'s internal cutoff.
-Standalone, $\Pi_{\mathsf{ExactFloor}}$ takes $1 + 2 = \mathbf{3\text{ rounds}}$ ($16.375\text{ B/elem}$ online and $104\text{ B/elem}$ total storage at $s = 13$: $24\text{ B}$ for $\TruncPr$ plus $80\text{ B}$ for $n_\rho = 14$).
-Moreover, whenever $u$ is available alongside $x$ in Round~1 (for example, an affine shift $u = x + \beta$ for a signed-domain spline), the protocol pipelines $\Pi_{\mathsf{ExactFloor}}(u, s)$ with $\Pi_{\mathsf{OneHot\text{-}Multi}}(x)$ in parallel:
-(1) Round~1 opens $c_{\mathrm{tr}} = u + r_{\mathrm{tr}}$ alongside $c_x = x + r_x$;
-(2) Round~2 opens $\tilde{e}_x$ alongside $c_\rho = \rho + r_\rho$;
-(3) Round~3 opens the narrow $\tilde{e}_\rho$, completing both multi-threshold gating and exact-floor decomposition in \textbf{3 rounds total} instead of $1 + 2 + 2 = 5$.
+where the \emph{sole} nonlinear term is the \textbf{$m$-bit unsigned borrow}
+\begin{equation}
+\label{eq:ars_borrow}
+    b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}} \in \{0, 1\}.
+\end{equation}
+Crucially, $c_{\mathrm{lo}} = c \bmod 2^m$ is \emph{already public} at the end of Round~1, masked by the \emph{exact same} $r_{\mathrm{lo}} = r \bmod 2^m$.
+Instead of running a separate comparison on a second masked opening, $\Fdealer$ directly attaches a balanced $C$-chunk cumulative step bitmask $\mathrm{cdf}_0, \dots, \mathrm{cdf}_{C-1}$ for the $m$ bits of $r_{\mathrm{lo}}$ together with unsigned Horner monomials for $B = b_{\mathrm{lo}}$.
+Because $b_{\mathrm{lo}}$ is an unsigned borrow with \emph{no} MSB $q$-folding, the constant term $\alpha_\emptyset(e)$ is public on $P_0$ and only $|\mathcal{M}^{\mathrm{ars}}_{C-1}| = 3 \cdot 2^{C-1} - 2$ non-empty monomials are stored ($4$ ring words at $C = 2$; $1$ word at $C = 1$ for $m \le 6$).
+Protocol~\ref{prot:onehot_ars} states the resulting 2-round protocol $\Pi_{\mathsf{OneHot\text{-}ARS}}$; replacing the ring monomials with bit-packed $\Ftwo$ monomials plus a 1-bit daBit yields the ultra-compact 3-round variant $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$.
+
+\protocolbox{$\Pi_{\mathsf{OneHot\text{-}ARS}}$: 2-Round Faithful Deterministic Truncation over $\Zring$}{prot:onehot_ars}{
+\textbf{Public Parameters:} Ring $\Zring$ ($\ell = 64$), shift $m \in [1, \ell - 2]$, rounding offset $\delta_{\mathrm{rnd}} \in \{0, 2^{m-1}\}$ (exact floor vs.\ round-half-up), balanced chunk partition $(w_0, \dots, w_{C-1})$ of $m$ bits, $V = 2C - 1$ variables, $3 \cdot 2^{C-1} - 2$ non-empty Horner monomials.
+
+\textbf{Offline Preprocessing ($\Fdealer$):} Sample uniform $r \leftarrow \Zring$, let $r_{\mathrm{hi}} = \lfloor r / 2^m \rfloor$, $r_{\mathrm{lo}} = r \bmod 2^m$, $r_{\mathrm{msb}} = \MSB_\ell(r)$, and build packed step bitmasks $\mathrm{cdf}_i[v] = \ind{v < r_{\mathrm{lo},i}}$ over the $C$ chunks of $r_{\mathrm{lo}}$. Sample uniform $m_{\mathrm{mask}} \leftarrow \{0, 1\}^V$ and form the unsigned non-empty monomials $G_T = \prod_{k \in T} m_{\mathrm{mask},k}$ ($T \in \mathcal{M}_{C-1} \setminus \{\emptyset\}$). Distribute $(\share{r}, \shareB{m_{\mathrm{mask}}}, \shareB{\mathrm{cdf}}, \share{G}, \share{r_{\mathrm{hi}}}, \share{r_{\mathrm{msb}}})$ (or bit-packed $\shareB{G^{\Ftwo}}$ and a daBit $(\shareB{d}, \share{d})$ for 3-round $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$).
+
+\textbf{Online Execution:}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=3pt]
+    \item \textbf{Round 1 ($8\text{ B/elem}$):} Parties open $c = (x + 2^{\ell - 2} + \delta_{\mathrm{rnd}} + r) \bmod 2^\ell$ (adding $2^{\ell - 2} + \delta_{\mathrm{rnd}}$ locally on $P_0$). Locally slice $c_{\mathrm{lo}} = c \bmod 2^m$ into $(c_0, \dots, c_{C-1})$ and extract $\shareB{\tilde{e}} = \shareB{\tilde{y}} \oplus \shareB{m_{\mathrm{mask}}} \in \Ftwo^V$ from $\shareB{\mathrm{cdf}}$.
+    \item \textbf{Round 2 ($V/8\text{ B/elem}$):} Parties open $\tilde{e} \in \{0, 1\}^V$, adjust $e$ on $c_i = 0$ equality coordinates, and locally reconstruct $\share{b_{\mathrm{lo}}} = (\alpha_\emptyset(e))_{P_0} + \sum_{T \neq \emptyset} \alpha_T(e) \share{G_T} \pmod{2^\ell}$ (or in $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$, reconstruct $\shareB{b_{\mathrm{lo}}} \in \Ftwo$ and open $u = b_{\mathrm{lo}} \oplus d$ in Round~3).
+    \item \textbf{Local Assembly:} Output $\share{y}$ via~\eqref{eq:ars_exact}. For exact-floor decomposition ($\delta_{\mathrm{rnd}} = 0$), additionally derive the exact residue $\share{x \bmod 2^m} = \share{x} - 2^m \share{y}$ locally with zero extra communication.
+\end{enumerate}
+
+\textbf{Cost ($m = 16, \ell = 64$):}
+\emph{2-round $\Pi_{\mathsf{OneHot\text{-}ARS}}$} ($C = 2$, widths $(8, 8)$, $4$ ring monos): $\mathbf{2}$ rounds, $\mathbf{8.375\text{ B/elem}}$ online, $\mathbf{128.0\text{ B/elem}}$ word-aligned storage ($120.4\text{ B}$ bit-packed; $\mathbf{56.0\text{ B}}$ amortized 2PC PRSS transfer).
+\emph{3-round $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$} ($C = 3$, widths $(5, 5, 6)$): $\mathbf{3}$ rounds, $\mathbf{8.75\text{ B/elem}}$ online, $\mathbf{72.125\text{ B/elem}}$ storage ($\mathbf{28.0\text{ B}}$ amortized 2PC PRSS transfer).
+}
+
+\paragraph{2-round vs.\ 3-round tradeoff and exact-floor coalescing.}
+Whereas full 48-bit comparison exhibits a $6.2\times$ storage gap between 2-round ($840\text{ B}$) and 3-round ($136.1\text{ B}$), fixed-point truncation operates on only $m = 16$ bits: $\Pi_{\mathsf{OneHot\text{-}ARS}}$ costs just \textbf{128 B/elem} ($1.77\times$ the $72.1\text{ B}$ of $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$, and $3.4\times$ \emph{smaller} than a 2-party SIGMA DCF ARS key of $432\text{ B}$) while saving a full communication round on every multiplication and using less online traffic ($8.375\text{ B}$ vs.\ $8.75\text{ B}$).
+Thus 2-round $\Pi_{\mathsf{OneHot\text{-}ARS}}$ is the natural default for typical shifts $m \le 20$ ($88\text{ B}$ at $s = 13$ with widths $(6, 7)$; $128\text{ B}$ at $m = 16$; $152\text{ B}$ at $m = 20$), while 3-round $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$ shines for very wide shifts such as deferred $2f$-bit rescaling ($88.1\text{ B}$ vs.\ $304\text{ B}$ at $m = 30$) or storage-constrained deployments.
+For arbitrary full-ring inputs $x \in [-2^{\ell-1}, 2^{\ell-1})$ without the 1-bit gap, replacing $(1 - \MSB_\ell(c))r_{\mathrm{msb}}$ with a parallel $\ell$-bit unsigned borrow $\ind{c < r}$ on the same Round-1 opening $c$ preserves the exact 2-round (or 3-round) complexity.
+Finally, when an exact-floor lookup on $u = x + \beta$ accompanies $K$-threshold gating $\Pi_{\mathsf{OneHot\text{-}Multi}}(x)$, both share the \emph{single} Round-1 opening $c = (x + r) \bmod 2^\ell$ (with $c^{(u)} = (c + \beta) \bmod 2^\ell$), opening $\tilde{e}^{(\mathrm{ars})}$ alongside $\tilde{e}^{(1)}, \dots, \tilde{e}^{(K)}$ in Round~2 to complete both gating and exact-floor decomposition in \textbf{2 rounds total} and $11.375 + 0.375 = \mathbf{11.75\text{ B/elem}}$ online.
 
 %======================================================================
 \section{Security Analysis and Offline Realizations}
@@ -740,7 +766,7 @@ Moreover, whenever $u$ is available alongside $x$ in Round~1 (for example, an af
 %======================================================================
 
 Figures~\ref{fig:fcmp} and~\ref{fig:fdealer} specify the target ideal functionality $\Fcmp$ and the ideal preprocessing functionality $\Fdealer$.
-We prove that in the $\Fdealer$-hybrid model, the online phases of $\Pi_{\mathsf{OneHot\text{-}Cmp}}$, $\Pi_{\mathsf{OneHot\text{-}Eq}}$, $\Pi_{\mathsf{OneHot\text{-}3R}}$, $\Pi_{\mathsf{OneHot\text{-}ReLU}}$, $\Pi_{\mathsf{OneHot\text{-}Multi}}$, and $\Pi_{\mathsf{ExactFloor}}$ securely realize $\Fcmp$ with \textbf{perfect (information-theoretic) simulation security} against any static semi-honest adversary corrupting up to $N - 1$ parties.
+We prove that in the $\Fdealer$-hybrid model, the online phases of $\Pi_{\mathsf{OneHot\text{-}Cmp}}$, $\Pi_{\mathsf{OneHot\text{-}Eq}}$, $\Pi_{\mathsf{OneHot\text{-}3R}}$, $\Pi_{\mathsf{OneHot\text{-}ReLU}}$, $\Pi_{\mathsf{OneHot\text{-}Multi}}$, $\Pi_{\mathsf{OneHot\text{-}ARS}}$, and $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$ securely realize $\Fcmp$ with \textbf{perfect (information-theoretic) simulation security} against any static semi-honest adversary corrupting up to $N - 1$ parties.
 We then analyze two realizations of $\Fdealer$: a PRSS dealer (\S\ref{sec:prss_security}) and a fully dealerless offline protocol (\S\ref{sec:dealerless}).
 
 \begin{figure}[t!]
@@ -749,17 +775,17 @@ We then analyze two realizations of $\Fdealer$: a PRSS dealer (\S\ref{sec:prss_s
 \begin{minipage}{0.955\textwidth}
 \vspace{3pt}
 \small
-\textbf{Functionality $\Fcmp$ (Secret-Shared Comparison, Gating, and Exact-Floor Operations)}\par\vspace{3pt}\hrule\vspace{5pt}
-$\Fcmp$ interacts with parties $\mathcal{P} = \{P_0, \dots, P_{N-1}\}$ ($N \ge 2$). On input additive shares $\{\share{x}_p\}_{p=0}^{N-1}$ over $\Zring$ and public parameters $(\mathsf{mode}, n)$ (plus thresholds $\{\tau_t\}_{t=1}^K$ for $\mathsf{multi}_K$, or shift $s \in [1, \ell - 1]$ for $\mathsf{floor}$):
+\textbf{Functionality $\Fcmp$ (Secret-Shared Comparison, Gating, and Deterministic Truncation)}\par\vspace{3pt}\hrule\vspace{5pt}
+$\Fcmp$ interacts with parties $\mathcal{P} = \{P_0, \dots, P_{N-1}\}$ ($N \ge 2$). On input additive shares $\{\share{x}_p\}_{p=0}^{N-1}$ over $\Zring$ and public parameters $(\mathsf{mode}, n)$ (plus thresholds $\{\tau_t\}_{t=1}^K$ for $\mathsf{multi}_K$, or shift $m \in [1, \ell - 2]$ and rounding offset $\delta_{\mathrm{rnd}} \in \{0, 2^{m-1}\}$ for $\mathsf{ars}$):
 \begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
-    \item Reconstruct $x = \sum_{p=0}^{N-1} \share{x}_p \bmod 2^\ell$, interpreted in $[-2^{n-1}, 2^{n-1})$ for comparison modes (or $[0, 2^{\ell-1})$ for $\mathsf{floor}$).
+    \item Reconstruct $x = \sum_{p=0}^{N-1} \share{x}_p \bmod 2^\ell$, interpreted in $[-2^{n-1}, 2^{n-1})$ for comparison modes (or with $x + \delta_{\mathrm{rnd}} \in [-2^{\ell-2}, 2^{\ell-2})$ for $\mathsf{ars}$).
     \item Evaluate the deterministic output $\mathrm{out}$ in $\Zring$:
     \begin{itemize}[leftmargin=1.4em, itemsep=1pt, topsep=1pt]
         \item $\mathsf{cmp}$ / $\mathsf{3r}$: $\mathrm{out} = \ind{x < 0}$.
         \item $\mathsf{eqz}$: $\mathrm{out} = \ind{x \equiv 0 \pmod{2^n}}$.
         \item $\mathsf{relu}$: $\mathrm{out} = \big(\ind{x < 0},\; \operatorname{ReLU}(x)\big) \in \Zring^2$.
         \item $\mathsf{multi}_K$: $\mathrm{out} = \big(\ind{x < \tau_1}, \dots, \ind{x < \tau_K}\big) \in \Zring^K$ (plus $\operatorname{ReLU}(x)$ if requested on $\tau_1 = 0$).
-        \item $\mathsf{floor}$: $\mathrm{out} = \lfloor x / 2^s \rfloor \in \Zring$ (with $\share{x \bmod 2^s} := \share{x} - 2^s \share{\mathrm{out}}$ derived locally).
+        \item $\mathsf{ars}$: $\mathrm{out} = \lfloor (x + \delta_{\mathrm{rnd}}) / 2^m \rfloor \in \Zring$ (exact floor when $\delta_{\mathrm{rnd}} = 0$, with $\share{x \bmod 2^m} := \share{x} - 2^m \share{\mathrm{out}}$ derived locally; round-half-up when $\delta_{\mathrm{rnd}} = 2^{m-1}$).
     \end{itemize}
     \item Sample fresh uniform additive shares $\{\share{\mathrm{out}}_p\}_{p=0}^{N-1}$ summing to $\mathrm{out} \bmod 2^\ell$ (independently per output coordinate) and deliver $\share{\mathrm{out}}_p$ to $P_p$.
 \end{enumerate}
@@ -776,13 +802,13 @@ $\Fcmp$ interacts with parties $\mathcal{P} = \{P_0, \dots, P_{N-1}\}$ ($N \ge 2
 \begin{minipage}{0.955\textwidth}
 \vspace{3pt}
 \small
-\textbf{Functionality $\Fdealer$ (One-Hot Comparison, Gating, and Exact-Floor Preprocessing)}\par\vspace{3pt}\hrule\vspace{5pt}
+\textbf{Functionality $\Fdealer$ (One-Hot Comparison, Gating, and Truncation Preprocessing)}\par\vspace{3pt}\hrule\vspace{5pt}
 $\Fdealer$ interacts with parties $\mathcal{P} = \{P_0, \dots, P_{N-1}\}$ ($N \ge 2$). On query $(\mathsf{OneHotDeal}, \mathsf{mode}, n, \mathcal{L})$ for chunk layout $\mathcal{L} = (w_0, \dots, w_{C-1})$:
 \begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
-    \item Sample uniform ring mask $r \leftarrow \Zring$ and extract chunks $(r_0, \dots, r_{C-1})$ and (for comparison modes) $q = \MSB_n(r)$. Compute packed step bitmasks $\mathrm{cdf}_i[v] = \ind{v < r_i}$ for $i = 0, \dots, C - 1$ (or point one-hot masks $\mathrm{oh}_i[v] = \ind{v = r_i}$ for $\mathsf{eqz}$).
-    \item Let $K = 1$ for $\mathsf{mode} \in \{\mathsf{cmp}, \mathsf{eqz}, \mathsf{3r}, \mathsf{relu}\}$, or $K \ge 1$ for $K$-threshold $\mathsf{multi}_K$. Sample $K$ independent uniform bit vectors $m^{(1)}, \dots, m^{(K)} \leftarrow \{0, 1\}^V$ ($V = 2C - 1$ for comparisons, $C$ for $\mathsf{eqz}$).
-    \item For each $t \in \{1, \dots, K\}$, form monomial vector $G^{(t)} \in \Zring^{|\mathcal{M}|}$ via~\eqref{eq:G_def} (or unsigned $\prod_{k \in T} m^{(t)}_k$ for $\mathsf{eqz}$; or bit-packed $G^{\Ftwo,(t)}$ plus a fresh uniform daBit $d^{(t)} \leftarrow \{0, 1\}$ for $\mathsf{3r}$). If $\mathsf{mode}$ requests Beaver-free negative-part scaling ($\mathsf{relu}$, or $\mathsf{multi}_K$ with $x_{\mathrm{neg}}$), also form $H^{(1)} = r \cdot G^{(1)} \bmod 2^\ell$ (in 2-round modes) or the single ring word $r \cdot d^{(1)} \bmod 2^\ell$ (in 3-round $\mathsf{3r}$ modes).
-    \item For $\mathsf{mode} = \mathsf{floor}$ with shift $s \in [1, \ell - 1]$, additionally sample an independent uniform $r_{\mathrm{tr}} \leftarrow \Zring$, form $(\lfloor r_{\mathrm{tr}} / 2^s \rfloor, \MSB_\ell(r_{\mathrm{tr}}))$, and run Steps~1--3 with fresh randomness at bitwidth $n_\rho = s + 1$.
+    \item Sample uniform ring mask $r \leftarrow \Zring$ and extract chunks $(r_0, \dots, r_{C-1})$ of $r \bmod 2^{n-1}$ (resp.\ $r \bmod 2^m$ for $\mathsf{ars}$) and (for comparison modes) $q = \MSB_n(r)$. Compute packed step bitmasks $\mathrm{cdf}_i[v] = \ind{v < r_i}$ for $i = 0, \dots, C - 1$ (or point one-hot masks $\mathrm{oh}_i[v] = \ind{v = r_i}$ for $\mathsf{eqz}$).
+    \item Let $K = 1$ for $\mathsf{mode} \in \{\mathsf{cmp}, \mathsf{eqz}, \mathsf{3r}, \mathsf{relu}, \mathsf{ars}\}$, or $K \ge 1$ for $K$-threshold $\mathsf{multi}_K$. Sample $K$ independent uniform bit vectors $m^{(1)}, \dots, m^{(K)} \leftarrow \{0, 1\}^V$ ($V = 2C - 1$ for comparisons and $\mathsf{ars}$, $C$ for $\mathsf{eqz}$).
+    \item For each $t \in \{1, \dots, K\}$, form monomial vector $G^{(t)} \in \Zring^{|\mathcal{M}|}$ via~\eqref{eq:G_def} (or unsigned non-empty $\prod_{k \in T} m^{(t)}_k$ for $\mathsf{ars}$ and $\mathsf{eqz}$; or bit-packed $G^{\Ftwo,(t)}$ plus a fresh uniform daBit $d^{(t)} \leftarrow \{0, 1\}$ for $\mathsf{3r}$ variants). If $\mathsf{mode}$ requests Beaver-free negative-part scaling ($\mathsf{relu}$, or $\mathsf{multi}_K$ with $x_{\mathrm{neg}}$), also form $H^{(1)} = r \cdot G^{(1)} \bmod 2^\ell$ (in 2-round modes) or the single ring word $r \cdot d^{(1)} \bmod 2^\ell$ (in 3-round $\mathsf{3r}$ modes).
+    \item For $\mathsf{mode} = \mathsf{ars}$ with shift $m \in [1, \ell - 2]$, additionally form $r_{\mathrm{hi}} = \lfloor r / 2^m \rfloor$ and $r_{\mathrm{msb}} = \MSB_\ell(r)$ over $\Zring$ from the same $r$.
     \item Sample fresh uniform secret shares of all generated objects (additive over $\Zring$ for ring elements; XOR over $\Ftwo$ for bit vectors and daBit bit $d$) conditioned on reconstructing the values above, and deliver party $P_p$'s shares to $P_p$.
 \end{enumerate}
 \vspace{2pt}
@@ -799,12 +825,12 @@ $\Fdealer$ interacts with parties $\mathcal{P} = \{P_0, \dots, P_{N-1}\}$ ($N \g
 \label{thm:security}
 Let $N \ge 2$ and $2 \le n \le \ell$.
 \begin{enumerate}[label=(\alph*), leftmargin=2.0em]
-    \item \textbf{Correctness:} For all inputs $x \in [-2^{n-1}, 2^{n-1})$ (and all thresholds $\tau_t$ with $x - \tau_t \in [-2^{n-1}, 2^{n-1})$ in $\Pi_{\mathsf{OneHot\text{-}Multi}}$), $\Pi_{\mathsf{OneHot\text{-}Cmp}}$, $\Pi_{\mathsf{OneHot\text{-}3R}}$, $\Pi_{\mathsf{OneHot\text{-}ReLU}}$, and $\Pi_{\mathsf{OneHot\text{-}Multi}}$ output exact additive shares over $\Zring$ of $\ind{x < 0}$, $\ind{x < 0}$, $\big(\ind{x < 0}, \operatorname{ReLU}(x)\big)$, and $\{\ind{x < \tau_t}\}_{t=1}^K$, respectively; $\Pi_{\mathsf{OneHot\text{-}Eq}}$ outputs exact additive shares of $\ind{x \equiv 0 \pmod{2^n}}$ for all $x \in \Zring$; and for $u \in [0, 2^{\ell - 1})$ and $s \in [1, \ell - 1]$, $\Pi_{\mathsf{ExactFloor}}$ outputs exact additive shares of $\lfloor u / 2^s \rfloor$.
+    \item \textbf{Correctness:} For all inputs $x \in [-2^{n-1}, 2^{n-1})$ (and all thresholds $\tau_t$ with $x - \tau_t \in [-2^{n-1}, 2^{n-1})$ in $\Pi_{\mathsf{OneHot\text{-}Multi}}$), $\Pi_{\mathsf{OneHot\text{-}Cmp}}$, $\Pi_{\mathsf{OneHot\text{-}3R}}$, $\Pi_{\mathsf{OneHot\text{-}ReLU}}$, and $\Pi_{\mathsf{OneHot\text{-}Multi}}$ output exact additive shares over $\Zring$ of $\ind{x < 0}$, $\ind{x < 0}$, $\big(\ind{x < 0}, \operatorname{ReLU}(x)\big)$, and $\{\ind{x < \tau_t}\}_{t=1}^K$, respectively; $\Pi_{\mathsf{OneHot\text{-}Eq}}$ outputs exact additive shares of $\ind{x \equiv 0 \pmod{2^n}}$ for all $x \in \Zring$; and for $m \in [1, \ell - 2]$ and $x + \delta_{\mathrm{rnd}} \in [-2^{\ell - 2}, 2^{\ell - 2})$, $\Pi_{\mathsf{OneHot\text{-}ARS}}$ and $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$ output exact additive shares of $\lfloor (x + \delta_{\mathrm{rnd}}) / 2^m \rfloor$.
     \item \textbf{Privacy:} Each protocol securely realizes $\Fcmp$ with \textbf{perfect (statistical distance $0$)} security in the $\Fdealer$-hybrid model against any static semi-honest adversary $\mathcal{A}$ corrupting any subset $I \subsetneq \mathcal{P}$ of size $|I| \le N - 1$.
 \end{enumerate}
 \end{theorem}
 \begin{proof}
-Part~(a) follows directly from Lemma~\ref{lem:sign_borrow}, Lemma~\ref{lem:cdf_extract}, Proposition~\ref{prop:monos}, and identities~\eqref{eq:q_fold}--\eqref{eq:exact_floor_out}.
+Part~(a) follows directly from Lemma~\ref{lem:sign_borrow}, Lemma~\ref{lem:cdf_extract}, Proposition~\ref{prop:monos}, and identities~\eqref{eq:q_fold}--\eqref{eq:ars_borrow}.
 
 For Part~(b), fix any corrupted subset $I \subsetneq \mathcal{P}$ with $|I| \le N - 1$, and pick an honest party $P_{p^*} \notin I$.
 We construct a simulator $\mathcal{S}$ given $\{\share{x}_p\}_{p \in I}$ and the corrupted output shares $\{\share{\mathrm{out}}_p\}_{p \in I}$ from $\Fcmp$, and prove that the joint distribution of $(\mathcal{A}\text{'s view}, \{\share{\mathrm{out}}_p\}_{p \notin I})$ in the real $\Fdealer$-hybrid execution is identical to the ideal execution with $\mathcal{S}$.
@@ -845,7 +871,7 @@ The remaining three protocols follow by the same bijection argument:
 \begin{itemize}[leftmargin=1.8em]
     \item \emph{$\Pi_{\mathsf{OneHot\text{-}Eq}}$:} Let $T_{\mathrm{top}} = \{0, \dots, C - 1\}$. The top-degree monomial coefficient $\alpha_{T_{\mathrm{top}}}(e) = \prod_{i=0}^{C-1} (1 - 2e_i)$ lies in $\{-1, +1\} \subset (\Zring)^\times$, so $\mathcal{S}$ programs $\{\share{G_{T_{\mathrm{top}}}}_p\}_{p \in I}$ and the honest shares $\{\share{G_{T_{\mathrm{top}}}}_p\}_{p \notin I \cup \{p^*\}}$ re-randomize honest outputs uniformly.
     \item \emph{$\Pi_{\mathsf{OneHot\text{-}3R}}$ (including 3-round Beaver-free $\operatorname{ReLU}$ and $K$-threshold $\Pi_{\mathsf{OneHot\text{-}3R\text{-}Multi}}$):} Round~3 opens $u^{(t)} = z^{(t)} \oplus d^{(t)}$ ($1 \le t \le K$), which are mutually independent uniform bits independent of Rounds~1--2 because $d^{(1)}, \dots, d^{(K)} \leftarrow \{0, 1\}$ are fresh and independent; each output coefficient $(1 - 2u^{(t)}) \in \{-1, +1\} \subset (\Zring)^\times$ is a unit, allowing $\mathcal{S}$ to uniquely program $\{\share{d^{(t)}}_p\}_{p \in I}$ to match $\{\share{z^{(t)}}_p\}_{p \in I}$ and guaranteeing uniform honest output shares. When $\operatorname{ReLU}(x)$ is also output via~\eqref{eq:rz_3r}, the fresh share $\share{r \cdot d^{(1)}}_p$ never appears in Rounds~1--3 and enters $\share{\operatorname{ReLU}(x)}_p = \share{x}_p - c\share{z^{(1)}}_p + u^{(1)}\share{r}_p + (1 - 2u^{(1)})\share{r \cdot d^{(1)}}_p$ with the unit multiplier $(1 - 2u^{(1)}) \in \{-1, +1\} \subset (\Zring)^\times$, so $\mathcal{S}$ uniquely programs $\{\share{r \cdot d^{(1)}}_p\}_{p \in I}$ to match $\{\share{\operatorname{ReLU}(x)}_p\}_{p \in I}$ and the honest shares $\{\share{r \cdot d^{(1)}}_p\}_{p \notin I \cup \{p^*\}}$ re-randomize the honest $\operatorname{ReLU}$ shares uniformly.
-    \item \emph{$\Pi_{\mathsf{ExactFloor}}$:} Round~1 opens $c_{\mathrm{tr}} = (u + r_{\mathrm{tr}}) \bmod 2^\ell$, which is uniform in $\Zring$ and independent of $u$. Rounds~2--3 run $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ on $\share{\rho} = \share{u} - 2^s \share{\hat{u}}$ with fresh independent randomness $(r_\rho, m_\rho, \mathrm{cdf}_\rho, G_\rho)$, so $(c_\rho, \tilde{e}_\rho)$ are uniform and independent of $(u, c_{\mathrm{tr}})$. Because $b_{\mathrm{round}}$ cancels identically in~\eqref{eq:exact_floor_out}, the output $\lfloor u / 2^s \rfloor$ is a deterministic function of $u$ and statistically independent of $(c_{\mathrm{tr}}, c_\rho, \tilde{e}_\rho)$. In $\share{\lfloor u / 2^s \rfloor}_p = \share{\hat{u}}_p - \share{\delta_{\mathrm{wrap}}}_p$, the fresh share $\share{G_{\rho,\emptyset}}_p$ is multiplied by the odd unit $-u_\rho \in (\Zring)^\times$, so $\mathcal{S}$ programs $\{\share{G_{\rho,\emptyset}}_p\}_{p \in I}$ to match $\{\share{\lfloor u / 2^s \rfloor}_p\}_{p \in I}$ and honest output shares are uniformly distributed subject to correctness.
+    \item \emph{$\Pi_{\mathsf{OneHot\text{-}ARS}}$ and $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$:} Round~1 opens $c = (x' + r) \bmod 2^\ell$, which is uniform in $\Zring$ and independent of $x$ and all corrupted offline shares. Round~2 opens $\tilde{e} = \tilde{y} \oplus m_{\mathrm{mask}} \in \{0, 1\}^V$ (and Round~3 opens $u = b_{\mathrm{lo}} \oplus d \in \{0, 1\}$ in $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$), which are uniform and independent of $(x, c, \text{corrupted offline shares})$ because $m_{\mathrm{mask}}$ (and $d$) are fresh independent one-time pads. Because $b_{\mathrm{lo}}$ cancels the low-bit carry identically in~\eqref{eq:ars_exact}, the output $\lfloor (x + \delta_{\mathrm{rnd}}) / 2^m \rfloor$ is a deterministic function of $x$ and statistically independent of $(c, \tilde{e}[, u])$. Moreover, the fresh additive share $\share{r_{\mathrm{hi}}}_p$ never appears in any online round and enters~\eqref{eq:ars_exact} with the unit coefficient $-1 \in (\Zring)^\times$; hence $\mathcal{S}$ uniquely programs $\{\share{r_{\mathrm{hi}}}_p\}_{p \in I}$ to match $\{\share{\mathrm{out}}_p\}_{p \in I}$, and the honest shares $\{\share{r_{\mathrm{hi}}}_p\}_{p \notin I \cup \{p^*\}}$ re-randomize honest output shares uniformly subject to correctness (and identically when $r$ is shared with $\Pi_{\mathsf{OneHot\text{-}Multi}}$, since each comparison programs its own fresh $\share{G^{(t)}_\emptyset}_p$ while $\Pi_{\mathsf{OneHot\text{-}ARS}}$ independently programs $\share{r_{\mathrm{hi}}}_p$).
 \end{itemize}
 In every case, the joint distribution of $\mathcal{A}$'s view and all honest output shares is identical (statistical distance $0$) between the real $\Fdealer$-hybrid execution and the ideal execution.
 \end{proof}
@@ -1052,7 +1078,7 @@ Hierarchical Horner (Prop.~\ref{prop:r_round}, $R = 3$) & $\mathbb{Z}_{2^{128}}$
 \begin{table}[t!]
 \centering
 \small
-\caption{Analytical complexity of composite primitives at $n = 48$ over $\Zsixtyfour$ (exact bytes per party per element; shift $s = 13$, $n_\rho = 14$ for $\Pi_{\mathsf{ExactFloor}}$).}
+\caption{Analytical complexity of composite primitives at $n = 48$ over $\Zsixtyfour$ (exact bytes per party per element; shift $m = 16$ for faithful ARS and $s = 13$ for exact-floor LUT decomposition).}
 \label{tab:fused_comp}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}llccccc@{}}
@@ -1073,9 +1099,15 @@ $\ind{x \equiv 0 \pmod{2^{48}}}$ & $\Pi_{\mathsf{OneHot\text{-}Eq}}$ ($C = 6$, w
  & \textbf{$\Pi_{\mathsf{OneHot\text{-}Multi}}$ (Shared $r$ \& $\mathrm{cdf}$, $C = 5$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{11.38\text{ B}}$ & $1{,}984.0\text{ B}$ \\
  & 2PC FSS DCF (3-way shared-$r$ $\Pi^{\mathsf{LT}}$) & $N = 2$ & $2$ & $0$ & $8.25\text{ B}$ & $688.4\text{ B}$ \\
 \midrule
+\multirow{4}{*}{\shortstack[l]{Faithful Deterministic ARS:\\$\lfloor (x + \delta_{\mathrm{rnd}}) / 2^{16} \rfloor$}}
+ & edaBit + Kogge--Stone carry tree~\cite{escudero2020improved} & $N \ge 2$ & $6$ & $0$ & $\approx 20\text{ B}$ & $\approx 45\text{ B}$ \\
+ & \textbf{$\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$ ($\Ftwo$+daBit, $C = 3$, $(5, 5, 6)$)} & $N \ge 2$ & $3$ & $\mathbf{0}$ & $8.75\text{ B}$ & $\mathbf{72.1\text{ B}}$ \\
+ & \textbf{$\Pi_{\mathsf{OneHot\text{-}ARS}}$ (Fused 2R, $C = 2$, $(8, 8)$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{8.38\text{ B}}$ & $128.0\text{ B}$ \\
+ & 2PC FSS DCF (SIGMA $\Pi^{\mathsf{ARS}}$)~\cite{gupta2024sigma} & $N = 2$ & $1$ & $0$ & $8.00\text{ B}$ & $432.0\text{ B}$ \\
+\midrule
 \multirow{2}{*}{\shortstack[l]{Exact Floor \& Residue:\\$(\lfloor u / 2^{13} \rfloor, u \bmod 2^{13})$}}
- & $\Pi_{\mathsf{ExactFloor}}$ (standalone, $n_\rho = 14$) & $N \ge 2$ & $\mathbf{3}$ & $0$ & $\mathbf{16.38\text{ B}}$ & $\mathbf{104.0\text{ B}}$ \\
- & $\Pi_{\mathsf{ExactFloor}}$ coalesced w/ $\Pi_{\mathsf{OneHot\text{-}Multi}}$ ($K = 3$) & $N \ge 2$ & $\mathbf{3}$ & $0$ & $27.75\text{ B}$ & $2{,}088.0\text{ B}$ \\
+ & \textbf{$\Pi_{\mathsf{OneHot\text{-}ARS}}$ (Fused 2R, $C = 2$, $(6, 7)$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{8.38\text{ B}}$ & $\mathbf{88.0\text{ B}}$ \\
+ & \textbf{$\Pi_{\mathsf{OneHot\text{-}ARS}}$ coalesced w/ $\Pi_{\mathsf{OneHot\text{-}Multi}}$ ($K = 3$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{11.75\text{ B}}$ & $2{,}064.0\text{ B}$ \\
 \bottomrule
 \end{tabular}%
 }
@@ -1085,6 +1117,7 @@ $\ind{x \equiv 0 \pmod{2^{48}}}$ & $\Pi_{\mathsf{OneHot\text{-}Eq}}$ ($C = 6$, w
 Tables~\ref{tab:main_comp} and~\ref{tab:fused_comp} summarize the exact analytical costs across standalone comparisons and fused composite primitives.
 Among all dishonest-majority $N$-party protocols over $\Zsixtyfour$, balanced $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ ($n = 48, C = 5$) simultaneously achieves the fewest rounds ($2$ vs.\ $5$--$8$ rounds) and the lowest online bandwidth ($9.125\text{ B/elem}$, or $7.125\text{ B/elem}$ packed, vs.\ $9.875$--$168.0\text{ B/elem}$).
 Fusing $\operatorname{ReLU}$ via $H_T = r \cdot G_T$ eliminates $1$ full communication round and cuts online traffic by $2.75\times$ ($25.125 \to 9.125\text{ B/elem}$) relative to black-box composition, while the 3-round $\Ftwo$+daBit fusion ($\share{r \cdot d}$) cuts storage by $8.4\times$ to $144.125\text{ B/elem}$ ($4.7\times$ smaller than 2PC FSS $\operatorname{ReLU}$) at $10.00\text{ B/elem}$ online; for 3-query tail-safe spline gating, sharing $r$ and $\mathrm{cdf}$ in $\Pi_{\mathsf{OneHot\text{-}Multi}}$ eliminates $1$ round, cuts online traffic by $3.81\times$ ($43.375 \to 11.375\text{ B/elem}$), and reduces storage by $22\%$ ($2{,}544 \to 1{,}984\text{ B/elem}$), while $\Pi_{\mathsf{OneHot\text{-}3R\text{-}Multi}}$ further compresses storage to $272.375\text{ B/elem}$ in $3$ rounds.
+For faithful deterministic truncation at $m = 16$, $\Pi_{\mathsf{OneHot\text{-}ARS}}$ replaces 6-round edaBit carry trees with $2$ rounds, $8.375\text{ B/elem}$ online, and $128.0\text{ B/elem}$ storage ($3.4\times$ smaller than 2-party SIGMA FSS ARS keys), while $\Pi_{\mathsf{OneHot\text{-}3R\text{-}ARS}}$ compresses storage further to $72.125\text{ B/elem}$ in $3$ rounds.
 In multi-level reductions such as a $\operatorname{Softmax}$ max-reduction tree over sequence length $L$ ($\lceil \log_2 L \rceil$ sequential pairwise $\max(x, y) = y + \operatorname{ReLU}(x - y)$ steps), $\Pi_{\mathsf{OneHot\text{-}ReLU}}$ completes an $L = 128$ tree in $7 \times 2 = \mathbf{14\text{ rounds}}$, compared to $7 \times 7 = 49\text{ rounds}$ for Malten et al.\ $\mathcal{P}^{\mathrm{logR},\nu=4}$ plus Beaver $\max$ or $7 \times 9 = 63\text{ rounds}$ for GMW carry-lookahead plus Beaver $\max$.
 
 %======================================================================
@@ -1092,8 +1125,8 @@ In multi-level reductions such as a $\operatorname{Softmax}$ max-reduction tree 
 \label{sec:conclusion}
 %======================================================================
 
-We have shown that Function Secret Sharing is not required to achieve 2-round, sub-10-byte integer comparisons and Beaver-free $\operatorname{ReLU}$ over machine-native rings $\Zring$ in the dishonest-majority preprocessing model.
-By combining $O(1)$-indexed cumulative step bitmasks over balanced chunks with division-free affine mask re-expansion and $q$-folded Horner monomials, $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ and its extensions bring 2-round ring comparisons, multi-threshold gating, 3-round exact-floor decomposition, and $R$-round hierarchical $2^{O(n^{1/R})}$ scaling to arbitrary party count $N \ge 2$ against up to $N - 1$ semi-honest corruptions, with perfect $\Fdealer$-hybrid online security, both PRSS-dealer and dealerless offline realizations, and zero online PRG calls.
+We have shown that Function Secret Sharing is not required to achieve 2-round, sub-10-byte integer comparisons, Beaver-free $\operatorname{ReLU}$, and faithful deterministic truncation over machine-native rings $\Zring$ in the dishonest-majority preprocessing model.
+By combining $O(1)$-indexed cumulative step bitmasks over balanced chunks with division-free affine mask re-expansion and $q$-folded Horner monomials, $\Pi_{\mathsf{OneHot\text{-}Cmp}}$ and its extensions bring 2-round ring comparisons, multi-threshold gating, 2-round faithful deterministic truncation and exact-floor decomposition, and $R$-round hierarchical $2^{O(n^{1/R})}$ scaling to arbitrary party count $N \ge 2$ against up to $N - 1$ semi-honest corruptions, with perfect $\Fdealer$-hybrid online security, both PRSS-dealer and dealerless offline realizations, and zero online PRG calls.
 
 {\small
 \bibliographystyle{alpha}

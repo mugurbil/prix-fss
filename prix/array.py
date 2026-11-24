@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix import circuit
+from prix import comparisons
 from prix import protocols
 import prix.communicator as comm
 from prix.config import cfg
@@ -522,8 +523,7 @@ class Array(TensorOpsMixin):
 
     _a2b = circuit.a2b
     _b2a = circuit.b2a
-    _ltz = circuit.ltz
-    _eqz_2pc = circuit.eqz_2pc
+    _ltz = comparisons.ltz
 
     def _arithmetic_function_(self, y, op, *args, **kwargs):
         return self._arithmetic_function(y, op, *args, inplace=True, **kwargs)

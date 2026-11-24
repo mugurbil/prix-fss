@@ -13,9 +13,9 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "sigma_ars"   # SIGMA's faithful ARS with input gap and round-half-up (FSS DCF)
+  truncation: "sigma_ars"  # SIGMA's faithful ARS with input gap and round-half-up (FSS DCF)
   lut_indexing: "sigma"
-  haar_sampling: "left"   # SIGMA stores f at the truncated index
+  haar_sampling: "left"  # SIGMA stores f at the truncated index
 functions:
   max:
     method: "tree"
@@ -24,7 +24,7 @@ functions:
     all_neg: True
     dmpf_degree: 2
     dmpf_intervals: 16
-    dmpf_bound: 12.0      # exp(-12) < 2^-17: below the fixed-point grid
+    dmpf_bound: 12.0  # exp(-12) < 2^-17: below the fixed-point grid
     dmpf_input_bits: 12
     dmpf_coeff_bits: 16
     dmpf_poly_bits: 16
@@ -33,7 +33,7 @@ functions:
     haar_size_bits: 8
     lut_max_bits: 6
   reciprocal:
-    method: "fusefss"     # FuseFSS compiles softmax's reciprocal (Table 3, App. G): log-spaced DMPF gate
+    method: "fusefss"  # FuseFSS compiles softmax's reciprocal (Table 3, App. G): log-spaced DMPF gate
     all_pos: True
     lut_max_bits: 6
     dmpf_intervals: 36
@@ -44,7 +44,7 @@ functions:
     haar_size_bits: 8
     lut_max_bits: 6
   inv_sqrt:
-    method: "fusefss"     # FuseFSS compiles reciprocal-square-root (App. G): log-spaced DMPF gate
+    method: "fusefss"  # FuseFSS compiles reciprocal-square-root (App. G): log-spaced DMPF gate
     lut_max_bits: 16
     dmpf_intervals: 48
     dmpf_input_bits: 30
@@ -73,7 +73,7 @@ functions:
     dmpf_degree: 2
     dmpf_intervals: 16
     dmpf_bound: 4.0
-    dmpf_input_bits: 7    # |x| < 128 (real ViT FFN inputs reach ~46)
+    dmpf_input_bits: 7  # |x| < 128 (real ViT FFN inputs reach ~46)
     dmpf_coeff_bits: 12
     dmpf_poly_bits: 16
   silu:
@@ -92,4 +92,4 @@ functions:
     method: "composite"
 mpc:
   protocol: "fss"
-  fss_bits: 64   # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (variant sigma_paper)
+  fss_bits: 64  # deliberate: full 64-bit FSS comparisons (exact for every share value). SIGMA itself uses n = 50 (variant sigma_paper)

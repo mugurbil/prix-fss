@@ -10,7 +10,7 @@ functions:
   exp:
     method: "limit"
     iterations: 8
-    all_neg: False        # not read by limit; the CrypTen-side config in benchmark_prix_vs_crypten takes it from here
+    all_neg: False  # not read by limit; the CrypTen-side config in benchmark_prix_vs_crypten takes it from here
   log:
     method: "iter"
     iterations: 2

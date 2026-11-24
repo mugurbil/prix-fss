@@ -25,7 +25,6 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import to_jax
-import prix.fss as fss
 
 
 @functools.lru_cache(maxsize=16)
@@ -103,26 +102,38 @@ def _eval_bior_lut(x, lut_table, truncation):
 
 
 def _exact_truncmod(x, m):
-    """Returns (floor(x / 2^m), x mod 2^m) without FSS (`lut_indexing: exact`).
+    """Returns `(floor(x / 2^m), x mod 2^m)` without FSS (`lut_indexing=exact`).
 
-    [EGK+20] TruncPr rounds up with probability (x mod 2^m) / 2^m, which sends
-    a one-hot lookup to the neighbouring bin, whose line is then extrapolated
-    across this bin (Curl's boundary error). TruncPr's remainder x - 2^m * q
-    lies in (-2^m, 2^m), so a comparison of it corrects q to the floor, exact
-    unless TruncPr itself wraps (|x| >= 2^61).
+    When OneHot comparisons are active, uses fused $N$-party OneHot-ARS
+    (exact floor) directly on the single Round-1 opening `c` (2 rounds and
+    `8 + (2C-1)/8` B/elem online, or 3 rounds under `onehot_ars_3r*`), then
+    derives the exact remainder `x - 2^m * q` locally. Under GMW or a single
+    party, falls back to `[EGK+20]` TruncPr corrected by `[rem < 0]`.
     """
-    q, rem = x.truncmod_pr(62, m)
-    if m <= 0:
+    m_i = int(m)
+    if m_i <= 0:
+        q = x.clone()
+        rem = x.clone()
+        rem.share = jnp.zeros_like(x.share)
         return q, rem
-    from prix import protocols
+    from prix import comparisons
 
-    if protocols._onehot_active():
-        neg = protocols._onehot_cmp(rem, "ltz", nbits=int(m) + 1, widen=True)
-    else:
-        neg = rem._ltz()
+    if comparisons.onehot_active():
+        from prix import onehot
+
+        use_f2 = cfg.encoder.truncation in (
+            "onehot_ars_3r",
+            "onehot_ars_3r_floor",
+        )
+        q = onehot.onehot_ars(x, m_i, round_nearest=False, f2_monos=use_f2)
+        rem = x.clone()
+        rem.share = x.share - q.share * jnp.int64(1 << m_i)
+        return q, rem
+    q, rem = x.truncmod_pr(62, m_i)
+    neg = comparisons.ltz(rem, nbits=m_i + 1, widen=True)
     q, rem = q.clone(), rem.clone()
     q.share = q.share - neg.share
-    rem.share = rem.share + neg.share * jnp.int64(1 << int(m))
+    rem.share = rem.share + neg.share * jnp.int64(1 << m_i)
     return q, rem
 
 
@@ -164,18 +175,6 @@ def _shl(arr, k):
         if k
         else arr
     )
-
-
-def _fss_cmp_max_real_bits():
-    """Return max `b` where comparisons are exact for |x| < 2^b."""
-    f = int(cfg.encoder.precision_bits)
-    if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-        nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
-        return nbits - 2 - f
-    if str(getattr(cfg.mpc, "cmp", "onehot") or "onehot").lower() == "onehot":
-        nbits = int(getattr(cfg.mpc, "cmp_bits", 48) or 48)
-        return nbits - 1 - f
-    return None
 
 
 def _fss_gated_wave_active(method=None) -> bool:
@@ -225,18 +224,10 @@ def _msb_onehot_normalize(
             f"MSB normalisation range [{kmin}, {kmax}) unsupported at f={f}"
         )
     thr = list(range(kmin if below else kmin + 1, kmax))
-    from prix import protocols
+    from prix import comparisons
 
-    if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
-        raw_thr = [1 << (k + f) for k in thr]
-        ge = 1 - fss.fss_lt_multi_const(x, raw_thr, thresholds_are_raw=True)
-    elif protocols._onehot_active():
-        raw_thr = [1 << (k + f) for k in thr]
-        ge = 1 - protocols._onehot_lt_multi(x, raw_thr, thresholds_are_raw=True)
-    else:
-        ge = 1 - (
-            prix.stack([x - float(2.0**k) for k in thr]) < 0
-        )  # ge[i] = [x >= 2^thr[i]]
+    raw_thr = [1 << (k + f) for k in thr]
+    ge = 1 - comparisons.lt_multi(x, raw_thr, thresholds_are_raw=True)
     if len(thr) > 1:
         onehot = prix.cat([1 - ge[0:1], ge[:-1] - ge[1:], ge[-1:]])
     else:
@@ -256,12 +247,16 @@ def _msb_onehot_normalize(
     with IgnoreEncodings([xs, S]):
         prod = xs * S
     shift = f + P - int(out_bits)
-    # sigma_ars already adds half-ULP for round-half-up inside trunc_pr;
-    # only sigma_ars_floor still needs an explicit half-ULP shift here.
+    # sigma_ars and onehot_ars[_3r] already add half-ULP for round-half-up
+    # inside trunc_pr; floor-mode ARS still needs an explicit half-ULP shift.
     if (
         round_nearest
         and shift > 0
-        and comm.fss_active(cfg.encoder.truncation == "sigma_ars_floor")
+        and (
+            comm.fss_active(cfg.encoder.truncation == "sigma_ars_floor")
+            or cfg.encoder.truncation
+            in ("onehot_ars_floor", "onehot_ars_3r_floor")
+        )
     ):
         if comm.get().get_rank() == 0:
             prod.share = prod.share + jnp.int64(1 << (shift - 1))
@@ -297,9 +292,11 @@ def _mul_pow2_factor(r, factor, q):
 
 
 def _float_kmax(default):
+    from prix import comparisons
+
     f = int(cfg.encoder.precision_bits)
     kmax = builtins.min(int(default), 60 - f)
-    lim = _fss_cmp_max_real_bits()
+    lim = comparisons.max_real_bits()
     if lim is not None:
         kmax = builtins.min(kmax, lim)
     return kmax

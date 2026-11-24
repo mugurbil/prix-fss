@@ -7,40 +7,40 @@ debug:
   debug_mode: False   # repr() of an Array opens its value (collective; reveals it): debugging only
 encoder:
   precision_bits: 16
-  truncation: "egk"   # interactive 1-round truncation & product rescaling: egk ([EGK+20] TruncPr, Curl cutoff-revealing F_TruncPr) | sigma_ars (SIGMA's faithful ARS, deterministic round-half-up, standard security) | sigma_ars_floor (SIGMA's exact-floor TrFloor ARS, used by sigma_paper)
-  lut_indexing: "exact"   # LUT input -> bin index (>> j) before lookup: exact | egk | wave | sigma
-  haar_sampling: "left"     # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
+  truncation: "egk"          # interactive truncation & product rescaling: egk ([EGK+20] TruncPr, 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | onehot_ars / onehot_ars_floor (N-party 2-round fused OneHot-ARS, deterministic round-half-up / exact floor, standard security, 128 B storage at m=16) | onehot_ars_3r / onehot_ars_3r_floor (N-party 3-round F2+daBit OneHot-ARS, 72 B storage at m=16)
+  lut_indexing: "exact"      # LUT input -> bin index (>> j) before lookup: exact | egk | wave | sigma
+  haar_sampling: "left"      # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
   lut_scale_bits: null       # Wave first-order LUTs (spline_lut / bior): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
   lut_defer_shift: False     # Wave first-order LUTs (spline_lut / bior): return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
-  spline_scale_bits: 14     # spline gates with deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
-  spline_defer_shift: False # spline activation and exp gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
-  power_defer_shift: False  # spline power gates (reciprocal, inv_sqrt): keep s extra output bits for the next product (still 2 rounds; widens that product's truncation)
-  spline_selector: "vdcf"  # spline gates' piece selection: vdcf = one vector DCF with mask-monomial payload (1 round) | grotto = one DPF with Grotto prefix parities + sign-corrected product (+1 round; preset grotto, ablation spline_grotto)
-  matmul_defer_shift: False # truncation: "egk" only: matmul/conv outputs stay at 2f; a spline gate or FuseFSS DMPF gate reads them directly (shifting the opened 2f value locally: cutoff-revealing), every other consumer truncates once
+  spline_scale_bits: 14      # spline gates with deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
+  spline_defer_shift: False  # spline activation and exp gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
+  power_defer_shift: False   # spline power gates (reciprocal, inv_sqrt): keep s extra output bits for the next product (still 2 rounds; widens that product's truncation)
+  spline_selector: "vdcf"    # spline gates' piece selection: vdcf = one vector DCF with mask-monomial payload (1 round) | grotto = one DPF with Grotto prefix parities + sign-corrected product (+1 round; preset grotto, ablation spline_grotto)
+  matmul_defer_shift: False  # truncation: "egk" only: matmul/conv outputs stay at 2f; a spline gate or FuseFSS DMPF gate reads them directly (shifting the opened 2f value locally: cutoff-revealing), every other consumer truncates once
 functions:
   max:
     method: "tree"
   exp:
     method: "bior"
     iterations: 8
-    clip_lb: -14.0   # puma: 0 below clip_lb, else (1 + x/2^iterations)^(2^iterations)
+    clip_lb: -14.0         # puma: 0 below clip_lb, else (1 + x/2^iterations)^(2^iterations)
     haar_size_bits: 6
     bior_size_bits: 6
-    lut_size_bits: 6   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 6       # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 3
     all_neg: True
     neg_lut_size: 256 # 2^8
-    dmpf_degree: 2      # fusefss: polynomial degree per interval (1 or 2)
-    dmpf_intervals: 12  # fusefss: uniform intervals on [-bound, 0]
+    dmpf_degree: 2         # fusefss: polynomial degree per interval (1 or 2)
+    dmpf_intervals: 12     # fusefss: uniform intervals on [-bound, 0]
     dmpf_bound: 12.0
-    dmpf_input_bits: 12 # fusefss: exact for |x| < 2^dmpf_input_bits - 2^-dmpf_poly_bits
-    dmpf_coeff_bits: 16 # fusefss: coefficient scale F = degree * eff_poly + this; needs F + log2 max|F(x)| <= 60
+    dmpf_input_bits: 12    # fusefss: exact for |x| < 2^dmpf_input_bits - 2^-dmpf_poly_bits
+    dmpf_coeff_bits: 16    # fusefss: coefficient scale F = degree * eff_poly + this; needs F + log2 max|F(x)| <= 60
     dmpf_poly_bits: 12
-    spline_degree: 2      # spline: polynomial degree per interval (1 or 2)
-    spline_intervals: 16  # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
+    spline_degree: 2       # spline: polynomial degree per interval (1 or 2)
+    spline_intervals: 16   # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
     spline_bound: 16.0
     spline_input_bits: 12  # spline: exact for |x| < 2^spline_input_bits - 2^-spline_frac_bits (wrong silently outside)
-    spline_coeff_bits: 16 # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
+    spline_coeff_bits: 16  # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
     spline_frac_bits: 6
     spline_poly_bits: null
   log:
@@ -61,33 +61,33 @@ functions:
     initial: null
     haar_size_bits: 10
     bior_size_bits: 10
-    lut_size_bits: 10   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 10      # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 6
-    dmpf_intervals: 36   # fusefss: log-spaced DMPF pieces on [x_min, 2^lut_max_bits)
+    dmpf_intervals: 36     # fusefss: log-spaced DMPF pieces on [x_min, 2^lut_max_bits)
     dmpf_input_bits: 30
     dmpf_poly_bits: 16
-    spline_input_bits: 30   # spline: one exact-grid gate, correct for x < 2^30 (saturating at 2^lut_max_bits); wrong at and above 2^30
+    spline_input_bits: 30  # spline: one exact-grid gate, correct for x < 2^30 (saturating at 2^lut_max_bits); wrong at and above 2^30
   sqrt:
     method: "bior"
     nr_iters: 3
     nr_initial: null
     haar_size_bits: 6
     bior_size_bits: 6
-    lut_size_bits: 6   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 6  # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 6
   inv_sqrt:
-    method: "bior_scaled" # four-window PyWavelets bior(5,3) table T_e(v) = 2^(e/2) v^(-1/2), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with one batched FSS comparison
-    saturate: True          # x >= 2^16 -> T(2^16) and x < 1 ULP -> 2^(f/2): 2 extra thresholds in the same comparison batch, same mux round (no extra round)
-    window_endpoint_tables: True # windows whose inputs all lie on knots (e = 20: v is a multiple of 16) use endpoint tables c0 = f(x_k): exact (to 1 ULP) there
-    range_scales: [20, 12, 6, 0] # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16): the e=20 window is exact to 1 ULP (endpoint table) and no boundary at x=1.0
+    method: "bior_scaled"         # four-window PyWavelets bior(5,3) table T_e(v) = 2^(e/2) v^(-1/2), v in [0, 2^16), evaluated on x*2^e for e in range_scales and selected with one batched FSS comparison
+    saturate: True                # x >= 2^16 -> T(2^16) and x < 1 ULP -> 2^(f/2): 2 extra thresholds in the same comparison batch, same mux round (no extra round)
+    window_endpoint_tables: True  # windows whose inputs all lie on knots (e = 20: v is a multiple of 16) use endpoint tables c0 = f(x_k): exact (to 1 ULP) there
+    range_scales: [20, 12, 6, 0]  # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16): the e=20 window is exact to 1 ULP (endpoint table) and no boundary at x=1.0
     haar_size_bits: 16
-    bior_size_bits: 12       # 2^12 knots over [0, 2^16) for bior2.2 wavelet tables
-    lut_size_bits: 12   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    bior_size_bits: 12            # 2^12 knots over [0, 2^16) for bior2.2 wavelet tables
+    lut_size_bits: 12             # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 16
-    dmpf_intervals: 48       # fusefss: log-spaced DMPF pieces up to 2^lut_max_bits
+    dmpf_intervals: 48            # fusefss: log-spaced DMPF pieces up to 2^lut_max_bits
     dmpf_input_bits: 30
     dmpf_poly_bits: 16
-    spline_input_bits: 30   # spline: one exact-grid gate, correct for x < 2^30 (saturating at 2^lut_max_bits); wrong at and above 2^30
+    spline_input_bits: 30         # spline: one exact-grid gate, correct for x < 2^30 (saturating at 2^lut_max_bits); wrong at and above 2^30
     tailored_0_lut_max_bits: 0
     tailored_0_haar_size_bits: 12
     tailored_1_lut_max_bits: 8
@@ -100,7 +100,7 @@ functions:
     method: "bior"
     haar_size_bits: 9
     bior_size_bits: 9
-    lut_size_bits: 9   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 9       # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     sigmoid_lut_max_bits: 4
     tanh_lut_max_bits: 3
     sigmoid_fs_period: 16
@@ -113,11 +113,11 @@ functions:
     dmpf_input_bits: 7
     dmpf_coeff_bits: 12
     dmpf_poly_bits: 11
-    spline_degree: 2      # spline: polynomial degree per interval (1 or 2)
-    spline_intervals: 16  # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
+    spline_degree: 2       # spline: polynomial degree per interval (1 or 2)
+    spline_intervals: 16   # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
     spline_bound: 6.0
     spline_input_bits: 12  # spline: exact for |x| < 2^spline_input_bits - 2^-spline_frac_bits (wrong silently outside)
-    spline_coeff_bits: 12 # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
+    spline_coeff_bits: 12  # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
     spline_frac_bits: 6
     spline_poly_bits: null
   trigonometry:
@@ -125,14 +125,14 @@ functions:
     iterations: 10
     haar_size_bits: 8
     bior_size_bits: 8
-    lut_size_bits: 8   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 8  # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 5
   erf:
     method: "bior"
     iterations: 8
     haar_size_bits: 8
     bior_size_bits: 8
-    lut_size_bits: 8   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 8  # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 5
     fs_period: 16
     fs_terms: 5
@@ -142,15 +142,15 @@ functions:
     dmpf_input_bits: 7
     dmpf_coeff_bits: 12
     dmpf_poly_bits: 11
-    spline_degree: 2      # spline: polynomial degree per interval (1 or 2)
-    spline_intervals: 16  # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
+    spline_degree: 2       # spline: polynomial degree per interval (1 or 2)
+    spline_intervals: 16   # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
     spline_bound: 4.0
     spline_input_bits: 12  # spline: exact for |x| < 2^spline_input_bits - 2^-spline_frac_bits (wrong silently outside)
-    spline_coeff_bits: 12 # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
+    spline_coeff_bits: 12  # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
     spline_frac_bits: 6
     spline_poly_bits: null
   gelu:
-    method: "bior" # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
+    method: "bior"  # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
     haar_size_bits: 5
     bior_size_bits: 5
     lut_size_bits: 5   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
@@ -160,35 +160,35 @@ functions:
     dmpf_degree: 2      # fusefss: polynomial degree per interval (1 or 2)
     dmpf_intervals: 16  # fusefss: uniform intervals on [-bound, bound]
     dmpf_bound: 4.0
-    dmpf_input_bits: 7  # fusefss: exact for |x| < 2^dmpf_input_bits - 2^-dmpf_poly_bits
-    dmpf_coeff_bits: 12 # fusefss: coefficient scale F = degree * eff_poly + this; needs F + log2 max|F(x)| <= 60
+    dmpf_input_bits: 7   # fusefss: exact for |x| < 2^dmpf_input_bits - 2^-dmpf_poly_bits
+    dmpf_coeff_bits: 12  # fusefss: coefficient scale F = degree * eff_poly + this; needs F + log2 max|F(x)| <= 60
     dmpf_poly_bits: 11
     spline_degree: 2      # spline: polynomial degree per interval (1 or 2)
     spline_intervals: 16  # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
     spline_bound: 4.0
     spline_input_bits: 12  # spline: exact for |x| < 2^spline_input_bits - 2^-spline_frac_bits (wrong silently outside)
-    spline_coeff_bits: 12 # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
+    spline_coeff_bits: 12  # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
     spline_frac_bits: 6
     spline_poly_bits: null
   silu:
-    method: "bior" # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
+    method: "bior"         # ReLU(x) - LUT(|x|) on |x| < 2^lut_max_bits: exact tails
     haar_size_bits: 5
     bior_size_bits: 7
-    lut_size_bits: 7   # spline_lut: 2^bits knots of the first-order Chebyshev-node table
+    lut_size_bits: 7       # spline_lut: 2^bits knots of the first-order Chebyshev-node table
     lut_max_bits: 4
     fs_period: 16
     fs_terms: 12
-    dmpf_degree: 2      # fusefss: polynomial degree per interval (1 or 2)
-    dmpf_intervals: 16  # fusefss: uniform intervals on [-bound, bound]
+    dmpf_degree: 2         # fusefss: polynomial degree per interval (1 or 2)
+    dmpf_intervals: 16     # fusefss: uniform intervals on [-bound, bound]
     dmpf_bound: 8.0
-    dmpf_input_bits: 7  # fusefss: exact for |x| < 2^dmpf_input_bits - 2^-dmpf_poly_bits
-    dmpf_coeff_bits: 12 # fusefss: coefficient scale F = degree * eff_poly + this; needs F + log2 max|F(x)| <= 60
+    dmpf_input_bits: 7     # fusefss: exact for |x| < 2^dmpf_input_bits - 2^-dmpf_poly_bits
+    dmpf_coeff_bits: 12    # fusefss: coefficient scale F = degree * eff_poly + this; needs F + log2 max|F(x)| <= 60
     dmpf_poly_bits: 11
-    spline_degree: 2      # spline: polynomial degree per interval (1 or 2)
-    spline_intervals: 16  # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
+    spline_degree: 2       # spline: polynomial degree per interval (1 or 2)
+    spline_intervals: 16   # spline: intervals on [-bound, bound] ([-bound, 0] for exp)
     spline_bound: 8.0
     spline_input_bits: 12  # spline: exact for |x| < 2^spline_input_bits - 2^-spline_frac_bits (wrong silently outside)
-    spline_coeff_bits: 12 # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
+    spline_coeff_bits: 12  # spline: coefficient scale F = degree * f_poly + this; needs F + log2 max|F(x)| <= 60
     spline_frac_bits: 6
     spline_poly_bits: null
   softmax:
@@ -210,19 +210,18 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
-  cmp: "onehot"          # non-FSS comparison protocol: onehot (Pi_OneHot-3R / Pi_OneHot-Cmp, >= 2 parties) | gmw (8-round Kogge-Stone A2B/B2A)
-  cmp_rounds: 3          # rounds for mpc.cmp: onehot: 3 (Pi_OneHot-3R F2+daBit, 136 B key at 48b, default) | 2 (Pi_OneHot-Cmp, 840 B key at 48b)
-  cmp_bits: 48           # effective signed bit-width for mpc.cmp: onehot (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
-  cmp_chunk_bits: 0      # chunk width for mpc.cmp: onehot (0 = DP-balanced optimum; 1..16 = fixed width)
-  masked_weights: True   # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
-  fss_bits: 48   # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
+  cmp: "onehot_3r"         # non-FSS comparison protocol (>= 2 parties): onehot_3r (3-round Pi_OneHot-3R F2+daBit, 136 B key at 48b, default) | onehot_2r (2-round Pi_OneHot-Cmp, 840 B key at 48b) | gmw (8-round Kogge-Stone A2B/B2A)
+  cmp_bits: 48             # effective signed bit-width for mpc.cmp: onehot_3r / onehot_2r (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
+  cmp_chunk_bits: 0        # chunk width for mpc.cmp: onehot_3r / onehot_2r (0 = DP-balanced optimum; 1..16 = fixed width)
+  masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
+  fss_bits: 48             # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic
   # matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022). 2 parties;
   # rank 1 (the server) owns the weights: model.make_private(src=1).
   he_linear: False
-  he_poly_degree: 8192 # N of R_q = Z_q[X] / (X^N + 1); values below 8192 are raised to 8192 (128-bit security)
-  he_plain_bits: "auto" # plaintext modulus t = 2^l: auto = min(52, fss_bits - 3) under FSS, else 52 (the share lift sizes its onehot comparison to plain_bits + 2)
-  he_flood_bits: 80 # statistical flooding of every returned coefficient (>= 40)
-  he_num_primes: 6 # RNS primes of the ciphertext modulus q
-  he_allow_insecure_toy: False # True permits parameters below 128-bit security (tests only)
-  he_weight_int_bits: 6 # public weight bound |W| < 2^6; the server raises if a weight exceeds it
+  he_poly_degree: 8192          # N of R_q = Z_q[X] / (X^N + 1); values below 8192 are raised to 8192 (128-bit security)
+  he_plain_bits: "auto"         # plaintext modulus t = 2^l: auto = min(52, fss_bits - 3) under FSS, else 52 (the share lift sizes its onehot comparison to plain_bits + 2)
+  he_flood_bits: 80             # statistical flooding of every returned coefficient (>= 40)
+  he_num_primes: 6              # RNS primes of the ciphertext modulus q
+  he_allow_insecure_toy: False  # True permits parameters below 128-bit security (tests only)
+  he_weight_int_bits: 6         # public weight bound |W| < 2^6; the server raises if a weight exceeds it

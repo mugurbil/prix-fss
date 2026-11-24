@@ -575,15 +575,24 @@ def _secure_int_div(x, y):
     return res
 
 
+_ONEHOT_ARS_MODES = (
+    "onehot_ars",
+    "onehot_ars_floor",
+    "onehot_ars_3r",
+    "onehot_ars_3r_floor",
+)
+_ALL_TRUNC_MODES = ("egk", "sigma_ars", "sigma_ars_floor") + _ONEHOT_ARS_MODES
+
+
 def _trunc_pr(x, ring_bits, m, impl_fn=None):
-    """Apply interactive 1-round truncation by `m` bits."""
+    """Apply interactive truncation by `m` bits."""
     fn = _trunc_pr_impl if impl_fn is None else impl_fn
     y = fn(x, ring_bits, m)
     if ringprobe.ENABLED:
         sig = (
             cfg.encoder.truncation in ("sigma_ars", "sigma_ars_floor")
             and comm.get().get_world_size() == 2
-        )
+        ) or cfg.encoder.truncation in _ONEHOT_ARS_MODES
         ringprobe.record_trunc_outcome(
             ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk"),
             x.share,
@@ -599,10 +608,19 @@ def _trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
 
     trunc_mode = cfg.encoder.truncation
-    if trunc_mode not in ("egk", "sigma_ars", "sigma_ars_floor"):
+    if trunc_mode not in _ALL_TRUNC_MODES:
         raise ValueError(
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
-            "egk, sigma_ars, sigma_ars_floor."
+            f"{', '.join(_ALL_TRUNC_MODES)}."
+        )
+    if trunc_mode in _ONEHOT_ARS_MODES:
+        from prix import onehot
+
+        return onehot.onehot_ars(
+            x,
+            int(m),
+            round_nearest=trunc_mode in ("onehot_ars", "onehot_ars_3r"),
+            f2_monos=trunc_mode in ("onehot_ars_3r", "onehot_ars_3r_floor"),
         )
     if comm.fss_active(trunc_mode in ("sigma_ars", "sigma_ars_floor")):
         from prix import fss
@@ -644,7 +662,7 @@ def _trunc_pr_impl(x, ring_bits, m):
 
 
 def _trunc_pr_batch(items, ring_bits=62):
-    """Truncate `(x, m)` pairs together in a single communication round."""
+    """Truncate `(x, m)` pairs together in a single batched protocol call."""
     from prix.array import Array
     from prix.array import Ptype
 
@@ -653,11 +671,32 @@ def _trunc_pr_batch(items, ring_bits=62):
         return (_trunc_pr(x0, ring_bits, m0),)
 
     trunc_mode = cfg.encoder.truncation
-    if trunc_mode not in ("egk", "sigma_ars", "sigma_ars_floor"):
+    if trunc_mode not in _ALL_TRUNC_MODES:
         raise ValueError(
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
-            "egk, sigma_ars, sigma_ars_floor."
+            f"{', '.join(_ALL_TRUNC_MODES)}."
         )
+    if trunc_mode in _ONEHOT_ARS_MODES:
+        from prix import onehot
+
+        outs = onehot.onehot_ars_batch(
+            items,
+            round_nearest=trunc_mode in ("onehot_ars", "onehot_ars_3r"),
+            f2_monos=trunc_mode in ("onehot_ars_3r", "onehot_ars_3r_floor"),
+        )
+        if ringprobe.ENABLED:
+            tag = ringprobe.trunc_tag("trunc_sigma")
+            for (x, m), y in zip(items, outs, strict=True):
+                if int(m) > 0:
+                    ringprobe.record_trunc_outcome(
+                        tag,
+                        x.share,
+                        y.share,
+                        int(m),
+                        bits=True,
+                        l=ringprobe.SIGMA_ARS_L,
+                    )
+        return outs
     use_sigma_ars = comm.fss_active(
         trunc_mode in ("sigma_ars", "sigma_ars_floor")
     )
@@ -1339,437 +1378,4 @@ def _evaluate_embed(
         x.device,
         return_one_hot=return_one_hot,
         encoded_table=encoded_table,
-    )
-
-
-# ------------------------------------------------------------------------------
-# Dealer-assisted 2- and 3-round N-party comparisons (`mpc.cmp: "onehot"`)
-# ------------------------------------------------------------------------------
-
-
-def _cmp_method() -> str:
-    """Return `mpc.cmp`: 'onehot' (default) or 'gmw'."""
-    m = str(getattr(cfg.mpc, "cmp", "onehot") or "onehot").strip().lower()
-    if m not in ("onehot", "gmw"):
-        raise ValueError(f"mpc.cmp must be 'onehot' or 'gmw', got {m!r}")
-    return m
-
-
-def _onehot_rounds() -> int:
-    """Return `mpc.cmp_rounds`: 3 (Pi_OneHot-3R) or 2 (Pi_OneHot-Cmp)."""
-    r = int(getattr(cfg.mpc, "cmp_rounds", 3))
-    if r not in (2, 3):
-        raise ValueError(f"mpc.cmp_rounds must be 2 or 3, got {r!r}")
-    return r
-
-
-def _onehot_active() -> bool:
-    """Return True when non-FSS comparisons use OneHot-Cmp (N >= 2 parties)."""
-    return (
-        comm.get().get_world_size() >= 2
-        and getattr(cfg.mpc, "protocol", "beaver") != "fss"
-        and _cmp_method() == "onehot"
-    )
-
-
-def _onehot_setup(x, kind, nbits=None, widen=False):
-    """Resolve layout, chunk_bits, f2_monos, shape, and element count."""
-    from prix import onehot_cmp
-
-    if comm.get().get_world_size() < 2:
-        raise ValueError("mpc.cmp: onehot needs at least 2 computing parties")
-    cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
-    if nbits is None:
-        eff_bits = cfg_bits
-    elif widen:
-        eff_bits = min(64, int(nbits))
-    else:
-        eff_bits = min(cfg_bits, int(nbits))
-    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
-    f2_monos = _onehot_rounds() == 3
-    lay = onehot_cmp.resolve_layout(
-        kind, eff_bits, chunk_bits, f2_monos=f2_monos
-    )
-    shape = x.size()
-    n = int(np.prod(shape)) if len(shape) > 0 else 1
-    return lay, chunk_bits, f2_monos, shape, n
-
-
-def _onehot_cmp(x, kind, nbits=None, widen=False):
-    """Compute `[x < 0]` ('ltz') or `[x == 0]` ('eqz') via onehot_cmp."""
-    from prix import fss
-    from prix import onehot_cmp
-    from prix.array import Array
-    from prix.array import Ptype
-
-    lay, chunk_bits, f2_monos, shape, n = _onehot_setup(
-        x, kind, nbits=nbits, widen=widen
-    )
-    ringprobe.record("cmp", x.share)
-    if n == 0:
-        return Array.from_shares(
-            jnp.zeros(shape, dtype=DATATYPE),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-    dealer = get_dealer()
-    r, m, blk = dealer.generate_onehot_cmp(
-        n,
-        kind,
-        lay.nbits,
-        chunk_bits,
-        mode="cmp",
-        f2_monos=f2_monos,
-        device=x.device,
-    )
-    is_rank0 = comm.get().get_rank() == 0
-    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    e = fss.reveal_packed_bits(
-        onehot_cmp.cdf_masked_bits(c, blk.share, m.share, lay)
-    )
-    if f2_monos:
-        z_xor = onehot_cmp.f2_output_xor_share(
-            c, e, blk.share, lay, is_rank0, col_offset=lay.total_words
-        )
-        d_bit = onehot_cmp.extract_dabit_bit(m.share)
-        u = fss.reveal_packed_bits(z_xor ^ d_bit)
-        d_off = lay.total_words + onehot_cmp.mono_words(lay)
-        z = onehot_cmp.f2_b2a_finish(u, blk.share[:, d_off], is_rank0)
-    else:
-        z = onehot_cmp.cdf_output_share(
-            c, e, blk.share, lay, is_rank0, col_offset=lay.total_words
-        )
-    return Array.from_shares(
-        z.reshape(shape),
-        precision=0,
-        device=x.device,
-        ptype=Ptype.arithmetic,
-    )
-
-
-def _onehot_relu(x, return_ltz: bool = False):
-    """Compute Beaver-free fused ReLU (3-round Pi_OneHot-3R or 2-round)."""
-    ringprobe.record("cmp", x.share)
-    from prix import fss
-    from prix import onehot_cmp
-    from prix.array import Array
-    from prix.array import Ptype
-
-    lay, chunk_bits, f2_monos, shape, n = _onehot_setup(x, "ltz")
-    if n == 0:
-        relu_arr = Array.from_shares(
-            jnp.zeros(shape, dtype=DATATYPE),
-            precision=x.precision,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-        if return_ltz:
-            ltz_arr = Array.from_shares(
-                jnp.zeros(shape, dtype=DATATYPE),
-                precision=0,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            )
-            return relu_arr, ltz_arr
-        return relu_arr
-
-    dealer = get_dealer()
-    r, m, blk = dealer.generate_onehot_cmp(
-        n,
-        "ltz",
-        lay.nbits,
-        chunk_bits,
-        mode="relu",
-        f2_monos=f2_monos,
-        device=x.device,
-    )
-    is_rank0 = comm.get().get_rank() == 0
-    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    e = fss.reveal_packed_bits(
-        onehot_cmp.cdf_masked_bits(c, blk.share, m.share, lay)
-    )
-    if f2_monos:
-        z_xor = onehot_cmp.f2_output_xor_share(
-            c, e, blk.share, lay, is_rank0, col_offset=lay.total_words
-        )
-        d_bit = onehot_cmp.extract_dabit_bit(m.share)
-        u = fss.reveal_packed_bits(z_xor ^ d_bit)
-        d_off = lay.total_words + onehot_cmp.mono_words(lay)
-        z, relu_sh, _ = onehot_cmp.f2_relu_finish(
-            c,
-            u,
-            r.share,
-            blk.share[:, d_off],
-            blk.share[:, d_off + 1],
-            x_flat,
-            is_rank0,
-        )
-    else:
-        z, relu_sh = onehot_cmp.cdf_relu_output_shares(
-            c,
-            e,
-            blk.share,
-            None,
-            r.share,
-            lay,
-            is_rank0,
-            x_share=x_flat,
-            g_col_offset=lay.total_words,
-        )
-    relu_arr = Array.from_shares(
-        relu_sh.reshape(shape),
-        precision=x.precision,
-        device=x.device,
-        ptype=Ptype.arithmetic,
-    )
-    if return_ltz:
-        ltz_arr = Array.from_shares(
-            z.reshape(shape),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-        return relu_arr, ltz_arr
-    return relu_arr
-
-
-def _onehot_ltz_and_abs_lt(x, width, return_neg_part: bool = False):
-    """Compute `(x < 0, |x| < width[, x * (x < 0)])` sharing r and CDF."""
-    ringprobe.record("cmp", x.share)
-    from prix import fss
-    from prix import onehot_cmp
-    from prix.array import Array
-    from prix.array import Ptype
-
-    lay, chunk_bits, f2_monos, shape, n = _onehot_setup(x, "ltz")
-    if n == 0:
-        ltz_arr = Array.from_shares(
-            jnp.zeros(shape, dtype=DATATYPE),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-        check_arr = Array.from_shares(
-            jnp.zeros(shape, dtype=DATATYPE),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-        if return_neg_part:
-            neg_arr = Array.from_shares(
-                jnp.zeros(shape, dtype=DATATYPE),
-                precision=x.precision,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            )
-            return ltz_arr, check_arr, neg_arr
-        return ltz_arr, check_arr
-
-    mode = "ltz_abs_lt_neg" if return_neg_part else "ltz_abs_lt"
-    dealer = get_dealer()
-    r, m, blk = dealer.generate_onehot_cmp(
-        n,
-        "ltz",
-        lay.nbits,
-        chunk_bits,
-        mode=mode,
-        f2_monos=f2_monos,
-        device=x.device,
-    )
-    is_rank0 = comm.get().get_rank() == 0
-    w_int = int(round(float(width) * (1 << x.precision)))
-    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    e_3 = fss.reveal_packed_bits(
-        onehot_cmp.cdf_ltz_abs_lt_masked_bits(c, w_int, blk.share, m.share, lay)
-    )
-    if f2_monos:
-        w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
-        w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
-        z_xor_3 = onehot_cmp.f2_multi_output_xor_shares(
-            [c, c - w_i64, c + w_m1],
-            e_3,
-            blk.share,
-            lay,
-            is_rank0,
-            col_offset=lay.total_words,
-        )
-        d_bit_3 = onehot_cmp.extract_dabit_bit(m.share).T
-        u_3 = fss.reveal_packed_bits(z_xor_3 ^ d_bit_3)
-        d_off = lay.total_words + 3 * onehot_cmp.mono_words(lay)
-        z1 = onehot_cmp.f2_b2a_finish(u_3[1], blk.share[:, d_off + 1], is_rank0)
-        z2 = onehot_cmp.f2_b2a_finish(u_3[2], blk.share[:, d_off + 2], is_rank0)
-        check_sh = z1 - z2
-        if return_neg_part:
-            z0, _, neg_sh = onehot_cmp.f2_relu_finish(
-                c,
-                u_3[0],
-                r.share,
-                blk.share[:, d_off],
-                blk.share[:, d_off + 3],
-                x_flat,
-                is_rank0,
-            )
-            return (
-                Array.from_shares(
-                    z0.reshape(shape),
-                    precision=0,
-                    device=x.device,
-                    ptype=Ptype.arithmetic,
-                ),
-                Array.from_shares(
-                    check_sh.reshape(shape),
-                    precision=0,
-                    device=x.device,
-                    ptype=Ptype.arithmetic,
-                ),
-                Array.from_shares(
-                    neg_sh.reshape(shape),
-                    precision=x.precision,
-                    device=x.device,
-                    ptype=Ptype.arithmetic,
-                ),
-            )
-        z0 = onehot_cmp.f2_b2a_finish(u_3[0], blk.share[:, d_off], is_rank0)
-        return (
-            Array.from_shares(
-                z0.reshape(shape),
-                precision=0,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            ),
-            Array.from_shares(
-                check_sh.reshape(shape),
-                precision=0,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            ),
-        )
-
-    out = onehot_cmp.cdf_ltz_abs_lt_output_shares(
-        c,
-        w_int,
-        e_3,
-        blk.share,
-        r.share,
-        lay,
-        is_rank0,
-        with_neg=return_neg_part,
-        col_offset=lay.total_words,
-    )
-    if return_neg_part:
-        z0, check_sh, neg_sh = out
-        return (
-            Array.from_shares(
-                z0.reshape(shape),
-                precision=0,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            ),
-            Array.from_shares(
-                check_sh.reshape(shape),
-                precision=0,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            ),
-            Array.from_shares(
-                neg_sh.reshape(shape),
-                precision=x.precision,
-                device=x.device,
-                ptype=Ptype.arithmetic,
-            ),
-        )
-    z0, check_sh = out
-    return (
-        Array.from_shares(
-            z0.reshape(shape),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        ),
-        Array.from_shares(
-            check_sh.reshape(shape),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        ),
-    )
-
-
-def _onehot_lt_multi(
-    x, thresholds, thresholds_are_raw: bool = False, nbits=None, widen=False
-):
-    """Compute stacked `[x < t_0, ..., x < t_{K-1}]` sharing r and CDF."""
-    ringprobe.record("cmp", x.share)
-    from prix import fss
-    from prix import onehot_cmp
-    from prix.array import Array
-    from prix.array import Ptype
-
-    lay, chunk_bits, f2_monos, shape, n = _onehot_setup(
-        x, "ltz", nbits=nbits, widen=widen
-    )
-    k = len(thresholds)
-    if k == 0 or n == 0:
-        return Array.from_shares(
-            jnp.zeros((k,) + shape, dtype=DATATYPE),
-            precision=0,
-            device=x.device,
-            ptype=Ptype.arithmetic,
-        )
-    if thresholds_are_raw:
-        raw_t = [int(t) for t in thresholds]
-    else:
-        scale = float(1 << x.precision)
-        raw_t = [int(round(float(t) * scale)) for t in thresholds]
-
-    dealer = get_dealer()
-    r, m, blk = dealer.generate_onehot_cmp(
-        n,
-        "ltz",
-        lay.nbits,
-        chunk_bits,
-        mode=f"multi_{k}",
-        f2_monos=f2_monos,
-        device=x.device,
-    )
-    is_rank0 = comm.get().get_rank() == 0
-    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    c_list = [c - jnp.asarray(t, dtype=DATATYPE) for t in raw_t]
-    e_k = fss.reveal_packed_bits(
-        onehot_cmp.cdf_multi_masked_bits(c_list, blk.share, m.share, lay)
-    )
-    if f2_monos:
-        z_xor_k = onehot_cmp.f2_multi_output_xor_shares(
-            c_list,
-            e_k,
-            blk.share,
-            lay,
-            is_rank0,
-            col_offset=lay.total_words,
-        )
-        d_bit_k = onehot_cmp.extract_dabit_bit(m.share).T
-        u_k = fss.reveal_packed_bits(z_xor_k ^ d_bit_k)
-        d_off = lay.total_words + k * onehot_cmp.mono_words(lay)
-        out_shares = onehot_cmp.f2_b2a_finish(
-            u_k, blk.share[:, d_off : d_off + k].T, is_rank0
-        )
-    else:
-        out_shares = onehot_cmp.cdf_multi_output_shares(
-            c_list,
-            e_k,
-            blk.share,
-            lay,
-            is_rank0,
-            col_offset=lay.total_words,
-        )
-    return Array.from_shares(
-        out_shares.reshape((k,) + shape),
-        precision=0,
-        device=x.device,
-        ptype=Ptype.arithmetic,
     )

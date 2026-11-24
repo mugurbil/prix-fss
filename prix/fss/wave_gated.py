@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
+from prix.communicator.bits import reveal_packed_bits
 from prix.config import cfg
 from prix.encoder import to_jax
 from prix.fss import wave as _wave
@@ -20,7 +21,6 @@ from prix.fss.comparisons import fss_msb_eval_jit
 from prix.fss.comparisons import fss_msb_eval_multi_jit
 from prix.fss.comparisons import get_fss_nbits
 from prix.fss.primitives import DATATYPE
-from prix.fss.primitives import reveal_packed_bits
 from prix.fss.wave import _FIRST_ORDER_KINDS
 from prix.fss.wave import _bior_coeffs
 from prix.fss.wave import _lut_chunk
@@ -82,7 +82,6 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
     from prix.dealer import get_dealer
     from prix.fss.comparisons import _b2a_combine_jit
     from prix.fss.comparisons import get_fss_nbits
-    from prix.fss.primitives import reveal_packed_bits
 
     f = int(cfg.encoder.precision_bits)
     if x.precision != f:

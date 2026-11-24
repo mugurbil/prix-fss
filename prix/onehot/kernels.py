@@ -5,21 +5,24 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Dealer-assisted 2- and 3-round N-party comparisons over Z_{2^64} without FSS.
+"""Dealer-assisted 2- and 3-round N-party OneHot kernels over Z_{2^64}.
 
-Implements Pi_OneHot-3R (3-round F_2+daBit, small key default: `mpc.cmp_rounds:
-3`) and Pi_OneHot-Cmp (2-round Z_{2^64} monomials: `mpc.cmp_rounds: 2`) from
-"Two-Round Dishonest-Majority Comparisons over Z_{2^l} in the Preprocessing
-Model" (Ugurbil, 2026), together with Beaver-free fused ReLU and shared-r
-multi-threshold gating for any N >= 2 computing parties.
+Implements Pi_OneHot-3R (3-round F_2+daBit, small key default: `mpc.cmp:
+"onehot_3r"`) and Pi_OneHot-Cmp (2-round Z_{2^64} monomials: `mpc.cmp:
+"onehot_2r"`) from "Two-Round Dishonest-Majority Comparisons over Z_{2^l} in
+the Preprocessing Model" (Ugurbil, 2026), together with Beaver-free fused ReLU,
+shared-r multi-threshold gating, and fused faithful deterministic truncation
+(Pi_OneHot-ARS / Pi_OneHot-3R-ARS) for any N >= 2 computing parties.
 
 Packed dealer block layout (`blk`, shape `(n, width)`):
   - 2-round (`f2_monos=False`):
       XOR prefix (`n_xor = total_words`):           [cdf]
-      Arithmetic suffix (`(K + neg) * |M|` words):  [G_0, ..., G_{K-1}[, H_0]]
+      Arithmetic suffix:                            [G_0, ..., G_{K-1}[, H_0]]
+        (for `mode="ars"`: `[G, r_hi, r_msb]` with non-empty unsigned `G`)
   - 3-round (`f2_monos=True`):
-      XOR prefix (`n_xor = total_words + K * mw`): [cdf, G^{F2}_0..K-1]
-      Arithmetic suffix (`K + neg` words): [d_0, ..., d_{K-1}[, r * d_0]]
+      XOR prefix (`n_xor = total_words + K * mw`):  [cdf, G^{F2}_0..K-1]
+      Arithmetic suffix:                            [d_0, ..., d_{K-1}[, r*d_0]]
+        (for `mode="ars"`: `[d, r_hi, r_msb]`)
     where each daBit bit `d_t` is bit 63 of the corresponding 64-bit binary
     mask `m_t` (bits 0..nvars-1 mask Round-2 predicates; bit 63 is an
     independent uniform XOR-shared bit used only in Round 3).
@@ -39,7 +42,7 @@ _ONEHOT_EVAL_CHUNK = 1 << 15
 class Layout(NamedTuple):
     """Static shape of one comparison: chunks, variables, and monomials."""
 
-    kind: str  # "ltz" | "eqz"
+    kind: str  # "ltz" | "eqz" | "ars"
     nbits: int
     chunk_widths: tuple  # (w_0, ..., w_{C-1}) from least significant
     chunks: tuple  # ((lo, width), ...) from least significant
@@ -48,7 +51,7 @@ class Layout(NamedTuple):
     nvars: int
     lt_var: tuple
     eq_var: tuple
-    monos: tuple  # monomial bitmasks T in Horner order (monos[0] == 0)
+    monos: tuple  # monomial bitmasks T in Horner order (non-empty for "ars")
     f2_monos: bool = False
 
 
@@ -64,16 +67,19 @@ def _build_layout(
     chunk_words = tuple(max(1, (1 << w) // 64) for w in widths)
     total_words = sum(chunk_words)
     max_vars = 62 if f2_monos else 63
-    nvars = (2 * n_c - 1) if kind == "ltz" else n_c
+    nvars = (2 * n_c - 1) if kind in ("ltz", "ars") else n_c
     if nvars > max_vars or n_c > 20:
         raise ValueError("too many comparison chunks; raise mpc.cmp_chunk_bits")
-    if kind == "ltz":
+    if kind in ("ltz", "ars"):
         lt_var = tuple(range(n_c))
         eq_var = (-1,) + tuple(n_c + i - 1 for i in range(1, n_c))
         monos = [0, 1 << lt_var[0]]
         for i in range(1, n_c):
             eq_bit = 1 << eq_var[i]
             monos = monos + [t | eq_bit for t in monos] + [1 << lt_var[i]]
+        if kind == "ars":
+            # Unsigned borrow has no q-folding; the constant term is public.
+            monos = monos[1:]
     else:
         lt_var = ()
         eq_var = tuple(range(n_c))
@@ -107,10 +113,15 @@ def balanced_layout(
     nbits = int(nbits)
     max_chunk = int(max_chunk)
     f2_monos = bool(f2_monos)
-    if kind not in ("ltz", "eqz"):
-        raise ValueError(f"kind must be 'ltz' or 'eqz', got {kind!r}")
-    if not 2 <= nbits <= 64:
-        raise ValueError(f"nbits must be in [2, 64], got {nbits}")
+    if kind not in ("ltz", "eqz", "ars"):
+        raise ValueError(f"kind must be 'ltz', 'eqz', or 'ars', got {kind!r}")
+    min_bits = 1 if kind == "ars" else 2
+    max_bits = 62 if kind == "ars" else 64
+    if not min_bits <= nbits <= max_bits:
+        raise ValueError(
+            f"nbits must be in [{min_bits}, {max_bits}] for {kind!r}, "
+            f"got {nbits}"
+        )
     if not 2 <= max_chunk <= 16:
         raise ValueError(f"max_chunk must be in [2, 16], got {max_chunk}")
     span = nbits - 1 if kind == "ltz" else nbits
@@ -126,6 +137,8 @@ def balanced_layout(
         lut_words = sum(max(1, (1 << w) // 64) for w in widths)
         if kind == "ltz":
             n_monos = 3 * (1 << (c - 1)) - 1 if c >= 2 else 2
+        elif kind == "ars":
+            n_monos = 3 * (1 << (c - 1)) - 2 if c >= 2 else 1
         else:
             n_monos = 1 << c
         mono_words = (n_monos + 63) // 64 if f2_monos else n_monos
@@ -151,10 +164,15 @@ def fixed_layout(
     nbits = int(nbits)
     chunk_bits = int(chunk_bits)
     f2_monos = bool(f2_monos)
-    if kind not in ("ltz", "eqz"):
-        raise ValueError(f"kind must be 'ltz' or 'eqz', got {kind!r}")
-    if not 2 <= nbits <= 64:
-        raise ValueError(f"nbits must be in [2, 64], got {nbits}")
+    if kind not in ("ltz", "eqz", "ars"):
+        raise ValueError(f"kind must be 'ltz', 'eqz', or 'ars', got {kind!r}")
+    min_bits = 1 if kind == "ars" else 2
+    max_bits = 62 if kind == "ars" else 64
+    if not min_bits <= nbits <= max_bits:
+        raise ValueError(
+            f"nbits must be in [{min_bits}, {max_bits}] for {kind!r}, "
+            f"got {nbits}"
+        )
     if not 1 <= chunk_bits <= 16:
         raise ValueError(f"chunk_bits must be in [1, 16], got {chunk_bits}")
     span = nbits - 1 if kind == "ltz" else nbits
@@ -191,7 +209,7 @@ def mono_words(lay: Layout) -> int:
 def mode_k_and_neg(mode: str) -> tuple[int, bool]:
     """Return `(k_masks, with_neg)` for dealer comparison `mode`."""
     mode_s = str(mode)
-    if mode_s == "cmp":
+    if mode_s in ("cmp", "ars"):
         return 1, False
     if mode_s == "relu":
         return 1, True
@@ -202,9 +220,9 @@ def mode_k_and_neg(mode: str) -> tuple[int, bool]:
     if mode_s.startswith("multi_"):
         k = int(mode_s[6:])
         if k < 1:
-            raise ValueError(f"Unknown onehot_cmp mode: {mode!r}")
+            raise ValueError(f"Unknown onehot mode: {mode!r}")
         return k, False
-    raise ValueError(f"Unknown onehot_cmp mode: {mode!r}")
+    raise ValueError(f"Unknown onehot mode: {mode!r}")
 
 
 def block_xor_words(lay: Layout, mode: str) -> int:
@@ -219,9 +237,12 @@ def block_width(lay: Layout, mode: str) -> int:
     """Total 64-bit columns per element in `blk` for `(lay, mode)`."""
     k_masks, with_neg = mode_k_and_neg(mode)
     mw = mono_words(lay)
+    ars_extra = 2 if str(mode) == "ars" else 0
     if lay.f2_monos:
-        return lay.total_words + k_masks * mw + k_masks + int(with_neg)
-    return lay.total_words + (k_masks + int(with_neg)) * mw
+        return (
+            lay.total_words + k_masks * mw + k_masks + int(with_neg) + ars_extra
+        )
+    return lay.total_words + (k_masks + int(with_neg)) * mw + ars_extra
 
 
 def preproc_bits(lay: Layout, n: int, mode: str) -> int:
@@ -332,12 +353,15 @@ def dealer_material(r, m, lay: Layout, mode: str = "cmp"):
         if with_neg:
             rd0 = (r * d_list[0][:, 0])[:, None]
             parts.append(rd0)
-        return jnp.concatenate(parts, axis=1)
-
-    g_list = [_build_single_g_arith(r_u, mt, lay) for mt in m_cols]
-    parts = [cdf] + g_list
-    if with_neg:
-        parts.append(g_list[0] * r[:, None])
+    else:
+        g_list = [_build_single_g_arith(r_u, mt, lay) for mt in m_cols]
+        parts = [cdf] + g_list
+        if with_neg:
+            parts.append(g_list[0] * r[:, None])
+    if str(mode) == "ars":
+        r_hi = (r_u >> jnp.uint64(lay.nbits)).astype(DATATYPE)[:, None]
+        r_msb = (r_u >> jnp.uint64(63)).astype(DATATYPE)[:, None]
+        parts.extend([r_hi, r_msb])
     return jnp.concatenate(parts, axis=1)
 
 
@@ -377,7 +401,7 @@ def _cdf_masked_bits_block(c, cdf_share, m_share, lay: Layout):
         v_eq = lay.eq_var[i]
         if v_eq >= 0:
             cols[v_eq] = eq
-        if lay.kind == "ltz":
+        if lay.kind in ("ltz", "ars"):
             cols[lay.lt_var[i]] = lt
 
     y = jnp.stack(cols, axis=-1).astype(DATATYPE)
@@ -518,7 +542,7 @@ def _coeffs_arith(e, lay: Layout):
     """Horner expansion of public polynomial coefficients in Z_{2^64}."""
     a = e & jnp.int64(1)
     b = 1 - 2 * a
-    if lay.kind == "ltz":
+    if lay.kind in ("ltz", "ars"):
         k0 = lay.lt_var[0]
         c = jnp.stack([a[:, k0], b[:, k0]], axis=1)
         for i in range(1, len(lay.chunks)):
@@ -555,7 +579,7 @@ def _f2_output_xor_block(
     a = e_adj & jnp.int64(1)
     b = jnp.ones_like(a)
 
-    if lay.kind == "ltz":
+    if lay.kind in ("ltz", "ars"):
         k0 = lay.lt_var[0]
         c_poly = jnp.stack([a[:, k0], b[:, k0]], axis=1)
         for i in range(1, len(lay.chunks)):
@@ -566,7 +590,10 @@ def _f2_output_xor_block(
             ) & jnp.int64(1)
             c_poly = c_poly.at[:, 0].set(c_poly[:, 0] ^ a[:, kl])
         b0 = c_poly[:, 0]
-        coeff_bits = c_poly.at[:, 0].set(jnp.int64(1))
+        if lay.kind == "ars":
+            coeff_bits = c_poly[:, 1:]
+        else:
+            coeff_bits = c_poly.at[:, 0].set(jnp.int64(1))
     else:
         c_poly = jnp.ones((e_adj.shape[0], 1), dtype=DATATYPE)
         for ke in lay.eq_var:
@@ -698,6 +725,28 @@ def f2_relu_finish(c, u, r_share, d_arith_share, rd_share, x_share, is_rank0):
     return z, x_share - xz, xz
 
 
+@functools.partial(jax.jit, static_argnames=("shift", "is_rank0"))
+def ars_finish(
+    c, b_lo_share, r_hi_share, r_msb_share, shift: int, is_rank0: bool
+):
+    """Assemble exact ARS share from opened `c` and unsigned borrow `b_lo`.
+
+    Computes `floor((x + 2^62 [+ 2^(m-1)]) / 2^m) - 2^(62-m)` from
+    `c = (x + 2^62 [+ 2^(m-1)] + r) mod 2^64` and `b_lo = 1{(c mod 2^m) <
+    (r mod 2^m)}`, exact for `x + offset in [-2^62, 2^62)`.
+    """
+    c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
+    c_hi = (c_u >> jnp.uint64(shift)).astype(DATATYPE)
+    not_msb = (jnp.uint64(1) - (c_u >> jnp.uint64(63))).astype(DATATYPE)
+    w_scale = jax.lax.bitcast_convert_type(
+        jnp.uint64(1) << jnp.uint64(64 - shift), DATATYPE
+    )
+    y = -r_hi_share + w_scale * not_msb * r_msb_share - b_lo_share
+    if is_rank0:
+        y = y + c_hi - jnp.int64(1 << (62 - shift))
+    return y
+
+
 # ------------------------------------------------------------------------------
 # 2-round Z_{2^64} monomial local evaluation (Pi_OneHot-Cmp)
 # ------------------------------------------------------------------------------
@@ -707,7 +756,7 @@ def f2_relu_finish(c, u, r_share, d_arith_share, rd_share, x_share, is_rank0):
 def _cdf_output_share_block(
     c, e, g_share, lay: Layout, is_rank0: bool, col_offset: int = 0
 ):
-    """Local round-2 block: arithmetic share of [x < 0] or [x == 0]."""
+    """Local round-2 block: arithmetic share of [x < 0], [x == 0], or borrow."""
     m_len = len(lay.monos)
     g_blk = (
         g_share
@@ -718,6 +767,10 @@ def _cdf_output_share_block(
     alpha = _coeffs_arith(e_adj, lay)
     if lay.kind == "eqz":
         return jnp.sum(alpha * g_blk, axis=1)
+    if lay.kind == "ars":
+        a0 = alpha[:, 0]
+        b = jnp.sum(alpha[:, 1:] * g_blk, axis=1)
+        return b + a0 if is_rank0 else b
     a0 = alpha[:, 0]
     alpha = alpha.at[:, 0].set(1 - 2 * a0)
     zp = jnp.sum(alpha * g_blk, axis=1)

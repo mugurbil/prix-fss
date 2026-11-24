@@ -40,7 +40,7 @@ class OnlineDealerServer:
             "binary",
             "b2a",
             "one_hot",
-            "onehot_cmp",
+            "onehot",
             "egk_trunc_pr",
             "trig_triple",
             "weight_mask",
@@ -229,26 +229,26 @@ class OnlineDealerServer:
         )
         return out.at[jnp.arange(n_elem), r_clear].add(1)
 
-    def onehot_cmp(
+    def onehot(
         self, size, kind, nbits, chunk_bits=0, mode="cmp", f2_monos=True
     ):
-        """Generate party 0's share of the one-hot comparison material."""
-        from prix import onehot_cmp
+        """Generate party 0's share of OneHot comparison / ARS material."""
+        from prix.onehot import kernels as onehot_kernels
         from prix.random import prng_tag
         from prix.random import stream_np
 
         n = int(size[0])
-        lay = onehot_cmp.resolve_layout(
+        lay = onehot_kernels.resolve_layout(
             kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
         )
-        k_masks, _ = onehot_cmp.mode_k_and_neg(mode)
-        m_shape = (n,) if mode in ("cmp", "relu") else (n, k_masks)
+        k_masks, _ = onehot_kernels.mode_k_and_neg(mode)
+        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (n, k_masks)
 
         r = self._get_additive_prss((n,))
         m = self._get_binary_prss(m_shape)
 
-        width = onehot_cmp.block_width(lay, mode)
-        n_xor = onehot_cmp.block_xor_words(lay, mode)
+        width = onehot_kernels.block_width(lay, mode)
+        n_xor = onehot_kernels.block_xor_words(lay, mode)
         tag = prng_tag()
         prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
         chunk_rows = max(1, (1 << 22) // max(1, width))
@@ -258,7 +258,7 @@ class OnlineDealerServer:
             r_sl = r[row0 : row0 + rows]
             m_sl = m[row0 : row0 + rows]
             out[row0 : row0 + rows] = np.asarray(
-                onehot_cmp.dealer_material(r_sl, m_sl, lay, mode),
+                onehot_kernels.dealer_material(r_sl, m_sl, lay, mode),
                 dtype=np.int64,
             )
             word_off = np.uint64(row0 * width)

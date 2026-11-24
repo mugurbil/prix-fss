@@ -333,7 +333,15 @@ def _load_config_keeping_opt_ins(cfg_file, overrides=None):
 # Interactive ways to reduce a secret LUT input to its bin index. Anything
 # else (in particular a party shifting its own share) is rejected.
 LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma")
-TRUNCATION_METHODS = ("egk", "sigma_ars", "sigma_ars_floor")
+TRUNCATION_METHODS = (
+    "egk",
+    "sigma_ars",
+    "sigma_ars_floor",
+    "onehot_ars",
+    "onehot_ars_floor",
+    "onehot_ars_3r",
+    "onehot_ars_3r_floor",
+)
 
 
 def _check_insecure_settings():

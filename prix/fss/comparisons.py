@@ -14,6 +14,9 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
+from prix.communicator.bits import _pack_bits_1d_jit
+from prix.communicator.bits import _unpack_bits_1d_jit
+from prix.communicator.bits import reveal_packed_bits
 from prix.config import cfg
 from prix.diagnostics import ringprobe
 from prix.fss.primitives import _SEED_MASK
@@ -28,15 +31,12 @@ from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
 from prix.fss.primitives import _metal_chacha_dpf_eval_lt_jax
 from prix.fss.primitives import _metal_chacha_dpf_gen_jax
-from prix.fss.primitives import _pack_bits_1d_jit
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
-from prix.fss.primitives import _unpack_bits_1d_jit
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
-from prix.fss.primitives import reveal_packed_bits
 from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
 
