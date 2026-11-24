@@ -7,6 +7,7 @@
 # Top-level runner for the paper's evaluation studies. Every stage writes
 # results with per-variant provenance (benchmarks/provenance.py) and has a SMOKE mode (< 5 min)
 # that exercises the same code path on tiny inputs.
+# Runs under bash 3.2+ (macOS /bin/bash included); glue_full / glue_subset1000 need Linux.
 #
 #   bash benchmarks/run_studies.sh <stage> [<stage> ...]          # FULL runs (hours / days, see below)
 #   DEVICE=cuda bash benchmarks/run_studies.sh fss_main fss_baselines throughput
@@ -14,15 +15,17 @@
 #   SMOKE=1 bash benchmarks/run_studies.sh prg network
 #
 # Stages (FULL wall-time estimates on a 24-core Xeon @ 2.20 GHz, idle machine, AES PRG):
-#   smoke            end-to-end sanity: FSS bench + real-weights + make_tables on the results    (~5 min)
+#   smoke            end-to-end sanity in $OUT/smoke: FSS bench + real-weights + make_tables      (~5 min)
 #   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_large, gpt2_64,
 #                    gpt2_128}, primitives + sublayers, 10 repeats (--online-only on GPU/TPU)   (~5 h)
 #   ablation         every variant in benchmarks/variants_ablation.py (spline ablations and
 #                    controls, FSS _prob and non-FSS _ars truncation axes, curl comparison axis,
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
-#   glue_full        full GLUE validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
-#                    spline, fusefss, sigma, crypten, 8 shards (>=64 cores) / 4 shards, resumable (~4-5 d)
+#   glue_full        GLUE validation sets at L=128 (RTE 277, MRPC 408, SST-2 872 in full; MNLI-m 1000
+#                    stratified, MODEL_MAX_SAMPLES= for all 9815) for spline and sigma, length-bucketed
+#                    batches, 8 shards (>=64 cores) / 4 shards, resumable, Linux only; accuracy only, so it
+#                    can run on a second machine                                  (~1 d, not yet measured)
 #   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {spline,
 #                    fusefss, sigma, wave, grotto}, bert_base only, 10 repeats                  (~2 h)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
@@ -36,7 +39,7 @@
 #   training_finetune Private Transformer fine-tuning on bert_small: LoRA vs Full x {spline,
 #                    sigma, crypten}, 3 iters                                                   (~15 min)
 #   trunc_failure    empirical truncation-failure rates on real checkpoints (probe mode:
-#                    extra openings, never use its timings), 2 trials, Clopper-Pearson CIs      (~2 h)
+#                    extra openings, never use its timings), 2 trials, Clopper-Pearson CIs      (~3 h)
 #   real_weights     real-checkpoint layer 6 (warm-up + repeats, separate calibration data) and
 #                    one-change-at-a-time attribution                                           (~2 h)
 #   range            input ranges of real checkpoints (plaintext hooks) and per-preset error vs input
@@ -157,14 +160,15 @@ EOF
 }
 
 # ------------------------------------------------------------------------------------- stages
-stage_smoke() {
+stage_smoke() {  # tiny inputs in $OUT/smoke (its own directory, so it never replaces FULL results)
+  local d="$OUT/smoke"
+  mkdir -p "$d/tables"
   $FSS --modes spline,sigma --models bert_base_16 --n-prim 64 --repeats 3 --skip-sublayers $PRG_FLAGS $LOADF \
-    --out "$OUT/fss_modes_cpu_${CPU}.json" || return 1
+    --out "$d/fss_modes_cpu_${CPU}.json" || return 1
   "$PY" benchmarks/real_weights.py --models smollm2_135m --layers 2 --seq 16 --variants spline --repeats 2 $PRG_FLAGS $LOADF \
-    --out "$OUT/real_weights_cpu_${CPU}.json" || return 1
-  mkdir -p "$OUT/tables"
-  "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs || return 1
-  test -s "$OUT/tables/fss_keysize.tex" && test -s "$OUT/tables/real_weights.tex"
+    --out "$d/real_weights_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/make_tables.py --results-dir "$d" --tables-dir "$d/tables" --no-docs || return 1
+  test -s "$d/tables/fss_keysize.tex" && test -s "$d/tables/real_weights.tex"
 }
 
 stage_fss_main() {
@@ -201,13 +205,14 @@ stage_ablation() {
 }
 
 glue_driver() {  # $1 = FULL | SUBSET1000
-  local fp pr
+  local fp pr lc
+  lc="$(echo "$1" | tr '[:upper:]' '[:lower:]')"
   fp="$(echo "$PRG_FLAGS" | sed -n 's/.*--fss-prg \([^ ]*\).*/\1/p')"; pr="$(echo "$PRG_FLAGS" | sed -n 's/.*--prng \([^ ]*\).*/\1/p')"
   if [[ "$SMOKE" == "1" ]]; then
-    SMOKE=1 PY="$PY" FSS_PRG="$fp" PRNG="$pr" OUT_DIR="$OUT/glue_$1_smoke" MERGED="$OUT/glue_${1,,}_${CPU}.json" \
+    SMOKE=1 PY="$PY" FSS_PRG="$fp" PRNG="$pr" OUT_DIR="$OUT/glue_$1_smoke" MERGED="$OUT/glue_${lc}_${CPU}.json" \
       bash benchmarks/run_glue_full.sh
   else
-    MODE="$1" PY="$PY" FSS_PRG="$fp" PRNG="$pr" OUT_DIR="$OUT/glue_${1,,}" MERGED="$OUT/glue_${1,,}_${CPU}.json" \
+    MODE="$1" PY="$PY" FSS_PRG="$fp" PRNG="$pr" OUT_DIR="$OUT/glue_${lc}" MERGED="$OUT/glue_${lc}_${CPU}.json" \
       bash benchmarks/run_glue_full.sh
   fi
 }
@@ -354,12 +359,12 @@ stage_crypten() {
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device "$DEVICE" \
       --modes "$cmodes" --warmup 0 --repeats 1 --llm-warmup 0 --llm-repeats 1 \
-      $PRG_FLAGS $LOADF --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
+      $PRG_FLAGS $LOADF --crypten-root "$croot" ${extra[@]+"${extra[@]}"} --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
     return
   fi
   "$PY" benchmarks/benchmark_prix_vs_crypten.py --framework rotate --device "$DEVICE" \
     --modes "$cmodes" --comm-stats --repeats 5 --llm-repeats 5 \
-    $PRG_FLAGS $LOADF --crypten-root "$croot" "${extra[@]}" --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
+    $PRG_FLAGS $LOADF --crypten-root "$croot" ${extra[@]+"${extra[@]}"} --out "$OUT/${DEV_TAG}_${HW_SLUG}.json" --overwrite
 }
 
 stage_trunc_failure() {
@@ -617,7 +622,7 @@ run_stage() {
 }
 
 if [[ $# -eq 0 ]]; then
-  sed -n '2,67p' "$0"
+  sed -n '2,/^set -uo pipefail$/p' "$0" | sed '$d'
   exit 2
 fi
 STAGES="$*"

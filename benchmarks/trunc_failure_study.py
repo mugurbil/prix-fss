@@ -90,13 +90,18 @@ N_LAYERS = {
     "gemma3_270m": 18,
     "gemma2_2b": 26,
 }
-# Interactive truncation: sigma_ars in spline/sigma/fusefss, prob elsewhere.
+# Interactive truncation: sigma_ars (site trunc_sigma) in spline/sigma/fusefss,
+# TruncPr (site trunc_prob) in every non-FSS preset. All four non-FSS presets
+# run, so the trunc_prob count (TruncCalls in paper/prix.tex) covers every
+# TruncPr user.
 DEFAULT_PRESETS = (
     "spline",
     "fusefss",
     "sigma",
     "curl",
     "poly",
+    "shaft",
+    "crypten",
 )
 F_BITS = 16
 

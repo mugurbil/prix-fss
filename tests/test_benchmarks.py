@@ -516,6 +516,17 @@ def test_study_scripts_have_no_machine_specific_paths(script):
         assert "/usr/local/google/" not in f.read()
 
 
+@pytest.mark.parametrize("paper", ["prix.tex", "comparison.tex"])
+def test_paper_result_macros_are_letters_only(paper):
+    """make_tables.macro drops non-letters: such a \\res name never resolves."""
+    import re
+
+    with open(os.path.join(ROOT, "paper", paper)) as f:
+        names = set(re.findall(r"\\res\{([^}]*)\}", f.read()))
+    bad = sorted(n for n in names if not re.fullmatch(r"[A-Za-z]+", n))
+    assert not bad, f"{paper}: \\res names with non-letters: {bad}"
+
+
 def test_make_tables_refuses_results_without_provenance(tmp_path):
     bare = {
         "default": {"models": {}, "primitives": {}, "sublayers": {}},
@@ -1085,7 +1096,7 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
     assert "**1,000.0**" in ttp.render_decode_md(d)
     mac = ttp.macros(d)
     assert mac["TputPreBertBaseSplineWanPeakTokMin"] == "6,000"
-    assert mac["TputDecSmollm2BlockSplineWanPeakTokMin"] == "1,000.0"
+    assert mac["TputDecSmollmTwoBlockSplineWanPeakTokMin"] == "1,000.0"
 
     p, td = _run_make_tables(tmp_path, {"throughput_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
@@ -1173,6 +1184,23 @@ def _trunc_study():
                 os.environ[k] = v
         rp.enable(old_enabled)
     return tfs
+
+
+def test_trunc_failure_default_presets_cover_every_truncpr_user(_trunc_study):
+    """TruncCalls (prix.tex) counts every TruncPr call: all prob presets run."""
+    import yaml
+
+    from prix.config.config import PrixConfig
+
+    cfg_dir = os.path.join(ROOT, "prix", "config")
+    prob = set()
+    for mode, fname in PrixConfig._PRESET_FILES.items():
+        with open(os.path.join(cfg_dir, fname)) as fh:
+            enc = (yaml.safe_load(fh) or {}).get("encoder", {})
+        if enc.get("truncation") == "prob":
+            prob.add(mode)
+    assert prob == {"curl", "poly", "shaft", "crypten"}
+    assert prob <= set(_trunc_study.DEFAULT_PRESETS)
 
 
 def test_trunc_ring_bits_env_parsing(monkeypatch):
@@ -1563,6 +1591,157 @@ def test_glue_checkpoint_resume_skips_done_batches(tmp_path):
     assert bg.read_checkpoint(ckpt) == ({"key": "K2"}, {})
 
 
+class _MaskedMeanRef:
+    """Plaintext 'model' that respects the mask: logits = masked mean."""
+
+    def forward_from_embeddings(
+        self, x, attention_mask=None, return_hidden_states=False
+    ):
+        import numpy as np
+
+        x = np.asarray(x, np.float64)
+        m = np.asarray(attention_mask, np.float64)[:, :, None]
+        lg = (x[:, :, :2] * m).sum(1) / m.sum(1)
+        return (lg, [x, 2 * x]) if return_hidden_states else lg
+
+
+def _bucket_job(n=10, seq=8, bs=4, bucket=4):
+    import numpy as np
+
+    rng = np.random.RandomState(1)
+    lens = np.array([8, 1, 5, 3, 8, 2, 7, 4, 6, 1])[:n]
+    am = (np.arange(seq)[None, :] < lens[:, None]).astype(np.int64)
+    x = rng.normal(size=(n, seq, 4)).astype(np.float32)
+    x[am == 0] = 1e6  # padding: must never reach a real-token output
+    ref = _MaskedMeanRef().forward_from_embeddings(x, am)
+    bundle = {
+        "kind": "bert",
+        "raw_embeddings": x,
+        "attention_mask": am,
+        "ref_logits": ref,
+        "labels": np.argmax(ref, -1),
+        "meta": {"num_labels": 2},
+        "plain_rel_err": 0.0,
+        "rows": list(range(n)),
+    }
+    return {
+        "bundle": bundle,
+        "batch_size": bs,
+        "per_layer_all": True,
+        "variant": "default",
+        "shard": {"index": 0, "num_shards": 1},
+        "calib": None,
+        "bucket": bucket,
+    }
+
+
+def test_glue_length_bucket_rows_and_widths():
+    import benchmark_glue as bg
+
+    job = _bucket_job()
+    b = job["bundle"]
+    assert bg.length_order(b, 0) is None
+    order = bg.length_order(b, 4)
+    lens = b["attention_mask"].sum(1)
+    assert list(lens[order]) == sorted(lens)  # stable sort by real length
+    widths = []
+    for start in range(0, 10, 4):
+        idx, w = bg.batch_rows(b, start, min(start + 4, 10), 4, order)
+        assert list(idx) == list(order[start : start + 4])
+        assert w % 4 == 0 and w <= 8 and w >= lens[idx].max()
+        # every dropped position is padding
+        assert not b["attention_mask"][idx][:, w:].any()
+        widths.append(w)
+    assert widths == [4, 8, 8]  # lengths 1,1,2,3 | 4,5,6,7 | 8,8
+    idx, w = bg.batch_rows(b, 0, 4, 0, None)
+    assert list(idx) == [0, 1, 2, 3] and w == 8
+
+
+def test_glue_length_bucket_matches_padded_and_restores_row_order(tmp_path):
+    import benchmark_glue as bg
+    import numpy as np
+
+    out = {}
+    for bucket in (0, 4):
+        job = _bucket_job(bucket=bucket)
+        b = job["bundle"]
+        order = bg.length_order(b, bucket)
+
+        def mpc_forward(start, end, need_hs, b=b, order=order, bucket=bucket):
+            idx, w = bg.batch_rows(b, start, end, bucket, order)
+            x = b["raw_embeddings"][idx][:, :w]
+            am = b["attention_mask"][idx][:, :w]
+            return _MaskedMeanRef().forward_from_embeddings(x, am, True)
+
+        ckpt = str(tmp_path / f"b{bucket}.ckpt.jsonl")
+        recs = bg.run_batches(
+            job,
+            None,
+            _MaskedMeanRef(),
+            _FakeComm(),
+            {},
+            ckpt,
+            True,
+            mpc_forward,
+        )
+        # resume from the checkpoint reproduces the same records
+        _, prior = bg.read_checkpoint(ckpt)
+        recs2 = bg.run_batches(
+            job,
+            None,
+            _MaskedMeanRef(),
+            _FakeComm(),
+            prior,
+            ckpt,
+            False,
+            mpc_forward,
+        )
+        assert [r["start"] for r in recs2] == [r["start"] for r in recs]
+        res, logits = bg.summarize(job, recs2, {}, {"cfg_hash": "h"}, 0.0)
+        out[bucket] = (res, logits, [r["width"] for r in recs])
+    # same logits in the bundle's row order, so merge / McNemar pair rows
+    np.testing.assert_allclose(out[4][1], out[0][1], rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        out[4][1], _bucket_job()["bundle"]["ref_logits"], atol=1e-12
+    )
+    assert out[0][2] == [8, 8, 8] and out[4][2] == [4, 8, 8]
+    assert out[4][0]["agreement"] == 1.0 and out[4][0]["length_bucket"] == 4
+    # per-layer stats are over real tokens only, so padding never shows
+    assert max(out[4][0]["layer_mae_all"]) < 1e-9
+
+
+def test_glue_length_bucket_trims_only_masked_positions_in_bert():
+    """Plaintext PriX BERT: dropping masked right padding keeps the logits."""
+    import benchmark_glue as bg
+    import numpy as np
+
+    meta = {
+        "vocab_size": 64,
+        "hidden_size": 16,
+        "max_position_embeddings": 32,
+        "n_heads": 2,
+        "n_layers": 2,
+        "num_labels": 3,
+        "eps": 1e-12,
+    }
+    mdl = bg._bert_from_meta(meta)
+    rng = np.random.RandomState(0)
+    lens = np.array([3, 9, 5, 12])
+    am = (np.arange(16)[None, :] < lens[:, None]).astype(np.int64)
+    ids = rng.randint(1, 64, size=(4, 16)) * am
+    tt = np.zeros_like(ids)
+    emb = np.asarray(mdl.compute_raw_embeddings(ids, tt), np.float32)
+    full = np.asarray(mdl.forward_from_embeddings(emb, attention_mask=am))
+    bundle = {"kind": "bert", "raw_embeddings": emb, "attention_mask": am}
+    order = bg.length_order(bundle, 8)
+    got = np.empty_like(full)
+    for start in (0, 2):
+        idx, w = bg.batch_rows(bundle, start, start + 2, 8, order)
+        x, m = emb[idx][:, :w], am[idx][:, :w]
+        got[idx] = np.asarray(mdl.forward_from_embeddings(x, attention_mask=m))
+    np.testing.assert_allclose(got, full, rtol=1e-5, atol=1e-5)
+
+
 def test_glue_resume_key_changes_with_cfg_hash_and_code():
     import benchmark_glue as bg
 
@@ -1577,6 +1756,7 @@ def test_glue_resume_key_changes_with_cfg_hash_and_code():
         "per_layer_all": True,
         "repeat": 0,
         "rows_sha": "abc",
+        "bucket": 0,
     }
     env = {"git": {"commit": "c1", "diff_sha256": None}, "cfg_hash": "h1"}
     k = bg.run_key(bg.key_fields(env, job))
@@ -1587,6 +1767,7 @@ def test_glue_resume_key_changes_with_cfg_hash_and_code():
     )
     assert k != bg.run_key(bg.key_fields(env, {**job, "batch_size": 8}))
     assert k != bg.run_key(bg.key_fields(env, {**job, "calib": None}))
+    assert k != bg.run_key(bg.key_fields(env, {**job, "bucket": 32}))
 
 
 def test_glue_vit_reports_agreement_not_accuracy():
@@ -4180,7 +4361,11 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     assert "MODELS=${MODELS:-bert_base}" in net_src
 
     glue_src = open(os.path.join(BENCH, "run_glue_full.sh")).read()
-    assert "PER_LAYER_ALL=${PER_LAYER_ALL:-0}" in glue_src
+    assert "PER_LAYER_ALL=${PER_LAYER_ALL:-1}" in glue_src
+    assert "LENGTH_BUCKET=${LENGTH_BUCKET:-32}" in glue_src
+    caps = "MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-bert_base_mnli=1000}"
+    assert caps in glue_src
+    assert "VARIANTS=${VARIANTS:-spline,sigma}" in glue_src
 
 
 def test_benchmark_embedding_models_and_analytical_costs():
@@ -4684,7 +4869,7 @@ def test_benchmark_audit_regression_fixes(tmp_path):
 
 
 def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, capsys
 ):
     """Verify fig_tradeoff aliasing, TputDec macros, and cmp_micro_table."""
     import json
@@ -4707,6 +4892,7 @@ def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
                     "block_rounds": 42,
                     "total_rounds_extrapolated": 504,
                     "total_key_gb_1p_l128_extrapolated": 7.5,
+                    "key_bytes_1p_l128": 6.25e8,
                     "mae": 1e-4,
                 }
             }
@@ -4718,8 +4904,15 @@ def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
                     "block_rounds": 76,
                     "total_rounds_extrapolated": 912,
                     "total_key_gb_1p_l128_extrapolated": 24.0,
+                    "key_bytes_1p_l128": 2.0e9,
                     "mae": 2e-3,
                 }
+            }
+        },
+        # no block key size: left out of the figure, not drawn at a default
+        "wave": {
+            "models": {
+                "bert_base": {"block_rounds": 60, "mae": 1e-3},
             }
         },
     }
@@ -4729,17 +4922,21 @@ def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
     monkeypatch.setattr(mt, "RES", str(res_dir))
     assert pp.plot_fig_tradeoff() is True
     assert (fig_dir / "fig_tradeoff.pdf").stat().st_size > 0
+    assert "skipping wave" in capsys.readouterr().out
 
     # 2. prix.tex throughput decode macros match tables_throughput.macros()
     prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
-    assert "TputDecSmollmBlock" not in prix_tex
     for key in (
-        "TputDecSmollm2BlockSplineLocalPeakTokMin",
-        "TputDecSmollm2BlockSplineWanPeakTokMin",
-        "TputDecSmollm2BlockSplineWanPipeX",
+        "TputDecSmollmTwoBlockSplineLocalPeakTokMin",
+        "TputDecSmollmTwoBlockSplineWanPeakTokMin",
+        "TputDecSmollmTwoBlockSplineWanPipeX",
     ):
         assert f"\\res{{{key}}}" in prix_tex
-    assert ttp._camel("smollm2_block") == "Smollm2Block"
+    assert ttp._camel("smollm2_block") == "SmollmTwoBlock"
+    # The registered name (after make_tables.macro) is the one prix.tex uses.
+    monkeypatch.setattr(mt, "MACROS", {})
+    mt.macro(f"TputDec{ttp._camel('smollm2_block')}SplineLocalPeakTokMin", "1")
+    assert "TputDecSmollmTwoBlockSplineLocalPeakTokMin" in mt.MACROS
 
     # 3. benchmark_comparisons --online-only and cmp_micro_table formatting
     args = bc.parse_args(["--online-only", "--parties", "2,3"])

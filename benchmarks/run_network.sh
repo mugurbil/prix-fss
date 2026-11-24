@@ -35,8 +35,10 @@ fi
 mkdir -p "$OUT"
 CPU=$(PYTHONPATH=. $PY -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
 
-declare -A LAT=([local]="" [lan]="0.1" [lan1g]="0.5" [wan]="20")
-declare -A BW=([local]="" [lan]="10000" [lan1g]="1000" [wan]="100")
+# One-way latency (ms) and bandwidth (Mbit/s) per profile; empty = no emulation.
+# (A case statement rather than an associative array keeps bash 3.2, macOS's /bin/bash, working.)
+_lat() { case "$1" in lan) echo 0.1;; lan1g) echo 0.5;; wan) echo 20;; local) echo "";; *) echo "unknown profile: $1" >&2; return 1;; esac; }
+_bw() { case "$1" in lan) echo 10000;; lan1g) echo 1000;; wan) echo 100;; local) echo "";; *) echo "unknown profile: $1" >&2; return 1;; esac; }
 
 _loadavg() {
   if [[ -r /proc/loadavg ]]; then
@@ -49,12 +51,13 @@ _loadavg() {
 }
 
 for p in $PROFILES; do
+  lat="$(_lat "$p")"; bw="$(_bw "$p")"
   f="$OUT/fss_net_${p}_cpu_${CPU}.json"
-  echo "=== profile $p: latency=${LAT[$p]:-0} ms, bandwidth=${BW[$p]:-inf} Mbps (load $(_loadavg))"
-  PRIX_NET_LATENCY_MS="${LAT[$p]}" PRIX_NET_BANDWIDTH_MBPS="${BW[$p]}" JAX_PLATFORMS=cpu PYTHONPATH=. \
+  echo "=== profile $p: latency=${lat:-0} ms, bandwidth=${bw:-inf} Mbps (load $(_loadavg))"
+  PRIX_NET_LATENCY_MS="$lat" PRIX_NET_BANDWIDTH_MBPS="$bw" JAX_PLATFORMS=cpu PYTHONPATH=. \
     $PY benchmarks/benchmark_fss_modes.py --modes "$VARIANTS" --models "$MODELS" \
       --skip-primitives --skip-sublayers --repeats "$REPEATS" $PRG $EXTRA --out "$f"
-  $PY - "$f" "$p" "${LAT[$p]:-0}" "${BW[$p]:-0}" <<'EOF'
+  $PY - "$f" "$p" "${lat:-0}" "${bw:-0}" <<'EOF'
 import json, sys
 path, prof, lat, bw = sys.argv[1:]
 d = json.load(open(path))

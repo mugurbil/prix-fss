@@ -551,19 +551,25 @@ def _plot_tradeoff_presets(presets, filename):
     d = load_json("fss_modes_cpu.json")
     if not d:
         return False
+    # Every coordinate is per block: rounds, MAE and key size of the same run.
+    # A preset missing any of them is left out rather than drawn at a default.
+    need = ("block_rounds", "mae", "key_bytes_1p_l128")
     pts = []
     for k, lab, col, mk, _ in presets:
         m = d.get(k, {}).get("models", {}).get("bert_base")
-        if m and m.get("mae") and m.get("total_rounds"):
+        if m and all(m.get(f) for f in need):
             pts.append((k, lab, col, mk, m))
+        elif m:
+            missing = [f for f in need if not m.get(f)]
+            print(f"fig_tradeoff: skipping {k} (missing {missing})")
     if not pts:
         return False
-    keys = np.asarray([p[4].get("total_key_gb_1p_l128", 1.0) for p in pts])
+    keys = np.asarray([p[4]["key_bytes_1p_l128"] for p in pts], dtype=float)
     area = 30 + 300 * keys / keys.max()
     fig, ax = plt.subplots(figsize=(4.2, 3.0), dpi=300)
     for (_, lab, col, mk, m), a in zip(pts, area, strict=True):
         ax.scatter(
-            m["block_rounds"] if "block_rounds" in m else m["total_rounds"],
+            m["block_rounds"],
             m["mae"],
             s=a,
             color=col,

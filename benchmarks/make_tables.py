@@ -1154,6 +1154,10 @@ def fss_tables(d, d_online=None):
     if "gelu" in d.get("sigma", {}).get("primitives", {}):
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
         macro("SigmaGeluKeyBytes", f"{g:,.0f}")
+        # 1.43 KB: GeLU (CPU) key size in SIGMA's Table 2 (vs Grotto, PoPETs
+        # 2024(4)), whose sizes the paper calls independent of the setup. It
+        # matches PriX's 64-bit `sigma` (1,392 B), not `sigma_paper` (50-bit
+        # f=12: 1,072 B), so `sigma` is the preset compared here.
         macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
         ("spline", "PriX spline"),

@@ -115,7 +115,7 @@ DEFAULT_VARIANTS = [
 ]
 CACHE_DIR = os.path.join(HERE, "results", "cache", "glue")
 VIT_DEFAULT_N = 64
-KEY_VERSION = 1  # bump when the checkpoint record format changes
+KEY_VERSION = 2  # bump when the checkpoint record format changes
 
 
 def _extract_weights(model):
@@ -164,6 +164,7 @@ def key_fields(env, job):
                 "per_layer_all",
                 "repeat",
                 "rows_sha",
+                "bucket",
             )
         },
     }
@@ -536,13 +537,54 @@ def _forward(mdl, kind, x, am, hs):
     )
 
 
+def length_order(bundle, bucket):
+    """Row order of the batches: by real token count when bucketing, else None.
+
+    Sorting within the shard groups examples of similar length, so trimming
+    each batch to its own bucket drops most of the padding. A stable sort
+    keeps the order deterministic for resume.
+    """
+    am = bundle.get("attention_mask")
+    if not bucket or am is None or bundle["kind"] != "bert":
+        return None
+    return np.argsort(np.asarray(am).sum(axis=1), kind="stable")
+
+
+def batch_rows(bundle, start, end, bucket, order):
+    """Return (row indices, sequence width) of batch [start, end).
+
+    With `bucket` > 0 the batch covers rows order[start:end] and is trimmed to
+    the smallest multiple of `bucket` (at most the padded length) that holds
+    its longest example. Tokenization pads on the right, so only positions
+    the attention mask already excludes are dropped.
+    """
+    full = bundle["raw_embeddings"].shape[1]
+    if order is None:
+        return np.arange(start, end), full
+    idx = order[start:end]
+    longest = int(np.asarray(bundle["attention_mask"])[idx].sum(axis=1).max())
+    width = min(full, -(-max(longest, 1) // bucket) * bucket)
+    return idx, width
+
+
 def _batch_compute(
-    mdl, ref_mdl, bundle, start, end, c, per_layer_all, mpc_forward=None
+    mdl,
+    ref_mdl,
+    bundle,
+    start,
+    end,
+    c,
+    per_layer_all,
+    mpc_forward=None,
+    bucket=0,
+    order=None,
 ):
     """Run one MPC batch and return its checkpoint record."""
     kind = bundle["kind"]
-    raw_emb, am = bundle["raw_embeddings"], bundle["attention_mask"]
-    amb = am[start:end] if am is not None else None
+    idx, width = batch_rows(bundle, start, end, bucket, order)
+    xb_np = bundle["raw_embeddings"][idx][:, :width]
+    am = bundle["attention_mask"]
+    amb = am[idx][:, :width] if am is not None else None
     need_hs = per_layer_all or start == 0
     t0 = time.perf_counter()
     c.reset_communication_stats()
@@ -550,7 +592,7 @@ def _batch_compute(
         logits_got, hs_got = mpc_forward(start, end, need_hs)
         rounds, nbytes = 0, 0.0
     else:
-        xb = prix.array(raw_emb[start:end], src=0)
+        xb = prix.array(xb_np, src=0)
         out = _forward(mdl, kind, xb, amb, need_hs)
         rounds, nbytes = int(c.comm_rounds), float(c.comm_bytes)
         logits_enc, hs_enc = out if need_hs else (out, None)
@@ -563,6 +605,7 @@ def _batch_compute(
     rec = {
         "start": int(start),
         "end": int(end),
+        "width": int(xb_np.shape[1]),
         "logits": logits_got.tolist(),
         "rounds": rounds,
         "bytes": nbytes,
@@ -570,10 +613,10 @@ def _batch_compute(
     }
     if need_hs:
         ref_logits, ref_hs = _forward(
-            ref_mdl, kind, raw_emb[start:end], amb, True
+            ref_mdl, kind, xb_np, amb, True
         )  # plaintext fp32 reference
         ref_hs = [np.asarray(h, dtype=np.float64) for h in ref_hs]
-        hf = bundle["ref_logits"][start:end]
+        hf = bundle["ref_logits"][idx]
         rec["ref_model_vs_hf_rel"] = float(
             np.max(np.abs(np.asarray(ref_logits, np.float64) - hf))
             / max(np.max(np.abs(hf)), 1e-12)
@@ -598,6 +641,8 @@ def _batch_compute(
 def run_batches(job, mdl, ref_mdl, c, done, ckpt_path, write, mpc_forward=None):
     """Loop over shard batches, reusing `done` records in order."""
     bundle, bs = job["bundle"], job["batch_size"]
+    bucket = job.get("bucket", 0)
+    order = length_order(bundle, bucket)
     n = len(bundle["raw_embeddings"])
     recs = []
     for start in range(0, n, bs):
@@ -614,6 +659,8 @@ def run_batches(job, mdl, ref_mdl, c, done, ckpt_path, write, mpc_forward=None):
             c,
             job["per_layer_all"],
             mpc_forward,
+            bucket,
+            order,
         )
         if write and ckpt_path:
             _append_jsonl(ckpt_path, rec)
@@ -627,7 +674,8 @@ def run_batches(job, mdl, ref_mdl, c, done, ckpt_path, write, mpc_forward=None):
             sh_num = job["shard"]["num_shards"]
             print(
                 f"    [{job['variant']} shard {sh_idx}/{sh_num}] "
-                f"batch {start}:{end} {rec['time_s']:.1f}s",
+                f"batch {start}:{end} L={rec['width']} "
+                f"{rec['time_s']:.1f}s",
                 flush=True,
             )
     return recs
@@ -650,6 +698,16 @@ def summarize(job, recs, prescale, env, wall_s):
             )
         )
     )
+    order = length_order(bundle, job.get("bucket", 0))
+    if order is not None:
+        # batches ran in length order; put the logits back in row order
+        if len(mpc_logits) != len(order):
+            raise RuntimeError(
+                f"{len(mpc_logits)} logits for {len(order)} length-ordered rows"
+            )
+        unsorted = np.empty_like(mpc_logits)
+        unsorted[order] = mpc_logits
+        mpc_logits = unsorted
     res = classification_metrics(
         bundle["labels"],
         bundle["ref_logits"],
@@ -668,6 +726,7 @@ def summarize(job, recs, prescale, env, wall_s):
     res.update(
         {
             "batch_size": int(job["batch_size"]),
+            "length_bucket": int(job.get("bucket", 0)),
             "layer_mae": first.get("layer_mae_first"),
             "layer_nmae": first.get("layer_nmae_first"),
             "total_time_s": float(sum(r["time_s"] for r in computed)),
@@ -829,8 +888,13 @@ def make_job(
     ckpt_path=None,
     fss_prg=None,
     prng=None,
+    bucket=0,
 ):
-    """Construct a worker job dictionary from a data bundle and options."""
+    """Construct a worker job dictionary from a data bundle and options.
+
+    `bucket` > 0 runs batches in length order, each trimmed to a multiple of
+    `bucket` tokens (see `batch_rows`); 0 pads every batch to `seq_len`.
+    """
     shard = {"index": int(shard[0]), "num_shards": int(shard[1])}
     seq = seq_len if bundle["kind"] != "vit" else 197
     job = {
@@ -848,6 +912,7 @@ def make_job(
         "ckpt_path": ckpt_path,
         "fss_prg": fss_prg,
         "prng": prng,
+        "bucket": int(bucket) if bundle["kind"] == "bert" else 0,
     }
     job["env_extra"] = {
         "model": job["model"],
@@ -858,6 +923,7 @@ def make_job(
         "sample_tag": job["sample_tag"],
         "shard": shard,
         "batch_size": job["batch_size"],
+        "length_bucket": job["bucket"],
         "calib": job["calib"],
         "per_layer_all": job["per_layer_all"],
         "repeat": job["repeat"],
@@ -975,6 +1041,16 @@ def main():
         help=(
             "Hidden-state error stats over EVERY batch (layer_mae_all, "
             "layer_bias_all, layer_nmae_all, layer_cls_mae)"
+        ),
+    )
+    ap.add_argument(
+        "--length-bucket",
+        type=int,
+        default=0,
+        help=(
+            "run each shard's batches in token-length order and trim each "
+            "batch to the next multiple of this many tokens (0: pad every "
+            "batch to --seq-len)"
         ),
     )
     ap.add_argument("--calib-n", type=int, default=64)
@@ -1112,6 +1188,7 @@ def main():
                     ckpt,
                     args.fss_prg,
                     args.prng,
+                    args.length_bucket,
                 )
                 out = prix.run(worker, job, world_size=2)
                 res = out["result"]

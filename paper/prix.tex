@@ -530,13 +530,13 @@ The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowt
 \end{table}
 
 \paragraph{GLUE.}
-Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base on the full RTE, SST-2, MRPC and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
+Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base under \texttt{spline} and \texttt{sigma} on the full RTE, SST-2 and MRPC validation sets and a stratified sample of 1{,}000 MNLI-matched examples, with Wilson 95\% intervals and exact McNemar tests against plaintext.
 RTE is the sensitive one: its plaintext model is correct on fewer than three in four examples, so many logit margins are small and approximation error flips predictions that the easier tasks absorb.
 % TODO(results): summarize which presets match plaintext on the full sets.
 
 \begin{table*}[t]
 \centering
-\caption{12-layer BERT-base on full GLUE validation sets: accuracy and agreement with the plaintext prediction (95\% Wilson intervals), McNemar $p$ against plaintext, and NMAE of the last hidden state ($\text{NMAE}_L$).}
+\caption{12-layer BERT-base ($L = 128$) on GLUE validation sets (RTE, SST-2 and MRPC in full; MNLI-matched: stratified sample of 1{,}000): accuracy and agreement with the plaintext prediction (95\% Wilson intervals), McNemar $p$ against plaintext, and NMAE of the last hidden state ($\text{NMAE}_L$).}
 \label{tab:glue}
 \restable{\textwidth}{glue_full}
 \end{table*}
@@ -595,7 +595,7 @@ Keys are single-use, so this is a per-query cost: generating one block's correla
 % dominates, and where spline saves most.
 
 \paragraph{Pipelined throughput and KV-cached decoding.}
-Batching ($B$) and micro-batch pipelining ($M$, overlapping one micro-batch's network rounds with another's XLA kernels) raise sustained \texttt{spline} throughput substantially when RTT dominates (Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode}, Appendix~\ref{app:extra}): BERT-base prefill reaches \res{TputPreBertBaseSplineLocalPeakTokMin}~tok/min locally (\res{TputPreBertBaseSplineLocalPipeX}$\times$ from pipelining) and \res{TputPreBertBaseSplineWanPeakTokMin}~tok/min over WAN (\res{TputPreBertBaseSplineWanPipeX}$\times$), while KV-cached autoregressive decoding on a SmolLM2 block reaches \res{TputDecSmollm2BlockSplineLocalPeakTokMin}~tok/min locally and \res{TputDecSmollm2BlockSplineWanPeakTokMin}~tok/min over WAN (\res{TputDecSmollm2BlockSplineWanPipeX}$\times$).
+Batching ($B$) and micro-batch pipelining ($M$, overlapping one micro-batch's network rounds with another's XLA kernels) raise sustained \texttt{spline} throughput substantially when RTT dominates (Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode}, Appendix~\ref{app:extra}): BERT-base prefill reaches \res{TputPreBertBaseSplineLocalPeakTokMin}~tok/min locally (\res{TputPreBertBaseSplineLocalPipeX}$\times$ from pipelining) and \res{TputPreBertBaseSplineWanPeakTokMin}~tok/min over WAN (\res{TputPreBertBaseSplineWanPipeX}$\times$), while KV-cached autoregressive decoding on a SmolLM2 block reaches \res{TputDecSmollmTwoBlockSplineLocalPeakTokMin}~tok/min locally and \res{TputDecSmollmTwoBlockSplineWanPeakTokMin}~tok/min over WAN (\res{TputDecSmollmTwoBlockSplineWanPipeX}$\times$).
 
 \paragraph{Private fine-tuning (LoRA vs.\ full).}
 Under 2PC fine-tuning on \res{FtModel} (Table~\ref{tab:training_finetune}, Appendix~\ref{app:extra}), \texttt{spline} reaches \res{FtSplineLoraAcc}\% test accuracy with LoRA and \res{FtSplineFullAcc}\% with full fine-tuning (\texttt{sigma} LoRA: \res{FtSigmaLoraAcc}\%, \texttt{crypten} LoRA: \res{FtCryptenLoraAcc}\%), while freezing the base weights cuts per-step online communication by \res{FtLoraVsFullOnlineX}$\times$ and reaches \res{FtSplineLoraTokMin}~tok/min (\res{FtSplineLoraPipeX}$\times$ from micro-batch pipelining).

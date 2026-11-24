@@ -356,8 +356,17 @@ def render_decode_md(results):
     return "\n".join(md)
 
 
+_DIGIT_WORDS = "Zero One Two Three Four Five Six Seven Eight Nine".split()
+
+
 def _camel(s: str) -> str:
-    return "".join(p.capitalize() for p in s.replace("-", "_").split("_") if p)
+    """CamelCase `s`, digits spelled out: smollm2_block -> SmollmTwoBlock.
+
+    LaTeX macro names take letters only, and `make_tables.macro` drops any
+    other character, so digits are spelled out here rather than lost there.
+    """
+    camel = "".join(p.capitalize() for p in s.replace("-", "_").split("_") if p)
+    return "".join(_DIGIT_WORDS[int(c)] if c.isdigit() else c for c in camel)
 
 
 def macros(results):
