@@ -34,7 +34,7 @@ CONFIGS = [
     ("wave", "online", 2, "0"),
 ]
 
-# Per-config overrides. Curl's `egk` LUT indexing rounds each table index up
+# Per-config overrides. Curl's `prob` LUT indexing rounds each table index up
 # at random (Curl's boundary error), so two runs of the same softmax differ
 # by up to ~0.3; exact indexing makes runs repeatable, which lets replay be
 # checked against a direct run. Curl's own accuracy is covered by

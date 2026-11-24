@@ -1,7 +1,7 @@
 # Preset wave: the Wave preset plus PriX's range-extended LayerNorm (inv_sqrt).
 # Everything else (PyWT bior tables, Wave's 2-round LUTs) is Wave. Products
 # truncate with SIGMA's ARS (standard functionality), as in every FSS preset;
-# variant wave_egk keeps Wave's published TruncPr. Activations follow Wave Section 6.2 (`bior-wave`): one full-domain
+# variant wave_prob keeps Wave's published TruncPr. Activations follow Wave Section 6.2 (`bior-wave`): one full-domain
 # DPF selects among the table's bins and two exact tails, so they are correct
 # for every input (2 rounds, 40 B/elem; 48 B/elem with GeLU/SiLU's linear
 # tail). Wave Figure 6 quantizes the slope 2^(f - 3j/2) (a_J << 1 - a_J) to f

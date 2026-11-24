@@ -288,8 +288,8 @@ class OnlineDealer(Dealer):
             Array.from_shares(blk, precision=0, device=device),
         )
 
-    def egk_trunc_pr_rng(self, size, l_bits, m, device=None):
-        """Generate EGK probabilistic truncation masks via the online dealer."""
+    def prob_trunc_rng(self, size, l_bits, m, device=None):
+        """Generate probabilistic truncation masks via the online dealer."""
         from prix.array import Array
 
         if device is None:
@@ -300,7 +300,7 @@ class OnlineDealer(Dealer):
 
         if comm.get().get_rank() == 0:
             r, r_p, b = OnlineDealerClient.get().request(
-                "egk_trunc_pr", device, shape, int(l_bits), int(m)
+                "prob_trunc", device, shape, int(l_bits), int(m)
             )
         else:
             r = generate_random_ring_element(

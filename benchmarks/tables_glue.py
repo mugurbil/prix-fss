@@ -59,15 +59,15 @@ VARIANT_LABELS = {
     "sigma_paper": "SIGMA (paper)",
     "puma": "PUMA (paper)",
     "sigma_mid": "SIGMA (midpoint tables)",
-    "sigma_egk": "SIGMA (TruncPr)",
+    "sigma_prob": "SIGMA (TruncPr)",
     "sigma_big": "SIGMA (8x tables)",
-    "spline_egk": "PriX spline (TruncPr)",
+    "spline_prob": "PriX spline (TruncPr)",
     "spline_narrow": "PriX spline (gates to 2^7)",
     "spline_deg2": "PriX spline (degree-2 gates)",
     "spline_grotto": "PriX spline (Grotto selection)",
-    "wave_egk": "Wave (TruncPr)",
-    "fusefss_egk": "FuseFSS (TruncPr)",
-    "grotto_egk": "Grotto (TruncPr)",
+    "wave_prob": "Wave (TruncPr)",
+    "fusefss_prob": "FuseFSS (TruncPr)",
+    "grotto_prob": "Grotto (TruncPr)",
 }
 
 # GLUE accuracy numbers reported in original published papers for

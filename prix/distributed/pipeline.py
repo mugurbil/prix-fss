@@ -37,9 +37,9 @@ from prix.protocols import _beaver_matmul_combine
 from prix.protocols import _beaver_matmul_combine_ed
 from prix.protocols import _beaver_pre_diff
 from prix.protocols import _beaver_pre_same_shape
-from prix.protocols import _egk_post_reveal
-from prix.protocols import _egk_pre_reveal
 from prix.protocols import _linear_matmul_combine
+from prix.protocols import _prob_trunc_post_reveal
+from prix.protocols import _prob_trunc_pre_reveal
 from prix.protocols import _sub_jit
 from prix.protocols import _w_src_kw
 from prix.protocols import masked_weights_active
@@ -115,7 +115,7 @@ class PipelinedLinearExecutor:
         dealer = get_dealer()
         results = []
 
-        # Two-stage queues for Round 1 (Beaver opening) and Round 2 (EGK):
+        # Two-stage queues for Round 1 (Beaver) and Round 2 (prob trunc):
         in_flight_r1 = []
         in_flight_r2 = []
 
@@ -247,24 +247,24 @@ class PipelinedLinearExecutor:
                     return ("done", out)
                 deferred = max(x_k.precision, w_t.precision) > f_cfg
                 out.precision = f_cfg if deferred else x_k.precision
-                if cfg.encoder.truncation == "egk":
+                if cfg.encoder.truncation == "prob":
                     m = (
                         (x_k.precision + w_t.precision - f_cfg)
                         if deferred
                         else int(w_t.precision)
                     )
-                    ringprobe.record("trunc_egk", out.share)
+                    ringprobe.record("trunc_prob", out.share)
                     if use_fused_kernels() and hasattr(
-                        dealer, "egk_rng_and_pre"
+                        dealer, "prob_trunc_rng_and_pre"
                     ):
-                        enc_c_share, r_sh, b_sh = dealer.egk_rng_and_pre(
+                        enc_c_share, r_sh, b_sh = dealer.prob_trunc_rng_and_pre(
                             out.share, 62, m
                         )
                     else:
-                        r, r_p, b = dealer.egk_trunc_pr_rng(
+                        r, r_p, b = dealer.prob_trunc_rng(
                             out.size(), 62, m, device=out.device
                         )
-                        enc_c_share = _egk_pre_reveal(
+                        enc_c_share = _prob_trunc_pre_reveal(
                             out.share,
                             r.share,
                             r_p.share,
@@ -277,7 +277,15 @@ class PipelinedLinearExecutor:
                     t_handle = comm.get().all_reduce(
                         enc_c_share, op="sum", async_op=True
                     )
-                    return ("egk_async", out, t_handle, r_sh, b_sh, m, is_rank0)
+                    return (
+                        "prob_async",
+                        out,
+                        t_handle,
+                        r_sh,
+                        b_sh,
+                        m,
+                        is_rank0,
+                    )
                 return (
                     "sync_trunc",
                     out,
@@ -293,12 +301,14 @@ class PipelinedLinearExecutor:
 
         def _finalize_trunc_and_bias(r2_item):
             tag = r2_item[0]
-            if tag == "egk_async":
+            if tag == "prob_async":
                 _, out, t_handle, r_sh, b_sh, m, is_rank0 = r2_item
                 c_rev = t_handle.wait()
-                y_share = _egk_post_reveal(c_rev, r_sh, b_sh, 62, m, is_rank0)
+                y_share = _prob_trunc_post_reveal(
+                    c_rev, r_sh, b_sh, 62, m, is_rank0
+                )
                 ringprobe.record_trunc_outcome(
-                    ringprobe.trunc_tag("trunc_egk"),
+                    ringprobe.trunc_tag("trunc_prob"),
                     out.share,
                     y_share,
                     m,

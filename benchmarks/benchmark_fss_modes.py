@@ -16,7 +16,7 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
   grotto        mode="grotto"
                 Grotto (CCS'23) one-DPF spline gates over 64-bit inputs
   curl          mode="curl"
-                Curl 4-rd bior2.2 (pywt) LUTs (pre-expanded one-hot + EGK trunc)
+                Curl 4-rd bior2.2 (pywt) LUTs (one-hot + prob trunc)
   shaft         mode="shaft"
                 SHAFT Fourier activations + ODE softmax
   poly          mode="poly"
@@ -593,7 +593,7 @@ def run_variant(
         # DPF/DCF trees (and their PRG) appear only under protocol "fss" or
         # SIGMA's ARS truncation; one-hot presets use the stream PRG alone.
         if getattr(cfg.mpc, "protocol", "beaver") == "fss" or getattr(
-            cfg.encoder, "truncation", "egk"
+            cfg.encoder, "truncation", "prob"
         ) in ("sigma_ars", "sigma_ars_floor"):
             prgs += f", fss_prg {prg.get('fss_prg_effective')}"
         print(f"=== {title} [{prgs}] ===", flush=True)

@@ -483,7 +483,7 @@ def _square_and_mul_untruncated(x, w):
 
 
 @locked_jit(static_argnames=("ring_bits", "m", "is_rank0"))
-def _egk_pre_reveal(
+def _prob_trunc_pre_reveal(
     x_share,
     r_share,
     rp_share,
@@ -501,7 +501,7 @@ def _egk_pre_reveal(
 
 
 @locked_jit(static_argnames=("ring_bits", "m", "is_rank0"))
-def _egk_post_reveal(
+def _prob_trunc_post_reveal(
     c, r_share, b_share, ring_bits: int, m: int, is_rank0: bool
 ):
     k = 64
@@ -588,7 +588,7 @@ def _trunc_pr(x, ring_bits, m, impl_fn=None):
             and comm.get().get_world_size() == 2
         ) or cfg.encoder.truncation in ONEHOT_ARS_MODES
         ringprobe.record_trunc_outcome(
-            ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk"),
+            ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_prob"),
             x.share,
             y.share,
             int(m),
@@ -620,16 +620,18 @@ def _trunc_pr_impl(x, ring_bits, m):
     rb, mi = int(ring_bits), int(m)
     if not (0 < mi < rb <= 62):
         raise ValueError(
-            f"EGK trunc_pr requires 0 < m < ring_bits <= 62, got m={mi}, "
-            f"ring_bits={rb}"
+            f"Probabilistic trunc_pr requires 0 < m < ring_bits <= 62, got "
+            f"m={mi}, ring_bits={rb}"
         )
-    ringprobe.record("trunc_egk", x.share)
+    ringprobe.record("trunc_prob", x.share)
     dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
-    if use_fused_kernels() and hasattr(dealer, "egk_rng_and_pre"):
-        enc_c_share, r_sh, b_sh = dealer.egk_rng_and_pre(x.share, ring_bits, m)
+    if use_fused_kernels() and hasattr(dealer, "prob_trunc_rng_and_pre"):
+        enc_c_share, r_sh, b_sh = dealer.prob_trunc_rng_and_pre(
+            x.share, ring_bits, m
+        )
         c = comm.get().all_reduce(enc_c_share, op="sum")
-        y_share = _egk_post_reveal(
+        y_share = _prob_trunc_post_reveal(
             c, r_sh, b_sh, int(ring_bits), int(m), is_rank0
         )
         return Array.from_shares(
@@ -637,14 +639,14 @@ def _trunc_pr_impl(x, ring_bits, m):
         )
 
     tensor_size = x.size()
-    r, r_p, b = dealer.egk_trunc_pr_rng(
+    r, r_p, b = dealer.prob_trunc_rng(
         tensor_size, ring_bits, m, device=x.device
     )
-    enc_c_share = _egk_pre_reveal(
+    enc_c_share = _prob_trunc_pre_reveal(
         x.share, r.share, r_p.share, b.share, int(ring_bits), int(m), is_rank0
     )
     c = comm.get().all_reduce(enc_c_share, op="sum")
-    y_share = _egk_post_reveal(
+    y_share = _prob_trunc_post_reveal(
         c, r.share, b.share, int(ring_bits), int(m), is_rank0
     )
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
@@ -695,7 +697,7 @@ def _trunc_pr_batch(items, ring_bits=62):
 
         round_nearest = trunc_mode == "sigma_ars"
         for x, m in items:
-            ringprobe.record("trunc_egk", x.share)
+            ringprobe.record("trunc_prob", x.share)
             f_i = int(m)
             x_flat = x.share.reshape(-1)
             if f_i <= 0 or int(x_flat.size) == 0:
@@ -750,23 +752,25 @@ def _trunc_pr_batch(items, ring_bits=62):
                 )
             )
     else:
-        fused = use_fused_kernels() and hasattr(dealer, "egk_rng_and_pre")
+        fused = use_fused_kernels() and hasattr(
+            dealer, "prob_trunc_rng_and_pre"
+        )
         for x, m in items:
-            ringprobe.record("trunc_egk", x.share)
+            ringprobe.record("trunc_prob", x.share)
             m_i = int(m)
             x_flat = x.share.reshape(-1)
             if m_i <= 0 or int(x_flat.size) == 0:
                 meta.append(("noop", x, None))
                 continue
             if fused:
-                enc_c_sh, r_sh, b_sh = dealer.egk_rng_and_pre(
+                enc_c_sh, r_sh, b_sh = dealer.prob_trunc_rng_and_pre(
                     x.share, ring_bits, m_i
                 )
             else:
-                r, r_p, b = dealer.egk_trunc_pr_rng(
+                r, r_p, b = dealer.prob_trunc_rng(
                     x.size(), ring_bits, m_i, device=x.device
                 )
-                enc_c_sh = _egk_pre_reveal(
+                enc_c_sh = _prob_trunc_pre_reveal(
                     x.share,
                     r.share,
                     r_p.share,
@@ -777,7 +781,7 @@ def _trunc_pr_batch(items, ring_bits=62):
                 )
                 r_sh, b_sh = r.share, b.share
             msgs.append(enc_c_sh.reshape(-1))
-            meta.append(("egk", x, (m_i, int(x_flat.size), r_sh, b_sh)))
+            meta.append(("prob", x, (m_i, int(x_flat.size), r_sh, b_sh)))
         if msgs:
             opened_cat = comm.get().all_reduce(
                 jnp.concatenate(msgs, axis=0), op="sum"
@@ -793,7 +797,7 @@ def _trunc_pr_batch(items, ring_bits=62):
             m_i, n_i, r_sh, b_sh = info
             c_flat = opened_cat[offset : offset + n_i]
             offset += n_i
-            y_sh = _egk_post_reveal(
+            y_sh = _prob_trunc_post_reveal(
                 c_flat.reshape(x.size()),
                 r_sh,
                 b_sh,
@@ -810,7 +814,7 @@ def _trunc_pr_batch(items, ring_bits=62):
             cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
         )
-        tag = ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk")
+        tag = ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_prob")
         l_val = ringprobe.SIGMA_ARS_L if sig else int(ring_bits)
         for (x, m), y in zip(items, outs, strict=True):
             if int(m) > 0:

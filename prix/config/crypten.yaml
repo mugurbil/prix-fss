@@ -1,9 +1,9 @@
-# Preset crypten: CrypTen's approximations with EGK truncation and PriX's softmax.
+# Preset crypten: CrypTen's approximations with probabilistic truncation (TruncPr) and PriX's softmax.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"
-  lut_indexing: "egk"
+  truncation: "prob"
+  lut_indexing: "prob"
 functions:
   max:
     method: "log_reduction"

@@ -77,10 +77,10 @@ else:
     PROFILE = settings(max_examples=300, deadline=None, derandomize=True)
 
     # ------------------------------------------------------------------
-    # EGK probabilistic truncation
+    # Probabilistic truncation (TruncPr)
     # ------------------------------------------------------------------
     @st.composite
-    def _egk_case(draw):
+    def _prob_trunc_case(draw):
         ring_bits = draw(st.sampled_from([16, 32, 48, 62]))
         m = draw(st.integers(1, ring_bits - 2))
         lo, hi = -(1 << (ring_bits - 1)), (1 << (ring_bits - 1)) - 1
@@ -95,8 +95,8 @@ else:
         return ring_bits, m, xs, draw(st.integers(0, 2**32 - 1))
 
     @PROFILE
-    @given(_egk_case())
-    def test_egk_truncation_is_floor_plus_one_bit(case):
+    @given(_prob_trunc_case())
+    def test_prob_truncation_is_floor_plus_one_bit(case):
         """y = floor(x / 2^m) + {0, 1} for every x in [-2^(l-1), 2^(l-1))."""
         ring_bits, m, xs, seed = case
         rng = np.random.default_rng(seed)
@@ -107,12 +107,16 @@ else:
         b = rng.integers(0, 2, size=n, dtype=np.int64)
         (r0, r1), (p0, p1), (b0, b1) = (_share(v, rng) for v in (r, rp, b))
         c = _open(
-            protocols._egk_pre_reveal(x0, r0, p0, b0, ring_bits, m, True),
-            protocols._egk_pre_reveal(x1, r1, p1, b1, ring_bits, m, False),
+            protocols._prob_trunc_pre_reveal(
+                x0, r0, p0, b0, ring_bits, m, True
+            ),
+            protocols._prob_trunc_pre_reveal(
+                x1, r1, p1, b1, ring_bits, m, False
+            ),
         )
         y = _open(
-            protocols._egk_post_reveal(c, r0, b0, ring_bits, m, True),
-            protocols._egk_post_reveal(c, r1, b1, ring_bits, m, False),
+            protocols._prob_trunc_post_reveal(c, r0, b0, ring_bits, m, True),
+            protocols._prob_trunc_post_reveal(c, r1, b1, ring_bits, m, False),
         )
         for x, got in zip(xs, _signed(y), strict=True):
             assert got - (x >> m) in (0, 1), (ring_bits, m, x, got)

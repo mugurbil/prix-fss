@@ -15,12 +15,12 @@ Every truncation is instrumented with the empirical detector
 truncation
 site; active only when the ring probe is enabled):
 
-  trunc_egk        [EGK+20] TruncPr with l = 62 (`prix.protocols._trunc_pr`
-                   and `prix.distributed.pipeline` path): every product,
-                   every `.div(int)` (a power of two directly, any other d
-                   after multiplying by round(2^k / d)) and the secure final
-                   shift of Wave bior LUTs. Theory: never fails for
-                   |x| < 2^61, always fails outside.
+  trunc_prob       probabilistic TruncPr [CdH10, EGK+20] with l = 62
+                   (`prix.protocols._trunc_pr` and `prix.distributed.pipeline`
+                   path): every product, every `.div(int)` (a power of two
+                   directly, any other d after multiplying by round(2^k / d))
+                   and the secure final shift of Wave bior LUTs. Theory: never
+                   fails for |x| < 2^61, always fails outside.
   trunc_sigma      the same call under `encoder.truncation: sigma_ars` (SIGMA's
                    ARS with a 2^62 gap).
 
@@ -90,7 +90,7 @@ N_LAYERS = {
     "gemma3_270m": 18,
     "gemma2_2b": 26,
 }
-# Interactive truncation: sigma_ars in spline/sigma/fusefss, egk elsewhere.
+# Interactive truncation: sigma_ars in spline/sigma/fusefss, prob elsewhere.
 DEFAULT_PRESETS = (
     "spline",
     "fusefss",
@@ -292,12 +292,13 @@ def model_worker(args):
     )
 
 
-# Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs). EGK
-# (l=62) fails iff |x| >= 2^61; SIGMA ARS fails iff |x| >= 2^62.
-STRESS_EGK_E = (58, 59, 60, 61, 62)
+# Stress buckets: |x| in [2^e, 2^(e+1)) (raw ring values, random signs).
+# Probabilistic TruncPr (l=62) fails iff |x| >= 2^61; SIGMA ARS fails iff
+# |x| >= 2^62.
+STRESS_PROB_E = (58, 59, 60, 61, 62)
 # `.div(768)` multiplies by r = round(2^k / 768) (k = f + 4 + 10, r ~ 2^20.4 at
-# f = 16) before truncating by k, so EGK fails from |x| ~ 2^40.6 and SIGMA ARS
-# from 2^41.6.
+# f = 16) before truncating by k, so TruncPr fails from |x| ~ 2^40.6 and
+# SIGMA ARS from 2^41.6.
 STRESS_DIV_D = 768
 STRESS_DIV_E = (38, 39, 40, 41, 42)
 
@@ -333,7 +334,8 @@ def stress_worker(args):
     for e in STRESS_DIV_E:  # Array.div_ by a non-power of two
         _set_suffix(f"@e{e}_d{STRESS_DIV_D}")
         shares(_stress_values(rng, e, n_per)).div_(STRESS_DIV_D)
-    for e in STRESS_EGK_E:  # TruncPr / SIGMA ARS (whichever the preset selects)
+    # TruncPr / SIGMA ARS (whichever the preset selects)
+    for e in STRESS_PROB_E:
         _set_suffix(f"@e{e}")
         shares(_stress_values(rng, e, n_per)).trunc_pr(62, F_BITS)
     _set_suffix("")
@@ -517,7 +519,7 @@ def main():
         "argv": sys.argv[1:],
         "ring_bits": list(ringprobe.RING_BITS),
         "tol_ulp": ringprobe.TRUNC_TOL,
-        "egk_l": ringprobe.EGK_L,
+        "prob_trunc_l": ringprobe.PROB_TRUNC_L,
         "timestamp": datetime.datetime.now().isoformat(timespec="seconds"),
         "note": (
             "Probe mode (extra openings): timings are NOT meaningful. "

@@ -631,7 +631,7 @@ def _worker_he_linear_fss_deferred():
     prev_trunc = cfg.encoder.truncation
     prev_matmul_defer = cfg.encoder.matmul_defer_shift
     cfg.mpc.he_linear = True
-    cfg.encoder.truncation = "egk"
+    cfg.encoder.truncation = "prob"
     cfg.encoder.matmul_defer_shift = True
     try:
         fc1 = nn.Linear(8, 8)

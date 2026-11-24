@@ -1,9 +1,9 @@
-# Preset shaft: SHAFT's Fourier-series activations and ODE softmax with EGK truncation.
+# Preset shaft: SHAFT's Fourier-series activations and ODE softmax with probabilistic truncation (TruncPr).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "egk"
-  lut_indexing: "egk"
+  truncation: "prob"
+  lut_indexing: "prob"
 functions:
   max:
     method: "log_reduction"

@@ -305,7 +305,11 @@ def test_attribution_labels_derived_from_live_config():
     # the dropped extra override was a no-op for shaft/crypten
     for mode in ("shaft", "crypten"):
         case = ra.annotate(
-            {"_env": {"cfg": _resolved(mode, {"encoder.lut_indexing": "egk"})}},
+            {
+                "_env": {
+                    "cfg": _resolved(mode, {"encoder.lut_indexing": "prob"})
+                }
+            },
             _resolved(mode),
         )
         assert case["noop"]
@@ -1196,13 +1200,13 @@ def test_trunc_ring_bits_env_parsing(monkeypatch):
 def test_trunc_thresholds_k64():
     from prix.diagnostics import ringprobe as rp
 
-    assert rp._threshold("trunc_egk", 64) == 2.0**61  # l = 62, |x| < 2^(l-1)
-    assert rp._threshold("trunc_egk", 64, l=rp.EGK_L) == 2.0**61
-    assert rp._threshold("trunc_egk", 32) == 2.0**29
+    assert rp._threshold("trunc_prob", 64) == 2.0**61  # l = 62, |x| < 2^(l-1)
+    assert rp._threshold("trunc_prob", 64, l=rp.PROB_TRUNC_L) == 2.0**61
+    assert rp._threshold("trunc_prob", 32) == 2.0**29
     assert (
-        rp._threshold("trunc_egk", 32, l=62) == 2.0**29
+        rp._threshold("trunc_prob", 32, l=62) == 2.0**29
     )  # same headroom in the k-bit ring
-    assert rp._threshold("trunc_egk", 64, l=40) == 2.0**39
+    assert rp._threshold("trunc_prob", 64, l=40) == 2.0**39
     assert rp._threshold("cmp", 64) == 2.0**62
     assert rp._threshold("sigma_tr", 32) == 2.0**31
 
@@ -1214,13 +1218,15 @@ def test_trunc_detector_rejects_non_secure_sites():
     from prix.diagnostics import ringprobe as rp
 
     x = np.arange(4, dtype=np.int64)
-    for tag in ("trunc_local", "trunc_lut", "egk"):
+    for tag in ("trunc_local", "trunc_lut", "prob", "trunc_egk"):
         with pytest.raises(ValueError, match="unknown truncation site"):
             rp.trunc_outcome_core(tag, x, x, 2)
-    assert rp.site_kind("trunc_egk_mul") == rp.site_kind("trunc_sigma") == "egk"
+    assert (
+        rp.site_kind("trunc_prob_mul") == rp.site_kind("trunc_sigma") == "prob"
+    )
 
 
-def test_trunc_egk_detector_range_condition():
+def test_trunc_prob_detector_range_condition():
     import numpy as np
 
     from prix.diagnostics import ringprobe as rp
@@ -1236,9 +1242,9 @@ def test_trunc_egk_detector_range_condition():
     y[4] += np.int64(1) << (63 - m)  # out-of-range elements: off by 2^(63-m)
     y[5] -= np.int64(1) << (63 - m)
     inc = rp.trunc_outcome_core(
-        "trunc_egk", x, y, 1 << m, l=62, ring_bits=(32, 64)
+        "trunc_prob", x, y, 1 << m, l=62, ring_bits=(32, 64)
     )
-    assert inc["kind"] == "egk" and inc["n"] == 6
+    assert inc["kind"] == "prob" and inc["n"] == 6
     assert (
         inc["failures"] == 2
         and inc["range_viol"] == 2
@@ -1250,7 +1256,7 @@ def test_trunc_egk_detector_range_condition():
     assert (
         inc["viol_k64"] == 2 and inc["viol_k32"] == 6
     )  # l_32 = 30: every |x| here is >= 2^29
-    assert rp.egk_fail_prob(
+    assert rp.prob_trunc_fail_prob(
         [2.0**61, 2.0**62, 3 * 2.0**61, 2.0**63], 62
     ).tolist() == [0.0, 0.5, 1.0, 1.0]
     inc = rp.trunc_outcome_core("trunc_sigma", x, x >> m, 1 << m)
@@ -1285,7 +1291,7 @@ def test_trunc_detector_accumulates_and_is_noop_when_disabled(monkeypatch):
         rp.enable(False)
         rp.reset()
         rp.record_trunc_outcome("trunc_sigma", np.arange(4), np.arange(4), 2)
-        rp.record("trunc_egk", np.arange(4))
+        rp.record("trunc_prob", np.arange(4))
         assert (
             fake.calls == 0 and rp.trunc_outcomes() == {} and rp.stats() == {}
         )
@@ -1294,18 +1300,18 @@ def test_trunc_detector_accumulates_and_is_noop_when_disabled(monkeypatch):
         rp.record_trunc_outcome("trunc_sigma", x, x // 4, 4)
         rp.record_trunc_outcome("trunc_sigma", x, x >> 2, 2, bits=True)
         rp.record_trunc_outcome(
-            "trunc_egk", x, (x >> 2) + 1000, 2, bits=True, l=62
+            "trunc_prob", x, (x >> 2) + 1000, 2, bits=True, l=62
         )
         assert fake.calls == 3  # one opening of (x, y) per call
         out = rp.trunc_outcomes()
         assert out["trunc_sigma"]["n"] == 6 and out["trunc_sigma"]["calls"] == 2
         assert out["trunc_sigma"]["failures"] == 0
         assert (
-            out["trunc_egk"]["failures"] == 3
-            and out["trunc_egk"]["fail_in_range"] == 3
+            out["trunc_prob"]["failures"] == 3
+            and out["trunc_prob"]["fail_in_range"] == 3
         )
-        rp.record("trunc_egk", x)  # magnitude probe
-        s = rp.stats()["trunc_egk"]
+        rp.record("trunc_prob", x)  # magnitude probe
+        s = rp.stats()["trunc_prob"]
         for k in rp.RING_BITS:
             assert f"viol_k{k}" in s
         rp.reset_trunc()
@@ -1336,8 +1342,8 @@ def test_trunc_clopper_pearson_known_values(_trunc_study):
 def test_trunc_study_report_helpers(_trunc_study):
     tfs = _trunc_study
     sites = {
-        "trunc_egk": {
-            "kind": "egk",
+        "trunc_prob": {
+            "kind": "prob",
             "n": 1000,
             "calls": 1,
             "failures": 10,
@@ -1353,7 +1359,7 @@ def test_trunc_study_report_helpers(_trunc_study):
     }
     acc = tfs.merge_sites({}, sites)
     tfs.merge_sites(acc, sites)
-    s = tfs.site_report(acc["trunc_egk"])
+    s = tfs.site_report(acc["trunc_prob"])
     assert (
         s["n"] == 2000
         and s["failures"] == 20
@@ -1705,13 +1711,13 @@ def test_trunc_first_failure_attribution():
     rp.reset_trunc()
     try:
         x = np.array([1 << 30, -(1 << 30)], dtype=np.int64)
-        rp.record_trunc_outcome_values("trunc_egk", x, x >> 16, 1 << 16, l=62)
+        rp.record_trunc_outcome_values("trunc_prob", x, x >> 16, 1 << 16, l=62)
         assert rp.trunc_first_failure() is None
         bad = np.array([1 << 40, 5], dtype=np.int64)
         rp.record_trunc_outcome_values(
             "trunc_sigma", bad, np.array([1 << 47, 0], dtype=np.int64), 1 << 16
         )
-        rp.record_trunc_outcome_values("trunc_egk", x, x >> 16, 1 << 16, l=62)
+        rp.record_trunc_outcome_values("trunc_prob", x, x >> 16, 1 << 16, l=62)
         f = rp.trunc_first_failure()
         assert (
             f["call"] == 2
@@ -2160,11 +2166,11 @@ def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
 
     costs = {
         "spline": (44, 14e6, 0.35e9, 0.45, 1e-3),
-        "spline_egk": (38, 12e6, 0.25e9, 0.40, 1e-3),
+        "spline_prob": (38, 12e6, 0.25e9, 0.40, 1e-3),
         "table": (48, 16e6, 0.50e9, 0.55, 1.5e-3),
         "table_haar": (48, 16e6, 0.50e9, 0.55, 5e-3),
         "sigma": (62, 22e6, 0.90e9, 0.80, 8e-3),
-        "sigma_egk": (62, 22e6, 0.80e9, 0.72, 8e-3),
+        "sigma_prob": (62, 22e6, 0.80e9, 0.72, 8e-3),
         "sigma_big": (62, 26e6, 2.50e9, 1.20, 1.1e-3),
     }
     sample = {
@@ -2194,10 +2200,10 @@ def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
     assert mt.MACROS["SigmaBigOverSplineKeyX"] == "7.1"
     assert mt.MACROS["SplineVsSigmaBigKeyPct"] == "86"
     assert mt.MACROS["SplineVsSigmaBigTimeX"] == "2.7"
-    assert mt.MACROS["SplineEgkBlockRounds"] == "38"
-    assert mt.MACROS["SplineEgkVsSigmaRoundsPct"] == "39"
-    assert mt.MACROS["SplineEgkVsSigmaKeyCmp"] == r"72\% smaller"
-    assert mt.MACROS["SplineEgkVsSigmaEgkKeyPct"] == "69"
+    assert mt.MACROS["SplineProbBlockRounds"] == "38"
+    assert mt.MACROS["SplineProbVsSigmaRoundsPct"] == "39"
+    assert mt.MACROS["SplineProbVsSigmaKeyCmp"] == r"72\% smaller"
+    assert mt.MACROS["SplineProbVsSigmaProbKeyPct"] == "69"
 
     out = subprocess.check_output(
         [
@@ -2214,11 +2220,11 @@ def test_ablation_includes_fss_and_fss_lut(tmp_path, monkeypatch):
     assert "table" in variants
     assert "spline" in variants
     assert "grotto" in variants
-    assert "grotto_egk" in variants
-    assert "wave_egk" in variants
-    assert "fusefss_egk" in variants
+    assert "grotto_prob" in variants
+    assert "wave_prob" in variants
+    assert "fusefss_prob" in variants
     assert "sigma_big" in variants
-    assert "spline_egk" in variants
+    assert "spline_prob" in variants
 
 
 def _noop_launcher_fn():
@@ -2897,7 +2903,9 @@ def test_tables_fidelity_interval_coverage_and_audits():
         "models": {
             "m": {
                 "2": {
-                    "spline": {"sites": {"trunc_egk": {"n": 10, "failures": 0}}}
+                    "spline": {
+                        "sites": {"trunc_prob": {"n": 10, "failures": 0}}
+                    }
                 }
             }
         }
@@ -4483,3 +4491,4 @@ def test_fss_tables_supports_crypten_preset(tmp_path, monkeypatch):
     assert md is not None
     assert "`crypten`" in md
     assert "CrypTen" in (tmp_path / "fss_bert_base.tex").read_text()
+

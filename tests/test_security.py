@@ -437,7 +437,7 @@ class TestPRGs(unittest.TestCase):
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
                 expected_trunc = (
-                    "sigma_ars" if prix.cfg.mpc.protocol == "fss" else "egk"
+                    "sigma_ars" if prix.cfg.mpc.protocol == "fss" else "prob"
                 )
                 self.assertEqual(
                     prix.cfg.encoder.truncation, expected_trunc, mode
@@ -454,12 +454,14 @@ class TestPRGs(unittest.TestCase):
         for ov in (
             {"encoder.truncation": "crypten"},
             {"encoder.truncation": "local"},
+            {"encoder.truncation": "egk"},
             {"encoder.truncation": "unknown"},
             {"encoder.lut_indexing": "crypten"},
             {"encoder.lut_indexing": "local"},
+            {"encoder.lut_indexing": "egk"},
             {"encoder.lut_shift": "local"},
             {"encoder.lut_shift": "exact"},
-            {"encoder.trunc_pr": "egk"},
+            {"encoder.trunc_pr": "prob"},
             {"mpc.he_backend": "seal"},
         ):
             with self.assertRaises(ValueError):

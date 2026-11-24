@@ -1225,7 +1225,7 @@ def fss_tables(d, d_online=None):
         "fusefss": (
             "FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026)"
         ),
-        "curl": "Curl wavelet LUTs (one-hot) + `[EGK+20]`",
+        "curl": "Curl wavelet LUTs (one-hot) + probabilistic truncation",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
         "poly": "PUMA / Nimbus-style piecewise polynomials",
         "crypten": "CrypTen Taylor / Newton-Raphson approximations",
@@ -1303,25 +1303,25 @@ def fss_ablation_table(d):
         ),
         ("wave", r'Wave (\texttt{mode="wave"})'),
         (
-            "wave_egk",
-            r"\texttt{wave} with $\mathsf{TruncPr}$ (\texttt{wave\_egk})",
+            "wave_prob",
+            r"\texttt{wave} with $\mathsf{TruncPr}$ (\texttt{wave\_prob})",
         ),
         ("fusefss", r'FuseFSS (\texttt{mode="fusefss"})'),
         (
-            "fusefss_egk",
+            "fusefss_prob",
             r"\texttt{fusefss} with $\mathsf{TruncPr}$ "
-            r"(\texttt{fusefss\_egk})",
+            r"(\texttt{fusefss\_prob})",
         ),
         ("grotto", r'Grotto (\texttt{mode="grotto"})'),
         (
-            "grotto_egk",
+            "grotto_prob",
             r"\texttt{grotto} with $\mathsf{TruncPr}$ "
-            r"(\texttt{grotto\_egk})",
+            r"(\texttt{grotto\_prob})",
         ),
         (
-            "spline_egk",
+            "spline_prob",
             r"$\mathsf{TruncPr}$ instead of $\Pi^{\text{ARS}}$ "
-            r"(\texttt{spline\_egk})",
+            r"(\texttt{spline\_prob})",
         ),
         ("table", r"FSS LUTs instead of spline gates (\texttt{table})"),
         (
@@ -1335,8 +1335,8 @@ def fss_ablation_table(d):
         ("sigma", r'SIGMA (\texttt{mode="sigma"})'),
         ("sigma_mid", r"SIGMA, midpoint tables (\texttt{sigma\_mid})"),
         (
-            "sigma_egk",
-            r"SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_egk})",
+            "sigma_prob",
+            r"SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_prob})",
         ),
         ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
@@ -1462,33 +1462,37 @@ def fss_ablation_table(d):
         if sp.get("mae") and sb.get("mae"):
             macro("SplineVsSigmaBigMaeX", f"{sb['mae'] / sp['mae']:.1f}")
 
-    se = _bb_m("spline_egk")
+    se = _bb_m("spline_prob")
     sg = _bb_m("sigma")
-    se_sig = _bb_m("sigma_egk")
+    se_sig = _bb_m("sigma_prob")
     if se:
         if _blk_rds(se) is not None:
-            macro("SplineEgkBlockRounds", f"{int(_blk_rds(se))}")
+            macro("SplineProbBlockRounds", f"{int(_blk_rds(se))}")
         if "key_bytes_1p_l128" in se:
-            macro("SplineEgkBlockKeyGB", f"{se['key_bytes_1p_l128'] / 1e9:.2f}")
+            macro(
+                "SplineProbBlockKeyGB", f"{se['key_bytes_1p_l128'] / 1e9:.2f}"
+            )
         if _blk_time(se) is not None:
-            macro("SplineEgkBlockTimeS", f"{_blk_time(se):.2f}")
+            macro("SplineProbBlockTimeS", f"{_blk_time(se):.2f}")
     if se and sg:
         se_r, sg_r = _blk_rds(se), _blk_rds(sg)
         if se_r and sg_r:
-            macro("SplineEgkVsSigmaRoundsPct", f"{100 * (1 - se_r / sg_r):.0f}")
+            macro(
+                "SplineProbVsSigmaRoundsPct", f"{100 * (1 - se_r / sg_r):.0f}"
+            )
         if se.get("online_bytes_1p") and sg.get("online_bytes_1p"):
             on_r = se["online_bytes_1p"] / sg["online_bytes_1p"]
-            macro("SplineEgkVsSigmaOnlinePct", f"{100 * (1 - on_r):.0f}")
+            macro("SplineProbVsSigmaOnlinePct", f"{100 * (1 - on_r):.0f}")
         if se.get("key_bytes_1p_l128") and sg.get("key_bytes_1p_l128"):
             k_r = se["key_bytes_1p_l128"] / sg["key_bytes_1p_l128"]
-            macro("SplineEgkVsSigmaKeyCmp", _key_cmp(k_r))
+            macro("SplineProbVsSigmaKeyCmp", _key_cmp(k_r))
         se_t, sg_t = _blk_time(se), _blk_time(sg)
         if se_t and sg_t:
-            macro("SplineEgkVsSigmaTimeX", f"{sg_t / se_t:.1f}")
+            macro("SplineProbVsSigmaTimeX", f"{sg_t / se_t:.1f}")
     if se and se_sig:
         if se.get("key_bytes_1p_l128") and se_sig.get("key_bytes_1p_l128"):
             k_r = se["key_bytes_1p_l128"] / se_sig["key_bytes_1p_l128"]
-            macro("SplineEgkVsSigmaEgkKeyPct", f"{100 * (1 - k_r):.0f}")
+            macro("SplineProbVsSigmaProbKeyPct", f"{100 * (1 - k_r):.0f}")
 
     header = (
         r"\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & "

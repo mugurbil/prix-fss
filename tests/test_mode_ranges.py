@@ -93,7 +93,7 @@ TOL = {
 }
 MODE_TOL = {
     "curl": {
-        # EGK indexing rounds up into the next 2-wide bin with probability
+        # Probabilistic indexing rounds up into the next 2-wide bin w.p.
         # (x mod 2) / 2 and extrapolates its line: worst 0.825 at x = -1/16.
         "exp": 0.85,
         "reciprocal": 0.06,

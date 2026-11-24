@@ -25,15 +25,15 @@ PRESET_LABELS = {
     "crypten": "CrypTen",
     "puma": "PUMA",
     "sigma_mid": "SIGMA, midpoint tables",
-    "sigma_egk": "SIGMA, TruncPr",
+    "sigma_prob": "SIGMA, TruncPr",
     "sigma_big": r"SIGMA, $8\times$ tables",
-    "spline_egk": r"PriX spline, $\mathsf{TruncPr}$",
+    "spline_prob": r"PriX spline, $\mathsf{TruncPr}$",
     "spline_narrow": r"PriX spline, gates to $2^7$",
     "spline_deg2": "PriX spline, degree-2 gates",
     "spline_grotto": "PriX spline, Grotto selection",
-    "wave_egk": r"Wave, $\mathsf{TruncPr}$",
-    "fusefss_egk": r"FuseFSS, $\mathsf{TruncPr}$",
-    "grotto_egk": r"Grotto, $\mathsf{TruncPr}$",
+    "wave_prob": r"Wave, $\mathsf{TruncPr}$",
+    "fusefss_prob": r"FuseFSS, $\mathsf{TruncPr}$",
+    "grotto_prob": r"Grotto, $\mathsf{TruncPr}$",
 }
 MODEL_LABELS = {
     "bert_base_sst2": "BERT-base (SST-2)",
@@ -541,14 +541,14 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu, include_spline=True):
 def trunc_failure_macros(d):
     """Total secure-truncation calls and wrap failures on real checkpoints.
 
-    Sums the `trunc_egk` site over every model, layer count and preset of
+    Sums the `trunc_prob` site over every model, layer count and preset of
     trunc_failure_study's real-checkpoint runs (stress runs excluded).
     """
     n = k = 0
     for layers in (d or {}).get("models", {}).values():
         for presets in layers.values():
             for r in presets.values():
-                s = r.get("sites", {}).get("trunc_egk")
+                s = r.get("sites", {}).get("trunc_prob")
                 if s:
                     n += int(s["n"])
                     k += int(s["failures"])

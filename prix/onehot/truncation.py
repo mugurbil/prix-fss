@@ -78,7 +78,7 @@ def onehot_ars_batch(
 
     max_shift = 61 if round_nearest else 62
     for x, m in items:
-        ringprobe.record("trunc_egk", x.share)
+        ringprobe.record("trunc_prob", x.share)
         if int(m) > max_shift:
             raise ValueError(
                 f"onehot_ars requires 0 < shift <= {max_shift}, got shift={m}"

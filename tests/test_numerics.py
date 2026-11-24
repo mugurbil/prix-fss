@@ -247,16 +247,16 @@ class TestPresetConfigs(unittest.TestCase):
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
         _, cfg = _load("poly")
-        self.assertEqual(cfg.encoder.truncation, "egk")
-        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        self.assertEqual(cfg.encoder.truncation, "prob")
+        self.assertEqual(cfg.encoder.lut_indexing, "prob")
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")
-        self.assertEqual(cfg.encoder.truncation, "egk")
-        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        self.assertEqual(cfg.encoder.truncation, "prob")
+        self.assertEqual(cfg.encoder.lut_indexing, "prob")
         _, cfg = _load("shaft")
-        self.assertEqual(cfg.encoder.truncation, "egk")
-        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        self.assertEqual(cfg.encoder.truncation, "prob")
+        self.assertEqual(cfg.encoder.lut_indexing, "prob")
         _, cfg = _load("poly", _puma_overrides())
         self.assertEqual(
             (
@@ -266,8 +266,8 @@ class TestPresetConfigs(unittest.TestCase):
             ),
             ("puma", "puma", "spu"),
         )
-        self.assertEqual(cfg.encoder.truncation, "egk")
-        self.assertEqual(cfg.encoder.lut_indexing, "egk")
+        self.assertEqual(cfg.encoder.truncation, "prob")
+        self.assertEqual(cfg.encoder.lut_indexing, "prob")
         _, cfg = _load("fusefss")
         self.assertEqual(cfg.encoder.truncation, "sigma_ars")
         self.assertFalse(cfg.encoder.matmul_defer_shift)
@@ -306,16 +306,16 @@ class TestPresetConfigs(unittest.TestCase):
             "table_lutonly",
             "sigma_paper",
             "puma",
-            "spline_egk",
-            "sigma_egk",
+            "spline_prob",
+            "sigma_prob",
             "sigma_mid",
             "sigma_big",
             "spline_narrow",
             "spline_deg2",
             "spline_grotto",
-            "wave_egk",
-            "fusefss_egk",
-            "grotto_egk",
+            "wave_prob",
+            "fusefss_prob",
+            "grotto_prob",
             "curl_gmw",
             "curl_2r",
             "curl_ars",
@@ -846,7 +846,7 @@ class TestMPCNumerics(unittest.TestCase):
 
         One call takes 4 rounds instead of 4 x 4 for one call per window, and
         stacked tables also work with FSS comparisons and one-hot LUTs
-        (`lut_indexing: egk`), which must read the full table size.
+        (`lut_indexing: prob`), which must read the full table size.
         """
         v = np.asarray([2.0**-14, 2.0**-9, 0.3, 7.0, 900.0, 3e4])
         import prix

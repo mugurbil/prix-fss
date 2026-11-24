@@ -9,7 +9,7 @@
 # product's ARS removes the 14 extra bits (spline_defer_shift); the
 # degree-2 gates of variant spline_deg2 have lower per-gate error, which does
 # not change released models' predictions, but need their own ARS (2 rounds)
-# and larger keys. Variant spline_egk adds what Curl's cutoff-revealing
+# and larger keys. Variant spline_prob adds what Curl's cutoff-revealing
 # functionality allows: TruncPr, a coarse gate index (a shorter gate key),
 # power gates keeping 14 extra output bits, and gates that read the producing
 # matmul's untruncated output; the coarse index and the matmul read shift

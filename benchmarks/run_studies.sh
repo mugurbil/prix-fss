@@ -18,7 +18,7 @@
 #   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_large, gpt2_64,
 #                    gpt2_128}, primitives + sublayers, 10 repeats (--online-only on GPU/TPU)   (~5 h)
 #   ablation         every variant in benchmarks/variants_ablation.py (spline ablations and
-#                    controls, FSS _egk and non-FSS _ars truncation axes, curl comparison axis,
+#                    controls, FSS _prob and non-FSS _ars truncation axes, curl comparison axis,
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
 #   glue_full        full GLUE validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
@@ -40,7 +40,7 @@
 #                    magnitude, softmax/attention at L in {128, 512, 2048}                        (~2 h)
 #   llm_fidelity     SmolLM2-135M / Qwen3-0.6B end to end on 8 WikiText-2 windows: per-layer error,
 #                    next-token agreement, KL and perplexity per preset and control variant
-#                    (sigma_mid, sigma_big, spline_egk)                                         (~1-2 d)
+#                    (sigma_mid, sigma_big, spline_prob)                                         (~1-2 d)
 #   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
 #                    spline on the same GLUE subsets (head-128, seq 64)                         (~1 d)
 #   fss_baselines    official SIGMA, FuseFSS, Curl & SHAFT baselines vs PriX on CPU or DEVICE=cuda
@@ -189,7 +189,7 @@ stage_fss_main() {
 stage_ablation() {
   local V; V="$(ablation_variants)"
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes spline,sigma,sigma_big,spline_egk,table,table_lutonly --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
+    $FSS --modes spline,sigma,sigma_big,spline_prob,table,table_lutonly --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_ablation_cpu_${CPU}.json"
     return
   fi
@@ -356,9 +356,9 @@ stage_trunc_failure() {
       --stress-presets spline,sigma --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
-  # Every preset uses EGK / SIGMA-ARS truncation: rare events, 2 trials still yields >1e8 calls
+  # Every preset uses prob / SIGMA-ARS truncation: rare events, 2 trials still yields >1e8 calls
   $T --layers 2,6,12 --trials 2 --seq 64 --stress --stress-n 2000 \
-    --out "$OUT/trunc_failure_egk_${CPU}.json"
+    --out "$OUT/trunc_failure_prob_${CPU}.json"
 }
 
 stage_prg() {

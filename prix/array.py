@@ -36,8 +36,6 @@ from prix.protocols import _beaver_pre_diff  # noqa: F401
 from prix.protocols import _beaver_pre_same_shape  # noqa: F401
 from prix.protocols import _beaver_protocol
 from prix.protocols import _div_scalar_jit
-from prix.protocols import _egk_post_reveal  # noqa: F401
-from prix.protocols import _egk_pre_reveal  # noqa: F401
 from prix.protocols import _evaluate_bior_lut
 from prix.protocols import _evaluate_embed
 from prix.protocols import _evaluate_lut
@@ -45,6 +43,8 @@ from prix.protocols import _has_fraction
 from prix.protocols import _linear_matmul_combine  # noqa: F401
 from prix.protocols import _matmul_promoting_1d
 from prix.protocols import _neg_jit
+from prix.protocols import _prob_trunc_post_reveal  # noqa: F401
+from prix.protocols import _prob_trunc_pre_reveal  # noqa: F401
 from prix.protocols import _rsub_scalar_jit
 from prix.protocols import _secure_int_div
 from prix.protocols import _square
@@ -73,7 +73,7 @@ _GEMM_OPS = ("matmul", "conv1d", "conv2d")
 def _defer_gemm_shift(op, p_out):
     """True if a GEMM output at precision `p_out` keeps its shift deferred.
 
-    With `encoder.matmul_defer_shift` and `encoder.truncation == "egk"`, a
+    With `encoder.matmul_defer_shift` and `encoder.truncation == "prob"`, a
     matmul or convolution of two precision-f operands returns its output at 2f.
     A `spline` gate or FuseFSS DMPF gate then reads the 2f input directly (its
     index and polynomial shifts absorb the extra f bits locally, which is
@@ -83,7 +83,7 @@ def _defer_gemm_shift(op, p_out):
     f = int(cfg.encoder.precision_bits)
     return (
         op in _GEMM_OPS
-        and cfg.encoder.truncation == "egk"
+        and cfg.encoder.truncation == "prob"
         and bool(getattr(cfg.encoder, "matmul_defer_shift", False))
         and p_out <= 2 * f
     )
@@ -1248,7 +1248,7 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
     fcfg = getattr(cfg.functions, node)
     if (
         fcfg.method not in ("spline", "fusefss")
-        or cfg.encoder.truncation != "egk"
+        or cfg.encoder.truncation != "prob"
         or (comm.is_initialized() and comm.get().get_world_size() != 2)
     ):
         return False

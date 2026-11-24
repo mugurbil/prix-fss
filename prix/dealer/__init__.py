@@ -92,8 +92,6 @@ from prix.dealer.codec import loads
 from prix.dealer.codec import save
 from prix.dealer.kernels import _sim_b2a_rng_jit
 from prix.dealer.kernels import _sim_binary_triple_jit
-from prix.dealer.kernels import _sim_egk_rng_and_pre_jit
-from prix.dealer.kernels import _sim_egk_rng_jit
 from prix.dealer.kernels import _sim_linear_matmul_jit
 from prix.dealer.kernels import _sim_linear_mul_jit
 from prix.dealer.kernels import _sim_ltz_rng_and_pre_jit
@@ -101,6 +99,8 @@ from prix.dealer.kernels import _sim_matmul_triple_jit
 from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
+from prix.dealer.kernels import _sim_prob_trunc_rng_and_pre_jit
+from prix.dealer.kernels import _sim_prob_trunc_rng_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit

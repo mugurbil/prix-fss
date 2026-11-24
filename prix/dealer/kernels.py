@@ -385,7 +385,7 @@ def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
 
 
 @prng_jit(static_argnames=("shape", "l_minus_m", "m", "is_rank0"))
-def _sim_egk_rng_jit(
+def _sim_prob_trunc_rng_jit(
     c_loc, c0, c1, s_loc, s0, s1, shape, l_minus_m, m, is_rank0
 ):
     diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
@@ -399,7 +399,7 @@ def _sim_egk_rng_jit(
 
 
 @prng_jit(static_argnames=("shape", "l_bits", "m", "is_rank0"))
-def _sim_egk_rng_and_pre_jit(
+def _sim_prob_trunc_rng_and_pre_jit(
     x_share, c_loc, c0, c1, s_loc, s0, s1, shape, l_bits, m, is_rank0
 ):
     l_minus_m = l_bits - m

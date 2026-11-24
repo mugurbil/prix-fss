@@ -330,7 +330,7 @@ class TestIntDiv(unittest.TestCase):
         self.assertLess(r["div96"], 2 * self.ULP, tag)
         self.assertLess(r["div_neg"], 2 * self.ULP, tag)
         self.assertLess(r["div_arr"], 2 * self.ULP, tag)
-        self.assertTrue({"trunc_egk", "trunc_sigma"} & set(r["sites"]), tag)
+        self.assertTrue({"trunc_prob", "trunc_sigma"} & set(r["sites"]), tag)
 
     def test_modes(self):
         for mode in ("spline", "fusefss", "sigma", "crypten"):

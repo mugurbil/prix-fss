@@ -331,7 +331,7 @@ class TestGatesDeterministic(unittest.TestCase):
                 for a, b in zip(runs[0], got, strict=True):
                     np.testing.assert_array_equal(a, b, err_msg=mode)
 
-    def test_egk_variants_depend_on_the_masks(self):
+    def test_prob_variants_depend_on_the_masks(self):
         import sys
 
         sys.path.insert(
@@ -339,7 +339,7 @@ class TestGatesDeterministic(unittest.TestCase):
         )
         from variants_ablation import ABLATION_VARIANTS
 
-        for name in ("spline_egk", "fusefss_egk"):
+        for name in ("spline_prob", "fusefss_prob"):
             mode, overrides, _ = ABLATION_VARIANTS[name]
             runs = _gate_runs(mode, overrides, n=2)
             self.assertFalse(
@@ -534,7 +534,7 @@ class TestWaveFullDomain(unittest.TestCase):
                 )
 
 
-def _wave_egk_party():
+def _wave_prob_party():
     """Worker: one activation followed by a product (one truncation)."""
     rng = np.random.default_rng(0)
     x = prix.array(rng.normal(0, 2, (4, 32)).astype(np.float32), src=0)
@@ -542,8 +542,8 @@ def _wave_egk_party():
     (x.gelu() @ w).reconstruct()
 
 
-class TestWaveEgkVariant(unittest.TestCase):
-    """`wave` truncates with ARS; `wave_egk` swaps in TruncPr, nothing else."""
+class TestWaveProbVariant(unittest.TestCase):
+    """`wave` truncates with ARS; `wave_prob` swaps in TruncPr, nothing else."""
 
     def test_truncation_keys(self):
         import sys
@@ -555,23 +555,23 @@ class TestWaveEgkVariant(unittest.TestCase):
 
         import prix.dealer as dealer
 
-        mode, overrides, _ = ABLATION_VARIANTS["wave_egk"]
+        mode, overrides, _ = ABLATION_VARIANTS["wave_prob"]
         self.assertEqual(mode, "wave")
-        self.assertEqual(overrides, {"encoder.truncation": "egk"})
+        self.assertEqual(overrides, {"encoder.truncation": "prob"})
         methods = {}
-        for label, ov in (("wave", {}), ("wave_egk", overrides)):
+        for label, ov in (("wave", {}), ("wave_prob", overrides)):
             with prix.cfg.temp_override({}):
                 prix.cfg.load_config(mode)
                 for k, v in ov.items():
                     setattr(prix.cfg, k, v)
-                tr = dealer.trace(_wave_egk_party, world_size=2)
+                tr = dealer.trace(_wave_prob_party, world_size=2)
             methods[label] = {it[0] for it in tr.items}
         self.assertIn("generate_sigma_tr_key", methods["wave"])
-        self.assertNotIn("egk_trunc_pr_rng", methods["wave"])
-        self.assertIn("egk_trunc_pr_rng", methods["wave_egk"])
-        self.assertNotIn("generate_sigma_tr_key", methods["wave_egk"])
+        self.assertNotIn("prob_trunc_rng", methods["wave"])
+        self.assertIn("prob_trunc_rng", methods["wave_prob"])
+        self.assertNotIn("generate_sigma_tr_key", methods["wave_prob"])
 
-    def test_every_fss_preset_has_an_egk_variant(self):
+    def test_every_fss_preset_has_a_prob_variant(self):
         import sys
 
         sys.path.insert(
@@ -585,9 +585,9 @@ class TestWaveEgkVariant(unittest.TestCase):
                 self.assertEqual(
                     prix.cfg.encoder.truncation, "sigma_ars", preset
                 )
-            mode, ov, _ = ABLATION_VARIANTS[f"{preset}_egk"]
+            mode, ov, _ = ABLATION_VARIANTS[f"{preset}_prob"]
             self.assertEqual(mode, preset)
-            self.assertEqual(ov["encoder.truncation"], "egk")
+            self.assertEqual(ov["encoder.truncation"], "prob")
 
 
 _GROTTO_X = np.concatenate(

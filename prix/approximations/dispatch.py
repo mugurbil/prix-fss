@@ -76,7 +76,7 @@ def _eval_haar_lut(x, lut_table, truncation):
         return fss.wave_haar_lut(msb, lut_table, truncation=0)
     if cfg.encoder.lut_indexing == "exact":
         msb, _ = _exact_truncmod(x, truncation)
-    elif cfg.encoder.lut_indexing == "egk":
+    elif cfg.encoder.lut_indexing == "prob":
         msb = x.trunc_pr(62, truncation)
     else:
         raise ValueError(
@@ -93,7 +93,7 @@ def _eval_bior_lut(x, lut_table, truncation):
         return fss.wave_bior_lut(x, lut_table, truncation=truncation)
     if cfg.encoder.lut_indexing == "exact":
         msb, lsb = _exact_truncmod(x, truncation)
-    elif cfg.encoder.lut_indexing == "egk":
+    elif cfg.encoder.lut_indexing == "prob":
         msb, lsb = x.truncmod_pr(62, truncation)
     else:
         raise ValueError(

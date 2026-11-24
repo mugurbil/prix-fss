@@ -1195,7 +1195,7 @@ def accepts_input_precision(params, p_in, f):
     A deferred GEMM output (`encoder.matmul_defer_shift`) arrives at `p_in`
     up to 2f. The gate's interval index (`x_hat >> (p_in - frac_bits)`) and
     reduced-precision polynomial (`x_hat >> (p_in - poly_bits)`) read the
-    masked input at any scale when `encoder.truncation == "egk"` (shifting the
+    masked input at any scale when `encoder.truncation == "prob"` (shifting the
     opened input locally is cutoff-revealing and disabled under `sigma_ars`),
     so the input's extra bits cost nothing as long as `p_in + input_bits + 1`
     fits the ring and both shifts stay positive.
@@ -1205,7 +1205,7 @@ def accepts_input_precision(params, p_in, f):
     p_in, f = int(p_in), int(f)
     if p_in == f:
         return True
-    if p_in < f or cfg.encoder.truncation != "egk":
+    if p_in < f or cfg.encoder.truncation != "prob":
         return False
     fb = params.get("frac_bits")
     pb = params.get("poly_bits")
@@ -1270,12 +1270,12 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
     flat = x.share.reshape(-1)
     s_args = spec_args(fn_name, params, f, target_scale)
     shift, poly_shift, poly_nbits = poly_params_from_args(*s_args)
-    if (shift > 0 or poly_shift > 0) and cfg.encoder.truncation != "egk":
+    if (shift > 0 or poly_shift > 0) and cfg.encoder.truncation != "prob":
         raise ValueError(
             "Coarse-indexed or reduced-precision spline gates "
             f"(index_shift={shift}, poly_shift={poly_shift}) locally shift "
             "the opened masked input and realize only Curl's cutoff-revealing "
-            "functionality; set encoder.truncation='egk' or set "
+            "functionality; set encoder.truncation='prob' or set "
             f"spline_frac_bits=spline_poly_bits={f}."
         )
     selector = cfg.encoder.spline_selector

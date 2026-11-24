@@ -652,7 +652,7 @@ def accepts_input_precision(params, p_in, f):
     p_in, f = int(p_in), int(f)
     if p_in == f:
         return True
-    if p_in < f or cfg.encoder.truncation != "egk":
+    if p_in < f or cfg.encoder.truncation != "prob":
         return False
     pb = params.get("poly_bits")
     eff_poly = p_in if pb is None else min(p_in, int(pb))
@@ -691,11 +691,11 @@ def dmpf_gate(x, fn_name, params):
     starts, _, coeffs, nbits, scale, poly_shift = fusefss_spec(
         fn_name, params, f
     )
-    if poly_shift > 0 and cfg.encoder.truncation != "egk":
+    if poly_shift > 0 and cfg.encoder.truncation != "prob":
         raise ValueError(
             f"Reduced-precision FuseFSS DMPF gates (poly_shift={poly_shift}) "
             "locally shift the opened masked input and realize only Curl's "
-            "cutoff-revealing functionality; set encoder.truncation='egk' or "
+            "cutoff-revealing functionality; set encoder.truncation='prob' or "
             f"set dmpf_poly_bits={f}."
         )
     if scale < f_out:

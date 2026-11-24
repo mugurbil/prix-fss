@@ -227,8 +227,8 @@ ONEHOT_ARS_MODES = {
     "onehot_ars_3r": {"round_nearest": True, "f2_monos": True},
     "onehot_ars_3r_floor": {"round_nearest": False, "f2_monos": True},
 }
-TRUNCATION_MODES = ("egk", *SIGMA_ARS_MODES, *ONEHOT_ARS_MODES)
-LUT_INDEXING_MODES = ("exact", "egk", "wave", "sigma")
+TRUNCATION_MODES = ("prob", *SIGMA_ARS_MODES, *ONEHOT_ARS_MODES)
+LUT_INDEXING_MODES = ("exact", "prob", "wave", "sigma")
 
 
 @functools.cache
@@ -417,10 +417,10 @@ class PrixConfig:
         "fusefss": "fusefss.yaml",  # FuseFSS (ICML 2026) DMPF gates on sigma
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "grotto": "grotto.yaml",  # Grotto (CCS 2023) one-DPF spline gates
-        "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + EGK
+        "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + prob trunc
         "poly": "poly.yaml",  # PUMA/BOLT/Nimbus-style piecewise polynomials
         "shaft": "shaft.yaml",
-        "crypten": "crypten.yaml",  # CrypTen approximations + EGK
+        "crypten": "crypten.yaml",  # CrypTen approximations + prob trunc
     }
 
     @classmethod

@@ -11,7 +11,7 @@
 # 3 rounds per activation, Grotto's round count. Product and gate-output
 # truncation is SIGMA's ARS (exact, standard functionality; Grotto+ reaches an
 # exact floor with an extra DCF round, plain Grotto shifts shares and
-# undershoots by half an ULP on average); grotto_egk swaps in TruncPr.
+# undershoots by half an ULP on average); grotto_prob swaps in TruncPr.
 # Deviations from Grotto: PriX's degree-2 pieces (Grotto uses degree 3 with
 # 84-330 parts at 64 bits) and PriX's piece construction, since PriX's
 # gates carry at most a degree-2 payload; Horner in Z_2^64, where Grotto lifts

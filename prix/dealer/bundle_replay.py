@@ -219,12 +219,12 @@ def _square_pre(x, r):
 
 
 @jax.jit
-def _egk_store(enc_c, x, k):
+def _prob_trunc_store(enc_c, x, k):
     return enc_c - jnp.left_shift(x, k)
 
 
 @jax.jit
-def _egk_pre(base, x, k):
+def _prob_trunc_pre(base, x, k):
     return base + jnp.left_shift(x, k)
 
 
@@ -248,7 +248,7 @@ def _fused_store(name, args, kwargs, out):
         return tuple(out[1:])  # (a, b, c)
     if name == "square_and_pre":
         return tuple(out[1:])  # (r, r2)
-    if name == "egk_rng_and_pre":
+    if name == "prob_trunc_rng_and_pre":
         x = args[0] if args else kwargs["x_share"]
         bitlen = int(
             args[1]
@@ -257,7 +257,7 @@ def _fused_store(name, args, kwargs, out):
         )
         # enc_c = 2^(63-l) * (x [+ 2^(l-1)] + 2^l b + r''): linear in x, so
         # store enc_c - 2^(63-l) x.
-        base = _egk_store(out[0], x, jnp.int64(64 - bitlen - 1))
+        base = _prob_trunc_store(out[0], x, jnp.int64(64 - bitlen - 1))
         return (base, out[1], out[2])
     if name == "generate_ltz_rng_and_pre":
         return (comm.get().get_rank() == 0, tuple(out[1:]))
@@ -274,7 +274,7 @@ def _fused_replay(name, args, kwargs, payload):
         x = args[0] if args else kwargs["x_share"]
         r, r2 = payload
         return _square_pre(x, r), r, r2
-    if name == "egk_rng_and_pre":
+    if name == "prob_trunc_rng_and_pre":
         x = args[0] if args else kwargs["x_share"]
         bitlen = int(
             args[1]
@@ -282,7 +282,7 @@ def _fused_replay(name, args, kwargs, payload):
             else (kwargs["l_bits"] if "l_bits" in kwargs else kwargs["l"])
         )
         base, r_sh, b_sh = payload
-        return _egk_pre(base, x, jnp.int64(64 - bitlen - 1)), r_sh, b_sh
+        return _prob_trunc_pre(base, x, jnp.int64(64 - bitlen - 1)), r_sh, b_sh
     if name == "generate_ltz_rng_and_pre":
         x = args[0] if args else kwargs["x_share"]
         is_rank0, rest = payload

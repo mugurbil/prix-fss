@@ -30,16 +30,18 @@ Groups:
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near spline's accuracy);
   * truncation axis: every FSS preset truncates with SIGMA's ARS and shifts
-    no opened value locally (the standard functionality); <preset>_egk
-    (spline_egk, sigma_egk, wave_egk, fusefss_egk, grotto_egk) swaps in
-    [EGK+20] TruncPr (Curl's cutoff-revealing functionality). spline_egk and
-    fusefss_egk also take what that functionality allows their gates: reading
-    the producing matmul's untruncated output and, for spline, a coarse gate
-    index with a deferred 1-round output;
-  * truncation axis (non-FSS): every non-FSS preset truncates with [EGK+20]
-    TruncPr (Curl's cutoff-revealing functionality); <preset>_ars (curl_ars,
-    poly_ars, shaft_ars, crypten_ars) swaps in PriX's N-party 2-round
-    Pi_OneHot-ARS and exact LUT indexing (the standard functionality);
+    no opened value locally (the standard functionality); <preset>_prob
+    (spline_prob, sigma_prob, wave_prob, fusefss_prob, grotto_prob) swaps in
+    probabilistic TruncPr [CdH10, EGK+20] (Curl's cutoff-revealing
+    functionality). spline_prob and fusefss_prob also take what that
+    functionality allows their gates: reading the producing matmul's
+    untruncated output and, for spline, a coarse gate index with a deferred
+    1-round output;
+  * truncation axis (non-FSS): every non-FSS preset truncates with
+    probabilistic TruncPr [CdH10, EGK+20] (Curl's cutoff-revealing
+    functionality); <preset>_ars (curl_ars, poly_ars, shaft_ars, crypten_ars)
+    swaps in PriX's N-party 2-round Pi_OneHot-ARS and exact LUT indexing (the
+    standard functionality);
   * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_OneHot-3R back to
     8-round GMW carry-lookahead comparisons (matching upstream jimouris/curl
     for pure compiler-isolation decomposition), and `curl_2r` selects the
@@ -133,27 +135,27 @@ _TABLE_HAAR = dict(
     },
 )
 
-# spline_egk: spline's activation and exp gates on a coarse index of the
+# spline_prob: spline's activation and exp gates on a coarse index of the
 # opened input (still deferring their output shift, as in spline), and power
 # gates keeping 14 extra output bits too (free under TruncPr), under TruncPr.
-_SPLINE_EGK = {
-    "encoder.truncation": "egk",
+_SPLINE_PROB = {
+    "encoder.truncation": "prob",
     "encoder.power_defer_shift": True,
     "encoder.matmul_defer_shift": True,
     "functions.exp.spline_frac_bits": 6,
 }
 for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
-    _SPLINE_EGK[f"functions.{_fn}.spline_frac_bits"] = 6
+    _SPLINE_PROB[f"functions.{_fn}.spline_frac_bits"] = 6
 
-# fusefss_egk: FuseFSS's fused GEMM truncation and reduced polynomial
+# fusefss_prob: FuseFSS's fused GEMM truncation and reduced polynomial
 # precision, under TruncPr.
-_FUSEFSS_EGK = {
-    "encoder.truncation": "egk",
+_FUSEFSS_PROB = {
+    "encoder.truncation": "prob",
     "encoder.matmul_defer_shift": True,
     "functions.exp.dmpf_poly_bits": 12,
 }
 for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
-    _FUSEFSS_EGK[f"functions.{_fn}.dmpf_poly_bits"] = 11
+    _FUSEFSS_PROB[f"functions.{_fn}.dmpf_poly_bits"] = 11
 
 # <preset>_ars: the standard truncation functionality without FSS. OneHot-ARS
 # (round-half-up) for every product and gate output, and the exact OneHot-ARS
@@ -247,39 +249,39 @@ ABLATION_VARIANTS = {
         "instead of 1 round, for 2-5x lower per-gate error and fewer "
         "intervals to evaluate online",
     ),
-    "spline_egk": (
+    "spline_prob": (
         "spline",
-        dict(_SPLINE_EGK),
-        "spline under Curl's cutoff-revealing functionality: [EGK+20] TruncPr "
-        "in place of SIGMA's ARS, activation and exp gates indexed coarsely "
-        "and returning their output for the next product in 1 round, and "
-        "gates reading the producing matmul's untruncated output",
+        dict(_SPLINE_PROB),
+        "spline under Curl's cutoff-revealing functionality: probabilistic "
+        "TruncPr in place of SIGMA's ARS, activation and exp gates indexed "
+        "coarsely and returning their output for the next product in 1 round, "
+        "and gates reading the producing matmul's untruncated output",
     ),
-    "sigma_egk": (
+    "sigma_prob": (
         "sigma",
-        {"encoder.truncation": "egk"},
-        "sigma with TruncPr in place of ARS: the same truncation "
-        "functionality as spline_egk",
+        {"encoder.truncation": "prob"},
+        "sigma with probabilistic TruncPr in place of ARS: the same truncation "
+        "functionality as spline_prob",
     ),
-    "wave_egk": (
+    "wave_prob": (
         "wave",
-        {"encoder.truncation": "egk"},
-        "wave with TruncPr in place of ARS, as Wave publishes it: the same "
-        "truncation functionality as spline_egk",
+        {"encoder.truncation": "prob"},
+        "wave with probabilistic TruncPr in place of ARS, as Wave publishes "
+        "it: the same truncation functionality as spline_prob",
     ),
-    "fusefss_egk": (
+    "fusefss_prob": (
         "fusefss",
-        dict(_FUSEFSS_EGK),
-        "fusefss under Curl's cutoff-revealing functionality: TruncPr in "
-        "place of ARS, gates reading the producing "
+        dict(_FUSEFSS_PROB),
+        "fusefss under Curl's cutoff-revealing functionality: probabilistic "
+        "TruncPr in place of ARS, gates reading the producing "
         "matmul's untruncated output (FuseFSS's fusion) and polynomials "
         "evaluated at reduced precision",
     ),
-    "grotto_egk": (
+    "grotto_prob": (
         "grotto",
-        {"encoder.truncation": "egk"},
-        "grotto with TruncPr in place of ARS: the same truncation "
-        "functionality as spline_egk",
+        {"encoder.truncation": "prob"},
+        "grotto with probabilistic TruncPr in place of ARS: the same "
+        "truncation functionality as spline_prob",
     ),
     "sigma_mid": (
         "sigma",
@@ -343,8 +345,8 @@ ABLATION_VARIANTS = {
     # share these exact approximations (4-segment GeLU on [-4, -1.95, 3],
     # -14-clipped limit exp, and SPU MSB-normalized Newton rsqrt/reciprocal).
     # Here they run in PriX's 2PC + dealer setting (Beaver triples, 3-round
-    # Pi_OneHot-3R comparisons, EGK TruncPr), so costs are not PUMA's or
-    # BumbleBee's.
+    # Pi_OneHot-3R comparisons, probabilistic TruncPr), so costs are not PUMA's
+    # or BumbleBee's.
     "puma": (
         "poly",
         {

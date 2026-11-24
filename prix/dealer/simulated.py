@@ -24,8 +24,6 @@ from prix.dealer.base import _wrap_shares
 from prix.dealer.base import pop_fusefss_mask_slice
 from prix.dealer.kernels import _sim_b2a_rng_jit
 from prix.dealer.kernels import _sim_binary_triple_jit
-from prix.dealer.kernels import _sim_egk_rng_and_pre_jit
-from prix.dealer.kernels import _sim_egk_rng_jit
 from prix.dealer.kernels import _sim_fusefss_chunk_jit
 from prix.dealer.kernels import _sim_fusefss_key_jit
 from prix.dealer.kernels import _sim_fusefss_mask_jit
@@ -38,6 +36,8 @@ from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
 from prix.dealer.kernels import _sim_one_hot_jit
 from prix.dealer.kernels import _sim_onehot_jit
+from prix.dealer.kernels import _sim_prob_trunc_rng_and_pre_jit
+from prix.dealer.kernels import _sim_prob_trunc_rng_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
@@ -289,8 +289,8 @@ class SimulatedDealer(Dealer):
             x_share, c_loc, c0, c1, s_loc, sd0, sd1, shape, is_rank0
         )
 
-    def egk_rng_and_pre(self, x_share, l_bits, m):
-        """Generate EGK truncation masks and precompute the masked input."""
+    def prob_trunc_rng_and_pre(self, x_share, l_bits, m):
+        """Generate prob truncation masks and precompute the masked input."""
         shape = tuple(x_share.shape)
         is_rank0 = self.rank == 0
         n = int(np.prod(shape)) if len(shape) > 0 else 1
@@ -299,7 +299,7 @@ class SimulatedDealer(Dealer):
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             3 * n, 3 * n if is_rank0 else 0
         )
-        return _sim_egk_rng_and_pre_jit(
+        return _sim_prob_trunc_rng_and_pre_jit(
             x_share,
             c_loc,
             c0,
@@ -398,8 +398,8 @@ class SimulatedDealer(Dealer):
             shares, ("arithmetic", "binary", "arithmetic"), device=device
         )
 
-    def egk_trunc_pr_rng(self, size, l_bits, m, device=None):
-        """Generate EGK probabilistic truncation masks `(r, r_prime, b)`."""
+    def prob_trunc_rng(self, size, l_bits, m, device=None):
+        """Generate probabilistic truncation masks `(r, r_prime, b)`."""
         if device is None:
             device = self.device
         shape = tuple(size)
@@ -411,7 +411,7 @@ class SimulatedDealer(Dealer):
             c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
                 3 * n, 3 * n if is_rank0 else 0
             )
-            shares = _sim_egk_rng_jit(
+            shares = _sim_prob_trunc_rng_jit(
                 c_loc,
                 c0,
                 c1,

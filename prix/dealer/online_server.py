@@ -41,7 +41,7 @@ class OnlineDealerServer:
             "b2a",
             "one_hot",
             "onehot",
-            "egk_trunc_pr",
+            "prob_trunc",
             "trig_triple",
             "weight_mask",
             "masked_linear",
@@ -273,8 +273,8 @@ class OnlineDealerServer:
                     arith_part -= blk[:, n_xor:]
         return jnp.asarray(out)
 
-    def egk_trunc_pr(self, size, l_bits, m):
-        """Generate party 0's shares `(r_0, rp_0, b_0)` for EGK truncation."""
+    def prob_trunc(self, size, l_bits, m):
+        """Generate party 0's shares `(r_0, rp_0, b_0)` for prob truncation."""
         r = self._draw_kbit(size, int(l_bits) - int(m))
         r_p = self._draw_kbit(size, int(m))
         b = self._draw_kbit(size, 1)

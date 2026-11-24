@@ -1065,7 +1065,7 @@ class TestSplinePreset(unittest.TestCase):
 
     def test_empty_spline_outputs_match_nonempty_precision(self):
         """Empty spline gates match non-empty precision & clamp out_bits."""
-        mode, overrides, _ = ABLATION_VARIANTS["spline_egk"]
+        mode, overrides, _ = ABLATION_VARIANTS["spline_prob"]
         with prix.cfg.temp_override({}):
             prix.cfg.load_config(mode)
             for k, v in overrides.items():
@@ -1078,7 +1078,7 @@ class TestSplinePreset(unittest.TestCase):
         np.testing.assert_allclose(r_fss["p0_inv_sqrt"], [0.5, 0.25], atol=2e-4)
 
     def test_fss_folds_gemm_shift(self):
-        # spline with truncation="egk" (spline_egk): the spline gates read the
+        # spline with truncation="prob" (spline_prob): the spline gates read the
         # 2f matmul output directly, so linear + GeLU drops the matmul's
         # truncation.
         from scipy.special import erf
@@ -1091,7 +1091,7 @@ class TestSplinePreset(unittest.TestCase):
                     "spline",
                     {
                         "mpc.dealer": dlr,
-                        "encoder.truncation": "egk",
+                        "encoder.truncation": "prob",
                         "encoder.matmul_defer_shift": fold,
                     },
                     timeout=600,
@@ -1119,7 +1119,7 @@ class TestSplinePreset(unittest.TestCase):
 
         ref_in, outs = _run_preset(
             _deferred_spline_none_params_worker,
-            *ABLATION_VARIANTS["spline_egk"][:2],
+            *ABLATION_VARIANTS["spline_prob"][:2],
         )
         ref = 0.5 * ref_in * (1.0 + erf(ref_in / np.sqrt(2.0)))
         for expected_prec, got_prec, got in outs:

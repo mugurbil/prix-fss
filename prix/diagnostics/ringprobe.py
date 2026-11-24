@@ -11,8 +11,8 @@ PriX computes over Z_{2^64}. To decide whether a smaller ring Z_{2^k}
 (e.g. k = 32) would be correct for a workload, it suffices to know the
 magnitude of every value at the points where a k-bit ring would first break:
 
-  - ``trunc_egk``   inputs to [EGK+20] TruncPr, which needs |x| < 2^(l-1)
-                    with l <= k - 2;
+  - ``trunc_prob``  inputs to probabilistic TruncPr [CdH10, EGK+20], which
+                    needs |x| < 2^(l-1) with l <= k - 2;
   - ``cmp``         inputs to secure comparisons (DCF/DPF or carry-lookahead),
                     which need |x| < 2^(k-2) for the sign to be meaningful;
   - ``sigma_tr``    inputs to SIGMA's faithful Truncate-Reduce, which need
@@ -30,7 +30,7 @@ Empirical truncation detector
 shares ``x`` and the output shares ``y``. It reconstructs both (two extra
 openings, probe mode only) and counts the elements whose result is wrong, i.e.
 ``|y - x/d| >= TRUNC_TOL`` (d = divisor, 2^m for a shift). Every correct
-truncation path in PriX has ``|y - x/d| < 2``: EGK TruncPr is
+truncation path in PriX has ``|y - x/d| < 2``: probabilistic TruncPr is
 floor(x/2^m) + {0, 1}, and SIGMA's ARS is round-half-up (or the exact floor
 under ``sigma_ars_floor``). A wrap-around
 instead is off by ~2^64/d (>= 2^2 for every d <= 2^62), so ``TRUNC_TOL = 2``
@@ -38,10 +38,10 @@ separates the two cases exactly; ±1-ulp errors are by design of probabilistic
 truncation and are not failures. It also accumulates the PREDICTED failure
 count so a driver can compare observation with theory. Only secure
 truncation is recorded (PriX rejects local share truncation), so every tag is
-``trunc_egk*`` or ``trunc_sigma*``: it never fails for x in
+``trunc_prob*`` or ``trunc_sigma*``: it never fails for x in
     [-2^(l-1), 2^(l-1)) (l = 62 for PriX's TruncPr, 63 for SIGMA's ARS with a
     2^62 gap); outside, fails w.p. clip((|x| - 2^(l-1)) / 2^l, 0, 1)
-(:func:`egk_fail_prob`). ``range_viol`` counts the elements outside the
+(:func:`prob_trunc_fail_prob`). ``range_viol`` counts the elements outside the
 range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
 """
 
@@ -89,8 +89,8 @@ ACTUAL_RING_BITS = 64
 # |y - x/d| >= TRUNC_TOL counts as a truncation failure (see module docstring).
 TRUNC_TOL = 2.0
 # The l of every TruncPr call in prix/ (array, approximations, pipeline).
-EGK_L = 62
-# SIGMA ARS gap 2^62: x + 2^62 in [0, 2^63) <=> EGK condition with l = 63.
+PROB_TRUNC_L = 62
+# SIGMA ARS gap 2^62: x + 2^62 in [0, 2^63) <=> TruncPr condition with l = 63.
 SIGMA_ARS_L = 63
 
 _STATS = {}
@@ -204,7 +204,7 @@ def _threshold(tag, k, l_bits=None, **kwargs):
         raise TypeError(
             f"_threshold() got an unexpected keyword argument {bad!r}"
         )
-    if tag == "trunc_egk":
+    if tag == "trunc_prob":
         lk = (k - 2) if l_bits is None else int(l_bits) - (ACTUAL_RING_BITS - k)
         return 2.0 ** (lk - 1)
     if tag == "cmp":
@@ -269,15 +269,15 @@ def record(tag, share):
 
 
 def site_kind(tag):
-    """Returns `'egk'` for an EGK/SIGMA truncation tag; raises otherwise.
+    """Returns `'prob'` for a prob/SIGMA truncation tag; raises otherwise.
 
     PriX has no other truncation (local share truncation is rejected), so any
     other tag is a typo that would otherwise be scored against no model.
     """
-    if tag.startswith("trunc_egk") or tag.startswith("trunc_sigma"):
-        return "egk"
+    if tag.startswith("trunc_prob") or tag.startswith("trunc_sigma"):
+        return "prob"
     raise ValueError(
-        f"unknown truncation site {tag!r}: expected trunc_egk* or trunc_sigma*"
+        f"unknown truncation site {tag!r}: expected trunc_prob* or trunc_sigma*"
     )
 
 
@@ -286,11 +286,11 @@ def _bitlen(a):
     return np.where(a >= 1.0, np.floor(np.log2(np.maximum(a, 1.0))) + 1.0, 0.0)
 
 
-def egk_fail_prob(abs_x, l_bits):
+def prob_trunc_fail_prob(abs_x, l_bits):
     """Per-element failure probability of [EGK+20] TruncPr outside its range.
 
     Computes `clip((|x| - 2^(l-1)) / 2^l, 0, 1)` (as in
-    `prix.array._egk_pre/post_reveal`). The opened value is
+    `prix.protocols._prob_trunc_pre/post_reveal`). The opened value is
     `c' = (x + 2^(l-1) + 2^l b + r'') mod 2^(l+1)` with `r''` uniform in
     `[0, 2^l)`; the protocol recovers the carry of `a' + r''`
     (`a' = x + 2^(l-1)`) from bit `l`. For `a'` in `[2^l, 2^(l+1))` that bit is
@@ -347,7 +347,7 @@ def trunc_outcome_core(
     x, y, d = (a.ravel() for a in np.broadcast_arrays(x, y, d))
     kind = site_kind(tag)
     if l_bits is None:
-        l_bits = SIGMA_ARS_L if tag.startswith("trunc_sigma") else EGK_L
+        l_bits = SIGMA_ARS_L if tag.startswith("trunc_sigma") else PROB_TRUNC_L
     # Exact error without overflow: q = floor(x/d), rem in [0, d);
     # err = (y - q) - rem/d with y - q taken mod 2^64 (signed), which is exact
     # in every non-wrapped case.
@@ -373,7 +373,7 @@ def trunc_outcome_core(
         "tol": float(tol),
     }
     viol = _range_viol(x, l_bits)
-    p = egk_fail_prob(a, l_bits)
+    p = prob_trunc_fail_prob(a, l_bits)
     inc["pred_fail"] = float(p.sum())
     inc["pred_var"] = float((p * (1.0 - p)).sum())
     inc["pred_fail_bound"] = float(
@@ -383,7 +383,7 @@ def trunc_outcome_core(
     for k in ring_bits:
         lk = l_bits - (ACTUAL_RING_BITS - k)
         inc[f"viol_k{k}"] = int(np.count_nonzero(_range_viol(x, lk)))
-        inc[f"pred_fail_exact_k{k}"] = float(egk_fail_prob(a, lk).sum())
+        inc[f"pred_fail_exact_k{k}"] = float(prob_trunc_fail_prob(a, lk).sum())
     inc["fail_in_range"] = int(np.count_nonzero(fail & ~viol))  # must be 0
     inc["fail_out_of_range"] = int(np.count_nonzero(fail & viol))
     if np.any(fail):
@@ -490,7 +490,7 @@ def record_trunc_outcome(
     `x_share`/`y_share`: this party's int64 shares of the input/output;
     `divisor_or_bits`: the integer divisor (int or int array) or, with
     `bits=True`, the shift `m` (divisor `2^m`); `l_bits` (or `l`): the TruncPr
-    parameter for EGK-type tags. No-op unless the probe is enabled; when
+    parameter for prob-truncation tags. No-op unless the probe is enabled; when
     enabled it costs one extra opening of `(x, y)` per call and must be called
     by every party.
     """

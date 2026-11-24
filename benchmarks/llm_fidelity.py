@@ -64,7 +64,7 @@ DEFAULT_VARIANTS = (
     # controls: SIGMA with midpoint and with 8x tables; spline on TruncPr
     "sigma_mid",
     "sigma_big",
-    "spline_egk",
+    "spline_prob",
 )
 
 

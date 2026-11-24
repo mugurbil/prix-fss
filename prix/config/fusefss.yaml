@@ -9,7 +9,7 @@
 # locally. Folding the GEMM truncation into the gate (FuseFSS's fusion) and a
 # reduced polynomial precision (dmpf_poly_bits < f) shift the opened value
 # locally, which only Curl's cutoff-revealing functionality allows; they are in
-# variant fusefss_egk.
+# variant fusefss_prob.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16

@@ -254,7 +254,7 @@ FUSED_RANDOMNESS_METHODS = frozenset(
     [
         "generate_mul_triple_and_pre",
         "square_and_pre",
-        "egk_rng_and_pre",
+        "prob_trunc_rng_and_pre",
         "generate_ltz_rng_and_pre",
     ]
 )
@@ -269,7 +269,7 @@ RANDOMNESS_METHODS = (
             "B2A_rng",
             "generate_one_hot",
             "generate_onehot",
-            "egk_trunc_pr_rng",
+            "prob_trunc_rng",
             "generate_trig_triple",
             "generate_dcf_key",
             "generate_radix4_max_key",

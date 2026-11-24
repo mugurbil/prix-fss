@@ -681,7 +681,7 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
     `sigma_paper`).
     """
     ringprobe.record(
-        "trunc_egk", x.share
+        "trunc_prob", x.share
     )  # same correctness bound site as TruncPr for the ring probe
     from prix.array import Array
     from prix.array import Ptype
