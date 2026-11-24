@@ -666,9 +666,6 @@ def _sigma_ars_eval_jit(
     )
 
 
-SIGMA_ARS_MODES = ("sigma_ars", "sigma_ars_floor")
-
-
 def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
     """SIGMA's faithful truncation for fixed-point products (ARS with gap).
 

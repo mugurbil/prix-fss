@@ -58,71 +58,9 @@ def onehot_ars(
     - `f2_monos=True`: 3 rounds (`F_2` + daBit), `8 + 2C/8` B/elem online
       (72.125 B storage and 8.75 B online at `m=16`).
     """
-    from prix.array import Array
-    from prix.array import Ptype
-
-    ringprobe.record("trunc_egk", x.share)
-    m_i = int(shift)
-    if m_i <= 0:
-        return x
-    max_shift = 61 if round_nearest else 62
-    if m_i > max_shift:
-        raise ValueError(
-            f"onehot_ars requires 0 < shift <= {max_shift}, got shift={m_i}"
-        )
-    shape = x.size()
-    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    n = int(x_flat.size)
-    if n == 0:
-        return x
-    if comm.get().get_world_size() == 1:
-        off = (1 << (m_i - 1)) if round_nearest else 0
-        y_sh = jax.lax.shift_right_arithmetic(
-            x.share + jnp.int64(off), jnp.int64(m_i)
-        )
-        return Array.from_shares(
-            y_sh, precision=x.precision, device=x.device, ptype=Ptype.arithmetic
-        )
-
-    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
-    use_f2 = bool(f2_monos)
-    lay = onehot_kernels.resolve_layout("ars", m_i, chunk_bits, f2_monos=use_f2)
-    dealer = get_dealer()
-    r, m_sh, blk = dealer.generate_onehot(
-        n,
-        "ars",
-        m_i,
-        chunk_bits,
-        mode="ars",
-        f2_monos=use_f2,
-        device=x.device,
-    )
-    is_rank0 = comm.get().get_rank() == 0
-    offset = (1 << _ARS_GAP_BITS) + ((1 << (m_i - 1)) if round_nearest else 0)
-    shifted = x_flat + jnp.int64(offset) if is_rank0 else x_flat
-    c = to_jax(comm.get().all_reduce(shifted + r.share), dtype=DATATYPE)
-    e = reveal_packed_bits(
-        onehot_kernels.cdf_masked_bits(c, blk.share, m_sh.share, lay)
-    )
-    if use_f2:
-        b_xor = onehot_kernels.f2_output_xor_share(
-            c, e, blk.share, lay, is_rank0, col_offset=lay.total_words
-        )
-        d_bit = onehot_kernels.extract_dabit_bit(m_sh.share)
-        u = reveal_packed_bits(b_xor ^ d_bit)
-        d_off = lay.total_words + onehot_kernels.mono_words(lay)
-        b_lo = onehot_kernels.f2_b2a_finish(u, blk.share[:, d_off], is_rank0)
-    else:
-        b_lo = onehot_kernels.cdf_output_share(
-            c, e, blk.share, lay, is_rank0, col_offset=lay.total_words
-        )
-    y_flat = _ars_single_finish(c, b_lo, blk.share, lay, m_i, is_rank0)
-    return Array.from_shares(
-        y_flat.reshape(shape),
-        precision=x.precision,
-        device=x.device,
-        ptype=Ptype.arithmetic,
-    )
+    return onehot_ars_batch(
+        [(x, shift)], round_nearest=round_nearest, f2_monos=f2_monos
+    )[0]
 
 
 def onehot_ars_batch(
@@ -131,15 +69,20 @@ def onehot_ars_batch(
     round_nearest: bool = True,
     f2_monos: bool = False,
 ):
-    """Truncate `(x, m)` pairs together in 2 (or 3) rounds via OneHot-ARS."""
+    """Truncate `(x, m)` pairs together in 2 (or 3) rounds via OneHot-ARS.
+
+    Each pair follows `onehot_ars`; all pairs share each round's opening.
+    """
     from prix.array import Array
     from prix.array import Ptype
 
-    if len(items) == 1:
-        x0, m0 = items[0]
-        return (
-            onehot_ars(x0, m0, round_nearest=round_nearest, f2_monos=f2_monos),
-        )
+    max_shift = 61 if round_nearest else 62
+    for x, m in items:
+        ringprobe.record("trunc_egk", x.share)
+        if int(m) > max_shift:
+            raise ValueError(
+                f"onehot_ars requires 0 < shift <= {max_shift}, got shift={m}"
+            )
 
     if comm.get().get_world_size() == 1:
         outs = []
@@ -164,24 +107,18 @@ def onehot_ars_batch(
 
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
     use_f2 = bool(f2_monos)
-    max_shift = 61 if round_nearest else 62
     dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
 
     msgs_r1 = []
     meta = []
     for x, m in items:
-        ringprobe.record("trunc_egk", x.share)
         m_i = int(m)
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
         n_i = int(x_flat.size)
         if m_i <= 0 or n_i == 0:
             meta.append(("noop", x, None))
             continue
-        if m_i > max_shift:
-            raise ValueError(
-                f"onehot_ars requires 0 < shift <= {max_shift}, got shift={m_i}"
-            )
         lay = onehot_kernels.resolve_layout(
             "ars", m_i, chunk_bits, f2_monos=use_f2
         )

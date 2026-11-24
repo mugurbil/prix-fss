@@ -85,6 +85,7 @@ from prix.autograd import set_grad_enabled  # noqa: E402
 from prix.autograd import value_and_grad  # noqa: E402
 import prix.communicator as comm  # noqa: E402
 from prix.config import cfg  # noqa: E402
+from prix.config import config as _config_module  # noqa: E402
 from prix.dealer import OfflineDealerServer  # noqa: E402
 from prix.dealer import OnlineDealer  # noqa: E402
 from prix.dealer import OnlineDealerClient  # noqa: E402
@@ -332,16 +333,8 @@ def _load_config_keeping_opt_ins(cfg_file, overrides=None):
 
 # Interactive ways to reduce a secret LUT input to its bin index. Anything
 # else (in particular a party shifting its own share) is rejected.
-LUT_INDEXING_METHODS = ("exact", "egk", "wave", "sigma")
-TRUNCATION_METHODS = (
-    "egk",
-    "sigma_ars",
-    "sigma_ars_floor",
-    "onehot_ars",
-    "onehot_ars_floor",
-    "onehot_ars_3r",
-    "onehot_ars_3r_floor",
-)
+LUT_INDEXING_METHODS = _config_module.LUT_INDEXING_MODES
+TRUNCATION_METHODS = _config_module.TRUNCATION_MODES
 
 
 def _check_insecure_settings():
@@ -369,7 +362,7 @@ def _check_fss_world_size(world_size):
         uses.append('mpc.protocol: "fss"')
     if cfg.encoder.get("lut_indexing", None) in ("wave", "sigma"):
         uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
-    if cfg.encoder.get("truncation", None) in ("sigma_ars", "sigma_ars_floor"):
+    if cfg.encoder.get("truncation", None) in _config_module.SIGMA_ARS_MODES:
         uses.append(f'encoder.truncation: "{cfg.encoder.truncation}"')
     for fn_name, fcfg in cfg.functions.items():
         if isinstance(fcfg, dict) and fcfg.get("method") in (

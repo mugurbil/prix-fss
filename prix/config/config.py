@@ -218,19 +218,35 @@ METHOD_KEYS = {
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
 _CMP_MODES = ("onehot_3r", "onehot_2r", "gmw")
-_TRUNCATION_MODES = (
-    "egk",
-    "sigma_ars",
-    "sigma_ars_floor",
-    "onehot_ars",
-    "onehot_ars_floor",
-    "onehot_ars_3r",
-    "onehot_ars_3r_floor",
-)
-_LUT_INDEXING_MODES = ("exact", "egk", "wave", "sigma")
+# The single source of truth for `encoder.truncation` modes. Each OneHot-ARS
+# mode maps to the `prix.onehot.onehot_ars` keyword arguments it selects.
+SIGMA_ARS_MODES = ("sigma_ars", "sigma_ars_floor")
+ONEHOT_ARS_MODES = {
+    "onehot_ars": {"round_nearest": True, "f2_monos": False},
+    "onehot_ars_floor": {"round_nearest": False, "f2_monos": False},
+    "onehot_ars_3r": {"round_nearest": True, "f2_monos": True},
+    "onehot_ars_3r_floor": {"round_nearest": False, "f2_monos": True},
+}
+TRUNCATION_MODES = ("egk", *SIGMA_ARS_MODES, *ONEHOT_ARS_MODES)
+LUT_INDEXING_MODES = ("exact", "egk", "wave", "sigma")
+
+
+@functools.cache
+def _known_mpc_keys():
+    """Returns every `mpc` key that `default.yaml` or a preset defines."""
+    return frozenset(
+        k.split(".", 1)[1]
+        for k in PrixConfig.known_keys()
+        if k.startswith("mpc.")
+    )
 
 
 def _validate_mpc_entry(key, value):
+    if key not in _known_mpc_keys():
+        raise ValueError(
+            f"Unknown config key 'mpc.{key}': no preset defines it, so "
+            "nothing in PriX would read it."
+        )
     if key == "dealer":
         norm = value.strip().lower() if isinstance(value, str) else None
         if norm not in _DEALER_MODES:
@@ -271,16 +287,16 @@ def _validate_mpc_entry(key, value):
 
 def _validate_encoder_entry(key, value):
     if key == "truncation":
-        if value not in _TRUNCATION_MODES:
+        if value not in TRUNCATION_MODES:
             raise ValueError(
                 f"Unknown encoder.truncation {value!r}; expected one of "
-                f"{', '.join(_TRUNCATION_MODES)}."
+                f"{', '.join(TRUNCATION_MODES)}."
             )
     elif key == "lut_indexing":
-        if value not in _LUT_INDEXING_MODES:
+        if value not in LUT_INDEXING_MODES:
             raise ValueError(
                 f"Unknown encoder.lut_indexing {value!r}; expected one of "
-                f"{', '.join(_LUT_INDEXING_MODES)}."
+                f"{', '.join(LUT_INDEXING_MODES)}."
             )
     elif key == "spline_scale_bits":
         if value is not None:

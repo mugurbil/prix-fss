@@ -7,6 +7,7 @@
 
 """Tests for N-party OneHot protocols (comparisons, ReLU, gating, ARS)."""
 
+import os
 import tempfile
 import unittest
 
@@ -404,6 +405,19 @@ class TestOneHotLayoutAndConfig(unittest.TestCase):
             cfg.check_known_keys({"mpc.cmp": "onehot"})
         with self.assertRaises(ValueError):
             cfg.check_known_keys({"mpc.cmp_rounds": 3})
+        # The removed key is rejected on every path, not just overrides.
+        with cfg.temp_override({}):
+            with self.assertRaisesRegex(ValueError, "mpc.cmp_rounds"):
+                cfg.mpc.cmp_rounds = 2
+            with self.assertRaisesRegex(ValueError, "mpc.cmp_rounds"):
+                cfg["mpc.cmp_rounds"] = 2
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "custom.yaml")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("mpc:\n  cmp_rounds: 2\n")
+            with cfg.temp_override({}):
+                with self.assertRaisesRegex(ValueError, "mpc.cmp_rounds"):
+                    cfg.load_config(path)
         with self.assertRaises(ValueError):
             cfg.check_known_keys({"mpc.cmp_bits": 1})
         with self.assertRaises(ValueError):
@@ -520,6 +534,23 @@ class TestOneHotComparison(unittest.TestCase):
         np.testing.assert_array_equal(q3, vals >> 13)
         np.testing.assert_array_equal(rem3, vals - ((vals >> 13) << 13))
         self.assertEqual(r3, 3)
+        # OneHot-ARS truncation picks the fused path whatever `mpc.cmp` is,
+        # so GMW comparisons add no `[rem < 0]` correction rounds.
+        for trunc, exp_rounds in (
+            ("onehot_ars_floor", 2),
+            ("onehot_ars_3r_floor", 3),
+            ("onehot_ars", 2),
+        ):
+            qg, remg, rg = _run_crypten(
+                _party_exact_truncmod,
+                world_size=2,
+                overrides={"mpc.cmp": "gmw", "encoder.truncation": trunc},
+            )
+            np.testing.assert_array_equal(qg, vals >> 13, err_msg=trunc)
+            np.testing.assert_array_equal(
+                remg, vals - ((vals >> 13) << 13), err_msg=trunc
+            )
+            self.assertEqual(rg, exp_rounds, trunc)
 
     def test_onehot_ars_2r_and_3r_exact_2pc_and_3pc(self):
         cases = (

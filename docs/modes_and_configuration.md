@@ -96,7 +96,7 @@ def hybrid_curl_shaft():
         return x.gelu().softmax(dim=-1).reconstruct()
 ```
 
-Overrides passed to `prix.cfg.temp_override`, `prix.set_mode`, `prix.init` or `prix.run` raise `ValueError` for a key that no preset defines (e.g. a removed key or a typo), since nothing would read it; `prix.cfg.unknown_keys(overrides)` lists such keys. Pass `strict=True` to `prix.cfg.temp_override(..., strict=True)` (or call `prix.cfg.validate_overrides(overrides, strict=True)`) to also verify that every overridden function parameter is read by the active `functions.<fn>.method`.
+Overrides passed to `prix.cfg.temp_override`, `prix.set_mode`, `prix.init` or `prix.run` raise `ValueError` for a key that no preset defines (e.g. a removed key or a typo), since nothing would read it; `prix.cfg.unknown_keys(overrides)` lists such keys. An `mpc` key that no preset defines is also rejected when assigned directly (`prix.cfg.mpc.<key> = ...`) or loaded from a custom YAML file. Pass `strict=True` to `prix.cfg.temp_override(..., strict=True)` (or call `prix.cfg.validate_overrides(overrides, strict=True)`) to also verify that every overridden function parameter is read by the active `functions.<fn>.method`.
 
 ---
 

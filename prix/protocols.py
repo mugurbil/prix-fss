@@ -13,6 +13,9 @@ import numpy as np
 
 import prix.communicator as comm
 from prix.config import cfg
+from prix.config.config import ONEHOT_ARS_MODES
+from prix.config.config import SIGMA_ARS_MODES
+from prix.config.config import TRUNCATION_MODES
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
 from prix.distributed.sharding import infer_triple_devices
@@ -575,24 +578,15 @@ def _secure_int_div(x, y):
     return res
 
 
-_ONEHOT_ARS_MODES = (
-    "onehot_ars",
-    "onehot_ars_floor",
-    "onehot_ars_3r",
-    "onehot_ars_3r_floor",
-)
-_ALL_TRUNC_MODES = ("egk", "sigma_ars", "sigma_ars_floor") + _ONEHOT_ARS_MODES
-
-
 def _trunc_pr(x, ring_bits, m, impl_fn=None):
     """Apply interactive truncation by `m` bits."""
     fn = _trunc_pr_impl if impl_fn is None else impl_fn
     y = fn(x, ring_bits, m)
     if ringprobe.ENABLED:
         sig = (
-            cfg.encoder.truncation in ("sigma_ars", "sigma_ars_floor")
+            cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
-        ) or cfg.encoder.truncation in _ONEHOT_ARS_MODES
+        ) or cfg.encoder.truncation in ONEHOT_ARS_MODES
         ringprobe.record_trunc_outcome(
             ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk"),
             x.share,
@@ -608,21 +602,16 @@ def _trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
 
     trunc_mode = cfg.encoder.truncation
-    if trunc_mode not in _ALL_TRUNC_MODES:
+    if trunc_mode not in TRUNCATION_MODES:
         raise ValueError(
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
-            f"{', '.join(_ALL_TRUNC_MODES)}."
+            f"{', '.join(TRUNCATION_MODES)}."
         )
-    if trunc_mode in _ONEHOT_ARS_MODES:
+    if trunc_mode in ONEHOT_ARS_MODES:
         from prix import onehot
 
-        return onehot.onehot_ars(
-            x,
-            int(m),
-            round_nearest=trunc_mode in ("onehot_ars", "onehot_ars_3r"),
-            f2_monos=trunc_mode in ("onehot_ars_3r", "onehot_ars_3r_floor"),
-        )
-    if comm.fss_active(trunc_mode in ("sigma_ars", "sigma_ars_floor")):
+        return onehot.onehot_ars(x, int(m), **ONEHOT_ARS_MODES[trunc_mode])
+    if comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
         from prix import fss
 
         return fss.sigma_ars_trunc(
@@ -671,19 +660,15 @@ def _trunc_pr_batch(items, ring_bits=62):
         return (_trunc_pr(x0, ring_bits, m0),)
 
     trunc_mode = cfg.encoder.truncation
-    if trunc_mode not in _ALL_TRUNC_MODES:
+    if trunc_mode not in TRUNCATION_MODES:
         raise ValueError(
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
-            f"{', '.join(_ALL_TRUNC_MODES)}."
+            f"{', '.join(TRUNCATION_MODES)}."
         )
-    if trunc_mode in _ONEHOT_ARS_MODES:
+    if trunc_mode in ONEHOT_ARS_MODES:
         from prix import onehot
 
-        outs = onehot.onehot_ars_batch(
-            items,
-            round_nearest=trunc_mode in ("onehot_ars", "onehot_ars_3r"),
-            f2_monos=trunc_mode in ("onehot_ars_3r", "onehot_ars_3r_floor"),
-        )
+        outs = onehot.onehot_ars_batch(items, **ONEHOT_ARS_MODES[trunc_mode])
         if ringprobe.ENABLED:
             tag = ringprobe.trunc_tag("trunc_sigma")
             for (x, m), y in zip(items, outs, strict=True):
@@ -697,9 +682,7 @@ def _trunc_pr_batch(items, ring_bits=62):
                         l=ringprobe.SIGMA_ARS_L,
                     )
         return outs
-    use_sigma_ars = comm.fss_active(
-        trunc_mode in ("sigma_ars", "sigma_ars_floor")
-    )
+    use_sigma_ars = comm.fss_active(trunc_mode in SIGMA_ARS_MODES)
     dealer = get_dealer()
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
@@ -824,7 +807,7 @@ def _trunc_pr_batch(items, ring_bits=62):
 
     if ringprobe.ENABLED:
         sig = (
-            cfg.encoder.truncation in ("sigma_ars", "sigma_ars_floor")
+            cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
         )
         tag = ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_egk")

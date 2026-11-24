@@ -119,7 +119,6 @@ from prix.fss.primitives import fss_prg_tag
 from prix.fss.primitives import resolve_fss_prg_tag
 from prix.fss.primitives import seed_from_raw
 from prix.fss.truncation import _ARS_GAP_BITS
-from prix.fss.truncation import SIGMA_ARS_MODES
 from prix.fss.truncation import _sigma_ars_eval_jit
 from prix.fss.truncation import _sigma_tr_eval_jit
 from prix.fss.truncation import _sim_sigma_tr_key_jit

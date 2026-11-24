@@ -102,6 +102,8 @@ RULES = [
             "training",
         },
     ),
+    # FSS comparisons, Wave gates, OneHot and the GMW B2A all reveal bits here.
+    ("prix/communicator/bits.py", CORE | {"grotto", "metal", "onehot"}),
     (
         "prix/communicator/*",
         {

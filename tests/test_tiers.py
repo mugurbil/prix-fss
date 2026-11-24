@@ -39,6 +39,13 @@ class TestSelection(unittest.TestCase):
             <= rt.select(["prix/dealer/base.py"])
         )
 
+    def test_bit_packing_reaches_the_fss_tests(self):
+        """`prix/communicator/bits.py` backs every FSS and OneHot opening."""
+        self.assertTrue(
+            {"fss_opt", "spline", "grotto", "metal", "onehot", "regressions"}
+            <= rt.select(["prix/communicator/bits.py"])
+        )
+
     def test_rules_name_real_test_files(self):
         known = rt.all_tests()
         named = rt.ALWAYS | rt.CORE | rt.MODELS
