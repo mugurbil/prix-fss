@@ -40,7 +40,7 @@
 #                    magnitude, softmax/attention at L in {128, 512, 2048}                        (~2 h)
 #   llm_fidelity     SmolLM2-135M / Qwen3-0.6B end to end on 8 WikiText-2 windows: per-layer error,
 #                    next-token agreement, KL and perplexity per preset and control variant
-#                    (sigma_mid, sigma_big, spline_prob)                                         (~1-2 d)
+#                    (sigma_mid, sigma_big, spline_prob)                                        (~1-2 d)
 #   baselines        official SHAFT (acc mode) and PUMA (SPU sim) artifacts and PriX's shaft / puma /
 #                    spline on the same GLUE subsets (head-128, seq 64)                         (~1 d)
 #   fss_baselines    official SIGMA, FuseFSS, Curl & SHAFT baselines vs PriX on CPU or DEVICE=cuda
@@ -178,7 +178,7 @@ stage_fss_main() {
       --out "$OUT/${fss_stem}_online_${HW_SLUG}.json"
     return
   fi
-  $FSS --device "$DEVICE" --models bert_base,bert_large,gpt2_64,gpt2_128 --repeats 10 $PRG_FLAGS $LOADF \
+  $FSS --device "$DEVICE" --models bert_base,bert_large,gpt2_64,gpt2_128 --n-prim 4096 --repeats 10 $PRG_FLAGS $LOADF \
     --out "$OUT/${fss_stem}_${HW_SLUG}.json" || return 1
   if [[ "$DEVICE" != "cpu" ]]; then
     $FSS --device "$DEVICE" --models bert_base,bert_large,gpt2_64,gpt2_128 --skip-primitives --skip-sublayers --repeats 10 --online-only \
@@ -291,11 +291,11 @@ stage_inkling() {
 
 stage_dealer() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma --models tiny --n 1 --net local $PRG_FLAGS \
+    "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma --models tiny --n 1 --net local $PRG_FLAGS $LOADF \
       --out "$OUT/dealer_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma --models bert_base --n 3 --net local $PRG_FLAGS \
+  "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma --models bert_base --n 3 --net local $PRG_FLAGS $LOADF \
     --out "$OUT/dealer_cpu_${CPU}.json"
 }
 
@@ -353,11 +353,11 @@ stage_trunc_failure() {
   local T="$PY benchmarks/trunc_failure_study.py"
   if [[ "$SMOKE" == "1" ]]; then
     $T --models smollm2_135m --layers 6 --presets crypten,spline --trials 2 --seq 16 --stress --stress-n 5000 \
-      --stress-presets spline,sigma --out "$OUT/trunc_failure_${CPU}.json"
+      --stress-presets spline,sigma $PRG_FLAGS --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
   # Every preset uses prob / SIGMA-ARS truncation: rare events, 2 trials still yields >1e8 calls
-  $T --layers 2,6,12 --trials 2 --seq 64 --stress --stress-n 2000 \
+  $T --layers 2,6,12 --trials 2 --seq 64 --stress --stress-n 2000 $PRG_FLAGS \
     --out "$OUT/trunc_failure_prob_${CPU}.json"
 }
 
@@ -523,6 +523,8 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
     fi
     if [[ "$SMOKE" == "1" ]]; then
       gpu_flags+=(--smoke)
+    elif [[ "$IGNORE_LOAD" == "1" ]]; then
+      gpu_flags+=(--ignore-load)
     fi
     "$PY" benchmarks/compare_fss_baselines.py "${gpu_flags[@]}"
     return
@@ -585,7 +587,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main throughput dealer ablation glue_full prg training_finetune trunc_failure real_weights range llm_fidelity baselines fss_baselines network crypten multidevice tables"
+STAGES_ALL="smoke fss_main throughput dealer ablation glue_full prg training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

@@ -4492,3 +4492,192 @@ def test_fss_tables_supports_crypten_preset(tmp_path, monkeypatch):
     assert "`crypten`" in md
     assert "CrypTen" in (tmp_path / "fss_bert_base.tex").read_text()
 
+
+def test_benchmark_audit_regression_fixes(tmp_path):
+    """Pin benchmark fixes: 6-tuple unpack, preproc keys, GPU decomp, guards."""
+    import re
+
+    import compare_fss_baselines as cfb
+
+    # 1. real_weights_attribution unpacks the 6-tuple returned by _load()
+    ra_src = open(os.path.join(BENCH, "real_weights_attribution.py")).read()
+    assert "weights, x, y, meta, x_cal, _bs_cal = loaded[name]" in ra_src
+    assert "(weights, x, _y, meta, _x_cal, _bs_cal)" in ra_src
+
+    # 2. throughput and multidevice read bytes/bytes_l128 from get_preproc_stats
+    tp_src = open(os.path.join(BENCH, "benchmark_throughput.py")).read()
+    md_src = open(os.path.join(BENCH, "benchmark_multidevice.py")).read()
+    assert "bytes_1p" not in re.findall(r'pre_st\.get\("([^"]+)"', tp_src)
+    assert "bytes_1p_l128" not in re.findall(r'pre_st\.get\("([^"]+)"', tp_src)
+    assert "bytes_1p_l128" not in re.findall(r'pre_st\.get\("([^"]+)"', md_src)
+
+    # 3. run_studies.sh and run_network.sh alignment with paper tables
+    rs_src = open(os.path.join(BENCH, "run_studies.sh")).read()
+    assert "--n-prim 4096" in rs_src
+    m_stages = re.search(r'^STAGES_ALL="([^"]+)"', rs_src, re.M)
+    stages = m_stages.group(1).split()
+    assert stages.index("trunc_failure") > stages.index("real_weights")
+    assert stages.index("trunc_failure") > stages.index("range")
+    net_src = open(os.path.join(BENCH, "run_network.sh")).read()
+    assert "crypten" in net_src
+    assert "_loadavg()" in net_src
+
+    # 4. compare_fss_baselines.compute_decomposition handles device='cuda'
+    prix_gpu = {
+        "spline": {
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 500,
+                    "total_online_gb_1p_extrapolated": 0.4,
+                    "total_key_gb_1p_l128_extrapolated": 7.0,
+                    "total_time_s_extrapolated": 1.0,
+                    "total_time_offline_s_extrapolated": 2.0,
+                    "mae": 1e-4,
+                }
+            }
+        },
+        "sigma": {
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 900,
+                    "total_online_gb_1p_extrapolated": 0.9,
+                    "total_key_gb_1p_l128_extrapolated": 24.0,
+                    "total_time_s_extrapolated": 2.0,
+                    "total_time_offline_s_extrapolated": 4.0,
+                    "mae": 1e-3,
+                }
+            }
+        },
+        "sigma_paper": {
+            "models": {
+                "bert_base": {
+                    "measured": False,
+                    "total_rounds_extrapolated": 900,
+                    "total_online_gb_1p_extrapolated": 0.6,
+                    "total_key_gb_1p_l128_extrapolated": 20.0,
+                    "total_time_s_extrapolated": 1.5,
+                    "total_time_offline_s_extrapolated": 3.0,
+                    "mae": 2e-3,
+                }
+            }
+        },
+    }
+    sigma_gpu = {
+        "runs": {
+            "bert-base_s128": {
+                "variants": {
+                    "sigma_official": {
+                        "online_time_s_median": 0.5,
+                        "dealer_time_s_median": 1.0,
+                        "online_comm_bytes_P0": 1.6e9,
+                        "key_size_bytes_P0": 23.0e9,
+                    }
+                }
+            }
+        }
+    }
+    dec_gpu = cfb.compute_decomposition(
+        prix_gpu, sigma_gpu, None, None, device="cuda"
+    )
+    assert dec_gpu["sigma:bert_base"]["impl"]["time"] == pytest.approx(
+        (1.0 + 0.5) / (3.0 + 1.5)
+    )
+    assert dec_gpu["sigma:bert_base"]["prot"]["time"] == pytest.approx(
+        (4.0 + 2.0) / (2.0 + 1.0)
+    )
+
+    # 5. baseline_tables refuses dirty official artifacts and bad provenance
+    good_env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+    prix_glue = {
+        "runs": {
+            "bert_base_sst2_n128_s64": {
+                "model": "bert_base_sst2",
+                "variants": {
+                    "spline": {
+                        "n_samples": 128,
+                        "task_acc": 0.92,
+                        "agreement": 0.99,
+                        "logit_mae": 1e-3,
+                        "_env": good_env,
+                    }
+                },
+            }
+        }
+    }
+    shaft_bad = {
+        "runs": {
+            "bert_base_sst2_n128_s64": {
+                "variants": {
+                    "shaft_tfp_acc": {
+                        "n_samples": 128,
+                        "task_acc": 0.50,
+                        "agreement": 0.50,
+                        "logit_mae": 1.0,
+                        "tree_clean": False,
+                    }
+                }
+            }
+        }
+    }
+    puma_ok = {
+        "runs": {
+            "bert_base_sst2_n128_s64": {
+                "variants": {
+                    "puma_puma_sim": {
+                        "n_samples": 128,
+                        "task_acc": 0.91,
+                        "agreement": 0.98,
+                        "logit_mae": 1e-2,
+                        "tree_clean": True,
+                    }
+                }
+            }
+        }
+    }
+    dirty_dir = tmp_path / "dirty"
+    dirty_dir.mkdir()
+    p_bad, td_bad = _run_make_tables(
+        dirty_dir,
+        {
+            "glue_baselines.json": prix_glue,
+            "shaft_glue_cpu.json": shaft_bad,
+            "puma_glue_cpu.json": puma_ok,
+        },
+    )
+    assert p_bad.returncode == 2
+    assert "tree_clean" in p_bad.stderr
+    assert not (td_bad / "baselines_glue.tex").exists()
+
+    shaft_ok = {
+        "runs": {
+            "bert_base_sst2_n128_s64": {
+                "variants": {
+                    "shaft_tfp_acc": {
+                        **shaft_bad["runs"]["bert_base_sst2_n128_s64"][
+                            "variants"
+                        ]["shaft_tfp_acc"],
+                        "tree_clean": True,
+                    }
+                }
+            }
+        }
+    }
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    p_ok, td_ok = _run_make_tables(
+        clean_dir,
+        {
+            "glue_baselines.json": prix_glue,
+            "shaft_glue_cpu.json": shaft_ok,
+            "puma_glue_cpu.json": puma_ok,
+        },
+    )
+    assert p_ok.returncode == 0, p_ok.stderr
+    assert (td_ok / "baselines_glue.tex").exists()

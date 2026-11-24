@@ -22,7 +22,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
-VARIANTS=${VARIANTS:-spline,wave,grotto,sigma,fusefss,curl,shaft,poly}
+VARIANTS=${VARIANTS:-spline,wave,grotto,sigma,fusefss,curl,shaft,poly,crypten}
 PROFILES=${PROFILES:-local lan wan}
 REPEATS=${REPEATS:-10}
 MODELS=${MODELS:-bert_base}
@@ -38,9 +38,19 @@ CPU=$(PYTHONPATH=. $PY -c "import sys; sys.path.insert(0, 'benchmarks'); import 
 declare -A LAT=([local]="" [lan]="0.1" [lan1g]="0.5" [wan]="20")
 declare -A BW=([local]="" [lan]="10000" [lan1g]="1000" [wan]="100")
 
+_loadavg() {
+  if [[ -r /proc/loadavg ]]; then
+    cut -d' ' -f1 /proc/loadavg
+  elif command -v sysctl >/dev/null 2>&1 && sysctl -n vm.loadavg >/dev/null 2>&1; then
+    sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}'
+  else
+    uptime | sed -E 's/.*load averages?: *//' | tr -d ',' | awk '{print $1}'
+  fi
+}
+
 for p in $PROFILES; do
   f="$OUT/fss_net_${p}_cpu_${CPU}.json"
-  echo "=== profile $p: latency=${LAT[$p]:-0} ms, bandwidth=${BW[$p]:-inf} Mbps (load $(cut -d' ' -f1 /proc/loadavg))"
+  echo "=== profile $p: latency=${LAT[$p]:-0} ms, bandwidth=${BW[$p]:-inf} Mbps (load $(_loadavg))"
   PRIX_NET_LATENCY_MS="${LAT[$p]}" PRIX_NET_BANDWIDTH_MBPS="${BW[$p]}" JAX_PLATFORMS=cpu PYTHONPATH=. \
     $PY benchmarks/benchmark_fss_modes.py --modes "$VARIANTS" --models "$MODELS" \
       --skip-primitives --skip-sublayers --repeats "$REPEATS" $PRG $EXTRA --out "$f"

@@ -227,7 +227,7 @@ def main(argv=None):
             continue
         if name not in loaded:
             loaded[name] = _load(name, a.layer, a.seq)
-        weights, x, y, meta, x_cal = loaded[name]
+        weights, x, y, meta, x_cal, _bs_cal = loaded[name]
         if name not in res:
             res[name] = {"input_ranges": None, "cases": {}}
         base_cfg = None
@@ -271,7 +271,7 @@ def main(argv=None):
             )
         json.dump(res, open(out_path, "w"), indent=1)
     # Plaintext input ranges, computed last so parent never runs JAX pre-fork.
-    for name, (weights, x, _y, meta, _) in loaded.items():
+    for name, (weights, x, _y, meta, _x_cal, _bs_cal) in loaded.items():
         res[name]["input_ranges"] = input_ranges(name, x, weights, meta)
         print(name, res[name]["input_ranges"], flush=True)
     res["_env"] = {

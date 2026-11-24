@@ -366,6 +366,7 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
         )
         for _ in range(args.repeats):
             if args.online_only:
+                dealer.reset_preproc_stats()
                 pre = dealer.record(_pass)
                 pre_st = dealer.get_preproc_stats()
                 c.barrier()
@@ -387,8 +388,8 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             times.append(dt)
             rounds_list.append(int(c.comm_rounds))
             bytes_list.append(int(c.comm_bytes))
-            key_list.append(int(pre_st.get("bytes_1p", 0)))
-            key_l128_list.append(int(pre_st.get("bytes_1p_l128", 0)))
+            key_list.append(int(pre_st.get("bytes", 0)))
+            key_l128_list.append(int(pre_st.get("bytes_l128", 0)))
             got = np.asarray(out.reconstruct(), dtype=np.float64)
             maes.append(float(np.mean(np.abs(got - ref))))
 
@@ -550,7 +551,7 @@ def _run_decode_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             tot_times.append(t_pre + t_dec)
             dec_rounds.append(int(c.comm_rounds))
             dec_bytes.append(int(c.comm_bytes))
-            dec_keys_l128.append(int(pre_st.get("bytes_1p_l128", 0)))
+            dec_keys_l128.append(int(pre_st.get("bytes_l128", 0)))
             agrees.append(float(np.mean(gen_toks == ref_toks)))
 
         med_pre = float(np.median(pre_times))

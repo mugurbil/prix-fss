@@ -330,11 +330,13 @@ def compute_decomposition(
         fusefss_doc,
         pytorch_cpu=pytorch_doc,
         prix_gpu=prix_doc if gpu else None,
+        sigma_gpu=sigma_doc if gpu else None,
         fusefss_gpu=fusefss_doc if gpu else None,
+        pytorch_gpu=pytorch_doc if gpu else None,
     )
     decomp = {}
     for block in blocks:
-        timed = "gpu" if block["id"].endswith("_gpu") else "cpu"
+        timed = "gpu" if (gpu or block["id"].endswith("_gpu")) else "cpu"
         decomp[block["id"]] = {
             name.lower(): {
                 m.replace(timed, "time"): v
@@ -647,6 +649,8 @@ def parse_args(argv=None):
     ap.add_argument("--pytorch-json", default=None)
     ap.add_argument("--crypten-root", default=None)
     ap.add_argument("--shaft-root", default=None)
+    ap.add_argument("--max-load", type=float, default=2.0)
+    ap.add_argument("--ignore-load", action="store_true")
     ap.add_argument("--out-dir", default=None)
     ap.add_argument("--out", default=None)
     return ap.parse_args(argv)
@@ -658,7 +662,7 @@ def main(argv=None):
     n_prim = (
         args.n_prim
         if args.n_prim is not None
-        else (256 if args.smoke else 65536)
+        else (256 if args.smoke else 4096)
     )
     repeats = (
         args.repeats if args.repeats is not None else (1 if args.smoke else 5)
@@ -735,7 +739,11 @@ def main(argv=None):
                 "--repeats",
                 str(repeats),
                 "--online-only",
-                "--ignore-load",
+                *(
+                    ["--ignore-load"]
+                    if (args.ignore_load or args.smoke)
+                    else ["--max-load", str(args.max_load)]
+                ),
                 "--out",
                 prix_json,
             ]
@@ -914,7 +922,11 @@ def main(argv=None):
                 "curl_gmw,curl,shaft,spline",
                 "--prix-inline",
                 "--prix-online-only",
-                "--ignore-load",
+                *(
+                    ["--ignore-load"]
+                    if (args.ignore_load or args.smoke)
+                    else ["--max-load", str(args.max_load)]
+                ),
                 "--comm-stats",
                 "--llm-models",
                 "BertBase",

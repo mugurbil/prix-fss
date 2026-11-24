@@ -238,10 +238,17 @@ def main():
         default=None,
         help="optional ChaCha round count when --fss-prg chacha is used",
     )
+    ap.add_argument("--max-load", type=float, default=2.0)
+    ap.add_argument("--ignore-load", action="store_true")
     ap.add_argument(
         "--out", default=os.path.join(HERE, "results", "dealer_cpu.json")
     )
     a = ap.parse_args()
+    import provenance
+
+    loadavg_start = provenance.check_load(
+        a.max_load, a.ignore_load, what="dealer benchmark"
+    )
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
     prg_ov = {"mpc.prng": a.prng, "mpc.fss_prg": a.fss_prg}
     if a.fss_prg_rounds is not None:
@@ -284,6 +291,8 @@ def main():
         host=platform.node(),
         n=a.n,
         loadavg_1m=os.getloadavg()[0],
+        loadavg_start=loadavg_start,
+        ignore_load=bool(a.ignore_load),
         python=platform.python_version(),
         timestamp=datetime.datetime.now().isoformat(timespec="seconds"),
         nets=nets,

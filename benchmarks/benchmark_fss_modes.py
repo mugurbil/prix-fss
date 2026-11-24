@@ -901,11 +901,13 @@ def _party_main(args):
         "simulated_dealer": provenance.simulated_dealer(),
     }
     try:
-        out["_env"]["gpu"] = subprocess.check_output(
+        gpu_lines = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
             text=True,
             stderr=subprocess.DEVNULL,
-        ).strip()
+        ).splitlines()
+        if gpu_lines and gpu_lines[0].strip():
+            out["_env"]["gpu"] = gpu_lines[0].strip()
     except Exception:  # noqa: BLE001
         pass
     return out

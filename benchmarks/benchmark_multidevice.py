@@ -313,7 +313,7 @@ def _bench_module(mod_fn, x_sh, warmup=1, iters=3):
         "rounds": int(round(c.comm_rounds / n_it)),
         "bytes": int(round(c.comm_bytes / n_it)),
         "online_mb": float(c.comm_bytes / n_it / 1e6),
-        "key_gb_l128": float(pre_st.get("bytes_1p_l128", 0) / n_it / 1e9),
+        "key_gb_l128": float(pre_st.get("bytes_l128", 0) / n_it / 1e9),
     }
 
 
@@ -640,9 +640,7 @@ def _run_dp_train(dp_list, regimes, args, env_rec):
                 "examples_per_min": float(60.0 * g_batch / max(med_s, 1e-12)),
                 "rounds": rds,
                 "online_mb": mb,
-                "key_gb_l128": float(
-                    pre_st.get("bytes_1p_l128", 0) / n_it / 1e9
-                ),
+                "key_gb_l128": float(pre_st.get("bytes_l128", 0) / n_it / 1e9),
                 "loss": loss_val,
                 "_env": env_rec,
             }

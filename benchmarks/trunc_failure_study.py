@@ -227,12 +227,12 @@ def _set_suffix(suffix):
     ringprobe.TAG_SUFFIX = suffix
 
 
-def _party_setup(variant):
+def _party_setup(variant, fss_prg=None, prng=None):
     from benchmark_fss_modes import apply_variant
 
     install_hooks()
     ringprobe.enable(True)
-    title = apply_variant(variant)
+    title = apply_variant(variant, fss_prg=fss_prg, prng=prng)
     from prix.distributed.pipeline import get_active_pipeline
 
     assert get_active_pipeline() is None, (
@@ -262,19 +262,21 @@ def _finish(res, variant, title, extra=None):
 
 def model_worker(args):
     """Run one checkpoint-layer truncation-failure trial in a party."""
-    name, variant, weights, x, y, meta = args
+    name, variant, weights, x, y, meta, x_cal, opts = args
     from prix.models.hf import build_block
     from prix.models.hf import set_weights
     import prix.nn as nn
 
-    title = _party_setup(variant)
+    title = _party_setup(
+        variant, fss_prg=opts.get("fss_prg"), prng=opts.get("prng")
+    )
     blk = set_weights(build_block(name, meta), weights)
     plain_rel = float(
         np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max()
     )
     prescale = {
         k: v[1]
-        for k, v in nn.calibrate_norm_prescale(blk, x).items()
+        for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
         if v[1] > 0
     }
     blk.make_private()
@@ -311,11 +313,13 @@ def _stress_values(rng, e, n):
 
 def stress_worker(args):
     """Drive hooked truncation paths with magnitudes up to 2^63."""
-    variant, seed, n_per = args
+    variant, seed, n_per, opts = args
     from prix import communicator as comm
     from prix.array import Array
 
-    title = _party_setup(variant)
+    title = _party_setup(
+        variant, fss_prg=opts.get("fss_prg"), prng=opts.get("prng")
+    )
     rank = comm.get().get_rank()
     rng = np.random.default_rng(seed)
 
@@ -343,20 +347,6 @@ def stress_worker(args):
 
 
 # --------------------------------------------------------------------- driver
-
-
-def hf_cached(name):
-    """Return True if Hugging Face model `name` is present in local cache."""
-    from prix.models.hf import REPOS
-
-    d = os.path.join(
-        os.path.expanduser(
-            os.environ.get("HF_HUB_CACHE", "~/.cache/huggingface/hub")
-        ),
-        "models--" + REPOS[name].replace("/", "--"),
-        "snapshots",
-    )
-    return os.path.isdir(d) and bool(os.listdir(d))
 
 
 def run_trials(fn, args_of_trial, trials, timeout):
@@ -503,9 +493,20 @@ def main():
         default=20000,
         help="elements per stress bucket and trial",
     )
+    p.add_argument(
+        "--fss-prg",
+        default=None,
+        choices=["chacha", "aes128", "auto"],
+    )
+    p.add_argument(
+        "--prng",
+        default=None,
+        choices=["auto", "aes128", "chacha12", "siphash24"],
+    )
     p.add_argument("--timeout", type=int, default=7200)
     p.add_argument("--out", default=None)
     a = p.parse_args()
+    opts = {"fss_prg": a.fss_prg, "prng": a.prng}
     from provenance import use_simulated_dealer
 
     # Accuracy study on public checkpoints: explicit simulated-dealer opt-in.
@@ -531,15 +532,9 @@ def main():
     }
     presets = [v for v in a.presets.split(",") if v]
     if not a.stress_only:
-        from model_registry import load_layer
+        import model_registry as hw
 
         for name in [m for m in a.models.split(",") if m]:
-            if not hf_cached(name):
-                print(f"!!! {name}: not in the HF cache, skipped", flush=True)
-                res.setdefault("skipped", {})[name] = (
-                    "not cached in ~/.cache/huggingface/hub"
-                )
-                continue
             for layer in [int(v) for v in a.layers.split(",") if v]:
                 if layer >= N_LAYERS.get(name, 10**9):
                     print(
@@ -552,7 +547,14 @@ def main():
                     )
                     continue
                 try:
-                    weights, x, y, meta = load_layer(name, layer, a.seq)
+                    weights, x, y, meta = hw.load_layer(name, layer, a.seq)
+                    x_cal = hw.load_layer(
+                        name,
+                        layer,
+                        a.seq,
+                        text=hw.CALIB_TEXT,
+                        image_url=hw.CALIB_IMAGE_URL,
+                    )[1]
                 # e.g. gated checkpoint without access
                 except Exception as e:  # noqa: BLE001
                     print(
@@ -568,7 +570,7 @@ def main():
                     print(
                         f"--- {name} layer {layer} {v} x{a.trials}", flush=True
                     )
-                    worker_args = (name, v, weights, x, y, meta)
+                    worker_args = (name, v, weights, x, y, meta, x_cal, opts)
                     r = run_trials(
                         model_worker,
                         lambda _t, args=worker_args: args,
@@ -600,7 +602,7 @@ def main():
             )
             r = run_trials(
                 stress_worker,
-                lambda _t, v=v: (v, secrets.randbits(63), a.stress_n),
+                lambda _t, v=v: (v, secrets.randbits(63), a.stress_n, opts),
                 a.trials,
                 a.timeout,
             )

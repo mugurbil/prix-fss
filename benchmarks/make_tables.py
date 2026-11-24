@@ -2479,6 +2479,8 @@ def attribution_table():
         if not d:
             continue
         for m, entry in d.items():
+            if m.startswith("_") or not isinstance(entry, dict):
+                continue
             for variant, cases in entry.get("cases", {}).items():
                 base = cases.get("baseline", {})
                 for label, r in cases.items():
@@ -3153,12 +3155,31 @@ def llm_fidelity_tables():
 def baseline_tables():
     """Write baselines_glue.tex: official artifacts vs PriX, same subsets."""
     import tables_fidelity as tf
+    import tables_glue
 
     prix_glue = load("glue_baselines.json")
-    official = [load("shaft_glue_cpu.json"), load("puma_glue_cpu.json")]
-    if not prix_glue or not all(official):
+    official = [
+        ("shaft_glue_cpu", load("shaft_glue_cpu.json")),
+        ("puma_glue_cpu", load("puma_glue_cpu.json")),
+    ]
+    if not prix_glue or not all(doc for _, doc in official):
         return
-    rows, macros = tf.baseline_rows(prix_glue, official)
+    glue_entries = [
+        (v.split("#")[0], r.get("_env") or env_of(prix_glue))
+        for _, v, r in tables_glue._envs(prix_glue)
+    ]
+    if not glue_entries or not guard("tab:baselines_glue", glue_entries):
+        return
+    for label, doc in official:
+        for tag, run in (doc.get("runs") or {}).items():
+            for v, r in (run.get("variants") or {}).items():
+                if isinstance(r, dict) and r.get("tree_clean") is not True:
+                    _refuse(
+                        "tab:baselines_glue",
+                        f"{label} ({tag}/{v}): tree_clean is not True",
+                    )
+                    return
+    rows, macros = tf.baseline_rows(prix_glue, [doc for _, doc in official])
     for k, v in macros.items():
         macro(k, v)
     header = (
@@ -3175,6 +3196,7 @@ def baseline_tables():
         "tab:baselines_glue",
         "baselines/{shaft,spu}/run_*_glue.py + benchmark_glue.py",
         prix_glue,
+        entries=glue_entries,
     )
 
 
