@@ -118,7 +118,7 @@ def _worker_pipelined_deferred_shift():
     x_raw = np.random.default_rng(11).normal(0, 1.5, (8, 16)).astype(np.float32)
     x = prix.array(x_raw, src=1)
 
-    # 1. Test under sigma_ars (sync_trunc path in PipelinedLinearExecutor)
+    # 1. Test under sigma_ars (sigma_ars_async path in PipelinedLinearExecutor)
     with prix.cfg.temp_override({"encoder.truncation": "sigma_ars"}):
         y_std = model(x)
         pipeline = MicroBatchPipeline(num_microbatches=4)
@@ -130,7 +130,19 @@ def _worker_pipelined_deferred_shift():
             atol=5e-3,
         )
 
-    # 2. Test under prob (prob_async path in PipelinedLinearExecutor)
+    # 2. Test under sigma_ars_floor (exact-floor async path)
+    with prix.cfg.temp_override({"encoder.truncation": "sigma_ars_floor"}):
+        y_std_fl = model(x)
+        pipeline_fl = MicroBatchPipeline(num_microbatches=4)
+        y_pipe_fl = pipeline_fl.run(model, x, dim=0)
+        assert y_pipe_fl.precision == 16
+        np.testing.assert_allclose(
+            np.asarray(y_pipe_fl.reconstruct()),
+            np.asarray(y_std_fl.reconstruct()),
+            atol=5e-3,
+        )
+
+    # 3. Test under prob (prob_async path in PipelinedLinearExecutor)
     with prix.cfg.temp_override({"encoder.truncation": "prob"}):
         y_std2 = model(x)
         pipeline2 = MicroBatchPipeline(num_microbatches=4)
@@ -141,6 +153,26 @@ def _worker_pipelined_deferred_shift():
             np.asarray(y_std2.reconstruct()),
             atol=5e-3,
         )
+
+
+def _worker_pipelined_spline_mode():
+    rng = np.random.default_rng(13)
+    x_np = rng.normal(0, 0.7, (8, 16)).astype(np.float32)
+    mlp = nn.Sequential(
+        nn.Linear(16, 32), nn.GELU(), nn.Linear(32, 8)
+    ).make_private(src=0)
+    x = prix.array(x_np, src=1)
+    pipeline = MicroBatchPipeline(num_microbatches=4)
+    y_std = mlp(x)
+    y_pipe = pipeline.run(mlp, x, dim=0)
+    pre = prix.dealer.record(lambda z: pipeline.run(mlp, z, dim=0), x)
+    with prix.dealer.replay(pre):
+        y_replay = pipeline.run(mlp, x, dim=0)
+    return (
+        np.asarray(y_std.reconstruct()),
+        np.asarray(y_pipe.reconstruct()),
+        np.asarray(y_replay.reconstruct()),
+    )
 
 
 def _worker_pipelined_fss_mode():
@@ -373,6 +405,29 @@ class TestPipeline(unittest.TestCase):
             mode="wave",
             timeout=600,
         )
+
+    def test_pipelined_spline_sigma_ars_async(self):
+        for label, mode, ov in (
+            ("spline", "spline", {}),
+            ("sigma_floor", "sigma", {"encoder.truncation": "sigma_ars_floor"}),
+        ):
+            for dlr in ("online", "simulated"):
+                with prix.cfg.temp_override({}):
+                    prix.cfg.load_config(mode)
+                    for k, v in ov.items():
+                        setattr(prix.cfg, k, v)
+                    prix.cfg.mpc.dealer = dlr
+                    if dlr == "simulated":
+                        prix.cfg.mpc.simulated_dealer = True
+                    y_std, y_pipe, y_replay = prix.run(
+                        _worker_pipelined_spline_mode, world_size=2, timeout=600
+                    )
+                np.testing.assert_allclose(
+                    y_pipe, y_std, atol=5e-3, err_msg=f"{label}/{dlr}"
+                )
+                np.testing.assert_allclose(
+                    y_replay, y_std, atol=5e-3, err_msg=f"{label}/{dlr}"
+                )
 
     def test_pipelined_fss_mode(self):
         from scipy.special import erf

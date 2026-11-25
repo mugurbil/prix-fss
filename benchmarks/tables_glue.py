@@ -306,6 +306,44 @@ def render_layer_drift(
     return "\n".join(lines) + "\n"
 
 
+TASK_MACRO_KEYS = {
+    "bert_tiny_sst2": "TinySsttwo",
+    "bert_base_sst2": "Ssttwo",
+    "bert_base_mrpc": "Mrpc",
+    "bert_base_rte": "Rte",
+    "bert_base_mnli": "Mnli",
+    "vit_b16": "Vit",
+}
+
+
+def _macro_word(s: str) -> str:
+    words = "Zero One Two Three Four Five Six Seven Eight Nine".split()
+    s_alpha = "".join(words[int(c)] if c.isdigit() else c for c in str(s))
+    return "".join(
+        p.capitalize() for p in s_alpha.replace("-", "_").split("_") if p
+    )
+
+
+def macros(results) -> dict:
+    """Return letters-only LaTeX macro dict for merged `glue_full` results."""
+    doc = _load(results)
+    out = {}
+    for _tag, e in sorted(doc.get("runs", {}).items()):
+        t_key = TASK_MACRO_KEYS.get(
+            e.get("model", ""), _macro_word(e.get("model", ""))
+        )
+        for v, r in (e.get("variants") or {}).items():
+            if not isinstance(r, dict) or "error" in r:
+                continue
+            v_key = _macro_word(v.split("#")[0])
+            prefix = f"Glue{t_key}{v_key}"
+            if r.get("task_acc") is not None:
+                out[f"{prefix}Acc"] = _pct(r["task_acc"])
+            if r.get("agreement") is not None:
+                out[f"{prefix}Agree"] = _pct(r["agreement"])
+    return out
+
+
 if __name__ == "__main__":
     import argparse
 

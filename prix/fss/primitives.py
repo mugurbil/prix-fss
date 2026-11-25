@@ -1008,6 +1008,53 @@ def _aes128_grotto_parities_jax(
     )
 
 
+def _aes128_grotto_window_parities_jax(
+    e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
+):
+    n = int(e_val.shape[0])
+    two_J = 1 << J
+
+    def _cb(e_np, s_np, cw_np, pid_np):
+        lib = _require_aes()
+        pid_i = int(np.asarray(pid_np).item())
+        ec = _c_u64(e_np, (n,))
+        sc = _c_u64(s_np, (2, n))
+        cwc = _c_u64(cw_np, (nbits, 2, n))
+        out = np.empty((two_J, n), dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        check_aes_rc(
+            lib.prix_aes128_grotto_window_parities(
+                ec.ctypes.data_as(u64_p),
+                sc.ctypes.data_as(u64_p),
+                cwc.ctypes.data_as(u64_p),
+                out.ctypes.data_as(u64_p),
+                ctypes.c_size_t(n),
+                ctypes.c_int(pid_i),
+                ctypes.c_int(nbits),
+                ctypes.c_int(J),
+                ctypes.c_int(j_depth),
+            ),
+            "prix_aes128_grotto_window_parities",
+        )
+        return out
+
+    if not any(
+        isinstance(v, jax.core.Tracer)
+        for v in (e_val, s_init, cw_all, party_id)
+    ):
+        return _aes_out(_cb(e_val, s_init, cw_all, party_id), e_val)
+    sh_out = jax.ShapeDtypeStruct((two_J, n), jnp.uint64)
+    return jax.pure_callback(
+        _cb,
+        sh_out,
+        e_val,
+        s_init,
+        cw_all,
+        jnp.asarray(party_id, dtype=jnp.int32),
+        vmap_method="sequential",
+    )
+
+
 def _aes128_dpf_one_hot_gen_jax(alpha, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1

@@ -51,7 +51,7 @@ NET_NAMES = {
     "wan": "WAN (100M)",
 }
 
-PREFILL_COLSPEC = "lllrrrrrr"
+PREFILL_COLSPEC = "lllrrrrrrr"
 PREFILL_HEADER = (
     "Model",
     "Preset",
@@ -60,6 +60,7 @@ PREFILL_HEADER = (
     "$B{=}1$ tok/min",
     "Peak $(B, M)$",
     "Peak tok/min",
+    "Batch $\\times$",
     "Pipe $\\times$",
     "BW (Mbps)",
 )
@@ -71,6 +72,7 @@ PREFILL_HEADER_MD = (
     "B=1 tok/min",
     "Peak (B, M)",
     "Peak tok/min",
+    "Batch speedup",
     "Pipe speedup",
     "BW (Mbps / util)",
 )
@@ -85,7 +87,7 @@ DECODE_HEADER = (
     "Peak $(B, M)$",
     "Decode tok/min",
     "Prefill tok/min",
-    "Pipe $\\times$",
+    "Batch $\\times$",
 )
 DECODE_HEADER_MD = (
     "Model",
@@ -96,7 +98,7 @@ DECODE_HEADER_MD = (
     "Peak (B, M)",
     "Peak decode tok/min",
     "Prefill tok/min",
-    "Pipe speedup",
+    "Batch speedup",
 )
 
 
@@ -166,6 +168,14 @@ def _base_cell(grid: dict):
 def _peak_cell(grid: dict, metric: str):
     """Return cell maximizing `metric` in `grid`."""
     return max(grid.values(), key=lambda c: float(c.get(metric) or 0.0))
+
+
+def _batch_speedup(b1: dict, pk: dict, metric: str) -> float:
+    """Return batch scaling factor `pk[metric] / b1[metric]`."""
+    if pk.get("batch_scaling"):
+        return float(pk["batch_scaling"])
+    base = float(b1.get(metric) or 0.0)
+    return float(pk.get(metric) or 0.0) / base if base > 0 else 1.0
 
 
 def _fmt_bw(cell, tex=True):
@@ -255,6 +265,7 @@ def render_prefill(results, exclude_modes=()):
                     f"{b1['tokens_per_min']:,.0f}",
                     f"$({pk['batch_size']}, {pk['microbatches']})$",
                     f"{pk['tokens_per_min']:,.0f}",
+                    f"{_batch_speedup(b1, pk, 'tokens_per_min'):.2f}$\\times$",
                     f"{pk.get('pipeline_speedup', 1.0):.2f}$\\times$",
                     _fmt_bw(pk, tex=True),
                 ]
@@ -272,7 +283,7 @@ def render_prefill_md(results):
     if not rows:
         return ""
     hdr = PREFILL_HEADER_MD
-    md = ["| " + " | ".join(hdr) + " |", "|---|---|---|" + "---:|" * 6]
+    md = ["| " + " | ".join(hdr) + " |", "|---|---|---|" + "---:|" * 7]
     for r in rows:
         b1, pk = r["b1"], r["peak"]
         md.append(
@@ -286,6 +297,7 @@ def render_prefill_md(results):
                     f"{b1['tokens_per_min']:,.1f}",
                     f"({pk['batch_size']}, {pk['microbatches']})",
                     f"**{pk['tokens_per_min']:,.1f}**",
+                    f"{_batch_speedup(b1, pk, 'tokens_per_min'):.2f}x",
                     f"{pk.get('pipeline_speedup', 1.0):.2f}x",
                     _fmt_bw(pk, tex=False),
                 ]
@@ -306,6 +318,7 @@ def render_decode(results, exclude_modes=()):
     for r in rows:
         b1, pk = r["b1"], r["peak"]
         m_tex = r["model"].replace("_", "\\_")
+        b_sp = _batch_speedup(b1, pk, "decode_tokens_per_min")
         lines.append(
             " & ".join(
                 [
@@ -317,7 +330,7 @@ def render_decode(results, exclude_modes=()):
                     f"$({pk['batch_size']}, {pk['microbatches']})$",
                     f"{pk['decode_tokens_per_min']:,.1f}",
                     f"{pk['prefill_tokens_per_min']:,.1f}",
-                    f"{pk.get('pipeline_speedup', 1.0):.2f}$\\times$",
+                    f"{b_sp:.2f}$\\times$",
                 ]
             )
             + " \\\\"
@@ -336,6 +349,7 @@ def render_decode_md(results):
     md = ["| " + " | ".join(hdr) + " |", "|---|---|---|" + "---:|" * 6]
     for r in rows:
         b1, pk = r["b1"], r["peak"]
+        b_sp = _batch_speedup(b1, pk, "decode_tokens_per_min")
         md.append(
             "| "
             + " | ".join(
@@ -348,7 +362,7 @@ def render_decode_md(results):
                     f"({pk['batch_size']}, {pk['microbatches']})",
                     f"**{pk['decode_tokens_per_min']:,.1f}**",
                     f"{pk['prefill_tokens_per_min']:,.1f}",
-                    f"{pk.get('pipeline_speedup', 1.0):.2f}x",
+                    f"{b_sp:.2f}x",
                 ]
             )
             + " |"
@@ -379,12 +393,30 @@ def macros(results):
         )
         out[f"{tag}PeakTokMin"] = f"{r['peak']['tokens_per_min']:,.0f}"
         out[f"{tag}PipeX"] = f"{r['peak'].get('pipeline_speedup', 1.0):.2f}"
+        grid = (
+            d.get(r["mode"], {})
+            .get("nets", {})
+            .get(r["net"], {})
+            .get("prefill", {})
+            .get(r["model"], {})
+            .get("grid")
+            or {}
+        )
+        m1_cells = [c for c in grid.values() if c.get("microbatches") == 1]
+        b1_tok = float((r.get("b1") or {}).get("tokens_per_min") or 0.0)
+        if m1_cells and b1_tok > 0:
+            best_m1 = max(
+                float(c.get("tokens_per_min") or 0.0) for c in m1_cells
+            )
+            out[f"{tag}BatchX"] = f"{best_m1 / b1_tok:.1f}"
     for r in decode_rows(d):
         tag = (
             f"TputDec{_camel(r['model'])}{_camel(r['mode'])}{_camel(r['net'])}"
         )
         out[f"{tag}PeakTokMin"] = f"{r['peak']['decode_tokens_per_min']:,.1f}"
         out[f"{tag}PipeX"] = f"{r['peak'].get('pipeline_speedup', 1.0):.2f}"
+        b_sp = _batch_speedup(r["b1"], r["peak"], "decode_tokens_per_min")
+        out[f"{tag}BatchX"] = f"{b_sp:.1f}"
     return out
 
 

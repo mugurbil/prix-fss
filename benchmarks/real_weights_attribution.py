@@ -60,6 +60,9 @@ WIDE_CMP = {"mpc.fss_bits": 64}  # 64-bit instead of 48-bit FSS comparisons
 # inv_sqrt windows [24,16,8,0] instead of [20,12,6,0].
 WIDE_LN = {"functions.inv_sqrt.range_scales": [24, 16, 8, 0]}
 GEMMA_CASES = {
+    ("gemma3_270m", "spline"): {
+        "64-bit comparisons": WIDE_CMP,
+    },
     ("gemma3_270m", "table"): {
         "64-bit comparisons": WIDE_CMP,
         "LayerNorm range scales [24,16,8,0]": WIDE_LN,
@@ -88,7 +91,6 @@ CASES = {
     # Gemma 2's attention-logit soft-capping cap * tanh(x / cap).
     ("gemma2_2b", "sigma"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
     ("gemma2_2b", "fusefss"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
-    ("qwen3_06b", "sigma"): {"range-extended LayerNorm": EXT_LN},
     ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("qwen3_06b", "shaft"): {"range-extended LayerNorm": EXT_LN},

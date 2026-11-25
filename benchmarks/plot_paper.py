@@ -85,6 +85,14 @@ DEPTH_CONTROLS = [
     ("sigma_big", r"SIGMA, $8\times$ tables", "#1baf7a", "^", "--"),
     ("spline_prob", r"PriX spline, $\mathsf{TruncPr}$", "#2a78d6", "o", ":"),
 ]
+# High-contrast styling for the zoomed bias/resolution control panel (Fig. 3c).
+DEPTH_ABLATION_SPECS = [
+    ("sigma", "SIGMA (left, 1x)", "#d95f02", "^", "-"),
+    ("sigma_mid", "SIGMA (midpoint)", "#7570b3", "s", "--"),
+    ("sigma_big", r"SIGMA ($8\times$ tables)", "#1b9e77", "D", "-."),
+    ("spline_prob", r"PriX spline ($\mathsf{TruncPr}$)", "#e69f00", "v", ":"),
+    ("spline", "PriX spline (ours)", "#2a78d6", "o", "-"),
+]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}
 PALETTE["baseline"] = "#444444"
 INK = "#333333"
@@ -177,10 +185,11 @@ def plot_fig3_crypten_speedup():
     ]
     if not datasets:
         return
+    two_ds = len(datasets) > 1
     fig, axes = plt.subplots(
         1,
         len(datasets),
-        figsize=(4.0 * len(datasets) + 0.5, 3.4),
+        figsize=(7.0, 2.8) if two_ds else (4.8, 2.7),
         sharey=True,
         dpi=300,
         squeeze=False,
@@ -228,18 +237,21 @@ def plot_fig3_crypten_speedup():
             color="#d62728",
             linestyle="--",
             linewidth=1.2,
-            label="Geomean" if ax_idx == 0 else "",
+            label=f"Geomean ({geomean:.1f}x)" if ax_idx == 0 else "",
         )
         ax.axhline(1.0, color="#888888", linestyle=":", linewidth=0.8)
 
         ax.set_title(
-            f"{title} ({geomean:.1f}x geomean)", fontweight="bold", pad=8
+            f"{title} ({geomean:.1f}x geomean)",
+            fontweight="bold",
+            fontsize=9.5,
+            pad=6,
         )
         ax.set_xticks(x)
         ax.set_xticklabels([m[1] for m in models], fontsize=8)
-        ax.grid(axis="y", linestyle=":", alpha=0.7)
+        _style(ax)
         if ax_idx == 0:
-            ax.set_ylabel("Speedup over PyTorch CrypTen (x)")
+            ax.set_ylabel("Speedup over PyTorch (x)", fontsize=9)
 
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(
@@ -248,12 +260,10 @@ def plot_fig3_crypten_speedup():
         loc="upper center",
         bbox_to_anchor=(0.5, 0.99),
         ncol=5,
-        frameon=True,
-        facecolor="#ffffff",
-        edgecolor="#e0e0e0",
-        fontsize=8.5,
+        frameon=False,
+        fontsize=8.0,
     )
-    plt.tight_layout(rect=[0, 0, 1, 0.91])
+    fig.tight_layout(rect=[0, 0, 1, 0.89])
     fig.savefig(os.path.join(FIGS, "fig3_crypten_speedup.pdf"))
     plt.close(fig)
     print("Generated paper/figures/fig3_crypten_speedup.pdf")
@@ -329,7 +339,7 @@ def plot_fig6_real_weights():
     ]
     cmap = LinearSegmentedColormap.from_list("acc_cmap", colors)
 
-    fig, ax = plt.subplots(figsize=(8.4, 3.3), dpi=300)
+    fig, ax = plt.subplots(figsize=(6.8, 2.40), dpi=300)
     # Clip for visual contrast: 1e-4 to 10
     display_matrix = np.clip(matrix_nmae, 1e-4, 10.0)
     im = ax.imshow(
@@ -341,8 +351,13 @@ def plot_fig6_real_weights():
 
     ax.set_xticks(np.arange(len(presets)))
     ax.set_yticks(np.arange(len(models)))
-    ax.set_xticklabels([p[1] for p in presets], fontweight="bold")
-    ax.set_yticklabels([m[1] for m in models], fontweight="bold")
+    xlabels = ["PriX\nspline" if k == "spline" else lab for k, lab in presets]
+    ax.set_xticklabels(xlabels, fontsize=8.0, fontweight="bold")
+    ax.set_yticklabels([m[1] for m in models], fontsize=8.0, fontweight="bold")
+    ax.set_xticks(np.arange(-0.5, len(presets), 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, len(models), 1), minor=True)
+    ax.grid(which="minor", color="white", linestyle="-", linewidth=1.3)
+    ax.tick_params(which="minor", bottom=False, left=False)
 
     # Add text labels in cells
     for i in range(len(models)):
@@ -358,7 +373,7 @@ def plot_fig6_real_weights():
                 ha="center",
                 va="center",
                 color=color,
-                fontsize=8,
+                fontsize=7.8,
                 fontweight=fontweight,
             )
 
@@ -366,18 +381,17 @@ def plot_fig6_real_weights():
         "Layer-6 Normalized Output Error across Checkpoints "
         "(NMAE = MAE / mean|y|; bold < 0.02)",
         fontweight="bold",
-        fontsize=9.5,
+        fontsize=9.0,
+        pad=6,
     )
-    cbar = fig.colorbar(im, ax=ax, fraction=0.03, pad=0.03)
+    cbar = fig.colorbar(im, ax=ax, fraction=0.028, pad=0.025)
     cbar.ax.axhline(0.05, color="#111111", linestyle="--", linewidth=1.1)
     cbar.set_ticks([1e-3, 1e-2, 5e-2, 1.0, 10.0])
-    cbar.set_ticklabels(
-        ["0.001 (0.1%)", "0.01 (1%)", "0.05 (5% fail)", "1.0 (100%)", "≥10"]
-    )
+    cbar.set_ticklabels(["0.001", "0.01", "0.05 (fail)", "1.0", ">=10"])
     cbar.ax.tick_params(labelsize=7.5)
-    cbar.set_label("NMAE (normalized error)", fontsize=8.5)
+    cbar.set_label("NMAE", fontsize=8.5)
 
-    plt.tight_layout()
+    fig.tight_layout()
     fig.savefig(os.path.join(FIGS, "fig6_real_weights.pdf"))
     plt.close(fig)
     print("Generated paper/figures/fig6_real_weights.pdf")
@@ -402,44 +416,160 @@ def _domain(x, rel_err, tol=0.01):
     return tf.accurate_interval(x, rel_err, tol)
 
 
+def _octave_worst(x, rel_err):
+    """Return `(log2_octave, worst_rel_err)` clipped to `[1e-6, 1e2]`."""
+    ax_abs = np.abs(np.asarray(x, dtype=float))
+    err = np.asarray(rel_err, dtype=float)
+    valid = ax_abs > 0
+    ax_abs, err = ax_abs[valid], err[valid]
+    bins = np.floor(np.log2(ax_abs) + 0.5).astype(int)
+    uniq = np.unique(bins)
+    worst = np.array([err[bins == b].max() for b in uniq])
+    return uniq.astype(float), np.clip(worst, 1e-6, 1e2)
+
+
 def plot_fig_range():
-    """Norm-input histograms per model vs each preset's inv_sqrt domain."""
+    """Norm-input distribution/span per model vs preset inv_sqrt domains."""
     d = load_json("range_study_cpu.json")
     if not d or not d.get("stats") or not d.get("sweep"):
         return False
     import tables_fidelity as tf
 
     stats, sweep = d["stats"], d["sweep"]
+    m_order = (
+        "gemma3_270m",
+        "smollm2_135m",
+        "qwen3_06b",
+        "gemma2_2b",
+        "vit_b16",
+        "bert_base_sst2",
+    )
+    models = [m for m in m_order if m in stats] + [
+        m for m in stats if m not in m_order
+    ]
     presets = [p for p in PRESETS if p[0] in sweep]
     fig, (ax, axd) = plt.subplots(
         2,
         1,
-        figsize=(6.6, 3.9),
+        figsize=(3.65, 4.10),
         dpi=300,
         sharex=True,
-        gridspec_kw={"height_ratios": [2.2, 0.25 * len(presets) + 0.4]},
+        gridspec_kw={
+            "height_ratios": [
+                0.28 * len(models) + 0.30,
+                0.24 * len(presets) + 0.35,
+            ]
+        },
     )
-    greys = ["#222222", "#555555", "#777777", "#999999", "#444444", "#666666"]
-    styles = ["-", "--", "-.", ":", (0, (5, 1)), (0, (1, 1))]
-    for i, (m, s) in enumerate(stats.items()):
+    model_cols = {
+        "gemma3_270m": "#7b3294",
+        "smollm2_135m": "#2ca02c",
+        "qwen3_06b": "#e66101",
+        "gemma2_2b": "#e7298a",
+        "vit_b16": "#8c564b",
+        "bert_base_sst2": "#1f77b4",
+    }
+    fallback_cols = ["#1f77b4", "#e66101", "#2ca02c", "#7b3294"]
+    for i, m in enumerate(models):
+        s = stats[m]
+        col = model_cols.get(m, fallback_cols[i % len(fallback_cols)])
         h = s["norm_input"]
         edges = np.asarray(h["log2_edges"], float)
         cnt = np.asarray(h["counts"], float)
-        frac = cnt / max(cnt.sum(), 1)
-        ax.step(
-            edges[:-1],
-            frac,
-            where="post",
-            color=greys[i % len(greys)],
-            linestyle=styles[i % len(styles)],
-            linewidth=1.4,
-            label=tf.MODEL_LABELS.get(m, m),
+        frac = cnt / max(cnt.sum(), 1.0)
+        yb = i + 0.30
+        rh = np.where(
+            cnt > 0,
+            0.58 * np.clip((np.log10(np.maximum(frac, 1e-5)) + 5) / 4.2, 0, 1),
+            0.0,
         )
-    ax.set_yscale("log")
-    ax.set_ylim(bottom=1e-5)
-    ax.set_ylabel("Fraction of norm rows")
-    ax.legend(fontsize=7, ncol=2, frameon=False, loc="upper left")
+        rh_ext = np.append(rh, 0.0)
+        has_dens = (rh_ext > 0) | np.concatenate(([False], rh_ext[:-1] > 0))
+        y_step = np.where(has_dens, yb - rh_ext, np.nan)
+        ax.axhline(yb, color="#e6e6e6", linewidth=0.5, zorder=1)
+        ax.fill_between(
+            edges,
+            yb,
+            yb - rh_ext,
+            step="post",
+            color=col,
+            alpha=0.22,
+            linewidth=0,
+            zorder=2,
+        )
+        ax.step(
+            edges,
+            y_step,
+            where="post",
+            color=col,
+            linewidth=0.85,
+            zorder=3,
+        )
+        q = h.get("quantiles") or {}
+        if (q.get("min") or 0) > 0 and (q.get("max") or 0) > 0:
+            x_lo, x_hi = np.log2(q["min"]), np.log2(q["max"])
+            ax.plot([x_lo, x_hi], [yb, yb], color=col, linewidth=1.1, zorder=4)
+            ax.plot(
+                [x_lo, x_lo],
+                [yb - 0.08, yb + 0.08],
+                color=col,
+                linewidth=1.0,
+                zorder=4,
+            )
+            ax.plot(
+                [x_hi, x_hi],
+                [yb - 0.08, yb + 0.08],
+                color=col,
+                linewidth=1.0,
+                zorder=4,
+            )
+        if (q.get("p1") or 0) > 0 and (q.get("p99") or 0) > 0:
+            ax.plot(
+                [np.log2(q["p1"]), np.log2(q["p99"])],
+                [yb, yb],
+                color=col,
+                linewidth=3.0,
+                solid_capstyle="butt",
+                zorder=4,
+            )
+        if (q.get("p50") or 0) > 0:
+            ax.scatter(
+                [np.log2(q["p50"])],
+                [yb],
+                s=16,
+                color="white",
+                edgecolor=col,
+                linewidth=1.2,
+                zorder=5,
+            )
+
+    ax.axvline(16.0, color="#2a78d6", linestyle="--", linewidth=1.0, alpha=0.85)
+    ax.text(
+        16.6,
+        min(3.1, max(0.0, len(models) - 0.85)),
+        r"$2^{16}$",
+        fontsize=7.3,
+        color="#2a78d6",
+        ha="left",
+        va="center",
+        fontweight="bold",
+    )
+    ax.set_yticks([i + 0.14 for i in range(len(models))])
+    ax.set_yticklabels(
+        [tf.MODEL_LABELS.get(m, m) for m in models], fontsize=7.6
+    )
+    ax.set_ylim(len(models) - 0.45, -0.58)
+    ax.tick_params(labelsize=7.5)
+    ax.set_title(
+        "(a) Checkpoints: distribution & span",
+        fontsize=8.2,
+        fontweight="bold",
+        pad=4,
+    )
     _style(ax)
+    ax.grid(True, axis="x", linestyle=":", alpha=0.7)
+    ax.grid(False, axis="y")
+
     for j, (k, _lab, col, _, _) in enumerate(presets):
         f = sweep[k]["functions"].get("inv_sqrt", {})
         iv = _domain(f["x"], f["rel_err"]) if "rel_err" in f else None
@@ -448,67 +578,168 @@ def plot_fig_range():
                 j,
                 np.log2(iv[1]) - np.log2(iv[0]),
                 left=np.log2(iv[0]),
-                height=0.6,
+                height=0.64,
                 color=col,
+                edgecolor="#333333",
+                linewidth=0.35,
             )
+    if len(presets) > 5:
+        axd.axhline(4.5, color="#cccccc", linestyle="--", linewidth=0.7)
+    axd.axvline(16.0, color="#2a78d6", ls="--", lw=1.0, alpha=0.85)
     axd.set_yticks(range(len(presets)))
-    axd.set_yticklabels([p[1] for p in presets], fontsize=7)
+    axd.set_yticklabels([p[1] for p in presets], fontsize=7.6)
     axd.invert_yaxis()
-    axd.set_xlabel(r"Row variance / mean square of the norm input ($\log_2$)")
-    axd.set_title(
-        r"Inputs where each preset's $x^{-1/2}$ is within 1%", fontsize=8
+    axd.set_xlim(-28.5, 26.5)
+    xticks = [-24, -16, -8, 0, 8, 16, 24]
+    axd.set_xticks(xticks)
+    axd.set_xticklabels(
+        [
+            r"$2^{-24}$",
+            r"$2^{-16}$",
+            r"$2^{-8}$",
+            r"$1$",
+            r"$2^{8}$",
+            r"$2^{16}$",
+            r"$2^{24}$",
+        ],
+        fontsize=7.4,
     )
+    axd.set_xlabel("Norm-input variance / mean square", fontsize=8.2)
+    axd.set_title(
+        r"(b) Presets: $<1\%$ accurate $x^{-1/2}$ domain",
+        fontsize=8.0,
+        fontweight="bold",
+        pad=4,
+    )
+    axd.grid(True, axis="x", linestyle=":", alpha=0.7)
     for side in ("top", "right"):
         axd.spines[side].set_visible(False)
-    fig.tight_layout()
+    fig.tight_layout(h_pad=0.9)
     _save(fig, "fig_range.pdf")
     return True
 
 
 def plot_fig_sweep():
-    """Relative error vs input magnitude: inv_sqrt and GeLU per preset."""
+    """Worst per-octave relative error vs magnitude (FSS vs non-FSS)."""
     d = load_json("range_study_cpu.json")
     if not d or not d.get("sweep"):
         return False
     sweep = d["sweep"]
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.8), dpi=300, sharey=True)
-    for ax, (fn, title) in zip(
-        axes,
-        (("inv_sqrt", r"$x^{-1/2}$"), ("gelu", "GeLU (both signs)")),
-        strict=False,
-    ):
-        for k, lab, col, mk, ls in PRESETS:
-            f = sweep.get(k, {}).get("functions", {}).get(fn, {})
-            if "rel_err" not in f:
-                continue
-            x, e = np.abs(np.asarray(f["x"])), np.asarray(f["rel_err"])
-            mags = np.unique(x)
-            worst = np.array([e[x == m].max() for m in mags])
-            ax.plot(
-                np.log2(mags),
-                np.clip(worst, 1e-7, 1e3),
-                color=col,
-                linestyle=ls,
-                marker=mk,
-                markersize=3,
-                markevery=8,
-                linewidth=1.2,
-                label=lab,
+    fig, axes = plt.subplots(
+        2, 2, figsize=(7.1, 3.55), dpi=300, sharex="col", sharey="row"
+    )
+    fss_set = {"spline", "fusefss", "sigma", "wave", "grotto"}
+    fss_specs = [p for p in PRESETS if p[0] in fss_set and p[0] != "spline"] + [
+        p for p in PRESETS if p[0] == "spline"
+    ]
+    nonfss_set = {"curl", "shaft", "poly", "crypten"}
+    nonfss_specs = [p for p in PRESETS if p[0] in nonfss_set] + [
+        p for p in PRESETS if p[0] == "spline"
+    ]
+    cols = (
+        (
+            "inv_sqrt",
+            r"$x^{-1/2}$",
+            [-16, -8, 0, 8, 16, 24],
+            [
+                r"$2^{-16}$",
+                r"$2^{-8}$",
+                r"$1$",
+                r"$2^{8}$",
+                r"$2^{16}$",
+                r"$2^{24}$",
+            ],
+            (-17.0, 25.0),
+        ),
+        (
+            "gelu",
+            "GeLU (both signs)",
+            [-4, 0, 4, 8, 12],
+            [r"$2^{-4}$", r"$1$", r"$2^{4}$", r"$2^{8}$", r"$2^{12}$"],
+            (-4.6, 14.6),
+        ),
+    )
+    rows = (
+        ("FSS presets", fss_specs, ("(a)", "(b)")),
+        ("Non-FSS (+ spline)", nonfss_specs, ("(c)", "(d)")),
+    )
+    seen_handles = {}
+    for r_idx, (row_tag, specs, panel_tags) in enumerate(rows):
+        for c_idx, (fn, fn_lbl, xticks, xtlabs, xlim) in enumerate(cols):
+            ax = axes[r_idx, c_idx]
+            ax.axhspan(8e-7, 0.01, color="#eef7f1", zorder=0)
+            ax.axhline(
+                0.01, color="#666666", linewidth=0.9, linestyle="--", zorder=2
             )
-        ax.set_yscale("log")
-        ax.axhline(0.01, color=MUTED, linewidth=0.8, linestyle=":")
-        ax.set_title(title, fontsize=9)
-        ax.set_xlabel(r"$\log_2 |x|$")
-        _style(ax)
-    axes[0].set_ylabel("Relative error (worst per magnitude)")
-    axes[1].legend(fontsize=6.5, frameon=False, ncol=2, loc="upper left")
-    fig.tight_layout()
+            for k, lab, col, mk, ls in specs:
+                f = sweep.get(k, {}).get("functions", {}).get(fn, {})
+                if "rel_err" not in f:
+                    continue
+                x_oct, y_plot = _octave_worst(f["x"], f["rel_err"])
+                is_spline = k == "spline"
+                is_grotto = k == "grotto"
+                mev = (
+                    (2, 4)
+                    if is_grotto
+                    else (
+                        (1, 3)
+                        if k == "crypten"
+                        else ((0, 3) if k == "poly" else (0, 4))
+                    )
+                )
+                (line,) = ax.plot(
+                    x_oct,
+                    y_plot,
+                    color=col,
+                    linestyle=ls,
+                    marker=mk,
+                    ms=4.4 if is_grotto else (3.6 if is_spline else 3.2),
+                    markerfacecolor="none" if is_grotto else col,
+                    markeredgewidth=1.1 if is_grotto else 0.7,
+                    markevery=mev,
+                    linewidth=2.0 if is_spline else 1.35,
+                    zorder=9 if is_grotto else (8 if is_spline else 4),
+                    label=lab,
+                )
+                if lab not in seen_handles:
+                    seen_handles[lab] = line
+            ax.set_yscale("log")
+            ax.set_ylim(7e-7, 1.8e2)
+            ax.set_yticks([1e-6, 1e-4, 1e-2, 1e0, 1e2])
+            ax.set_xlim(*xlim)
+            ax.set_xticks(xticks)
+            ax.set_xticklabels(xtlabs, fontsize=7.8)
+            ax.tick_params(labelsize=7.8)
+            ax.set_title(
+                f"{panel_tags[c_idx]} {fn_lbl} — {row_tag}",
+                fontsize=8.5,
+                fontweight="bold",
+                pad=4,
+            )
+            if r_idx == 1:
+                ax.set_xlabel(r"Input magnitude $|x|$", fontsize=8.3)
+            if c_idx == 0:
+                ax.set_ylabel("Worst rel. error", fontsize=8.3)
+            _style(ax)
+
+    ord_labs = [lab for _, lab, _, _, _ in PRESETS if lab in seen_handles]
+    fig.legend(
+        [seen_handles[lab] for lab in ord_labs],
+        ord_labs,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.995),
+        ncol=5,
+        frameon=False,
+        fontsize=7.8,
+        columnspacing=1.1,
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.87])
     _save(fig, "fig_sweep.pdf")
     return True
 
 
 def plot_fig_depth():
-    """Per-layer NMAE of the hidden state for whole decoder LMs."""
+    """Per-layer NMAE across presets plus zoomed bias/resolution controls."""
     d = load_json("llm_fidelity_cpu.json")
     if not d:
         return False
@@ -517,37 +748,161 @@ def plot_fig_depth():
     curves = tf.layer_curves(d)
     if not curves:
         return False
-    fig, axes = plt.subplots(
-        1, len(curves), figsize=(3.5 * len(curves), 2.8), dpi=300, squeeze=False
+    pref = {"smollm2_135m": 0, "qwen3_06b": 1}
+    model_items = sorted(
+        curves.items(), key=lambda kv: (pref.get(kv[0], 99), kv[0])
     )
-    for ax, (m, per) in zip(axes[0], curves.items(), strict=True):
-        for k, lab, col, mk, ls in PRESETS + DEPTH_CONTROLS:
+    ctrl_m, ctrl_per = next(
+        ((m, p) for m, p in model_items if m == "smollm2_135m"),
+        model_items[0],
+    )
+    has_controls = any(
+        k in ctrl_per for k in ("sigma_mid", "sigma_big", "spline_prob")
+    )
+    n_panels = len(model_items) + (1 if has_controls else 0)
+    draw_presets = [p for p in PRESETS if p[0] != "spline"] + [
+        p for p in PRESETS if p[0] == "spline"
+    ]
+    fig, axes = plt.subplots(
+        1,
+        n_panels,
+        figsize=(7.2 if n_panels >= 3 else 5.2, 2.85),
+        dpi=300,
+        squeeze=False,
+    )
+    axes_row = axes[0]
+    tags = ("(a)", "(b)", "(c)", "(d)")
+    seen_preset = {}
+    for ax_idx, (m, per) in enumerate(model_items):
+        ax = axes_row[ax_idx]
+        ax.axhspan(0.05, 25.0, color="#fdf0f0", zorder=0)
+        ax.axhline(
+            0.05, color="#888888", linewidth=0.9, linestyle="--", zorder=2
+        )
+        for k, lab, col, mk, ls in draw_presets:
             if k not in per:
                 continue
-            y = np.clip(np.asarray(per[k], float), 1e-7, 1e3)
-            ax.plot(
+            y = np.clip(np.asarray(per[k], float), 4e-4, 20.0)
+            is_spline = k == "spline"
+            is_grotto = k == "grotto"
+            mev = (
+                (3, 6)
+                if is_grotto or k == "crypten"
+                else (0, max(1, len(y) // 6))
+            )
+            (line,) = ax.plot(
                 np.arange(1, len(y) + 1),
                 y,
                 color=col,
                 linestyle=ls,
                 marker=mk,
-                markersize=3,
-                linewidth=1.2,
+                markersize=4.4 if is_grotto else (3.5 if is_spline else 3.0),
+                markerfacecolor="none" if is_grotto else col,
+                markeredgewidth=1.1 if is_grotto else 0.7,
+                markevery=mev,
+                linewidth=2.0 if is_spline else 1.25,
+                zorder=11 if is_grotto else (10 if is_spline else 4),
                 label=lab,
             )
+            if lab not in seen_preset:
+                seen_preset[lab] = line
         ax.set_yscale("log")
-        ax.set_title(tf.MODEL_LABELS.get(m, m), fontsize=9)
-        ax.set_xlabel("Layer")
+        ax.set_ylim(4e-4, 20.0)
+        if ax_idx > 0:
+            ax.set_yticklabels([])
+        ax.set_title(
+            f"{tags[ax_idx]} {tf.MODEL_LABELS.get(m, m)}",
+            fontsize=8.5,
+            fontweight="bold",
+            pad=4,
+        )
+        ax.set_xlabel("Layer", fontsize=8.3)
+        ax.tick_params(labelsize=7.8)
         _style(ax)
-    axes[0][0].set_ylabel("Hidden-state NMAE")
-    axes[0][-1].legend(fontsize=6.5, frameon=False, ncol=2)
-    fig.tight_layout()
+    axes_row[0].set_ylabel("Hidden-state NMAE", fontsize=8.3)
+
+    ctrl_handles = []
+    ctrl_labels = []
+    if has_controls:
+        ax_c = axes_row[-1]
+        for k, lab, col, mk, ls in DEPTH_ABLATION_SPECS:
+            if k not in ctrl_per:
+                continue
+            y = np.clip(np.asarray(ctrl_per[k], float), 6e-4, 4.0e-2)
+            is_spline = k == "spline"
+            (line,) = ax_c.plot(
+                np.arange(1, len(y) + 1),
+                y,
+                color=col,
+                linestyle=ls,
+                marker=mk,
+                markersize=3.6 if is_spline else 3.4,
+                markevery=4,
+                linewidth=2.0 if is_spline else 1.45,
+                zorder=10 if is_spline else 4,
+                label=lab,
+            )
+            ctrl_handles.append(line)
+            ctrl_labels.append(lab)
+        ax_c.set_yscale("log")
+        ax_c.set_ylim(6e-4, 3.8e-2)
+        ax_c.set_yticks([1e-3, 3e-3, 1e-2, 3e-2])
+        ax_c.set_yticklabels(["0.001", "0.003", "0.01", "0.03"], fontsize=7.6)
+        ax_c.set_title(
+            f"{tags[len(model_items)]} Bias vs. resolution",
+            fontsize=8.5,
+            fontweight="bold",
+            pad=4,
+        )
+        ax_c.set_xlabel(
+            f"Layer ({tf.MODEL_LABELS.get(ctrl_m, ctrl_m)})", fontsize=8.3
+        )
+        ax_c.tick_params(axis="x", labelsize=7.8)
+        _style(ax_c)
+
+    ord_labs = [lab for _, lab, _, _, _ in PRESETS if lab in seen_preset]
+    if has_controls:
+        fig.legend(
+            [seen_preset[lab] for lab in ord_labs],
+            ord_labs,
+            loc="upper center",
+            bbox_to_anchor=(0.35, 0.995),
+            ncol=5,
+            frameon=False,
+            fontsize=7.1,
+            columnspacing=0.85,
+            handletextpad=0.35,
+        )
+        fig.legend(
+            ctrl_handles,
+            ctrl_labels,
+            loc="upper center",
+            bbox_to_anchor=(0.84, 0.995),
+            ncol=2,
+            frameon=False,
+            fontsize=6.9,
+            columnspacing=0.7,
+            handletextpad=0.35,
+        )
+        fig.tight_layout(rect=[0, 0, 1, 0.80], w_pad=0.8)
+    else:
+        fig.legend(
+            [seen_preset[lab] for lab in ord_labs],
+            ord_labs,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.995),
+            ncol=5,
+            frameon=False,
+            fontsize=7.3,
+            columnspacing=1.0,
+        )
+        fig.tight_layout(rect=[0, 0, 1, 0.83])
     _save(fig, "fig_depth.pdf")
     return True
 
 
 def _plot_tradeoff_presets(presets, filename):
-    """Block MAE vs rounds on BERT-base; marker area proportional to key."""
+    """Block MAE vs rounds (and WAN link time when available) on BERT-base."""
     d = load_json("fss_modes_cpu.json")
     if not d:
         return False
@@ -564,26 +919,194 @@ def _plot_tradeoff_presets(presets, filename):
             print(f"fig_tradeoff: skipping {k} (missing {missing})")
     if not pts:
         return False
+
+    net_docs = (
+        {p: load_json(f"fss_net_{p}_cpu.json") for p in ("local", "lan", "wan")}
+        if filename == "fig_tradeoff.pdf"
+        else {}
+    )
+    has_net = (
+        len(net_docs) == 3
+        and all(net_docs.values())
+        and sum(
+            1
+            for k, *_ in pts
+            if all(
+                net_docs[p].get(k, {}).get("models", {}).get("bert_base")
+                for p in ("local", "lan", "wan")
+            )
+        )
+        >= 3
+    )
+
     keys = np.asarray([p[4]["key_bytes_1p_l128"] for p in pts], dtype=float)
-    area = 30 + 300 * keys / keys.max()
-    fig, ax = plt.subplots(figsize=(4.2, 3.0), dpi=300)
-    for (_, lab, col, mk, m), a in zip(pts, area, strict=True):
+    area = 35 + 280 * keys / max(keys.max(), 1.0)
+    if has_net:
+        fig, (ax, ax_net) = plt.subplots(
+            1,
+            2,
+            figsize=(7.0, 2.45),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.15, 1.0]},
+        )
+    else:
+        fig, ax = plt.subplots(figsize=(4.4, 3.0), dpi=300)
+        ax_net = None
+
+    label_offsets = {
+        "spline": (-6, -12),
+        "grotto": (6, 4),
+        "fusefss": (9, 3),
+        "wave": (6, -3),
+        "sigma": (5, 4),
+        "curl": (6, -3),
+        "shaft": (-16, -12),
+        "poly": (6, 4),
+        "crypten": (-42, -10),
+    }
+    for (k, lab, col, mk, m), a in zip(pts, area, strict=True):
+        rx = m["block_rounds"]
+        ry = m["mae"]
         ax.scatter(
-            m["block_rounds"],
-            m["mae"],
+            rx,
+            ry,
             s=a,
             color=col,
             marker=mk,
             edgecolor="white",
             linewidth=1.0,
-            label=lab,
-            zorder=3,
+            zorder=4 if k == "spline" else 3,
         )
+        dx, dy = label_offsets.get(k, (5, 3))
+        ax.annotate(
+            lab,
+            (rx, ry),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            fontsize=7.0,
+            fontweight="bold" if k == "spline" else "normal",
+            color=col if k != "wave" else "#9c6800",
+        )
+    ax.set_xscale("log")
     ax.set_yscale("log")
-    ax.set_xlabel("Rounds per block")
-    ax.set_ylabel("Block MAE")
-    ax.legend(fontsize=6.5, frameon=False, ncol=2, markerscale=0.5)
+    ymin = min(float(p[4]["mae"]) for p in pts) * 0.52
+    ymax = max(float(p[4]["mae"]) for p in pts) * 1.6
+    ax.set_ylim(ymin, ymax)
+    r_vals = [float(p[4]["block_rounds"]) for p in pts]
+    r_min, r_max = min(r_vals), max(r_vals)
+    ax.set_xlim(r_min * 0.78, r_max * 1.32)
+    xticks = [
+        r
+        for r in (20, 40, 60, 80, 120, 200)
+        if 0.8 * r_min <= r <= 1.25 * r_max
+    ]
+    if len(xticks) >= 2:
+        ax.set_xticks(xticks)
+        ax.set_xticklabels([str(x) for x in xticks], fontsize=7.8)
+    else:
+        ax.tick_params(axis="x", labelsize=7.8)
+    ax.minorticks_off()
+    ax.tick_params(axis="y", labelsize=7.8)
+    ax.set_xlabel("Rounds per block (log scale)", fontsize=8.5)
+    ax.set_ylabel("Block MAE", fontsize=8.5)
+    # Bubble-size key-size legend
+    for gb in (0.5, 1.5, 3.0):
+        sz = 35 + 280 * (gb * 1e9) / max(keys.max(), 1.0)
+        ax.scatter(
+            [],
+            [],
+            s=sz,
+            color="#bbbbbb",
+            edgecolor="#555555",
+            linewidth=0.7,
+            label=f"{gb:.1f} GB",
+        )
+    ax.legend(
+        title="Key / party",
+        title_fontsize=7.0,
+        fontsize=6.8,
+        frameon=False,
+        loc="upper left",
+        labelspacing=0.6,
+        handletextpad=0.5,
+    )
     _style(ax)
+    if has_net:
+        ax.set_title(
+            "(a) Error vs. rounds (area = key size)",
+            fontsize=8.8,
+            fontweight="bold",
+        )
+        net_pts = [
+            (k, lab, col)
+            for k, lab, col, _, _ in pts
+            if all(
+                net_docs[p].get(k, {}).get("models", {}).get("bert_base")
+                for p in ("local", "lan", "wan")
+            )
+        ]
+        # Sort by WAN block latency ascending (fastest at top)
+        net_pts.sort(
+            key=lambda it: net_docs["wan"][it[0]]["models"]["bert_base"][
+                "block_time_s"
+            ]
+        )
+        y = np.arange(len(net_pts))
+        h = 0.24
+        link_specs = (
+            ("local", "Local", "#9ecae1"),
+            ("lan", "LAN", "#4292c6"),
+            ("wan", "WAN", "#084594"),
+        )
+        for li, (p, plab, lcol) in enumerate(link_specs):
+            vals = [
+                net_docs[p][k]["models"]["bert_base"]["block_time_s"]
+                for k, _, _ in net_pts
+            ]
+            bars = ax_net.barh(
+                y + (li - 1) * h,
+                vals,
+                height=h,
+                color=lcol,
+                label=plab,
+                edgecolor="white",
+                linewidth=0.4,
+            )
+            if p == "wan":
+                for bar, val in zip(bars, vals, strict=True):
+                    ax_net.text(
+                        val * 1.08,
+                        bar.get_y() + bar.get_height() / 2,
+                        f"{val:.2f}s",
+                        va="center",
+                        ha="left",
+                        fontsize=6.6,
+                        color="#084594",
+                        fontweight="bold",
+                    )
+        ax_net.set_xscale("log")
+        ax_net.set_yticks(y)
+        ax_net.set_yticklabels([it[1] for it in net_pts], fontsize=7.6)
+        ax_net.invert_yaxis()
+        ax_net.set_xlabel("Block time (s, log scale)", fontsize=8.5)
+        ax_net.tick_params(axis="x", labelsize=7.8)
+        max_wan = max(
+            net_docs["wan"][k]["models"]["bert_base"]["block_time_s"]
+            for k, _, _ in net_pts
+        )
+        ax_net.set_xlim(right=max_wan * 2.8)
+        ax_net.legend(
+            fontsize=6.6,
+            frameon=False,
+            loc="upper right",
+        )
+        ax_net.set_title(
+            "(b) Link latency (BERT-base, 1 block)",
+            fontsize=8.8,
+            fontweight="bold",
+        )
+        _style(ax_net)
+
     fig.tight_layout()
     _save(fig, filename)
     return True

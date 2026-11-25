@@ -84,6 +84,12 @@ FINETUNE_MODELS = {
     },
 }
 REGIMES = ("lora", "full")
+NET_SPECS = {
+    "local": "local",
+    "lan": "lan",
+    "lan1g": (0.5, 1000.0),
+    "wan": "wan",
+}
 
 
 def model_label(name: str) -> str:
@@ -94,31 +100,49 @@ def model_label(name: str) -> str:
     )
 
 
+def _regime_lr(args, regime: str) -> float:
+    """Return SGD learning rate for `regime` (`full` uses smaller step)."""
+    if regime == "full":
+        lr_full = getattr(args, "lr_full", None)
+        return float(0.32 * args.lr if lr_full is None else lr_full)
+    return float(args.lr)
+
+
 def build_sequence_dataset(
     model_name: str, train_n: int, test_n: int, seed: int = 0
 ) -> dict:
     """Build a deterministic multi-token sequence classification dataset.
 
-    Generates `(N, seq_len, dim)` sequences where class identity depends on
-    mean-pooled token features plus pairwise token-interaction terms, so
-    attention and MLP layers can separate the classes cleanly.
+    Mixes orthonormal class prototypes with in-subspace overlap, sparse
+    non-adjacent token pairs, and heterogeneous sequence amplitudes so
+    LayerNorm, self-attention, and GeLU materially affect convergence.
     """
     sp = FINETUNE_MODELS[model_name]
     seq_len, dim, k_cls = sp["seq_len"], sp["dim"], sp["num_classes"]
     rng = np.random.default_rng([int(seed), 0x5E0DA7A, dim, seq_len])
 
-    # Teacher prototypes in input space
-    proto = rng.normal(0.0, 1.0 / math.sqrt(dim), size=(k_cls, dim)).astype(
-        np.float32
-    )
+    q, _ = np.linalg.qr(rng.normal(size=(dim, 3 * k_cls)).astype(np.float64))
+    proto = q[:, :k_cls].T.astype(np.float32)
+    pa = q[:, k_cls : 2 * k_cls].T.astype(np.float32)
+    pb = q[:, 2 * k_cls : 3 * k_cls].T.astype(np.float32)
     pos_w = np.linspace(0.5, 1.5, seq_len, dtype=np.float32)[None, :, None]
 
     out = {}
     for split, n in (("train", int(train_n)), ("test", int(test_n))):
         labels = rng.integers(0, k_cls, size=(n,), dtype=np.int64)
-        noise = rng.normal(0.0, 0.35, size=(n, seq_len, dim)).astype(np.float32)
-        signal = proto[labels][:, None, :] * pos_w * 2.2
-        x = (noise + signal).astype(np.float32)
+        x = rng.normal(0.0, 0.35, size=(n, seq_len, dim)).astype(np.float32)
+        jit = rng.normal(0.0, 0.62, size=(n, k_cls)).astype(np.float32) @ proto
+        x += (proto[labels] * 1.50 + jit)[:, None, :] * pos_w
+        p1 = rng.integers(0, seq_len // 2, size=(n,))
+        p2 = rng.integers(seq_len // 2, seq_len, size=(n,))
+        signs = rng.choice([-1.0, 1.0], size=(n,)).astype(np.float32)
+        idx = np.arange(n)
+        x[idx, p1] += 1.5 * signs[:, None] * pa[labels]
+        x[idx, p2] += 1.5 * signs[:, None] * pb[labels]
+        scales = (2.0 ** rng.uniform(-0.5, 1.2, size=(n, 1, 1))).astype(
+            np.float32
+        )
+        x = (x * scales).astype(np.float32)
         y = np.eye(k_cls, dtype=np.float32)[labels]
         out[split] = (np.ascontiguousarray(x), y, labels)
     return out
@@ -353,10 +377,11 @@ def run_plaintext_finetune(args) -> dict:
                     k: v for k, v in base_j.items() if not k.startswith("head.")
                 }
 
+            lr_r = _regime_lr(args, regime)
             vel = {k: jnp.zeros_like(v) for k, v in trainable.items()}
 
             @jax.jit
-            def _step(tr, vl, xb, yb, frozen=frozen):
+            def _step(tr, vl, xb, yb, frozen=frozen, lr_r=lr_r):
                 def _loss(p):
                     logits = _forward(p, frozen, xb)
                     return (
@@ -366,7 +391,7 @@ def run_plaintext_finetune(args) -> dict:
 
                 loss, grads = jax.value_and_grad(_loss)(tr)
                 new_vl = {k: args.momentum * vl[k] + grads[k] for k in tr}
-                new_tr = {k: tr[k] - args.lr * new_vl[k] for k in tr}
+                new_tr = {k: tr[k] - lr_r * new_vl[k] for k in tr}
                 return new_tr, new_vl, loss
 
             @jax.jit
@@ -441,7 +466,7 @@ def run_plaintext_finetune(args) -> dict:
     return out
 
 
-def _prix_finetune_party(mode_key: str, args) -> dict:
+def _prix_finetune_party(mode_key: str, args, phase: str = "both") -> dict:
     """Module-level party worker running PriX fine-tuning for `mode_key`."""
     import jax
 
@@ -479,6 +504,7 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
                 "regime": regime,
                 "variant": mode_key,
                 "variant_title": title,
+                "net": args.net,
                 "batch_size": args.batch_size,
                 "seq_len": seq_len,
                 "lr": args.lr,
@@ -488,7 +514,7 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
             }
 
             # 1. Step timing & pipelined training throughput across M
-            if args.iters:
+            if args.iters and phase in ("both", "timing"):
                 xb = ds["train"][0][: args.batch_size]
                 yb = ds["train"][1][: args.batch_size]
                 pipe_grid = {}
@@ -503,8 +529,9 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
                     res["trainable_params"] = int(
                         sum(p.nelement() for p in t_params)
                     )
+                    lr_r = _regime_lr(args, regime)
                     t_opt = prix.optim.SGD(
-                        t_params, lr=args.lr, momentum=args.momentum
+                        t_params, lr=lr_r, momentum=args.momentum
                     )
                     loss_fn = nn.CrossEntropyLoss()
                     xt = prix.array(xb, src=1)
@@ -608,7 +635,7 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
                 )
 
             # 2. Multi-epoch convergence run from exact `init_finetune_state`
-            if args.epochs:
+            if args.epochs and phase in ("both", "train"):
                 model, trainable = build_prix_finetune_model(
                     m_name, regime, st0, args.lora_rank
                 )
@@ -617,7 +644,9 @@ def _prix_finetune_party(mode_key: str, args) -> dict:
                     int(sum(p.nelement() for p in trainable)),
                 )
                 opt = prix.optim.SGD(
-                    trainable, lr=args.lr, momentum=args.momentum
+                    trainable,
+                    lr=_regime_lr(args, regime),
+                    momentum=args.momentum,
                 )
                 loss_fn = nn.CrossEntropyLoss()
                 train_m = (
@@ -774,7 +803,13 @@ def parse_args(argv=None):
         default="1,2",
         help="comma-separated MicroBatchPipeline depths M for step throughput",
     )
-    p.add_argument("--lr", type=float, default=0.05)
+    p.add_argument("--lr", type=float, default=0.025)
+    p.add_argument(
+        "--lr-full",
+        type=float,
+        default=None,
+        help="learning rate for full fine-tuning (default: 0.32 * --lr)",
+    )
     p.add_argument("--momentum", type=float, default=0.9)
     p.add_argument("--train-n", type=int, default=512)
     p.add_argument("--test-n", type=int, default=128)
@@ -787,7 +822,7 @@ def parse_args(argv=None):
         help="also record/replay full-step bundles for online_time_s",
     )
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--net", default="local", choices=["local", "lan", "wan"])
+    p.add_argument("--net", default="local", choices=list(NET_SPECS))
     p.add_argument(
         "--fss-prg",
         default="auto",
@@ -846,15 +881,66 @@ def main(argv=None):
     first_env = None
     for mode_key in args.modes:
         base_mode = variant_spec(mode_key)[0]
-        with prix.cfg.temp_override({}):
-            prix.cfg.load_config(base_mode)
-            provenance.use_simulated_dealer()
-            res = prix.run(
-                functools.partial(_prix_finetune_party, mode_key, args),
-                world_size=2,
-                transport="tcp",
-                network=args.net,
-            )
+        if args.net != "local" and args.iters and args.epochs:
+            # Measure step timing/pipelining over the emulated network link,
+            # while running multi-epoch SGD accuracy checks locally (identical
+            # shares and predictions, without compounding per-epoch WAN delay).
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(base_mode)
+                provenance.use_simulated_dealer()
+                res_time = prix.run(
+                    functools.partial(
+                        _prix_finetune_party, mode_key, args, "timing"
+                    ),
+                    world_size=2,
+                    transport="tcp",
+                    network=NET_SPECS[args.net],
+                )
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(base_mode)
+                provenance.use_simulated_dealer()
+                res_train = prix.run(
+                    functools.partial(
+                        _prix_finetune_party, mode_key, args, "train"
+                    ),
+                    world_size=2,
+                    transport="tcp",
+                    network="local",
+                )
+            if res_time["_env"]["cfg_hash"] != res_train["_env"]["cfg_hash"]:
+                raise RuntimeError(
+                    f"[{mode_key}] cfg_hash mismatch between timing and "
+                    "convergence phases"
+                )
+            for m_name, mod_dict in res_train.get("models", {}).items():
+                dst_mod = res_time.setdefault("models", {}).setdefault(
+                    m_name, {}
+                )
+                for reg, tr_res in mod_dict.items():
+                    dst = dst_mod.setdefault(reg, {})
+                    for k in (
+                        "curve",
+                        "test_acc",
+                        "steps",
+                        "order_sha",
+                        "train_wall_s",
+                    ):
+                        if k in tr_res:
+                            dst[k] = tr_res[k]
+                    dst.setdefault(
+                        "trainable_params", tr_res.get("trainable_params")
+                    )
+            res = res_time
+        else:
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(base_mode)
+                provenance.use_simulated_dealer()
+                res = prix.run(
+                    functools.partial(_prix_finetune_party, mode_key, args),
+                    world_size=2,
+                    transport="tcp",
+                    network=NET_SPECS[args.net],
+                )
         results["prix"][mode_key] = res
         if first_env is None:
             first_env = res.get("_env")

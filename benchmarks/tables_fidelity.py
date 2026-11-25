@@ -78,7 +78,7 @@ def _key(s):
 def texsci(x):
     """Format `x` for LaTeX math: plain in [0.01, 10^4), else m x 10^e."""
     if x is None or not math.isfinite(x):
-        return r"\infty"
+        return r"\text{div.}"
     if x == 0:
         return "0"
     if 1e-2 <= abs(x) < 1e4:
@@ -233,6 +233,24 @@ def range_tables(d):
     return dom_rows, stat_rows, macros
 
 
+def _fmt_kl(kl):
+    if kl is None or not math.isfinite(float(kl)) or float(kl) > 100.0:
+        return r"\text{div.}"
+    return texsci(kl)
+
+
+def _fmt_ppl(ppl):
+    if ppl is None or not math.isfinite(float(ppl)) or float(ppl) > 1e5:
+        return r"\text{div.}"
+    return f"{float(ppl):.2f}"
+
+
+def _llm_variant_order(keys):
+    order = list(PRESET_LABELS)
+    rank = {k: i for i, k in enumerate(order)}
+    return sorted(keys, key=lambda k: (rank.get(k, len(order)), k))
+
+
 def llm_tables(d):
     """Return (rows, macros) from llm_fidelity results."""
     rows, macros = [], {}
@@ -253,10 +271,16 @@ def llm_tables(d):
             share = r["layers"][-1].get("bias_share")
             slope_s = "--" if slope is None else f"{slope:.2f}"
             share_s = "--" if share is None else f"{100 * share:.0f}"
+            kl_s = _fmt_kl(r["kl_mean"])
+            ppl_s = _fmt_ppl(r["ppl_mpc"])
+            ppl_cell = (
+                f"${ppl_s}$ / {r['ppl_plain']:.2f}"
+                if ppl_s.startswith("\\")
+                else f"{ppl_s} / {r['ppl_plain']:.2f}"
+            )
             rows.append(
                 f"{MODEL_LABELS.get(m, m)} & {PRESET_LABELS.get(v, v)} & "
-                f"{agree:.1f} & ${texsci(r['kl_mean'])}$ & "
-                f"{r['ppl_mpc']:.2f} / {r['ppl_plain']:.2f} & "
+                f"{agree:.1f} & ${kl_s}$ & {ppl_cell} & "
                 f"${texsci(last)}$ & {slope_s} & {share_s} \\\\"
             )
             if slope is not None:
@@ -264,13 +288,115 @@ def llm_tables(d):
             if share is not None:
                 macros[f"{k}BiasShare"] = share_s
             macros[f"{k}Agree"] = f"{agree:.1f}"
-            macros[f"{k}Kl"] = texsci(r["kl_mean"])
-            macros[f"{k}Ppl"] = f"{r['ppl_mpc']:.2f}"
+            macros[f"{k}Kl"] = kl_s
+            macros[f"{k}Ppl"] = ppl_s
             macros[f"Llm{_key(m)}PplPlain"] = f"{r['ppl_plain']:.2f}"
             macros[f"{k}LastNmae"] = texsci(last)
         macros[f"Llm{_key(m)}Layers"] = str(e.get("n_layers", "?"))
         macros[f"Llm{_key(m)}Windows"] = str(e.get("n_seq", "?"))
     return rows, macros
+
+
+def llm_wide_table(d):
+    """Return `(colspec, body_tex, macros)` side-by-side layout for >= 2 LMs."""
+    models = [
+        m for m, e in d.items() if not m.startswith("_") and isinstance(e, dict)
+    ]
+    if len(models) < 2:
+        return None
+    # Keep canonical order (smollm2_135m then qwen3_06b first)
+    pref = {"smollm2_135m": 0, "qwen3_06b": 1}
+    models.sort(key=lambda m: (pref.get(m, 99), m))
+    _, macros = llm_tables(d)
+    all_vars = _llm_variant_order(
+        {v for m in models for v in d[m].get("variants", {})}
+    )
+    main_set = {
+        "spline",
+        "fusefss",
+        "sigma",
+        "wave",
+        "grotto",
+        "curl",
+        "shaft",
+        "poly",
+        "crypten",
+    }
+    main_vars = [v for v in all_vars if v in main_set]
+    ctrl_vars = [v for v in all_vars if v not in main_set]
+
+    def _model_hdr(m):
+        p_plain = next(
+            (
+                r["ppl_plain"]
+                for r in d[m].get("variants", {}).values()
+                if "ppl_plain" in r
+            ),
+            None,
+        )
+        p_txt = (
+            f" ($\\text{{PPL}}_{{\\text{{plain}}}} = {p_plain:.2f}$)"
+            if p_plain is not None
+            else ""
+        )
+        return (
+            rf"\multicolumn{{5}}{{c}}{{\textbf{{{MODEL_LABELS.get(m, m)}}}"
+            f"{p_txt}}}"
+        )
+
+    hdr1 = " & " + " & ".join(_model_hdr(m) for m in models) + r" \\"
+    cmid = " ".join(
+        rf"\cmidrule(lr){{{2 + 5 * i}-{6 + 5 * i}}}" for i in range(len(models))
+    )
+    sub = (
+        " & ".join(
+            [r"\textbf{Preset}"]
+            + [
+                r"\textbf{Agr.\ (\%)} & \textbf{KL} & \textbf{PPL} & "
+                r"\textbf{NMAE$_L$} & \textbf{$\gamma$ / Syst.}"
+                for _ in models
+            ]
+        )
+        + r" \\"
+    )
+
+    def _cells(r):
+        if not r:
+            return r"-- & -- & -- & -- & --"
+        if "error" in r:
+            return r"\multicolumn{5}{c}{failed}"
+        agree = f"{100 * r['top1_agree']:.1f}"
+        kl_s = _fmt_kl(r["kl_mean"])
+        ppl_raw = _fmt_ppl(r["ppl_mpc"])
+        ppl_s = f"${ppl_raw}$" if ppl_raw.startswith("\\") else ppl_raw
+        last = texsci(r["layers"][-1]["nmae"])
+        slope = growth_exponent([x["nmae"] for x in r["layers"]])
+        share = r["layers"][-1].get("bias_share")
+        slope_s = "--" if slope is None else f"{slope:.2f}"
+        share_s = "--" if share is None else f"{100 * share:.0f}\\%"
+        return (
+            f"{agree} & ${kl_s}$ & {ppl_s} & ${last}$ & {slope_s} / {share_s}"
+        )
+
+    lines = [hdr1, cmid, sub, r"\midrule"]
+    for group_idx, vlist in enumerate((main_vars, ctrl_vars)):
+        if not vlist:
+            continue
+        if group_idx > 0 and main_vars:
+            lines.append(r"\midrule")
+            lines.append(
+                rf"\multicolumn{{{1 + 5 * len(models)}}}{{@{{}}l}}"
+                r"{\textit{Accuracy \& truncation controls}} \\"
+            )
+        for v in vlist:
+            lab = PRESET_LABELS.get(v, v)
+            row = " & ".join(
+                [lab]
+                + [_cells(d[m].get("variants", {}).get(v)) for m in models]
+            )
+            lines.append(row + r" \\")
+    colspec = "@{}l" + "rrrrr" * len(models) + "@{}"
+    return colspec, "\n".join(lines) + "\n", macros
 
 
 def layer_curves(d):
@@ -295,25 +421,45 @@ BASELINE_SYSTEMS = (
 
 
 def baseline_rows(prix_glue, official):
-    """Rows comparing official artifacts with PriX on identical subsets.
+    r"""Rows comparing official artifacts with PriX on identical subsets.
 
     `prix_glue`: merged benchmark_glue results; `official`: list of
-    baseline result files (baselines/ schema). Rows keyed by GLUE run tag.
+    baseline result files (baselines/ schema). Rows are grouped by task with
+    `\multirow` spanning each task block.
     """
     runs = {}
     for doc in [prix_glue, *official]:
         for tag, run in (doc or {}).get("runs", {}).items():
-            runs.setdefault(tag, {}).update(run.get("variants", {}))
+            task = tag.split("_")[2].upper()
+            runs.setdefault(task, {}).update(run.get("variants", {}))
     rows, macros = [], {}
-    for tag in sorted(runs):
-        task = tag.split("_")[2].upper()
-        for key, label in BASELINE_SYSTEMS:
-            r = runs[tag].get(key)
-            if not r:
-                continue
+    for task in sorted(runs):
+        task_items = [
+            (key, label, runs[task][key])
+            for key, label in BASELINE_SYSTEMS
+            if runs[task].get(key)
+        ]
+        if not task_items:
+            continue
+        k_rows = len(task_items)
+        n_samp = task_items[0][2]["n_samples"]
+        same_n = all(it[2]["n_samples"] == n_samp for it in task_items)
+        if rows:
+            rows.append(r"\midrule")
+        for r_idx, (key, label, r) in enumerate(task_items):
             fin = r.get("finite_frac", 1.0)
+            task_col = (
+                rf"\multirow{{{k_rows}}}{{*}}{{\textbf{{{task}}}}}"
+                if r_idx == 0
+                else ""
+            )
+            n_col = (
+                rf"\multirow{{{k_rows}}}{{*}}{{{n_samp}}}"
+                if (r_idx == 0 and same_n)
+                else ("" if r["n_samples"] == n_samp else str(r["n_samples"]))
+            )
             rows.append(
-                f"{task} & {label} & {r['n_samples']} & "
+                f"{task_col} & {label} & {n_col} & "
                 f"{100 * r['task_acc']:.1f} & {100 * r['agreement']:.1f} & "
                 f"${texsci(r.get('logit_mae'))}$ & {100 * fin:.0f} \\\\"
             )

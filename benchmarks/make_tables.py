@@ -350,6 +350,9 @@ def geomean(xs):
 
 def sci(x):
     """Short scientific/decimal format used in the accuracy and FSS tables."""
+    if x is None or not math.isfinite(float(x)):
+        return "div."
+    x = float(x)
     if x == 0:
         return "0"
     if x >= 1e4:
@@ -362,6 +365,11 @@ def sci(x):
 
 def texsci(x):
     """Format float `x` as LaTeX scientific notation."""
+    if x is None or not math.isfinite(float(x)):
+        return r"\text{div.}"
+    x = float(x)
+    if x == 0:
+        return "0"
     m, e = f"{x:.2e}".split("e")
     return f"{m}\\text{{e}}{int(e)}"
 
@@ -725,18 +733,29 @@ def accuracy_table(a):
 
 
 # ----------------------------------------------------------------- FSS tables
-def fss_tables(d, d_online=None):
+def fss_tables(d, d_online=None, net_runs=None):
     """Write tab:fss_primitives and tab:keysize tables + BERT macros."""
     if d is None:
         return None
+    has_net = bool(net_runs and net_runs.get("lan") and net_runs.get("wan"))
+    net_entries = (
+        [
+            (f"net:{p}:{k}", v.get("_env") or env_of(net_runs[p]))
+            for p in ("lan", "wan")
+            for k, v in net_runs[p].items()
+            if not k.startswith("_") and isinstance(v, dict)
+        ]
+        if has_net
+        else []
+    )
     if not guard(
         "tab:fss_primitives/keysize/fss_bert_base",
-        variant_entries(d) + variant_entries(d_online, "online:"),
+        variant_entries(d) + variant_entries(d_online, "online:") + net_entries,
     ):
         return None
     prov_row(
         "tab:fss_primitives, tab:keysize, docs §2.1 table",
-        "benchmark_fss_modes.py",
+        "benchmark_fss_modes.py" + (" + run_network.sh" if has_net else ""),
         d,
     )
     cols = [c for c in FSS_COLS if c[0] in d]
@@ -1195,28 +1214,55 @@ def fss_tables(d, d_online=None):
             gpu_t = gpu_on[k]["models"]["bert_base"]["block_time_s"]
             gpu_t_str = f"{gpu_t:.3f}"
             macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
+        if has_net:
+            lan_m = (
+                (net_runs["lan"].get(k) or {})
+                .get("models", {})
+                .get("bert_base")
+            )
+            wan_m = (
+                (net_runs["wan"].get(k) or {})
+                .get("models", {})
+                .get("bert_base")
+            )
+            lan_s = (
+                f"{lan_m['block_time_s']:.2f}"
+                if lan_m and "block_time_s" in lan_m
+                else "--"
+            )
+            wan_s = (
+                f"{wan_m['block_time_s']:.2f}"
+                if wan_m and "block_time_s" in wan_m
+                else "--"
+            )
+            net_cols = f"{lan_s} & {wan_s} & "
+        else:
+            net_cols = ""
         row_s = (
             f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & "
-            f"{gpu_t_str} & {mae:.5f} \\\\"
+            f"{net_cols}{gpu_t_str} & {mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
         if k != "spline":
             sys_tex_rows.append(row_s)
+    net_hdr = r"\textbf{LAN (s)} & \textbf{WAN (s)} & " if has_net else ""
+    fss_colspec = "lrrrrrrrr" if has_net else "lrrrrrr"
     fss_header = (
         "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & "
         "\\textbf{Key GB} & \\textbf{CPU Time (s)} & "
+        f"{net_hdr}"
         f"\\textbf{{{gpu_label(gpu_on)} Online (s)}} & "
         "\\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
     write(
         os.path.join(TABLES, "fss_bert_base.tex"),
-        tabular("lrrrrrr", fss_header + "\n".join(tex_rows) + "\n"),
+        tabular(fss_colspec, fss_header + "\n".join(tex_rows) + "\n"),
     )
     if sys_tex_rows:
         write(
             os.path.join(TABLES, "sys_bert_base.tex"),
-            tabular("lrrrrrr", fss_header + "\n".join(sys_tex_rows) + "\n"),
+            tabular(fss_colspec, fss_header + "\n".join(sys_tex_rows) + "\n"),
         )
     # docs/benchmarks.md block
     desc = {
@@ -1389,10 +1435,9 @@ def fss_ablation_table(d):
     def _blk_time(m):
         return m.get("block_time_s", m.get("time_s"))
 
-    lines = []
-    for k, label in keys:
-        if k not in d or not isinstance(d[k], dict):
-            continue
+    label_map = dict(keys)
+
+    def _fmt_ab_row(k):
         m1 = d[k].get("models", {}).get("bert_base", {})
         m12 = d[k].get("models", {}).get("bert_base_full", {})
         r_val = _blk_rds(m1)
@@ -1411,12 +1456,116 @@ def fss_ablation_table(d):
         t_str = f"{t_val:.2f}" if t_val is not None else "--"
         mae1 = f"${texsci(m1['mae'])}$" if "mae" in m1 else "--"
         mae12 = f"${texsci(m12['mae'])}$" if "mae" in m12 else "--"
-        lines.append(
-            f"{label} & {rds} & {on_mb} & {key_gb} & {t_str} & "
+        return (
+            f"{label_map[k]} & {rds} & {on_mb} & {key_gb} & {t_str} & "
             f"{mae1} & {mae12} \\\\"
         )
-    if not lines:
+
+    def _render_grouped(groups):
+        out = []
+        for g_title, g_keys in groups:
+            g_rows = [
+                _fmt_ab_row(k)
+                for k in g_keys
+                if k in d and isinstance(d[k], dict)
+            ]
+            if not g_rows:
+                continue
+            if out:
+                out.append(r"\midrule")
+            if g_title:
+                out.append(
+                    rf"\multicolumn{{7}}{{@{{}}l}}{{\textit{{{g_title}}}}} \\"
+                )
+            out.extend(g_rows)
+        return out
+
+    main_groups = [
+        (
+            r"Spline gates \& functionality",
+            [
+                "spline",
+                "spline_narrow",
+                "spline_deg2",
+                "spline_grotto",
+                "spline_prob",
+            ],
+        ),
+        (
+            r"Table interpolation \& domain",
+            [
+                "table",
+                "table_bior",
+                "table_haar",
+                "table_lutonly",
+                "table_norange",
+            ],
+        ),
+        (
+            r"SIGMA \& non-FSS comparison axes",
+            ["sigma", "sigma_mid", "sigma_big", "curl_gmw", "curl", "curl_2r"],
+        ),
+    ]
+    full_groups = [
+        (
+            r"Spline \& 2PC FSS gates",
+            [
+                "spline",
+                "spline_narrow",
+                "spline_deg2",
+                "spline_grotto",
+                "wave",
+                "fusefss",
+                "grotto",
+            ],
+        ),
+        (
+            r"Cutoff-revealing $\mathsf{TruncPr}$ vs.\ $\Pi^{\text{ARS}}$",
+            [
+                "spline_prob",
+                "wave_prob",
+                "fusefss_prob",
+                "grotto_prob",
+                "sigma_prob",
+            ],
+        ),
+        (
+            r"Table interpolation \& domain",
+            [
+                "table",
+                "table_bior",
+                "table_haar",
+                "table_lutonly",
+                "table_norange",
+            ],
+        ),
+        (
+            r"SIGMA accuracy \& ring controls",
+            ["sigma", "sigma_mid", "sigma_big", "sigma_paper"],
+        ),
+        (
+            r"Non-FSS comparisons \& $\Pi_{\mathsf{Trunc}}$ truncation",
+            [
+                "curl_gmw",
+                "curl",
+                "curl_2r",
+                "curl_ars",
+                "poly",
+                "poly_ars",
+                "shaft",
+                "shaft_ars",
+                "crypten",
+                "crypten_ars",
+                "puma",
+            ],
+        ),
+    ]
+    lines = _render_grouped(main_groups)
+    full_lines = _render_grouped(full_groups)
+    if not lines and not full_lines:
         return
+    if not lines:
+        lines = full_lines
     if entries:
         prov_row(
             "tab:ablation",
@@ -1456,6 +1605,7 @@ def fss_ablation_table(d):
         if sp.get("key_bytes_1p_l128") and sb.get("key_bytes_1p_l128"):
             k_ratio = sp["key_bytes_1p_l128"] / sb["key_bytes_1p_l128"]
             macro("SplineVsSigmaBigKeyPct", f"{100 * (1 - k_ratio):.0f}")
+            macro("SplineVsSigmaBigKeyCmp", _key_cmp(k_ratio))
             macro(
                 "SigmaBigOverSplineKeyX",
                 f"{sb['key_bytes_1p_l128'] / sp['key_bytes_1p_l128']:.1f}",
@@ -1508,6 +1658,11 @@ def fss_ablation_table(d):
         os.path.join(TABLES, "fss_ablation.tex"),
         tabular("lrrrrrr", header + "\n".join(lines) + "\n"),
     )
+    if full_lines:
+        write(
+            os.path.join(TABLES, "fss_ablation_full.tex"),
+            tabular("lrrrrrr", header + "\n".join(full_lines) + "\n"),
+        )
 
 
 # ------------------------------------------------ markdown (docs/benchmarks.md)
@@ -2492,11 +2647,20 @@ def attribution_table():
                         continue
                     b = base.get("mae")
                     a = r.get("mae")
+                    bn = base.get("nmae")
+                    an = r.get("nmae")
                     # Override unsupported by mode; see direct inv_sqrt test.
                     if r.get("error"):
                         continue
                     rows.append(
-                        (ATTR_MODEL.get(m, m), variant, label, b, a, None)
+                        (
+                            ATTR_MODEL.get(m, m),
+                            variant,
+                            label,
+                            (b, bn),
+                            (a, an),
+                            None,
+                        )
                     )
     if not rows:
         return None
@@ -2533,18 +2697,25 @@ def attribution_table():
     def _escape_underscores(s):
         return s.replace("_", "\\_")
 
+    def _fmt_pair(pair):
+        mae, nmae = pair
+        m_s = fmt(mae)
+        if nmae is None:
+            return m_s
+        return f"{m_s} / {fmt(nmae)}"
+
     tex = [
         f"{m} & {_escape_underscores(v)} & {_sanitize_attr(lab)} & "
-        f"{fmt(b)} & {('error' if err else fmt(a))} \\\\"
+        f"{_fmt_pair(b)} & {('error' if err else _fmt_pair(a))} \\\\"
         for m, v, lab, b, a, err in rows
     ]
     write(
         os.path.join(TABLES, "attribution.tex"),
         tabular(
             "lllrr",
-            "Model & Mode & Change & Before & After \\\\\n\\midrule\n"
-            + "\n".join(tex)
-            + "\n",
+            r"\textbf{Model} & \textbf{Mode} & \textbf{Change} & "
+            r"\textbf{Before (MAE / NMAE)} & \textbf{After (MAE / NMAE)} \\"
+            "\n\\midrule\n" + "\n".join(tex) + "\n",
         ),
     )
     return True
@@ -3058,6 +3229,9 @@ def glue_tables():
             else:
                 rows = tables_glue.render(d)
                 spec = "llrrrrr"
+                if stem == "glue_full":
+                    for mk, mv in tables_glue.macros(d).items():
+                        macro(mk, mv)
         except _prov.ProvenanceError as e:
             REFUSED.append((f"tab:{stem}", str(e)))
             print(f"REFUSED [tab:{stem}] {e}", file=sys.stderr)
@@ -3139,20 +3313,30 @@ def llm_fidelity_tables():
     ]
     if not guard("tab:llm_fidelity", entries):
         return
-    rows, macros = tf.llm_tables(d)
-    for k, v in macros.items():
-        macro(k, v)
-    header = (
-        r"\textbf{Model} & \textbf{Preset} & \textbf{Top-1 agr.\ (\%)} & "
-        r"\textbf{KL} & \textbf{PPL (MPC / plain)} & "
-        r"\textbf{Last-layer NMAE} & \textbf{Growth exp.} & "
-        r"\textbf{Syst.\ (\%)} \\"
-        "\n\\midrule\n"
-    )
-    write(
-        os.path.join(TABLES, "llm_fidelity.tex"),
-        tabular("llrrrrrr", header + "\n".join(rows) + "\n"),
-    )
+    wide = tf.llm_wide_table(d)
+    if wide is not None:
+        colspec, body_tex, macros = wide
+        for k, v in macros.items():
+            macro(k, v)
+        write(
+            os.path.join(TABLES, "llm_fidelity.tex"),
+            tabular(colspec, body_tex),
+        )
+    else:
+        rows, macros = tf.llm_tables(d)
+        for k, v in macros.items():
+            macro(k, v)
+        header = (
+            r"\textbf{Model} & \textbf{Preset} & \textbf{Top-1 agr.\ (\%)} & "
+            r"\textbf{KL} & \textbf{PPL (MPC / plain)} & "
+            r"\textbf{Last-layer NMAE} & \textbf{Growth exp.} & "
+            r"\textbf{Syst.\ (\%)} \\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "llm_fidelity.tex"),
+            tabular("llrrrrrr", header + "\n".join(rows) + "\n"),
+        )
     prov_row("tab:llm_fidelity", "llm_fidelity.py", d, entries=entries)
 
 
@@ -3654,7 +3838,12 @@ def main(argv=None):
     acc_md = accuracy_table(load("accuracy_sweep.json"))
     fss_cpu = load("fss_modes_cpu.json")
     fss_cpu_on = _load_matching_online(fss_cpu, "fss_modes_cpu_online.json")
-    fss_md = fss_tables(fss_cpu, fss_cpu_on)
+    net_runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
+    fss_md = fss_tables(
+        fss_cpu,
+        fss_cpu_on,
+        net_runs=net_runs if all(net_runs.values()) else None,
+    )
     fss_ablation_table(load("fss_ablation_cpu.json"))
     docs_bench = os.path.join(ROOT, "docs", "benchmarks.md")
     if fss_md:

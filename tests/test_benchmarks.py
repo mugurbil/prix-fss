@@ -894,7 +894,9 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
                     "tiny_bert": {
                         "lora": {
                             "test_acc": 0.84,
+                            "rounds": 980,
                             "online_bytes_1p": 2_500_000.0,
+                            "key_bytes_1p_l128": 12_500_000_000.0,
                             "time_s": 0.20,
                             "peak_tokens_per_min": 48_000.0,
                             "pipeline_speedup": 1.45,
@@ -930,12 +932,16 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     }
     tex = tt.render_finetune(d)
     assert "PriX spline" in tex and "SIGMA" in tex and "LoRA" in tex
-    assert "48,000" in tex and "1.45$\\times$" in tex
+    assert "48,000" in tex and "980" in tex and "12.5" in tex
+    assert "1.45$\\times$" in tex
     md = tt.render_finetune_md(d)
     assert "| `tiny_bert` | LoRA | PriX spline |" in md
     mac = tt.finetune_macros(d)
     assert mac["FtTinyBertLoraSplineAcc"] == "84.00"
+    assert mac["FtTinyBertLoraSplineRounds"] == "980"
+    assert mac["FtTinyBertLoraSplineKeyGB"] == "12.5"
     assert mac["FtTinyBertLoraSplineTokMin"] == "48,000"
+    assert "FtNet" in mac
 
     p, td = _run_make_tables(tmp_path, {"training_finetune_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
@@ -1085,18 +1091,20 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
     assert (
         "bert\\_base" in pre_tex
         and "6,000" in pre_tex
+        and "5.00$\\times$" in pre_tex
         and "1.60$\\times$" in pre_tex
     )
     assert (
         "smollm2\\_block" in dec_tex
         and "1,000.0" in dec_tex
-        and "1.75$\\times$" in dec_tex
+        and "6.67$\\times$" in dec_tex
     )
     assert "92.0 (92%)" in ttp.render_prefill_md(d)
     assert "**1,000.0**" in ttp.render_decode_md(d)
     mac = ttp.macros(d)
     assert mac["TputPreBertBaseSplineWanPeakTokMin"] == "6,000"
     assert mac["TputDecSmollmTwoBlockSplineWanPeakTokMin"] == "1,000.0"
+    assert mac["TputDecSmollmTwoBlockSplineWanBatchX"] == "6.7"
 
     p, td = _run_make_tables(tmp_path, {"throughput_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
@@ -4301,6 +4309,7 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
         "modern",
         "glue_subset1000",
         "multihost",
+        "prg",
     ):
         assert dropped not in stages
     for kept in (
@@ -4310,7 +4319,6 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
         "dealer",
         "ablation",
         "glue_full",
-        "prg",
         "training_finetune",
         "trunc_failure",
         "real_weights",
@@ -4327,9 +4335,8 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
 
     tput_fn = re.search(r"^stage_throughput\(\) \{.*?^\}", src, re.M | re.S)
     assert tput_fn is not None
-    assert (
-        '--device "$DEVICE" --modes spline --nets local,lan,wan'
-        in tput_fn.group(0)
+    assert '--device "$DEVICE" --modes spline --nets lan,wan' in tput_fn.group(
+        0
     )
 
     ft_fn = re.search(
@@ -4337,6 +4344,7 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     )
     assert ft_fn is not None
     assert "--models bert_small --modes spline,sigma,crypten" in ft_fn.group(0)
+    assert "--net wan" in ft_fn.group(0)
     assert "--iters 3" in ft_fn.group(0)
 
     abl_fn = re.search(r"^stage_ablation\(\) \{.*?^\}", src, re.M | re.S)
@@ -4927,16 +4935,16 @@ def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
     # 2. prix.tex throughput decode macros match tables_throughput.macros()
     prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
     for key in (
-        "TputDecSmollmTwoBlockSplineLocalPeakTokMin",
+        "TputDecSmollmTwoBlockSplineLanPeakTokMin",
         "TputDecSmollmTwoBlockSplineWanPeakTokMin",
-        "TputDecSmollmTwoBlockSplineWanPipeX",
+        "TputDecSmollmTwoBlockSplineWanBatchX",
     ):
         assert f"\\res{{{key}}}" in prix_tex
     assert ttp._camel("smollm2_block") == "SmollmTwoBlock"
     # The registered name (after make_tables.macro) is the one prix.tex uses.
     monkeypatch.setattr(mt, "MACROS", {})
-    mt.macro(f"TputDec{ttp._camel('smollm2_block')}SplineLocalPeakTokMin", "1")
-    assert "TputDecSmollmTwoBlockSplineLocalPeakTokMin" in mt.MACROS
+    mt.macro(f"TputDec{ttp._camel('smollm2_block')}SplineLanPeakTokMin", "1")
+    assert "TputDecSmollmTwoBlockSplineLanPeakTokMin" in mt.MACROS
 
     # 3. benchmark_comparisons --online-only and cmp_micro_table formatting
     args = bc.parse_args(["--online-only", "--parties", "2,3"])
@@ -5043,3 +5051,119 @@ def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
     rs_src = open(os.path.join(BENCH, "run_studies.sh")).read()
     assert "benchmark_comparisons.py" in rs_src and "--online-only" in rs_src
     assert "--skip-micro --llm-models BertBase" in rs_src
+
+
+def test_step2_benchmark_fixes(tmp_path, monkeypatch):
+    """Verify sci/texsci inf/nan guards, GLUE macros, and ablation counts."""
+    import math
+    import subprocess
+
+    import benchmark_fss_modes as bfm
+    import make_tables as mt
+    import real_weights_attribution as ra
+    import tables_glue
+
+    from prix.models.gpt import GPTBlock
+
+    assert mt.sci(float("inf")) == "div."
+    assert mt.sci(float("nan")) == "div."
+    assert mt.texsci(float("inf")) == r"\text{div.}"
+    assert mt.texsci(float("nan")) == r"\text{div.}"
+    assert mt.texsci(0.0) == "0"
+    assert not math.isfinite(float("inf"))
+
+    gpt_blk, d, seq_len, n_layers, measured = bfm._build_model("gpt2_128")
+    assert isinstance(gpt_blk, GPTBlock)
+    assert (d, seq_len, n_layers, measured) == (768, 128, 12, None)
+    bert_blk, *_ = bfm._build_model("bert_base")
+    assert isinstance(bert_blk, bfm.TransformerBlock)
+
+    assert ("qwen3_06b", "sigma") not in ra.CASES
+    assert ("gemma3_270m", "spline") in ra.GEMMA_CASES
+
+    import benchmark_finetuning as bf
+    import numpy as np
+    import plot_paper as pp
+
+    a_ft = bf.parse_args(["--net", "wan"])
+    assert a_ft.net == "wan"
+    assert bf.NET_SPECS["lan1g"] == (0.5, 1000.0)
+    oct_x, oct_y = pp._octave_worst(
+        [1.0, 1.19, 2.0, -2.0], [1e-8, 5e-3, 1e-4, 2e-2]
+    )
+    assert np.allclose(oct_x, [0.0, 1.0])
+    assert np.allclose(oct_y, [5e-3, 2e-2])
+
+    glue_doc = {
+        "runs": {
+            "full_bert_base_rte": {
+                "model": "bert_base_rte",
+                "variants": {
+                    "spline": {"task_acc": 0.722, "agreement": 0.9964},
+                    "sigma": {"task_acc": 0.708, "agreement": 0.9675},
+                },
+            },
+            "subset_bert_base_mnli": {
+                "model": "bert_base_mnli",
+                "variants": {
+                    "spline": {"task_acc": 0.844, "agreement": 0.997},
+                    "sigma": {"task_acc": 0.831, "agreement": 0.972},
+                },
+            },
+        }
+    }
+    gmac = tables_glue.macros(glue_doc)
+    assert gmac["GlueRteSplineAgree"] == "99.6"
+    assert gmac["GlueRteSplineAcc"] == "72.2"
+    assert gmac["GlueMnliSigmaAgree"] == "97.2"
+    assert gmac["GlueMnliSigmaAcc"] == "83.1"
+    assert all(k.isalpha() for k in gmac)
+
+    out = subprocess.check_output(
+        [
+            "bash",
+            "-c",
+            'eval "$(sed -n "/^ablation_variants()/,/^}/p" '
+            'benchmarks/run_studies.sh)"; ablation_variants',
+        ],
+        cwd=ROOT,
+        env={**os.environ, "PY": sys.executable},
+        text=True,
+    )
+    variants = out.strip().splitlines()[-1].split(",")
+    assert len(variants) == 32
+
+    monkeypatch.setattr(mt, "TABLES", str(tmp_path))
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "REFUSED", [])
+    env_stub = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h",
+        "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
+    }
+    ab_doc = {
+        k: {
+            "_env": {**env_stub, "cfg_hash": f"h_{k}"},
+            "models": {
+                "bert_base": {
+                    "rounds": 44,
+                    "online_bytes_1p": 1e7,
+                    "key_bytes_1p_l128": 1e9,
+                    "time_s": 0.5,
+                    "mae": 1e-3,
+                },
+                "bert_base_full": {"mae": 2e-3},
+            },
+        }
+        for k in variants
+    }
+    mt.fss_ablation_table(ab_doc)
+    full_tex = (tmp_path / "fss_ablation_full.tex").read_text()
+    data_rows = [
+        ln
+        for ln in full_tex.splitlines()
+        if ln.endswith(r"\\")
+        and not ln.startswith((r"\multicolumn", r"\textbf"))
+    ]
+    assert len(data_rows) == 32

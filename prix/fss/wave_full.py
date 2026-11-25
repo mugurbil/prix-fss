@@ -19,13 +19,16 @@ from prix.fss import wave as _wave
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
 from prix.fss.primitives import DATATYPE
+from prix.fss.primitives import _aes128_grotto_window_parities_jax
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _prg2
 from prix.fss.primitives import _smask
+from prix.fss.primitives import _use_aes_fss
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.wave import _bior_coeffs
+from prix.fss.wave import _i64_binary_matmul
 from prix.fss.wave import _lut_chunk
 from prix.fss.wave import _lut_output
 from prix.fss.wave import _lut_scale_bits
@@ -51,26 +54,23 @@ def _u64_mask(bits: int):
     return jnp.uint64((1 << bits) - 1) if bits < 64 else ~jnp.uint64(0)
 
 
+@_fss_jit(static_argnames=("party_id", "nbits", "J", "j_depth"))
+def _grotto_window_parities_aes_jit(
+    e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
+):
+    e_u = jax.lax.bitcast_convert_type(e_val, jnp.uint64)
+    return _aes128_grotto_window_parities_jax(
+        e_u, s_init, cw_all, party_id, nbits, J, j_depth
+    )
+
+
 @_fss_jit(
     static_argnames=("party_id", "nbits", "J", "j_depth"), eager_aes=False
 )
-def grotto_window_parities_jit(
+def _grotto_window_parities_xla_jit(
     e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
 ):
-    """XOR shares of the window one-hot from one `nbits`-level DPF.
-
-    The DPF is for the point `alpha` (the mask). Segment `i < 2^J` is
-    `alpha in [E + i 2^j, E + (i + 1) 2^j)` (mod 2^nbits) for the public
-    `E = e_val`. With `Y_i = (E >> j) + i`, `P(Y) = 1{alpha >> j == Y}` and
-    `B(Y) = P(Y) 1{alpha mod 2^j >= E mod 2^j}`, segment `i` is
-    `B(Y_i) ^ P(Y_{i+1}) ^ B(Y_{i+1})` (Grotto's prefix parities). The
-    `2^J + 1` nodes `Y_i` lie in two adjacent blocks of `2^J` nodes at depth
-    `nbits - j`: each party descends to both block roots along their public
-    path, expands `J` levels, and walks the low `j` levels along `E mod 2^j`,
-    adding the right sibling's control bit whenever the path goes left.
-
-    Returns (2^J, N) uint64 bits.
-    """
+    """XLA implementation of `grotto_window_parities_jit` for ChaCha / GPU."""
     one = jnp.uint64(1)
     up = int(nbits) - int(J) - int(j_depth)
     n = e_val.shape[0]
@@ -126,6 +126,38 @@ def grotto_window_parities_jit(
         jnp.take_along_axis(B, idx, axis=0)
         ^ jnp.take_along_axis(P, idx + 1, axis=0)
         ^ jnp.take_along_axis(B, idx + 1, axis=0)
+    )
+
+
+def grotto_window_parities_jit(
+    e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
+):
+    """XOR shares of the window one-hot from one `nbits`-level DPF.
+
+    The DPF is for the point `alpha` (the mask). Segment `i < 2^J` is
+    `alpha in [E + i 2^j, E + (i + 1) 2^j)` (mod 2^nbits) for the public
+    `E = e_val`. With `Y_i = (E >> j) + i`, `P(Y) = 1{alpha >> j == Y}` and
+    `B(Y) = P(Y) 1{alpha mod 2^j >= E mod 2^j}`, segment `i` is
+    `B(Y_i) ^ P(Y_{i+1}) ^ B(Y_{i+1})` (Grotto's prefix parities). The
+    `2^J + 1` nodes `Y_i` lie in two adjacent blocks of `2^J` nodes at depth
+    `nbits - j`: each party descends to both block roots along their public
+    path, expands `J` levels, and walks the low `j` levels along `E mod 2^j`,
+    adding the right sibling's control bit whenever the path goes left.
+
+    Returns `(2^J, N)` uint64 bits.
+    """
+    if _use_aes_fss():
+        return _grotto_window_parities_aes_jit(
+            e_val,
+            s_init,
+            cw_all,
+            int(party_id),
+            int(nbits),
+            int(J),
+            int(j_depth),
+        )
+    return _grotto_window_parities_xla_jit(
+        e_val, s_init, cw_all, int(party_id), int(nbits), int(J), int(j_depth)
     )
 
 
@@ -188,10 +220,75 @@ def wave_full_gen_jit(
     )
 
 
-@_fss_jit(
-    static_argnames=("party_id", "nbits", "J", "j_depth", "linear"),
-    eager_aes=False,
-)
+@_fss_jit(static_argnames=("nbits", "J", "j_depth"), eager_aes=False)
+def _wave_full_pre_jit(x_open, nbits: int, J: int, j_depth: int):
+    """Prepare batched boundary threshold queries and low-bit split."""
+    mask = _u64_mask(nbits)
+    e = jax.lax.bitcast_convert_type(x_open, jnp.uint64) & mask
+    v_win = (e + (jnp.uint64(1) << jnp.uint64(J + j_depth))) & mask
+    v_half = (e + (jnp.uint64(1) << jnp.uint64(nbits - 1))) & mask
+    qs = (jnp.stack([v_win, v_half, e], axis=0) - jnp.uint64(1)) & mask
+    _, x_lo, z_lo = _split_wave_open_jit(x_open, int(J), np.int32(j_depth))
+    return v_win, v_half, e, qs, x_lo, z_lo
+
+
+@_fss_jit(static_argnames=("party_id", "J", "linear"), eager_aes=False)
+def _wave_full_r1_tail_jit(
+    seg,
+    lts,
+    v_win,
+    v_half,
+    e,
+    x_lo,
+    r_lo_sh,
+    borrow_sh,
+    c0_aug,
+    c1_aug,
+    d_aug,
+    t_sh,
+    j_depth_i32: jnp.ndarray,
+    party_id: int,
+    J: int,
+    linear: bool,
+):
+    first = jnp.uint64(1 if int(party_id) == 0 else 0)
+    q_win = jnp.where(v_win == jnp.uint64(0), first, lts[0])
+    q_half = jnp.where(v_half == jnp.uint64(0), first, lts[1])
+    q_e = jnp.where(e == jnp.uint64(0), first, lts[2])
+    right = q_win ^ q_half ^ jnp.where(v_win > v_half, first, jnp.uint64(0))
+    left = q_half ^ q_e ^ jnp.where(v_half > e, first, jnp.uint64(0))
+    p = jnp.concatenate([seg, right[None], left[None]], axis=0)
+    pid = jnp.asarray(party_id, dtype=jnp.int32)
+    if J <= 5:
+        v = p.astype(DATATYPE) * jnp.int64(1 - 2 * int(party_id))
+        u_sh = v.sum(axis=0)
+        a_sh = (v * c1_aug[:, None]).sum(axis=0)
+        b_sh = (v * c0_aug[:, None]).sum(axis=0)
+        d_sh = (v * d_aug[:, None]).sum(axis=0) if linear else None
+    else:
+        w_rows = [jnp.ones_like(c1_aug), c1_aug, c0_aug]
+        if linear:
+            w_rows.append(d_aug)
+        W = jnp.stack(w_rows, axis=0)
+        res = _i64_binary_matmul(W, p.astype(jnp.float64), pid)
+        u_sh, a_sh, b_sh = res[0], res[1], res[2]
+        d_sh = res[3] if linear else None
+
+    sh = jnp.clip(jnp.asarray(j_depth_i32, dtype=DATATYPE), 0, 63)
+    x_lsb_sh = r_lo_sh + (jnp.int64(1) << sh) * borrow_sh
+    if int(party_id) == 0:
+        x_lsb_sh = x_lsb_sh - jax.lax.bitcast_convert_type(x_lo, DATATYPE)
+    rows = [
+        u_sh + t_sh[0],
+        a_sh + t_sh[1],
+        b_sh + t_sh[2],
+        x_lsb_sh + t_sh[3],
+    ]
+    if linear:
+        rows.append(d_sh + t_sh[8])
+    return jnp.stack(rows, axis=0)
+
+
 def _wave_full_r1_jit(
     x_open,
     r_lo_sh,
@@ -212,47 +309,36 @@ def _wave_full_r1_jit(
     linear: bool,
 ):
     """Round 1: masked `(u, a, b, x_lsb[, d])` from one full-domain DPF."""
-    first = jnp.uint64(1 if int(party_id) == 0 else 0)
-    mask = _u64_mask(nbits)
-    e = jax.lax.bitcast_convert_type(x_open, jnp.uint64) & mask
-    seg = grotto_window_parities_jit(
-        x_open, s_dpf, cw_dpf, int(party_id), nbits, J, j_depth
+    v_win, v_half, e, qs, x_lo, z_lo = _wave_full_pre_jit(
+        x_open, int(nbits), int(J), int(j_depth)
     )
-
-    def q(v):  # XOR share of 1{alpha >= v}
-        lt = dpf_eval_lt_jit(
-            (v - jnp.uint64(1)) & mask, s_dpf, cw_dpf, int(party_id), nbits
-        )
-        return jnp.where(v == jnp.uint64(0), first, lt)
-
-    v_win = (e + (jnp.uint64(1) << jnp.uint64(J + j_depth))) & mask
-    v_half = (e + (jnp.uint64(1) << jnp.uint64(nbits - 1))) & mask
-    q_win, q_half, q_e = q(v_win), q(v_half), q(e)
-    right = q_win ^ q_half ^ jnp.where(v_win > v_half, first, jnp.uint64(0))
-    left = q_half ^ q_e ^ jnp.where(v_half > e, first, jnp.uint64(0))
-    p = jnp.concatenate([seg, right[None], left[None]], axis=0)
-    v = p.astype(DATATYPE) * jnp.int64(1 - 2 * int(party_id))
-    u_sh = v.sum(axis=0)
-    a_sh = (v * c1_aug[:, None]).sum(axis=0)
-    b_sh = (v * c0_aug[:, None]).sum(axis=0)
-
-    x_J, x_lo, z_lo = _split_wave_open_jit(x_open, int(J), np.int32(j_depth))
-    del x_J
+    seg = grotto_window_parities_jit(
+        x_open, s_dpf, cw_dpf, int(party_id), int(nbits), int(J), int(j_depth)
+    )
+    lts = dpf_eval_lt_jit(
+        qs, s_dpf[:, None, :], cw_dpf[:, :, None, :], int(party_id), int(nbits)
+    )
     borrow_sh = dcf_eval_arith_jit(
         z_lo, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, int(party_id), int(j_depth)
     )
-    x_lsb_sh = r_lo_sh + (jnp.int64(1) << jnp.int64(j_depth)) * borrow_sh
-    if int(party_id) == 0:
-        x_lsb_sh = x_lsb_sh - jax.lax.bitcast_convert_type(x_lo, DATATYPE)
-    rows = [
-        u_sh + t_sh[0],
-        a_sh + t_sh[1],
-        b_sh + t_sh[2],
-        x_lsb_sh + t_sh[3],
-    ]
-    if linear:
-        rows.append((v * d_aug[:, None]).sum(axis=0) + t_sh[8])
-    return jnp.stack(rows, axis=0)
+    return _wave_full_r1_tail_jit(
+        seg,
+        lts,
+        v_win,
+        v_half,
+        e,
+        x_lo,
+        r_lo_sh,
+        borrow_sh,
+        c0_aug,
+        c1_aug,
+        d_aug,
+        t_sh,
+        np.int32(j_depth),
+        int(party_id),
+        int(J),
+        bool(linear),
+    )
 
 
 @_fss_jit(static_argnames=("linear",), eager_aes=False)

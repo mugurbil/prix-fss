@@ -12,7 +12,7 @@
 #   bash benchmarks/run_studies.sh <stage> [<stage> ...]          # FULL runs (hours / days, see below)
 #   DEVICE=cuda bash benchmarks/run_studies.sh fss_main fss_baselines throughput
 #   SMOKE=1 bash benchmarks/run_studies.sh all                     # every stage in SMOKE mode
-#   SMOKE=1 bash benchmarks/run_studies.sh prg network
+#   SMOKE=1 bash benchmarks/run_studies.sh network                 # specific stage(s)
 #
 # Stages (FULL wall-time estimates on a 24-core Xeon @ 2.20 GHz, idle machine, AES PRG):
 #   smoke            end-to-end sanity in $OUT/smoke: FSS bench + real-weights + make_tables      (~5 min)
@@ -26,8 +26,6 @@
 #                    stratified, MODEL_MAX_SAMPLES= for all 9815) for spline and sigma, length-bucketed
 #                    batches, 8 shards (>=64 cores) / 4 shards, resumable, Linux only; accuracy only, so it
 #                    can run on a second machine                                  (~1 d, not yet measured)
-#   prg              {aes128, chacha12} (+ chacha20 if INCLUDE_CHACHA20=1) x {spline,
-#                    fusefss, sigma, wave, grotto}, bert_base only, 10 repeats                  (~2 h)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
 #                    local, lan, wan                                                            (~15 min)
 #   comparisons      comparison paper micro-benchmark: Pi_Cmp (2-round), Pi_Cmp^(3), GMW, DCF on
@@ -232,24 +230,24 @@ stage_training_mnist() {
 stage_training_finetune() {
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_finetuning.py --models tiny_bert --modes spline,sigma,crypten --regimes lora,full \
-      --train-n 16 --test-n 16 --batch-size 4 --microbatches 1,2 --epochs 1 --iters 2 \
+      --net lan --train-n 16 --test-n 16 --batch-size 4 --microbatches 1,2 --epochs 1 --iters 2 \
       $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
     return
   fi
   "$PY" benchmarks/benchmark_finetuning.py --models bert_small --modes spline,sigma,crypten \
-    --regimes lora,full --batch-size 16 --microbatches 1,2,4 --epochs 2 --iters 3 \
+    --regimes lora,full --net wan --batch-size 16 --microbatches 1,2 --epochs 2 --iters 3 \
     $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
 }
 
 stage_throughput() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets local,wan \
+    "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets lan,wan \
       --prefill-models bert_base --seq-len 16 --decode-models smollm2_block \
       --batch-sizes 1,4 --microbatches 1,2 --prompt-len 8 --new-tokens 3 \
       --warmup 1 --repeats 2 $PRG_FLAGS $LOADF --out "$OUT/throughput_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets local,lan,wan \
+  "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets lan,wan \
     --prefill-models bert_base,smollm2_135m --decode-models smollm2_block,gpt2_block \
     --batch-sizes 1,4,8,16 --microbatches 1,2,4 --prompt-len 64 --new-tokens 16 \
     --warmup 1 --repeats 5 $PRG_FLAGS $LOADF --out "$OUT/throughput_${DEV_TAG}_${HW_SLUG}.json"
@@ -376,7 +374,7 @@ stage_trunc_failure() {
   fi
   # Every preset uses prob / SIGMA-ARS truncation: rare events, 2 trials still yields >1e8 calls
   $T --layers 2,6,12 --trials 2 --seq 64 --stress --stress-n 2000 $PRG_FLAGS \
-    --out "$OUT/trunc_failure_prob_${CPU}.json"
+    --out "$OUT/trunc_failure_${CPU}.json"
 }
 
 stage_prg() {
@@ -605,7 +603,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main throughput comparisons dealer ablation glue_full prg training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
+STAGES_ALL="smoke fss_main throughput comparisons dealer ablation glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

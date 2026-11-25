@@ -339,14 +339,16 @@ FINETUNE_MODE_NAMES = {
     "poly": "Poly",
     "crypten": "CrypTen",
 }
-FINETUNE_COLSPEC = "lllrrrrrr"
+FINETUNE_COLSPEC = "lllrrrrrrrr"
 FINETUNE_HEADER = (
     "Model",
     "Regime",
     "Preset",
     "MPC acc (\\%)",
     "Plain acc (\\%)",
+    "Rounds",
     "Online MB",
+    "Key GB",
     "s/step",
     "Peak tok/min",
     "Pipe $\\times$",
@@ -357,7 +359,9 @@ FINETUNE_HEADER_MD = (
     "Preset",
     "MPC acc (%)",
     "Plain acc (%)",
+    "Rounds",
     "Online MB (1P)",
+    "Key GB (1P)",
     "s/step",
     "Peak tok/min",
     "Pipe speedup",
@@ -439,9 +443,15 @@ def render_finetune(results, exclude_modes=()):
     for m_name, regime, mode, r, plain_acc in rows:
         m_tex = m_name.replace("_", "\\_")
         reg_lbl = "LoRA" if regime == "lora" else "Full"
+        rds = f"{int(r['rounds']):,}" if r.get("rounds") is not None else "--"
         mb = (
             f"{r['online_bytes_1p'] / 1e6:.1f}"
             if r.get("online_bytes_1p") is not None
+            else "--"
+        )
+        kgb = (
+            f"{r['key_bytes_1p_l128'] / 1e9:.1f}"
+            if r.get("key_bytes_1p_l128") is not None
             else "--"
         )
         tpm = (
@@ -462,7 +472,9 @@ def render_finetune(results, exclude_modes=()):
                     FINETUNE_MODE_NAMES.get(mode, mode),
                     _f_acc(r.get("test_acc")),
                     _f_acc(plain_acc),
+                    rds,
                     mb,
+                    kgb,
                     _f_s(r.get("time_s")),
                     tpm,
                     px,
@@ -481,12 +493,18 @@ def render_finetune_md(results):
     if not rows:
         return ""
     hdr = FINETUNE_HEADER_MD
-    md = ["| " + " | ".join(hdr) + " |", "|---|---|---|" + "---:|" * 6]
+    md = ["| " + " | ".join(hdr) + " |", "|---|---|---|" + "---:|" * 8]
     for m_name, regime, mode, r, plain_acc in rows:
         reg_lbl = "LoRA" if regime == "lora" else "Full"
+        rds = f"{int(r['rounds']):,}" if r.get("rounds") is not None else "--"
         mb = (
             f"{r['online_bytes_1p'] / 1e6:.1f}"
             if r.get("online_bytes_1p") is not None
+            else "--"
+        )
+        kgb = (
+            f"{r['key_bytes_1p_l128'] / 1e9:.1f}"
+            if r.get("key_bytes_1p_l128") is not None
             else "--"
         )
         tpm = (
@@ -508,7 +526,9 @@ def render_finetune_md(results):
                     FINETUNE_MODE_NAMES.get(mode, mode),
                     _f_acc(r.get("test_acc")),
                     _f_acc(plain_acc),
+                    rds,
                     mb,
+                    kgb,
                     _f_s(r.get("time_s")),
                     tpm,
                     px,
@@ -530,6 +550,10 @@ def finetune_macros(results):
         tag = f"Ft{m_tag}{regime.capitalize()}{mode.capitalize()}"
         if r.get("test_acc") is not None:
             out[f"{tag}Acc"] = _f_acc(r["test_acc"])
+        if r.get("rounds") is not None:
+            out[f"{tag}Rounds"] = f"{int(r['rounds']):,}"
+        if r.get("key_bytes_1p_l128") is not None:
+            out[f"{tag}KeyGB"] = f"{r['key_bytes_1p_l128'] / 1e9:.1f}"
         if r.get("peak_tokens_per_min"):
             out[f"{tag}TokMin"] = f"{r['peak_tokens_per_min']:,.0f}"
         if r.get("time_s"):
@@ -546,6 +570,22 @@ def finetune_macros(results):
     if by_key:
         p_tex = pref_model.replace("_", "\\_")
         out["FtModel"] = f"\\texttt{{{p_tex}}}"
+        net_names = {
+            "local": "loopback",
+            "lan": "LAN",
+            "lan1g": "1G LAN",
+            "wan": "WAN",
+        }
+        first_r = next(
+            (r for _, _, _, r, _ in _finetune_rows(d) if isinstance(r, dict)),
+            {},
+        )
+        net_key = (
+            first_r.get("net")
+            or ((d.get("_meta") or {}).get("args") or {}).get("net")
+            or "wan"
+        )
+        out["FtNet"] = net_names.get(net_key, str(net_key))
     for mode in ("spline", "sigma", "crypten"):
         m_cap = mode.capitalize()
         for regime in ("lora", "full"):
@@ -555,6 +595,12 @@ def finetune_macros(results):
             r_cap = regime.capitalize()
             if r.get("test_acc") is not None:
                 out[f"Ft{m_cap}{r_cap}Acc"] = _f_acc(r["test_acc"])
+            if r.get("rounds") is not None:
+                out[f"Ft{m_cap}{r_cap}Rounds"] = f"{int(r['rounds']):,}"
+            if r.get("key_bytes_1p_l128") is not None:
+                out[f"Ft{m_cap}{r_cap}KeyGB"] = (
+                    f"{r['key_bytes_1p_l128'] / 1e9:.1f}"
+                )
             if r.get("peak_tokens_per_min"):
                 out[f"Ft{m_cap}{r_cap}TokMin"] = (
                     f"{r['peak_tokens_per_min']:,.0f}"
@@ -571,6 +617,25 @@ def finetune_macros(results):
     ):
         out["FtLoraVsFullOnlineX"] = (
             f"{r_full['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
+        )
+    r_cr = by_key.get((pref_model, "lora", "crypten"))
+    if (
+        r_lora
+        and r_cr
+        and r_lora.get("online_bytes_1p")
+        and r_cr.get("online_bytes_1p")
+    ):
+        out["FtCryptenVsSplineOnlineX"] = (
+            f"{r_cr['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
+        )
+    if (
+        r_lora
+        and r_cr
+        and r_lora.get("key_bytes_1p_l128")
+        and r_cr.get("key_bytes_1p_l128")
+    ):
+        out["FtSplineVsCryptenKeyX"] = (
+            f"{r_lora['key_bytes_1p_l128'] / r_cr['key_bytes_1p_l128']:.1f}"
         )
     for mode in ("sigma", "crypten"):
         rl = by_key.get((pref_model, "lora", mode))

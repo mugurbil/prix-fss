@@ -419,6 +419,7 @@ class TestGrottoWindowParities(unittest.TestCase):
         with prix.cfg.temp_override({"mpc.fss_prg": prg}):
             for nbits, J, j_depth in (
                 (64, 4, 7),
+                (64, 0, 64),
                 (30, 5, 0),
                 (20, 3, 17),
                 (12, 4, 8),

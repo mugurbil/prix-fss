@@ -495,18 +495,27 @@ def _build_model(mname):
         n_extrap = _LAYER_PLAN.get(base, {}).get("n_moe_layers", n_layers)
         return factory(1), d, L, n_extrap, None
     d, h, ffn, L, n_layers = MODELS[base]
-    # Stack block n_layers times for a measured (not extrapolated) encoder.
+    # Use Pre-LN causal GPTBlock for gpt2_* and bidirectional Post-LN
+    # TransformerBlock for bert_*. Stack n_layers times for *_full.
+    if base.startswith("gpt2"):
+        from prix.models.gpt import GPTBlock
+
+        def make_blk():
+            return GPTBlock(d, h)
+    else:
+
+        def make_blk():
+            return TransformerBlock(d, h, ffn)
+
     if full:
         return (
-            nn.Sequential(
-                *[TransformerBlock(d, h, ffn) for _ in range(n_layers)]
-            ),
+            nn.Sequential(*[make_blk() for _ in range(n_layers)]),
             d,
             L,
             n_layers,
             n_layers,
         )
-    return TransformerBlock(d, h, ffn), d, L, n_layers, None
+    return make_blk(), d, L, n_layers, None
 
 
 def _fmt_primitive(name, st):

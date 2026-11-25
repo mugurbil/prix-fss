@@ -141,6 +141,10 @@ def _bind_aes(lib):
             [u64_p, u64_p, u64_p, u64_p, ctypes.c_void_p, sz, ci, ci, ci, ci],
             ci,
         ),
+        "prix_aes128_grotto_window_parities": (
+            [u64_p, u64_p, u64_p, u64_p, sz, ci, ci, ci, ci],
+            ci,
+        ),
         "prix_aes128_vdcf_gen": (
             [u64_p, i64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci],
             ci,

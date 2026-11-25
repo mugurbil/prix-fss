@@ -26,6 +26,7 @@ from prix.array import _defer_gemm_shift
 import prix.communicator as comm
 from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.config import cfg
+from prix.config.config import SIGMA_ARS_MODES
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
 from prix.distributed.sharding import infer_triple_devices
@@ -286,6 +287,48 @@ class PipelinedLinearExecutor:
                         m,
                         is_rank0,
                     )
+                if comm.fss_active(cfg.encoder.truncation in SIGMA_ARS_MODES):
+                    from prix.fss.truncation import _ARS_GAP_BITS
+
+                    m = (
+                        (x_k.precision + w_t.precision - f_cfg)
+                        if deferred
+                        else int(w_t.precision)
+                    )
+                    if m <= 0 or int(out.share.size) == 0:
+                        return ("done", out)
+                    ringprobe.record("trunc_prob", out.share)
+                    round_nearest = cfg.encoder.truncation == "sigma_ars"
+                    party_id = comm.get().get_rank()
+                    out_shape = out.size()
+                    x_flat = out.share.reshape(-1)
+                    key = dealer.generate_sigma_tr_key(
+                        out_shape, j_depth=m, device=out.device, with_msb=True
+                    )
+                    r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh = (
+                        key
+                    )
+                    offset = (1 << _ARS_GAP_BITS) + (
+                        (1 << (m - 1)) if round_nearest else 0
+                    )
+                    shifted = x_flat + jnp.int64(offset) if is_rank0 else x_flat
+                    t_handle = comm.get().all_reduce(
+                        shifted + r_sh.reshape(-1), op="sum", async_op=True
+                    )
+                    return (
+                        "sigma_ars_async",
+                        out,
+                        t_handle,
+                        r_hi_sh,
+                        msb_sh,
+                        s_dcf,
+                        cw_dcf,
+                        v_cw_dcf,
+                        g_cw_dcf,
+                        m,
+                        party_id,
+                        out_shape,
+                    )
                 return (
                     "sync_trunc",
                     out,
@@ -314,6 +357,46 @@ class PipelinedLinearExecutor:
                     m,
                     bits=True,
                     l=62,
+                )
+                out = Array.from_shares(
+                    y_share, precision=out.precision, device=out.device
+                )
+            elif tag == "sigma_ars_async":
+                from prix.fss.truncation import _sigma_ars_eval_jit
+
+                (
+                    _,
+                    out,
+                    t_handle,
+                    r_hi_sh,
+                    msb_sh,
+                    s_dcf,
+                    cw_dcf,
+                    v_cw_dcf,
+                    g_cw_dcf,
+                    m,
+                    party_id,
+                    out_shape,
+                ) = r2_item
+                x_hat = t_handle.wait()
+                y_share = _sigma_ars_eval_jit(
+                    x_hat,
+                    r_hi_sh.reshape(-1),
+                    msb_sh.reshape(-1),
+                    s_dcf,
+                    cw_dcf,
+                    v_cw_dcf,
+                    g_cw_dcf,
+                    party_id,
+                    m,
+                ).reshape(out_shape)
+                ringprobe.record_trunc_outcome(
+                    ringprobe.trunc_tag("trunc_sigma"),
+                    out.share,
+                    y_share,
+                    m,
+                    bits=True,
+                    l=ringprobe.SIGMA_ARS_L,
                 )
                 out = Array.from_shares(
                     y_share, precision=out.precision, device=out.device
