@@ -12,9 +12,12 @@ body:
     attributes:
       label: Protocol mode
       options:
-        - default
-        - wave
+        - spline (default)
+        - step
         - sigma
+        - fusefss
+        - wave
+        - grotto
         - curl
         - shaft
         - poly
@@ -23,13 +26,14 @@ body:
     validations:
       required: true
   - type: dropdown
-    id: provider
+    id: dealer
     attributes:
-      label: Randomness provider
+      label: Correlated-randomness dealer
       options:
-        - TFP (simulated dealer)
-        - TTP (online dealer)
-        - prix.dealer (offline dealer)
+        - online (default)
+        - offline
+        - files
+        - simulated
         - N/A
     validations:
       required: true
@@ -39,8 +43,9 @@ body:
       label: Hardware backend
       options:
         - CPU
-        - CUDA GPU
-        - Cloud TPU
+        - NVIDIA GPU (CUDA)
+        - Google TPU
+        - Apple Silicon (Metal)
     validations:
       required: true
   - type: textarea
