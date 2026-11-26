@@ -61,7 +61,8 @@
 #   OUT           results directory (FULL default: benchmarks/results; SMOKE default: /tmp/prix_smoke_<date>)
 #   PRG_FLAGS     PRG flags passed to every MPC driver (CPU default: --fss-prg auto --prng aes128;
 #                 cuda/tpu default: --fss-prg auto --prng auto)
-#   PRIX_PIN_CORES  core pinning in prix.runtime.launcher (FULL CPU default: 1)
+#   PRIX_PIN_CORES  core pinning in prix.runtime.launcher (FULL CPU default: 1 on
+#                 Linux; unset elsewhere, since pinning needs os.sched_setaffinity)
 #   PRIX_LOAD_WAIT_S  seconds a timing run waits for loadavg_1m to fall below --max-load before
 #                 aborting (FULL default: 900)
 #   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
@@ -96,7 +97,8 @@ if [[ "$SMOKE" == "1" ]]; then
 else
   OUT="${OUT:-$ROOT/benchmarks/results}"
   IGNORE_LOAD="${IGNORE_LOAD:-0}"
-  if [[ "$DEVICE" == "cpu" ]]; then
+  # Core pinning needs os.sched_setaffinity, which exists only on Linux.
+  if [[ "$DEVICE" == "cpu" && "$(uname -s)" == "Linux" ]]; then
     export PRIX_PIN_CORES="${PRIX_PIN_CORES:-1}"
   fi
   # A run that directly follows another waits for the lingering load to fall.

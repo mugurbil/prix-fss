@@ -5167,3 +5167,49 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         and not ln.startswith((r"\multicolumn", r"\textbf"))
     ]
     assert len(data_rows) == 32
+
+
+def _timed_skew_party():
+    """Time a 0-round and a 1-round op with and without replay."""
+    import benchmark_fss_modes as bfm
+
+    import prix
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    x = prix.array(np.ones(16, np.float32), src=0)
+
+    def open_once():
+        x.reconstruct()
+        return x
+
+    out = {}
+    prev = bfm.ONLINE_ONLY
+    try:
+        for online_only in (False, True):
+            bfm.ONLINE_ONLY = online_only
+            for name, fn in (("noop", lambda: x), ("open1", open_once)):
+                _, st = bfm._timed(fn, 3, c)
+                out[(name, online_only)] = (st["rounds"], st["time_s"])
+    finally:
+        bfm.ONLINE_ONLY = prev
+    return out
+
+
+def test_timed_latency_is_linear_in_rounds_under_emulation():
+    """Regression: barrier skew and the replay pairing check stay untimed.
+
+    The all-to-all barrier can release parties up to one link delay apart,
+    and entering dealer.replay() exchanges bundle ids; either one inside the
+    timed region made a 1-round protocol measure like a 2-round one.
+    """
+    import prix
+
+    lat = 0.04
+    res = prix.run(_timed_skew_party, world_size=2, network=(lat * 1e3, None))
+    for online_only in (False, True):
+        rounds0, t0 = res[("noop", online_only)]
+        rounds1, t1 = res[("open1", online_only)]
+        assert (rounds0, rounds1) == (0, 1)
+        assert t0 < 0.25 * lat, (online_only, t0)
+        assert 0.9 * lat < t1 < 1.5 * lat, (online_only, t1)
