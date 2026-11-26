@@ -58,6 +58,7 @@ VARIANTS = {
     "grotto": ("grotto", {}),
     "sigma": ("sigma", {}),
     "fusefss": ("fusefss", {}),
+    "step": ("step", {}),
     "curl": ("curl", {}),
     "shaft": ("shaft", {}),
     "poly": ("poly", {}),

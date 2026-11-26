@@ -5131,7 +5131,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         text=True,
     )
     variants = out.strip().splitlines()[-1].split(",")
-    assert len(variants) == 32
+    assert len(variants) == 35
 
     monkeypatch.setattr(mt, "TABLES", str(tmp_path))
     monkeypatch.setattr(mt, "MACROS", {})
@@ -5166,7 +5166,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         if ln.endswith(r"\\")
         and not ln.startswith((r"\multicolumn", r"\textbf"))
     ]
-    assert len(data_rows) == 32
+    assert len(data_rows) == 35
 
 
 def _timed_skew_party():
@@ -5262,3 +5262,52 @@ def test_cmp_rowmax_table_and_driver(tmp_path):
     assert r"$\Pi_{\mathsf{Cmp}}$ (2-round) & 14 & 1172.0 & 154432.0" in tex
     assert "GMW carry-lookahead & 70 / 119 & 25400.0" in tex
     assert "& 325.0 & 344.0" in tex
+
+
+def test_pareto_sweep_variants_are_valid():
+    """Every resolution-sweep point loads, changes only read size keys."""
+    import re
+
+    sys.path.insert(0, BENCH)
+    import variants_sweep as vs
+
+    import prix
+    from prix.config.config import METHOD_KEYS
+
+    assert set(vs.SWEEP_LEVELS) == {
+        "spline",
+        "grotto",
+        "fusefss",
+        "sigma",
+        "wave",
+        "step",
+        "curl",
+    }
+    assert len(vs.SWEEP_VARIANTS) >= 25
+    size_keys = set(vs._BITS_KEYS + vs._FLOAT_KEYS + vs._PIECE_KEYS)
+    for name, (mode, ov, desc) in vs.SWEEP_VARIANTS.items():
+        preset, lvl = vs.sweep_level(name)
+        assert preset == mode and lvl != 0.0 and desc, name
+        assert ov, name
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config(mode)
+            for key, val in ov.items():
+                _, fn, k = key.split(".")
+                assert k in size_keys, key
+                method = str(getattr(prix.cfg.functions, fn).method)
+                assert k in METHOD_KEYS[fn][method], (name, key, method)
+                assert val != getattr(getattr(prix.cfg.functions, fn), k)
+            with prix.cfg.temp_override(ov):
+                for key, val in ov.items():
+                    _, fn, k = key.split(".")
+                    assert getattr(getattr(prix.cfg.functions, fn), k) == val
+    # Level +1 doubles piece counts and adds one table bit.
+    sp = vs.sweep_overrides("spline", 1.0)
+    assert sp["functions.gelu.spline_intervals"] == 48
+    cu = vs.sweep_overrides("curl", 1.0)
+    assert cu["functions.gelu.bior_size_bits"] == 5
+    # The pareto stage runs every point and is part of the full study list.
+    src = open(os.path.join(BENCH, "run_studies.sh")).read()
+    assert re.search(r"^stage_pareto\(\) \{", src, re.M)
+    stages = re.search(r'^STAGES_ALL="([^"]+)"', src, re.M).group(1).split()
+    assert stages.index("pareto") == stages.index("ablation") + 1

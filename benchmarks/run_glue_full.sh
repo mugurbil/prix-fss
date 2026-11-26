@@ -16,7 +16,7 @@
 #                   1000-example MNLI-m sample (MODEL_MAX_SAMPLES=bert_base_mnli=1000; set it empty for
 #                   all 9815) for VARIANTS=spline,sigma (+ the fp32 plaintext reference, always included)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
-#                   VARIANTS=wave,grotto,sigma,curl,shaft,poly (override with VARIANTS=...)
+#                   VARIANTS=wave,grotto,sigma,step,curl,shaft,poly (override with VARIANTS=...)
 #   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, spline variant (< 5 min)
 #
 # Env knobs: NUM_SHARDS, CORES_PER_SHARD, MODELS, VARIANTS, BATCH_SIZE (16), SEQ_LEN (128; SMOKE 64), SEED (0),
@@ -73,7 +73,7 @@ elif [ "$MODE" = "FULL" ]; then
 elif [ "$MODE" = "SUBSET1000" ]; then
   NUM_SHARDS=${NUM_SHARDS:-4}
   MODELS=${MODELS:-bert_base_rte,bert_base_mrpc,bert_base_sst2,bert_base_mnli}
-  VARIANTS=${VARIANTS:-wave,grotto,sigma,curl,shaft,poly}
+  VARIANTS=${VARIANTS:-wave,grotto,sigma,step,curl,shaft,poly}
   SEQ_LEN=${SEQ_LEN:-128}
   MAX_SAMPLES=${MAX_SAMPLES:-1000}
   SAMPLE=stratified

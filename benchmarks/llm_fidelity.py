@@ -57,6 +57,7 @@ DEFAULT_VARIANTS = (
     "sigma",
     "wave",
     "grotto",
+    "step",
     "curl",
     "shaft",
     "poly",

@@ -26,7 +26,8 @@ Groups:
     (degree-2 activation and exp gates with fewer intervals: lower per-gate
     error for a larger key and a wider output truncation), spline_grotto
     (Grotto's one-DPF piece selection and sign-corrected product instead of
-    the vector DCF), sigma_mid
+    the vector DCF), fusefss_matched (FuseFSS's m-DCF gates on spline's
+    function settings: the equal-function protocol control), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near spline's accuracy);
   * truncation axis: every FSS preset truncates with SIGMA's ARS and shifts
@@ -42,6 +43,9 @@ Groups:
     functionality); <preset>_ars (curl_ars, poly_ars, shaft_ars, crypten_ars)
     swaps in PriX's N-party 2-round Pi_Trunc and exact LUT indexing (the
     standard functionality);
+  * step_prob: the step preset (standard Step-ARS) with probabilistic TruncPr
+    for products (Curl's cutoff-revealing functionality), keeping exact LUT
+    indexing;
   * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_Cmp^(3) back to
     8-round GMW carry-lookahead comparisons (matching upstream jimouris/curl
     for pure compiler-isolation decomposition), and `curl_2r` selects the
@@ -157,6 +161,51 @@ _FUSEFSS_PROB = {
 for _fn in ("gelu", "silu", "erf", "sigmoid_tanh"):
     _FUSEFSS_PROB[f"functions.{_fn}.dmpf_poly_bits"] = 11
 
+# fusefss_matched: FuseFSS's m-cutpoint DMPF gates on spline's function
+# settings (degree, interval count, bound, input domain, coefficient and
+# polynomial bits for every activation and exp; spline's Wave-indexed
+# `spline_lut` tables for log/sqrt/trigonometry; 48-bit FSS comparisons), so
+# what remains against `spline` is the piece-selection protocol (m DCFs at the
+# masked cutpoints vs. one mask-monomial vector DCF), FuseFSS's uniform piece
+# placement and fits, its log-spaced power gates, and the gate truncation that
+# spline defers into the next product.
+_FUSEFSS_MATCHED = {
+    "encoder.lut_indexing": "wave",
+    "encoder.lut_scale_bits": 12,
+    "encoder.lut_defer_shift": True,
+    "mpc.fss_bits": 48,
+    "functions.exp.dmpf_degree": 1,
+    "functions.exp.dmpf_intervals": 32,
+    "functions.exp.dmpf_bound": 12.0,
+    "functions.exp.dmpf_input_bits": 12,
+    "functions.exp.dmpf_coeff_bits": 16,
+    "functions.exp.dmpf_poly_bits": 16,
+    "functions.log.method": "spline_lut",
+    "functions.log.lut_size_bits": 8,
+    "functions.log.lut_max_bits": 6,
+    "functions.sqrt.method": "spline_lut",
+    "functions.sqrt.lut_size_bits": 6,
+    "functions.sqrt.lut_max_bits": 6,
+    "functions.trigonometry.method": "spline_lut",
+    "functions.trigonometry.lut_size_bits": 8,
+}
+for _fn, _m, _b in (
+    ("gelu", 24, 4.0),
+    ("erf", 24, 4.0),
+    ("sigmoid_tanh", 24, 6.0),
+    ("silu", 32, 8.0),
+):
+    _FUSEFSS_MATCHED.update(
+        {
+            f"functions.{_fn}.dmpf_degree": 1,
+            f"functions.{_fn}.dmpf_intervals": _m,
+            f"functions.{_fn}.dmpf_bound": _b,
+            f"functions.{_fn}.dmpf_input_bits": 12,
+            f"functions.{_fn}.dmpf_coeff_bits": 12,
+            f"functions.{_fn}.dmpf_poly_bits": 16,
+        }
+    )
+
 # <preset>_ars: the standard truncation functionality without FSS. Step-ARS
 # (round-half-up) for every product and gate output, and the exact Step-ARS
 # floor for LUT indices in place of TruncPr's probabilistic index.
@@ -214,6 +263,15 @@ ABLATION_VARIANTS = {
         "spline with Grotto's piece selection (one DPF, prefix parities, "
         "sign-corrected product) in place of the vector DCF: identical "
         "outputs, one more round and 8 (1 + p) B/elem per gate",
+    ),
+    "fusefss_matched": (
+        "fusefss",
+        dict(_FUSEFSS_MATCHED),
+        "fusefss with spline's function settings (degree-1 activation and exp "
+        "gates with spline's interval counts, bounds and |x| < 2^12 domain, "
+        "spline_lut log/sqrt/trigonometry, 48-bit FSS comparisons): the "
+        "equal-function control that isolates FuseFSS's m-DCF piece selection "
+        "from spline's single vector DCF",
     ),
     "spline_narrow": (
         "spline",
@@ -304,6 +362,12 @@ ABLATION_VARIANTS = {
         "cost comparison at similar accuracy",
     ),
     # ---------------- non-FSS truncation axis ----------------
+    "step_prob": (
+        "step",
+        {"encoder.truncation": "prob"},
+        "step with probabilistic TruncPr for products in place of Step-ARS "
+        "(Curl's cutoff-revealing functionality); LUT indices stay exact",
+    ),
     **{
         f"{_p}_ars": (
             _p,

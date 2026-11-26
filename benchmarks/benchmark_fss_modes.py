@@ -15,6 +15,8 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
   fusefss       mode="fusefss" (SIGMA + FuseFSS DMPF gates)
   grotto        mode="grotto"
                 Grotto (CCS'23) one-DPF spline gates over 64-bit inputs
+  step          mode="step"
+                PriX N-party Step comparisons/ARS + bior(5,3) one-hot LUTs
   curl          mode="curl"
                 Curl 4-rd bior2.2 (pywt) LUTs (one-hot + prob trunc)
   shaft         mode="shaft"
@@ -128,6 +130,7 @@ MAIN_VARIANTS = (
     "sigma",
     "fusefss",
     "grotto",
+    "step",
     "curl",
     "shaft",
     "poly",
@@ -148,6 +151,12 @@ VARIANTS = {
         None,
         None,
         'Grotto (mode="grotto": one-DPF prefix-parity spline gates)',
+    ),
+    "step": (
+        "step",
+        None,
+        None,
+        'PriX step (mode="step": Step comparisons/ARS + bior LUTs)',
     ),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
@@ -181,6 +190,11 @@ try:  # noqa: SIM105
     _NUMERICS_OVERRIDES = dict(getattr(_va, "EXTRA_OVERRIDES", {}))
 except Exception:  # noqa: BLE001
     NUMERICS_ABLATION, _NUMERICS_OVERRIDES = {}, {}
+# Resolution sweeps for the Pareto curves (benchmarks/variants_sweep.py):
+# "<preset>@<level>" keys with the same (mode, overrides, title) format.
+import variants_sweep as _vs  # noqa: E402
+
+SWEEP_VARIANTS = dict(_vs.SWEEP_VARIANTS)
 for _k, _v in NUMERICS_ABLATION.items():
     if isinstance(_v, dict):
         _NUMERICS_OVERRIDES.setdefault(_k, dict(_v.get("overrides", {})))
@@ -198,6 +212,9 @@ for _k, _v in NUMERICS_ABLATION.items():
 for _k, _v in _NUMERICS_OVERRIDES.items():
     if _k not in EXTRA_OVERRIDES:
         EXTRA_OVERRIDES[_k] = dict(_v)
+for _k, (_mode, _ov, _title) in SWEEP_VARIANTS.items():
+    VARIANTS.setdefault(_k, (_mode, None, None, _title))
+    EXTRA_OVERRIDES.setdefault(_k, dict(_ov))
 
 # Variants that are presets without extra knobs (GLUE / real-weight drivers).
 PRESET_VARIANTS = {

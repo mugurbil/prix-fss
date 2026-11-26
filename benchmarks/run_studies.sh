@@ -22,6 +22,9 @@
 #                    controls, FSS _prob and non-FSS _ars truncation axes, curl comparison axis,
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
+#   pareto           resolution sweeps (benchmarks/variants_sweep.py: 2^r x each preset's table
+#                    bins / pieces) of spline, grotto, fusefss, sigma, wave, step, curl + their
+#                    base presets on bert_base, 3 sessions x 5 repeats                         (~3 h)
 #   glue_full        GLUE validation sets at L=128 (RTE 277, MRPC 408, SST-2 872 in full; MNLI-m 1000
 #                    stratified, MODEL_MAX_SAMPLES= for all 9815) for spline and sigma, length-bucketed
 #                    batches, 8 shards (>=64 cores) / 4 shards, resumable, Linux only; accuracy only, so it
@@ -155,7 +158,7 @@ ablation_variants() {  # every preset the ablation table compares against + benc
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["spline", "sigma", "fusefss", "wave", "grotto", "curl", "poly", "shaft", "crypten", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["spline", "sigma", "fusefss", "wave", "grotto", "step", "curl", "poly", "shaft", "crypten", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -193,10 +196,30 @@ stage_fss_main() {
   fi
 }
 
+pareto_variants() {  # every resolution-sweep point + its base preset
+  "$PY" - <<'EOF'
+import sys
+sys.path.insert(0, "benchmarks")
+import variants_sweep as s
+print(",".join(dict.fromkeys([*s.SWEEP_LEVELS, *s.SWEEP_VARIANTS])))
+EOF
+}
+
+stage_pareto() {
+  local V; V="$(pareto_variants)"
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes spline,spline@+1,step,step@+1 --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
+      $PRG_FLAGS $LOADF --out "$OUT/fss_pareto_cpu_${CPU}.json"
+    return
+  fi
+  $FSS --modes "$V" --models bert_base --skip-primitives --skip-sublayers --repeats 5 --sessions 3 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_pareto_cpu_${CPU}.json"
+}
+
 stage_ablation() {
   local V; V="$(ablation_variants)"
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes spline,sigma,sigma_big,spline_prob,table,table_lutonly --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
+    $FSS --modes spline,sigma,sigma_big,spline_prob,table,table_lutonly,fusefss,fusefss_matched --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_ablation_cpu_${CPU}.json"
     return
   fi
@@ -261,7 +284,7 @@ stage_modern() {
       $PRG_FLAGS $LOADF --out "$OUT/fss_modern_cpu_${CPU}.json"
     return
   fi
-  $FSS --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly \
+  $FSS --modes spline,wave,grotto,sigma,fusefss,step,curl,shaft,poly \
     --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
     --skip-primitives --skip-sublayers --repeats 3 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_modern_cpu_${CPU}.json"
@@ -605,7 +628,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main throughput comparisons dealer ablation glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
+STAGES_ALL="smoke fss_main throughput comparisons dealer ablation pareto glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

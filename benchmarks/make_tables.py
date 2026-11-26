@@ -93,6 +93,7 @@ FSS_COLS = [
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("grotto", "Grotto", r'\texttt{mode="grotto"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
+    ("step", "PriX step", r'\texttt{mode="step"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
     ("poly", "Poly", r'\texttt{mode="poly"}'),
@@ -103,6 +104,7 @@ EXISTING_PRESETS = (
     "wave",
     "grotto",
     "sigma",
+    "step",
     "curl",
     "shaft",
     "poly",
@@ -673,6 +675,7 @@ def accuracy_table(a):
             "wave",
             "grotto",
             "sigma",
+            "step",
             "curl",
             "shaft",
             "poly",
@@ -1136,12 +1139,29 @@ def fss_tables(d, d_online=None, net_runs=None):
             "CurlVsSigmaTimeX",
             f"{sig_m['total_time_s'] / crl_m['total_time_s']:.1f}",
         )
+    if _bb("step", "curl"):
+        stp_m, crl_m = (
+            d["step"]["models"]["bert_base"],
+            d["curl"]["models"]["bert_base"],
+        )
+        macro(
+            "StepVsCurlMaeX", f"{crl_m['mae'] / max(stp_m['mae'], 1e-30):.0f}"
+        )
+        macro(
+            "StepVsCurlRoundsX",
+            f"{stp_m['total_rounds'] / crl_m['total_rounds']:.2f}",
+        )
+        macro(
+            "StepVsCurlTimeX",
+            f"{stp_m['total_time_s'] / crl_m['total_time_s']:.2f}",
+        )
     for m in (
         "spline",
         "fusefss",
         "wave",
         "grotto",
         "sigma",
+        "step",
         "curl",
         "shaft",
         "poly",
@@ -1184,6 +1204,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         ("wave", "Wave"),
         ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
+        ("step", "PriX step"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
@@ -1275,6 +1296,10 @@ def fss_tables(d, d_online=None, net_runs=None):
         "fusefss": (
             "FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026)"
         ),
+        "step": (
+            "PriX step (bior one-hot LUTs + exact tails, Step comparisons "
+            "and Step-ARS, any N)"
+        ),
         "curl": "Curl wavelet LUTs (one-hot) + probabilistic truncation",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
         "poly": "PUMA / Nimbus-style piecewise polynomials",
@@ -1286,6 +1311,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         "grotto": "`grotto`",
         "sigma": "`sigma`",
         "fusefss": "`fusefss`",
+        "step": "`step`",
         "curl": "`curl`",
         "shaft": "`shaft`",
         "poly": "`poly`",
@@ -1358,6 +1384,11 @@ def fss_ablation_table(d):
         ),
         ("fusefss", r'FuseFSS (\texttt{mode="fusefss"})'),
         (
+            "fusefss_matched",
+            r"\texttt{fusefss} on \texttt{spline}'s functions "
+            r"(\texttt{fusefss\_matched})",
+        ),
+        (
             "fusefss_prob",
             r"\texttt{fusefss} with $\mathsf{TruncPr}$ "
             r"(\texttt{fusefss\_prob})",
@@ -1390,6 +1421,11 @@ def fss_ablation_table(d):
         ),
         ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
+        ("step", r'PriX step (\texttt{mode="step"})'),
+        (
+            "step_prob",
+            r"\texttt{step} with $\mathsf{TruncPr}$ (\texttt{step\_prob})",
+        ),
         (
             "curl_gmw",
             r"\texttt{curl} with 8-round GMW (\texttt{curl\_gmw})",
@@ -1488,6 +1524,7 @@ def fss_ablation_table(d):
                 "spline_narrow",
                 "spline_deg2",
                 "spline_grotto",
+                "fusefss_matched",
                 "spline_prob",
             ],
         ),
@@ -1516,6 +1553,7 @@ def fss_ablation_table(d):
                 "spline_grotto",
                 "wave",
                 "fusefss",
+                "fusefss_matched",
                 "grotto",
             ],
         ),
@@ -1546,6 +1584,8 @@ def fss_ablation_table(d):
         (
             r"Non-FSS comparisons \& $\Pi_{\mathsf{Trunc}}$ truncation",
             [
+                "step",
+                "step_prob",
                 "curl_gmw",
                 "curl",
                 "curl_2r",
@@ -2066,6 +2106,7 @@ RING_MODES = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Piecewise poly"),
@@ -2171,6 +2212,7 @@ NET_VARIANTS = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
@@ -2313,6 +2355,7 @@ MODERN_COLS = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
 ]
@@ -2386,6 +2429,7 @@ RW_VARIANTS = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
@@ -2818,6 +2862,7 @@ def moe_tables():
             ("fusefss", "FuseFSS"),
             ("grotto", "Grotto"),
             ("sigma", "SIGMA"),
+            ("step", "PriX step"),
             ("curl", "Curl"),
             ("crypten", "CrypTen"),
         ]
@@ -4073,6 +4118,13 @@ def main(argv=None):
     decomp_external_table()
     cmp_micro_table(load("comparisons_cpu.json"))
     cmp_rowmax_table(load("comparisons_cpu.json"))
+    pareto_d = load("fss_pareto_cpu.json")
+    if pareto_d and guard("fig:pareto", variant_entries(pareto_d)):
+        prov_row(
+            "fig:pareto",
+            "benchmark_fss_modes.py --variants <sweep>",
+            pareto_d,
+        )
     audit_macros()
     write_macros()
     write_provenance()

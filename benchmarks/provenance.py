@@ -162,7 +162,7 @@ def resolved_cfg(cfg_obj=None):
     """The fully resolved PriX configuration as a JSON-able dict."""
     if cfg_obj is None:
         from prix.config import cfg as cfg_obj
-    return _plain(dict(object.__getattribute__(cfg_obj, "config")))
+    return _plain(dict(cfg_obj._active_config()))
 
 
 def cfg_hash(cfg_dict=None, exclude=()):
