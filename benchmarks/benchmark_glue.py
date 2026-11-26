@@ -1092,6 +1092,15 @@ def main():
         default=os.path.join(HERE, "results", "glue_cpu.json"),
         help="Merged output JSON (used when --out-dir is not given)",
     )
+    ap.add_argument(
+        "--timeout",
+        type=float,
+        default=48 * 3600,
+        help=(
+            "Per-worker session and TCP socket timeout in seconds "
+            "(default: 48 h; > 600 also overrides TCPCommunicator._TIMEOUT_S)"
+        ),
+    )
     args = ap.parse_args()
     # Cost benchmark: explicit opt-in to the simulated dealer.
     provenance.use_simulated_dealer()
@@ -1190,7 +1199,7 @@ def main():
                     args.prng,
                     args.length_bucket,
                 )
-                out = prix.run(worker, job, world_size=2)
+                out = prix.run(worker, job, world_size=2, timeout=args.timeout)
                 res = out["result"]
                 _print_res(
                     v if not rep else f"{v}#rep{rep}",

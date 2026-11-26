@@ -22,10 +22,10 @@
 #                    controls, FSS _prob and non-FSS _ars truncation axes, curl comparison axis,
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
-#   glue_full        GLUE validation sets at L=128 (RTE 277, MRPC 408, SST-2 872 in full; MNLI-m 1000
-#                    stratified, MODEL_MAX_SAMPLES= for all 9815) for spline and sigma, length-bucketed
+#   glue_full        full GLUE validation sets at L=128 (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815;
+#                    MODEL_MAX_SAMPLES=bert_base_mnli=1000 to cap) for spline, length-bucketed
 #                    batches, 8 shards (>=64 cores) / 4 shards, resumable, Linux only; accuracy only, so it
-#                    can run on a second machine                                  (~1 d, not yet measured)
+#                    can run on a second machine                                  (~10 h on 64 vCPUs)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
 #                    local, lan, wan                                                            (~15 min)
 #   comparisons      comparison paper micro-benchmark: Pi_Cmp (2-round), Pi_Cmp^(3), GMW, DCF on

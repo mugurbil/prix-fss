@@ -12,9 +12,9 @@
 # selected variants one after another. Models are processed in order RTE, MRPC, SST-2, MNLI; every
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
-#   MODE=FULL       full validation sets (RTE 277, SST-2 872, MRPC 408) and a stratified seeded
-#                   1000-example MNLI-m sample (MODEL_MAX_SAMPLES=bert_base_mnli=1000; set it empty for
-#                   all 9815) for VARIANTS=spline,sigma (+ the fp32 plaintext reference, always included)
+#   MODE=FULL       full validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
+#                   VARIANTS=spline (+ the fp32 plaintext reference, always included; set
+#                   MODEL_MAX_SAMPLES=bert_base_mnli=1000 to cap MNLI-m)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
 #                   VARIANTS=wave,grotto,sigma,curl,shaft,poly (override with VARIANTS=...)
 #   SMOKE=1         tiny end-to-end check: bert_tiny_sst2, 16 examples, 2 shards, spline variant (< 5 min)
@@ -47,7 +47,6 @@ SEED=${SEED:-0}
 BATCH_SIZE=${BATCH_SIZE:-16}
 PER_LAYER_ALL=${PER_LAYER_ALL:-1}
 LENGTH_BUCKET=${LENGTH_BUCKET:-32}
-MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-}
 CALIB_N=${CALIB_N:-64}
 SLUG=$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
 
@@ -64,10 +63,10 @@ if [ "$SMOKE" = "1" ]; then
 elif [ "$MODE" = "FULL" ]; then
   NUM_SHARDS=${NUM_SHARDS:-$(( NPROC >= 64 ? 8 : 4 ))}
   MODELS=${MODELS:-bert_base_rte,bert_base_mrpc,bert_base_sst2,bert_base_mnli}
-  VARIANTS=${VARIANTS:-spline,sigma}
+  VARIANTS=${VARIANTS:-spline}
   SEQ_LEN=${SEQ_LEN:-128}
   MAX_SAMPLES=0
-  MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-bert_base_mnli=1000}
+  MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-}
   SAMPLE=stratified  # applies to the capped models only
   TAG=full
 elif [ "$MODE" = "SUBSET1000" ]; then
@@ -81,6 +80,7 @@ elif [ "$MODE" = "SUBSET1000" ]; then
 else
   echo "MODE must be FULL or SUBSET1000 (or set SMOKE=1)" >&2; exit 2
 fi
+MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-}
 CORES_PER_SHARD=${CORES_PER_SHARD:-$(( NPROC / NUM_SHARDS ))}
 [ "$CORES_PER_SHARD" -ge 2 ] || { echo "need >= 2 cores per shard (nproc=$NPROC, NUM_SHARDS=$NUM_SHARDS)" >&2; exit 2; }
 if [ "$SMOKE" = "1" ]; then

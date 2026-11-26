@@ -4371,9 +4371,25 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     glue_src = open(os.path.join(BENCH, "run_glue_full.sh")).read()
     assert "PER_LAYER_ALL=${PER_LAYER_ALL:-1}" in glue_src
     assert "LENGTH_BUCKET=${LENGTH_BUCKET:-32}" in glue_src
-    caps = "MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-bert_base_mnli=1000}"
-    assert caps in glue_src
-    assert "VARIANTS=${VARIANTS:-spline,sigma}" in glue_src
+    assert "MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-}" in glue_src
+    assert "VARIANTS=${VARIANTS:-spline}" in glue_src
+    assert (
+        re.search(
+            r"^\s*MODEL_MAX_SAMPLES=",
+            glue_src[: glue_src.index('if [ "$SMOKE" = "1" ]')],
+            re.M,
+        )
+        is None
+    )
+
+    bg_src = open(os.path.join(BENCH, "benchmark_glue.py")).read()
+    assert '"--timeout"' in bg_src
+    assert "timeout=args.timeout" in bg_src
+    m_to = re.search(
+        r'"--timeout",\s*type=float,\s*default=([^,\n]+)', bg_src, re.S
+    )
+    assert m_to is not None
+    assert float(eval(m_to.group(1), {"__builtins__": {}})) > 600.0
 
 
 def test_benchmark_embedding_models_and_analytical_costs():
