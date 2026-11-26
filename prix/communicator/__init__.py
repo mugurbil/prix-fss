@@ -8,12 +8,16 @@
 """Communication backends and transport initialization for PriX."""
 
 import logging
+import threading
 
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
+from .desync import RankDesyncError
 from .peer_communicator import PeerCommunicator
 from .process_communicator import InProcessCommunicator
 from .tcp_communicator import TCPCommunicator
+from .thread_communicator import ThreadCommunicator
+from .thread_communicator import _InProcCluster
 
 
 def check_fss_parties():
@@ -44,12 +48,15 @@ def fss_active(setting_uses_fss):
 _TRANSPORTS = {
     "shm": InProcessCommunicator,
     "tcp": TCPCommunicator,
+    "inproc": ThreadCommunicator,
 }
 _transport = "shm"
+_TRANSPORT_TLS = threading.local()
 
 
 def _get_cls():
-    return _TRANSPORTS[_transport]
+    name = getattr(_TRANSPORT_TLS, "transport", None) or _transport
+    return _TRANSPORTS[name]
 
 
 def get():
@@ -73,12 +80,14 @@ def _init(
     tls=None,
     session=None,
     timeout=None,
+    cluster=None,
     **kwargs,
 ):
     """Select and initialize the communicator.
 
     `transport` is "shm" (single-host processes, the default), "tcp" (direct
-    peer-to-peer TCP, optionally TLS; needs `peers`).
+    peer-to-peer TCP, optionally TLS; needs `peers`), or "inproc" (in-process
+    threads, used internally by `prix.simulate()`).
     """
     global _transport
     if transport is None:
@@ -88,7 +97,11 @@ def _init(
             f"Unknown transport {transport!r}; "
             f"choose from {sorted(_TRANSPORTS)}"
         )
-    _transport = transport
+    if transport == "inproc":
+        _TRANSPORT_TLS.transport = "inproc"
+    else:
+        _TRANSPORT_TLS.transport = None
+        _transport = transport
     cls = _get_cls()
 
     if cls.is_initialized():
@@ -106,6 +119,17 @@ def _init(
             timeout=timeout,
             num_streams=kwargs.get("num_streams"),
         )
+    elif transport == "inproc":
+        try:
+            cls.initialize(
+                rank=rank,
+                world_size=world_size,
+                cluster=cluster,
+                init_dealer=init_dealer,
+            )
+        except Exception:
+            _TRANSPORT_TLS.transport = None
+            raise
     else:
         cls.initialize(
             rank=rank,
@@ -120,6 +144,8 @@ def uninit():
     """Shut down the active communicator."""
     cls = _get_cls()
     cls.shutdown()
+    if getattr(_TRANSPORT_TLS, "transport", None) == "inproc":
+        _TRANSPORT_TLS.transport = None
 
 
 def is_initialized():
@@ -133,7 +159,10 @@ __all__ = [
     "AsyncCommHandle",
     "InProcessCommunicator",
     "PeerCommunicator",
+    "RankDesyncError",
     "TCPCommunicator",
+    "ThreadCommunicator",
+    "_InProcCluster",
     "get",
     "_init",
     "uninit",

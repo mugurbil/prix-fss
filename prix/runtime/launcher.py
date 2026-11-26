@@ -29,7 +29,9 @@ import traceback
 import numpy as np
 
 import prix
+from prix.communicator.desync import RankDesyncError
 from prix.communicator.process_communicator import InProcessCommunicator
+from prix.communicator.thread_communicator import _InProcCluster
 from prix.config import cfg
 from prix.dealer import OfflineDealerServer
 from prix.dealer import OnlineDealerClient
@@ -257,8 +259,10 @@ def _plan_devices(device, world_size):
         GPU r via CUDA_VISIBLE_DEVICES; otherwise returns None so single-GPU
         hosts keep sharing one GPU.
       - "cpu": every process runs on CPU (JAX_PLATFORMS=cpu).
+      - "metal" (or "mps"): Apple Silicon Metal GPU offload on top of 64-bit
+        CPU JAX (sets JAX_PLATFORMS=cpu and PRIX_DEVICE=metal).
       - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next
-        free chip), "cuda:<id>", "cuda" (next free GPU) or "cpu".
+        free chip), "cuda:<id>", "cuda" (next free GPU), "metal" or "cpu".
       - any other string (e.g. "cuda:0"): passed through unchanged
         (returns None).
     """
@@ -568,6 +572,7 @@ _REPORTED_EXCEPTIONS = {
         NotImplementedError,
         OverflowError,
         PermissionError,
+        RankDesyncError,
         RuntimeError,
         TimeoutError,
         TypeError,
@@ -628,9 +633,7 @@ class MultiProcessLauncher:
 
         caller_config = None
         if cfg_file is not None:
-            caller_config = copy.deepcopy(
-                object.__getattribute__(cfg, "config")
-            )
+            caller_config = copy.deepcopy(cfg.config)
             prix._load_config_keeping_opt_ins(cfg_file)
 
         # Refuse in caller's process so the error names the cause.
@@ -674,9 +677,7 @@ class MultiProcessLauncher:
         ctx = multiprocessing.get_context(self.start_method)
         if dealer is not None:  # offline dealer (prix.dealer.Job)
             if caller_config is None:
-                caller_config = copy.deepcopy(
-                    object.__getattribute__(cfg, "config")
-                )
+                caller_config = copy.deepcopy(cfg.config)
             cfg.mpc.dealer = "offline"
         elif _dealer.canonical_dealer_mode(world_size=world_size) == "offline":
             if caller_config is not None:
@@ -742,7 +743,24 @@ class MultiProcessLauncher:
         else:
             shm_buffers = peer_pipes = None
         # Passed explicitly to every child (inherited state only under fork).
-        shared = (shm_buffers, peer_pipes, cfg_snapshot, comm_kwargs)
+        from prix.approximations.registry import registered_plugin_modules
+        from prix.dealer.registry import registered_correlation_modules
+        from prix.protocol_registry import registered_protocol_modules
+
+        plugin_mods = tuple(
+            sorted(
+                set(registered_plugin_modules())
+                | set(registered_correlation_modules())
+                | set(registered_protocol_modules())
+            )
+        )
+        shared = (
+            shm_buffers,
+            peer_pipes,
+            cfg_snapshot,
+            comm_kwargs,
+            plugin_mods,
+        )
         # Keep IPC primitives alive in parent: Process.start() drops its ref
         # to `args`, and GC'ing a Queue/Barrier unlinks named semaphores
         # before 'spawn'/'forkserver' children attach to them.
@@ -872,7 +890,18 @@ class MultiProcessLauncher:
         _forget_inherited_session()
         comm_kwargs = {}
         if shared is not None:
-            shm_buffers, peer_pipes, cfg_snapshot, comm_kwargs = shared
+            (
+                shm_buffers,
+                peer_pipes,
+                cfg_snapshot,
+                comm_kwargs,
+                plugin_mods,
+            ) = shared
+            if plugin_mods:
+                import importlib
+
+                for mod_name in plugin_mods:
+                    importlib.import_module(mod_name)
             InProcessCommunicator.shm_buffers = shm_buffers
             InProcessCommunicator.peer_pipes = peer_pipes
             if cfg_snapshot is not None:
@@ -1151,9 +1180,11 @@ def run(
 
     `device` places the parties: on a TPU VM (default when TPU chips are
     detected, or `device="tpu"`) party r gets its own chip r and parties
-    without a chip run on CPU; `device="cpu"` forces CPU; a per-party list
-    such as `["tpu:0", "cpu"]` is explicit. See `_plan_devices`. TPU runs
-    must start before any JAX code touches the TPU in this process.
+    without a chip run on CPU; `device="cpu"` forces CPU; `device="metal"`
+    (or `"mps"`) enables Apple Silicon Metal GPU offload; a per-party list
+    such as `["tpu:0", "cpu"]` or `["metal", "cpu"]` is explicit. See
+    `_plan_devices`. TPU runs must start before any JAX code touches the
+    TPU in this process.
     """
     fn_args = (
         ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
@@ -1238,3 +1269,216 @@ def run_multiprocess(
         return _wrapper
 
     return _decorator
+
+
+class InProcLauncher:
+    """Single-process multi-thread launcher backing `prix.simulate()`.
+
+    Runs every computing party (and the dealer helper when `mpc.dealer` is
+    `"online"` or `"offline"`) in isolated threads within the current process.
+    Because all parties share one process memory space, this provides NO
+    privacy and is flagged `secure=False` in `prix.security_profile()`. Use it
+    for fast accuracy debugging, prototyping, and notebooks; use `prix.run()`
+    for real multi-process execution.
+    """
+
+    def __init__(
+        self,
+        world_size,
+        run_process_fn,
+        fn_args=None,
+        *,
+        cfg_file=None,
+        mode=None,
+        device=None,
+        overrides=None,
+        seed=None,
+        trace_comm=False,
+        dealer=None,
+        timeout=60.0,
+        return_all=False,
+    ):
+        from prix import dealer as _dealer
+
+        self.world_size = int(world_size)
+        self.run_process_fn = run_process_fn
+        self.fn_args = fn_args
+        self.device = device
+        self.seed = seed
+        self.dealer_job = None if isinstance(dealer, str) else dealer
+        self.timeout = float(timeout) if timeout is not None else 60.0
+        self.return_all = bool(return_all)
+
+        if mode is not None and cfg_file is None:
+            cfg_file = mode
+
+        caller_config = copy.deepcopy(cfg.config)
+        try:
+            if cfg_file is not None:
+                prix._load_config_keeping_opt_ins(cfg_file, overrides)
+            if overrides:
+                prix._apply_overrides(overrides)
+            if trace_comm:
+                cfg.debug.trace_comm = True
+            if isinstance(dealer, str):
+                cfg.mpc.dealer = _dealer.canonical_dealer_mode(dealer)
+            elif dealer is not None:
+                cfg.mpc.dealer = "offline"
+            elif (
+                _dealer.canonical_dealer_mode(world_size=self.world_size)
+                == "offline"
+            ):
+                raise ValueError(
+                    "cfg.mpc.dealer = 'offline' requires passing "
+                    "dealer=prix.dealer.Job(...) to prix.simulate()"
+                )
+            prix._check_insecure_settings()
+            prix._check_fss_world_size(self.world_size)
+            self.cfg_snapshot = _config_snapshot()
+            self.init_dealer = (
+                self.world_size > 1
+                and _dealer.uses_dealer_process(world_size=self.world_size)
+            )
+        finally:
+            cfg.set_config(caller_config)
+
+        total_ranks = self.world_size + (1 if self.init_dealer else 0)
+        self.cluster = _InProcCluster(
+            world_size=self.world_size,
+            total_ranks=total_ranks,
+            timeout=self.timeout,
+        )
+        self._results = {}
+        self._errors = {}
+        self._threads = []
+
+    def _run_thread(self, rank, fn, fn_args):
+        from prix import random as _rnd
+
+        cfg.enter_thread_config(self.cfg_snapshot)
+        if self.seed is not None:
+            _rnd.set_deterministic_seed(self.seed, rank=rank)
+        try:
+            prix.init(
+                rank=rank,
+                world_size=self.world_size,
+                device=self.device,
+                transport="inproc",
+                cluster=self.cluster,
+            )
+            try:
+                if fn_args is None:
+                    ret = fn()
+                elif (
+                    isinstance(fn_args, tuple)
+                    and len(fn_args) == 2
+                    and fn_args[0] == "__prix_call_args__"
+                ):
+                    call_args, call_kwargs = fn_args[1]
+                    ret = fn(*call_args, **call_kwargs)
+                else:
+                    ret = fn(fn_args)
+                if rank == 0 or self.return_all:
+                    self._results[rank] = ret
+            finally:
+                if prix.comm.is_initialized():
+                    prix.uninit()
+            self.cluster.mark_exited(rank)
+        except Exception as exc:  # noqa: BLE001
+            self._errors[rank] = exc
+            self.cluster.abort(rank, exc)
+        finally:
+            _rnd.set_deterministic_seed(None)
+            cfg.exit_thread_config()
+
+    def run(self):
+        """Launch all party/dealer threads, join, and return rank 0 output."""
+        if self.init_dealer:
+            dealer_fn = (
+                OnlineDealerServer
+                if self.dealer_job is None
+                else OfflineDealerServer
+            )
+            t_dealer = threading.Thread(
+                target=self._run_thread,
+                name="prix-sim-dealer",
+                args=(self.world_size, dealer_fn, self.dealer_job),
+                daemon=True,
+            )
+            self._threads.append(t_dealer)
+        for rank in range(self.world_size):
+            t = threading.Thread(
+                target=self._run_thread,
+                name=f"prix-sim-rank-{rank}",
+                args=(rank, self.run_process_fn, self.fn_args),
+                daemon=True,
+            )
+            self._threads.append(t)
+        for t in self._threads:
+            t.start()
+        deadline = time.monotonic() + self.timeout
+        for t in self._threads:
+            rem = max(0.0, deadline - time.monotonic())
+            t.join(timeout=rem)
+        if self.cluster.abort_error is not None:
+            raise self.cluster.abort_error
+        if self._errors:
+            first_rank = min(self._errors)
+            raise self._errors[first_rank]
+        still_alive = [t.name for t in self._threads if t.is_alive()]
+        if still_alive:
+            raise TimeoutError(
+                f"prix.simulate: threads {still_alive} did not finish within "
+                f"{self.timeout}s"
+            )
+        if self.return_all:
+            return [self._results.get(r) for r in range(self.world_size)]
+        return self._results.get(0)
+
+
+def simulate(
+    fn,
+    *args,
+    world_size=2,
+    mode=None,
+    device=None,
+    cfg_file=None,
+    overrides=None,
+    seed=None,
+    trace_comm=False,
+    dealer=None,
+    timeout=60.0,
+    return_all=False,
+    **kwargs,
+):
+    """Run `fn(*args, **kwargs)` in-process across `world_size` party threads.
+
+    Fast single-process simulator for accuracy prototyping, debugging, and
+    notebooks: starts in milliseconds, supports closures and lambdas (no
+    `if __name__ == "__main__":`), detects deadlocks/rank desyncs immediately,
+    and supports deterministic seeding via `seed=int`.
+
+    Note: `prix.simulate()` runs all parties in the same process (distinct from
+    `mpc.dealer="simulated"`, which shares dealer seeds; `simulate()` still
+    uses the configured dealer—`"online"` by default—in a helper thread).
+    Because parties share process memory, `prix.security_profile()["secure"]`
+    is always `False`. Use `prix.run()` for multi-process execution.
+    """
+    fn_args = (
+        ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
+    )
+    launcher = InProcLauncher(
+        world_size=world_size,
+        run_process_fn=fn,
+        fn_args=fn_args,
+        cfg_file=cfg_file,
+        mode=mode,
+        device=device,
+        overrides=overrides,
+        seed=seed,
+        trace_comm=trace_comm,
+        dealer=dealer,
+        timeout=timeout,
+        return_all=return_all,
+    )
+    return launcher.run()

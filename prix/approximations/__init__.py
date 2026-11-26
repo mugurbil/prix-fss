@@ -78,6 +78,10 @@ from prix.approximations.reductions import sign
 from prix.approximations.reductions import topk_mask
 from prix.approximations.reductions import weighted_index
 from prix.approximations.reductions import where
+from prix.approximations.registry import get_approximation
+from prix.approximations.registry import list_approximations
+from prix.approximations.registry import register_approximation
+from prix.approximations.registry import unregister_approximation
 from prix.random import PRNGGenerator  # noqa: F401
 from prix.random import generate_random_ring_element  # noqa: F401
 
@@ -127,4 +131,8 @@ __all__ = [
     "max_pool2d",
     "adaptive_avg_pool2d",
     "adaptive_max_pool2d",
+    "get_approximation",
+    "list_approximations",
+    "register_approximation",
+    "unregister_approximation",
 ]

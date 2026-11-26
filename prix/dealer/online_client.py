@@ -7,6 +7,8 @@
 
 """Online dealer client (`OnlineDealer`, `OnlineDealerClient`)."""
 
+import threading
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -1340,20 +1342,30 @@ class OnlineDealerClient:
                 )
             return result
 
+    _tls = threading.local()
+
+    @staticmethod
+    def _get_inst():
+        return getattr(OnlineDealerClient._tls, "instance", None)
+
+    @staticmethod
+    def _set_inst(inst):
+        OnlineDealerClient._tls.instance = inst
+
     @staticmethod
     def _init(device=None):
-        if OnlineDealerClient._instance is None:
-            OnlineDealerClient._instance = OnlineDealerClient._Client(device)
+        if OnlineDealerClient._get_inst() is None:
+            OnlineDealerClient._set_inst(OnlineDealerClient._Client(device))
 
     @staticmethod
     def _reset():
         """Discard an inherited singleton instance in a child process."""
-        OnlineDealerClient._instance = None
+        OnlineDealerClient._set_inst(None)
 
     @staticmethod
     def uninit():
         """Terminate the singleton client and notify `OnlineDealerServer`."""
-        if OnlineDealerClient._instance is not None and comm.is_initialized():
+        if OnlineDealerClient._get_inst() is not None and comm.is_initialized():
             if comm.get().get_rank() == 0:
                 try:
                     comm.get().send_obj(
@@ -1361,11 +1373,12 @@ class OnlineDealerClient:
                     )
                 except Exception:
                     pass
-        OnlineDealerClient._instance = None
+        OnlineDealerClient._set_inst(None)
 
     @staticmethod
     def get():
         """Return the active singleton `_Client` instance."""
-        if OnlineDealerClient._instance is None:
+        inst = OnlineDealerClient._get_inst()
+        if inst is None:
             raise RuntimeError("OnlineDealerClient is not initialized")
-        return OnlineDealerClient._instance
+        return inst

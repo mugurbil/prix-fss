@@ -15,6 +15,8 @@ Supports four explicit modes via `cfg.mpc.dealer`:
 """
 # ruff: noqa: F401
 
+import threading
+
 from prix.config import cfg
 from prix.dealer.base import _ICPT
 from prix.dealer.base import _PREPROC_STATS
@@ -112,15 +114,25 @@ from prix.dealer.offline import receive_setup
 from prix.dealer.online_client import OnlineDealer
 from prix.dealer.online_client import OnlineDealerClient
 from prix.dealer.online_server import OnlineDealerServer
+from prix.dealer.registry import DealerRNG
+from prix.dealer.registry import get_correlation
+from prix.dealer.registry import list_correlations
+from prix.dealer.registry import register_correlation
+from prix.dealer.registry import unregister_correlation
 from prix.dealer.simulated import SimulatedDealer
 from prix.dealer.staging import _StagedArray
 from prix.dealer.staging import _unstage_device
+from prix.runtime.tls import ThreadLocalDict
 
-_DEALER_INSTANCES = {}
+_DEALER_INSTANCES = ThreadLocalDict()
+_SYMBOLIC_DEALER_TLS = threading.local()
 
 
 def get_dealer(device=None):
     """Return the active singleton `Dealer` for the current `cfg.mpc.dealer`."""
+    sym = getattr(_SYMBOLIC_DEALER_TLS, "instance", None)
+    if sym is not None:
+        return sym
     import prix.communicator as comm
 
     mode = canonical_dealer_mode()

@@ -21,6 +21,7 @@ from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
 from prix.encoder import resolve_device
 from prix.encoder import to_jax
+from prix.runtime.tls import ThreadLocalDict
 
 # ==============================================================================
 # Security of the correlated-randomness source.
@@ -53,9 +54,9 @@ def _env_flag(name):
     )
 
 
-_SESSION = {
-    "single_party": False
-}  # prix.init(world_size=1): no other party, no dealer needed
+_SESSION = ThreadLocalDict(
+    lambda: {"single_party": False}
+)  # prix.init(world_size=1): no other party, no dealer needed
 
 
 def set_single_party_session(flag):
@@ -160,7 +161,9 @@ def check_dealer_security(world_size, mode=None):
 #     charge the full 64 bits (1 bit for binary masks) per shared value, i.e.
 #     the worst-case party.
 # ==============================================================================
-_PREPROC_STATS = {"bits": 0, "bits_l128": 0, "calls": 0}
+_PREPROC_STATS = ThreadLocalDict(
+    lambda: {"bits": 0, "bits_l128": 0, "calls": 0}
+)
 
 
 def reset_preproc_stats():
@@ -258,33 +261,32 @@ FUSED_RANDOMNESS_METHODS = frozenset(
         "generate_ltz_rng_and_pre",
     ]
 )
-RANDOMNESS_METHODS = (
-    frozenset(
-        [
-            "generate_additive_triple",
-            "generate_linear_triple",
-            "square",
-            "generate_binary_triple",
-            "generate_spk_triples",
-            "B2A_rng",
-            "generate_one_hot",
-            "generate_step",
-            "prob_trunc_rng",
-            "generate_trig_triple",
-            "generate_dcf_key",
-            "generate_radix4_max_key",
-            "generate_sigma_tr_key",
-            "generate_wave_key",
-            "generate_wave_full_key",
-            "generate_gated_wave_key",
-            "generate_spline_key",
-            "generate_grotto_key",
-            "generate_fusefss_key",
-            "generate_dpf_embed_key",
-        ]
-    )
-    | FUSED_RANDOMNESS_METHODS
+BUILTIN_RANDOMNESS_METHODS = frozenset(
+    [
+        "generate_additive_triple",
+        "generate_linear_triple",
+        "square",
+        "generate_binary_triple",
+        "generate_spk_triples",
+        "B2A_rng",
+        "generate_one_hot",
+        "generate_step",
+        "prob_trunc_rng",
+        "generate_trig_triple",
+        "generate_dcf_key",
+        "generate_radix4_max_key",
+        "generate_sigma_tr_key",
+        "generate_wave_key",
+        "generate_wave_full_key",
+        "generate_gated_wave_key",
+        "generate_spline_key",
+        "generate_grotto_key",
+        "generate_fusefss_key",
+        "generate_dpf_embed_key",
+        *FUSED_RANDOMNESS_METHODS,
+    ]
 )
+RANDOMNESS_METHODS = set(BUILTIN_RANDOMNESS_METHODS)
 
 _ICPT = threading.local()
 

@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import copy
 import functools
 import os
+import threading
 import warnings
 
 import yaml
@@ -256,10 +257,16 @@ def _validate_mpc_entry(key, value):
             )
         return norm
     if key == "cmp":
+        from prix.protocol_registry import get_comparison
+        from prix.protocol_registry import list_comparisons
+
         norm = value.strip().lower() if isinstance(value, str) else None
-        if norm not in _CMP_MODES:
+        if norm not in _CMP_MODES and (
+            norm is None or get_comparison(norm) is None
+        ):
+            valid = (*_CMP_MODES, *list_comparisons())
             raise ValueError(
-                f"unknown cfg.mpc.cmp {value!r} (expected one of {_CMP_MODES})"
+                f"unknown cfg.mpc.cmp {value!r} (expected one of {valid})"
             )
         return norm
     if key == "cmp_bits":
@@ -282,15 +289,32 @@ def _validate_mpc_entry(key, value):
                 f"cfg.mpc.cmp_chunk_bits must be in [0, 16], got {value!r}"
             )
         return value
+    if key == "gate_input_bits":
+        if value is not None and (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or not 1 <= value <= 63
+        ):
+            raise ValueError(
+                "cfg.mpc.gate_input_bits must be None or an integer in "
+                f"[1, 63], got {value!r}"
+            )
+        return value
     return value
 
 
 def _validate_encoder_entry(key, value):
     if key == "truncation":
-        if value not in TRUNCATION_MODES:
+        from prix.protocol_registry import get_truncation
+        from prix.protocol_registry import list_truncations
+
+        if value not in TRUNCATION_MODES and (
+            not isinstance(value, str) or get_truncation(value) is None
+        ):
+            valid = (*TRUNCATION_MODES, *list_truncations())
             raise ValueError(
                 f"Unknown encoder.truncation {value!r}; expected one of "
-                f"{', '.join(TRUNCATION_MODES)}."
+                f"{', '.join(valid)}."
             )
     elif key == "lut_indexing":
         if value not in LUT_INDEXING_MODES:
@@ -417,11 +441,15 @@ class PrixConfig:
         "fusefss": "fusefss.yaml",  # FuseFSS (ICML 2026) DMPF gates on sigma
         "wave": "wave.yaml",  # Wave + PriX range-extended LayerNorm
         "grotto": "grotto.yaml",  # Grotto (CCS 2023) one-DPF spline gates
+        "step": "step.yaml",  # N-party Step comparisons/ARS + bior LUTs
         "curl": "curl.yaml",  # Curl (CAMLIS 2024) wavelet LUTs + prob trunc
         "poly": "poly.yaml",  # PUMA/BOLT/Nimbus-style piecewise polynomials
         "shaft": "shaft.yaml",
         "crypten": "crypten.yaml",  # CrypTen approximations + prob trunc
     }
+
+    _CUSTOM_PRESETS = {}  # name -> {"base": str, "config": dict | str}
+    _PLUGIN_DEFAULTS = {}  # (section, param) -> default value
 
     @classmethod
     @functools.cache
@@ -432,7 +460,40 @@ class PrixConfig:
             path = os.path.join(cls._PKG_CONFIG_DIR, name)
             with open(path, encoding="utf-8") as stream:
                 keys |= _flat_keys(yaml.safe_load(stream))
+        for entry in cls._CUSTOM_PRESETS.values():
+            src = entry["config"]
+            if isinstance(src, dict):
+                keys |= _flat_keys(src)
+            elif isinstance(src, str) and os.path.exists(src):
+                with open(src, encoding="utf-8") as stream:
+                    keys |= _flat_keys(yaml.safe_load(stream) or {})
+        for sec, param in cls._PLUGIN_DEFAULTS:
+            keys.add(f"functions.{sec}.{param}")
         return frozenset(keys)
+
+    def _active_config(self):
+        tls = object.__getattribute__(self, "_tls")
+        local = getattr(tls, "config", None)
+        if local is not None:
+            return local
+        return object.__getattribute__(self, "_base_config")
+
+    def _set_active_config(self, node):
+        tls = object.__getattribute__(self, "_tls")
+        if getattr(tls, "config", None) is not None:
+            tls.config = node
+        else:
+            object.__setattr__(self, "_base_config", node)
+
+    def enter_thread_config(self, config_dict):
+        """Activate a thread-local configuration copy for `prix.simulate()`."""
+        tls = object.__getattribute__(self, "_tls")
+        tls.config = ConfigNode(copy.deepcopy(config_dict))
+
+    def exit_thread_config(self):
+        """Deactivate any thread-local configuration override."""
+        tls = object.__getattribute__(self, "_tls")
+        tls.config = None
 
     def unknown_keys(self, override_dict):
         """Returns the keys of `override_dict` that no preset defines.
@@ -441,7 +502,7 @@ class PrixConfig:
         count as known. Overriding such a key has no effect, since nothing in
         PriX reads it.
         """
-        current = _flat_keys(object.__getattribute__(self, "config"))
+        current = _flat_keys(self._active_config())
         known = self.known_keys() | current
 
         def is_known(key):
@@ -473,8 +534,55 @@ class PrixConfig:
             )
 
     def __init__(self, config_file=None):
-        object.__setattr__(self, "config", ConfigNode())
+        object.__setattr__(self, "_tls", threading.local())
+        object.__setattr__(self, "_base_config", ConfigNode())
         self.load_config(config_file)
+
+    @classmethod
+    def _load_raw_dict(cls, config_file=None, _seen=None):
+        """Load and deep-merge a preset name, custom preset, or YAML path."""
+        with open(cls._DEFAULT_CONFIG_PATH, encoding="utf-8") as stream:
+            base_dict = yaml.safe_load(stream)
+        funcs = base_dict.setdefault("functions", {})
+        for (sec, param), default_val in cls._PLUGIN_DEFAULTS.items():
+            sec_dict = funcs.setdefault(sec, {})
+            sec_dict.setdefault(param, copy.deepcopy(default_val))
+        if config_file is None:
+            config_file = cls.DEFAULT_MODE
+        key = str(config_file).strip().lower()
+        if key in cls._CUSTOM_PRESETS:
+            seen = set(_seen or ())
+            if key in seen:
+                raise ValueError(f"Cyclic custom preset inheritance: {key!r}")
+            seen.add(key)
+            entry = cls._CUSTOM_PRESETS[key]
+            base_name = entry["base"]
+            if base_name in (None, "default"):
+                merged_base = base_dict
+            else:
+                merged_base = cls._load_raw_dict(base_name, _seen=seen)
+            src = entry["config"]
+            if isinstance(src, dict):
+                override_dict = copy.deepcopy(src)
+            else:
+                with open(src, encoding="utf-8") as stream:
+                    override_dict = yaml.safe_load(stream) or {}
+            return _deep_merge(merged_base, override_dict)
+        resolved = cls.resolve_config_path(config_file)
+        if os.path.abspath(resolved) != os.path.abspath(
+            cls._DEFAULT_CONFIG_PATH
+        ):
+            with open(resolved, encoding="utf-8") as stream:
+                override_dict = yaml.safe_load(stream)
+            if override_dict is None:
+                override_dict = {}
+            elif not isinstance(override_dict, dict):
+                raise ValueError(
+                    f"Config file {resolved!r} must contain a YAML mapping, "
+                    f"got {type(override_dict).__name__}"
+                )
+            return _deep_merge(base_dict, override_dict)
+        return base_dict
 
     @classmethod
     def resolve_config_path(cls, config_file=None):
@@ -486,34 +594,25 @@ class PrixConfig:
             key = os.path.basename(key)[:-5]
         if key in cls._PRESET_FILES:
             return os.path.join(cls._PKG_CONFIG_DIR, cls._PRESET_FILES[key])
+        if key in cls._CUSTOM_PRESETS:
+            src = cls._CUSTOM_PRESETS[key]["config"]
+            if isinstance(src, str) and os.path.exists(src):
+                return src
+            return key
         if not os.path.exists(config_file):
+            all_presets = sorted(
+                set(cls._PRESET_FILES) | set(cls._CUSTOM_PRESETS)
+            )
             raise ValueError(
                 f"unknown preset or config file {config_file!r}; presets: "
-                f"{', '.join(sorted(cls._PRESET_FILES))}"
+                f"{', '.join(all_presets)}"
             )
         return config_file
 
     def load_config(self, config_file=None):
         """Load configuration from a preset name or YAML file path."""
-        resolved = self.resolve_config_path(config_file)
-        with open(self._DEFAULT_CONFIG_PATH, encoding="utf-8") as stream:
-            base_dict = yaml.safe_load(stream)
-        if os.path.abspath(resolved) != os.path.abspath(
-            self._DEFAULT_CONFIG_PATH
-        ):
-            with open(resolved, encoding="utf-8") as stream:
-                override_dict = yaml.safe_load(stream)
-            if override_dict is None:
-                override_dict = {}
-            elif not isinstance(override_dict, dict):
-                raise ValueError(
-                    f"Config file {resolved!r} must contain a YAML mapping, "
-                    f"got {type(override_dict).__name__}"
-                )
-            config_dict = _deep_merge(base_dict, override_dict)
-        else:
-            config_dict = base_dict
-        object.__setattr__(self, "config", ConfigNode(config_dict))
+        config_dict = self._load_raw_dict(config_file)
+        self._set_active_config(ConfigNode(config_dict))
         return self
 
     def set_mode(self, mode):
@@ -523,26 +622,32 @@ class PrixConfig:
     def set_config(self, config):
         """Replace the active configuration with `config`."""
         if isinstance(config, PrixConfig):
-            object.__setattr__(self, "config", copy.deepcopy(config.config))
+            self._set_active_config(copy.deepcopy(config._active_config()))
         elif isinstance(config, ConfigNode):
             cloned = copy.deepcopy(config)
             for sec in ("mpc", "encoder"):
                 if sec in cloned and isinstance(cloned[sec], ConfigNode):
                     object.__setattr__(cloned[sec], "_section", sec)
-            object.__setattr__(self, "config", cloned)
+            self._set_active_config(cloned)
         elif isinstance(config, dict):
-            object.__setattr__(
-                self, "config", ConfigNode(copy.deepcopy(config))
-            )
+            self._set_active_config(ConfigNode(copy.deepcopy(config)))
         else:
-            object.__setattr__(self, "config", config)
+            self._set_active_config(config)
 
     def __reduce__(self):
         return (_get_global_cfg, ())
 
     def __getattribute__(self, name):
+        if name == "config":
+            return object.__getattribute__(self, "_active_config")()
         if name in (
-            "config",
+            "_tls",
+            "_base_config",
+            "_active_config",
+            "_set_active_config",
+            "_load_raw_dict",
+            "enter_thread_config",
+            "exit_thread_config",
             "load_config",
             "set_mode",
             "set_config",
@@ -559,7 +664,7 @@ class PrixConfig:
         try:
             return object.__getattribute__(self, name)
         except AttributeError:
-            cfg_node = object.__getattribute__(self, "config")
+            cfg_node = object.__getattribute__(self, "_active_config")()
             keys = name.split(".")
             result = cfg_node
             for key in keys:
@@ -571,9 +676,9 @@ class PrixConfig:
 
     def __setattr__(self, name, value):
         if name == "config":
-            object.__setattr__(self, name, ConfigNode._wrap(value))
+            self._set_active_config(ConfigNode._wrap(value))
             return
-        cfg_node = object.__getattribute__(self, "config")
+        cfg_node = self._active_config()
         setattr(cfg_node, name, value)
 
     def __setitem__(self, name, value):
@@ -592,7 +697,7 @@ class PrixConfig:
         """
         if not override_dict:
             return []
-        cfg_node = object.__getattribute__(self, "config")
+        cfg_node = self._active_config()
         funcs_node = cfg_node.get("functions", {})
         issues = []
         for k, v in override_dict.items():
@@ -659,7 +764,7 @@ class PrixConfig:
     @contextmanager
     def temp_override(self, override_dict, value=None, *, strict=False):
         """Context manager to temporarily override config parameters."""
-        old_config = copy.deepcopy(object.__getattribute__(self, "config"))
+        old_config = copy.deepcopy(self._active_config())
         try:
             if isinstance(override_dict, str):
                 override_dict = {override_dict: value}
@@ -671,7 +776,118 @@ class PrixConfig:
                 self.__setattr__(k, v)
             yield
         finally:
-            object.__setattr__(self, "config", old_config)
+            self._set_active_config(old_config)
+
+
+def _expand_dotted_dict(mapping):
+    """Expand dotted keys like `'functions.gelu.method'` into nested dicts."""
+    out = {}
+    for k, v in mapping.items():
+        if isinstance(k, str) and "." in k:
+            parts = k.split(".")
+            cur = out
+            for part in parts[:-1]:
+                nxt = cur.get(part)
+                if not isinstance(nxt, dict):
+                    nxt = {}
+                    cur[part] = nxt
+                cur = nxt
+            cur[parts[-1]] = copy.deepcopy(v)
+        elif isinstance(v, dict):
+            expanded = _expand_dotted_dict(v)
+            if isinstance(out.get(k), dict):
+                _deep_merge(out[k], expanded)
+            else:
+                out[k] = expanded
+        else:
+            out[k] = copy.deepcopy(v)
+    return out
+
+
+def register_preset(
+    name, config_or_path=None, *, base="default", overwrite=False
+):
+    """Register a custom named preset from a dict or YAML file path.
+
+    Custom presets live separately from built-in `PrixConfig._PRESET_FILES`,
+    may inherit from `"default"` or any existing preset via `base=`, and can
+    be selected with `mode=name` in `prix.run`, `prix.simulate`, `prix.init`,
+    or `prix.set_mode`. Both nested dicts and dotted override dicts are
+    accepted.
+    """
+    key = str(name).strip().lower()
+    if not key or key == "default":
+        raise ValueError(f"Invalid preset name: {name!r}")
+    if key in PrixConfig._PRESET_FILES:
+        raise ValueError(f"Cannot overwrite built-in preset {key!r}")
+    if not overwrite and key in PrixConfig._CUSTOM_PRESETS:
+        raise ValueError(
+            f"Preset {key!r} is already registered; pass overwrite=True to "
+            "replace it"
+        )
+    if config_or_path is None:
+        parsed = {}
+        stored = parsed
+    elif isinstance(config_or_path, str):
+        if not os.path.exists(config_or_path):
+            raise FileNotFoundError(
+                f"Preset YAML file not found: {config_or_path!r}"
+            )
+        with open(config_or_path, encoding="utf-8") as stream:
+            parsed = yaml.safe_load(stream) or {}
+        if not isinstance(parsed, dict):
+            raise ValueError(
+                f"Preset file {config_or_path!r} must contain a YAML mapping"
+            )
+        stored = os.path.abspath(config_or_path)
+    elif isinstance(config_or_path, dict):
+        parsed = _expand_dotted_dict(config_or_path)
+        stored = parsed
+    else:
+        raise TypeError(
+            "config_or_path must be a dict or path to a YAML file, "
+            f"got {type(config_or_path).__name__}"
+        )
+    # Validate mpc / encoder sections eagerly so typos fail at registration.
+    for sec, validator in (
+        ("mpc", _validate_mpc_entry),
+        ("encoder", _validate_encoder_entry),
+    ):
+        if isinstance(parsed.get(sec), dict):
+            for k, v in parsed[sec].items():
+                validator(k, v)
+    base_key = None if base is None else str(base).strip().lower()
+    if (
+        base_key is not None
+        and base_key != "default"
+        and base_key not in PrixConfig._PRESET_FILES
+        and base_key not in PrixConfig._CUSTOM_PRESETS
+    ):
+        raise ValueError(f"Unknown base preset {base!r}")
+    PrixConfig._CUSTOM_PRESETS[key] = {
+        "base": base_key,
+        "config": stored,
+    }
+    PrixConfig.known_keys.cache_clear()
+    return key
+
+
+def unregister_preset(name):
+    """Remove a previously registered custom preset."""
+    key = str(name).strip().lower()
+    if key in PrixConfig._CUSTOM_PRESETS:
+        del PrixConfig._CUSTOM_PRESETS[key]
+        PrixConfig.known_keys.cache_clear()
+        return True
+    return False
+
+
+def list_presets(*, include_custom=True):
+    """Return sorted names of available presets."""
+    names = set(PrixConfig._PRESET_FILES)
+    if include_custom:
+        names |= set(PrixConfig._CUSTOM_PRESETS)
+    return sorted(names)
 
 
 def _get_global_cfg():
