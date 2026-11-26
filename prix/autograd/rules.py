@@ -133,8 +133,12 @@ def _from_share(like, share):
 
 
 def _zeros_share(shape):
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
     from prix.encoder import DATATYPE
 
+    if is_symbolic_mode():
+        return _MetaShare(tuple(shape), np.int64)
     return jnp.zeros(tuple(shape), dtype=DATATYPE)
 
 

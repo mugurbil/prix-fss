@@ -142,12 +142,22 @@ class TensorOpsMixin:
         axes = list(range(self.dim()))
         axes[dim0], axes[dim1] = axes[dim1], axes[dim0]
         result = self.clone()
-        result.share = jnp.transpose(self.share, axes)
+        if hasattr(self.share, "transpose") and not isinstance(
+            self.share, (jnp.ndarray, np.ndarray)
+        ):
+            result.share = self.share.transpose(axes)
+        else:
+            result.share = jnp.transpose(self.share, axes)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
-                result._plain_encoded = jnp.transpose(self._plain_encoded, axes)
+                pe = self._plain_encoded
+                result._plain_encoded = (
+                    pe.transpose(axes)
+                    if not isinstance(pe, (jnp.ndarray, np.ndarray))
+                    else jnp.transpose(pe, axes)
+                )
             result._wview = _dealer_mod().extend_wview(
                 getattr(self, "_wview", None), "perm", axes
             )
@@ -165,12 +175,20 @@ class TensorOpsMixin:
         if len(dims) == 1 and isinstance(dims[0], (tuple, list)):
             dims = tuple(dims[0])
         result = self.clone()
-        result.share = jnp.transpose(self.share, dims)
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            result.share = self.share.transpose(dims)
+        else:
+            result.share = jnp.transpose(self.share, dims)
         if getattr(self, "_is_parameter", False):
             result._is_parameter = True
             result._w_src = getattr(self, "_w_src", 0)
             if getattr(self, "_plain_encoded", None) is not None:
-                result._plain_encoded = jnp.transpose(self._plain_encoded, dims)
+                pe = self._plain_encoded
+                result._plain_encoded = (
+                    pe.transpose(dims)
+                    if not isinstance(pe, (jnp.ndarray, np.ndarray))
+                    else jnp.transpose(pe, dims)
+                )
             result._wview = _dealer_mod().extend_wview(
                 getattr(self, "_wview", None), "perm", dims
             )
@@ -179,6 +197,12 @@ class TensorOpsMixin:
     def squeeze(self, dim=None):
         """Remove singleton dimensions."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            if dim is None or self.size(dim) == 1:
+                result.share = self.share.squeeze(axis=dim)
+            else:
+                result.share = self.share
+            return result
         if dim is None:
             result.share = jnp.squeeze(self.share)
         else:
@@ -191,6 +215,14 @@ class TensorOpsMixin:
     def unsqueeze(self, dim):
         """Insert a singleton dimension at `dim`."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            sh = list(self.share.shape)
+            d = dim if dim >= 0 else len(sh) + 1 + dim
+            sh.insert(d, 1)
+            result.share = _MetaShare(tuple(sh), self.share.dtype)
+            return result
         result.share = jnp.expand_dims(self.share, axis=dim)
         return result
 
@@ -204,6 +236,11 @@ class TensorOpsMixin:
             if target_shape[offset + i] == -1:
                 target_shape[offset + i] = self.shape[i]
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            result.share = _MetaShare(tuple(target_shape), self.share.dtype)
+            return result
         result.share = jnp.broadcast_to(self.share, tuple(target_shape))
         return result
 
@@ -212,24 +249,51 @@ class TensorOpsMixin:
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            sh = list(self.share.shape)
+            reps = list(sizes)
+            if len(reps) > len(sh):
+                sh = [1] * (len(reps) - len(sh)) + sh
+            elif len(sh) > len(reps):
+                reps = [1] * (len(sh) - len(reps)) + reps
+            result.share = _MetaShare(
+                tuple(a * int(b) for a, b in zip(sh, reps, strict=True)),
+                self.share.dtype,
+            )
+            return result
         result.share = jnp.tile(self.share, sizes)
         return result
 
     def roll(self, shifts, dims=None):
         """Roll elements along `dims` by `shifts`."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            result.share = self.share.copy()
+            return result
         result.share = jnp.roll(self.share, shift=shifts, axis=dims)
         return result
 
     def flip(self, dims):
         """Reverse elements along `dims`."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            result.share = self.share.copy()
+            return result
         result.share = jnp.flip(self.share, axis=dims)
         return result
 
     def narrow(self, dim, start, length):
         """Slice `self` along `dim` from `start` with length `length`."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            sh = list(self.share.shape)
+            sh[dim % self.dim()] = int(length)
+            result.share = _MetaShare(tuple(sh), self.share.dtype)
+            return result
         result.share = jax.lax.slice_in_dim(
             self.share, start, start + length, axis=dim
         )
@@ -249,6 +313,19 @@ class TensorOpsMixin:
             indices = list(range(split_size, n, split_size))
         else:
             indices = list(np.cumsum(split_size)[:-1])
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            d_idx = dim % self.dim()
+            bounds = [0, *indices, n]
+            results = []
+            for a, b in zip(bounds[:-1], bounds[1:], strict=True):
+                sh = list(self.share.shape)
+                sh[d_idx] = max(0, int(b) - int(a))
+                r = self.clone()
+                r.share = _MetaShare(tuple(sh), self.share.dtype)
+                results.append(r)
+            return tuple(results)
         arrays = jnp.split(self.share, indices, axis=dim)
         results = []
         for arr in arrays:
@@ -269,6 +346,13 @@ class TensorOpsMixin:
         """Select entries along `dim` at `index`."""
         idx = jnp.asarray(index, dtype=jnp.int64).reshape(-1)
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            sh = list(self.share.shape)
+            sh[dim % self.dim()] = int(idx.shape[0])
+            result.share = _MetaShare(tuple(sh), self.share.dtype)
+            return result
         result.share = jnp.take(self.share, idx, axis=dim)
         return result
 
@@ -372,7 +456,17 @@ class TensorOpsMixin:
             return tensors[0].clone()
         non_empty = _common_precision(non_empty)
         result = non_empty[0].clone()
-        result.share = jnp.concatenate([t.share for t in non_empty], axis=dim)
+        if not isinstance(non_empty[0].share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            d_idx = dim % non_empty[0].dim()
+            sh = list(non_empty[0].shape)
+            sh[d_idx] = sum(int(t.shape[d_idx]) for t in non_empty)
+            result.share = _MetaShare(tuple(sh), non_empty[0].share.dtype)
+        else:
+            result.share = jnp.concatenate(
+                [t.share for t in non_empty], axis=dim
+            )
         srcs = {getattr(t, "_w_src", 0) for t in non_empty}
         if (
             all(getattr(t, "_is_parameter", False) for t in non_empty)
@@ -384,9 +478,16 @@ class TensorOpsMixin:
                 getattr(t, "_plain_encoded", None) is not None
                 for t in non_empty
             ):
-                result._plain_encoded = jnp.concatenate(
-                    [t._plain_encoded for t in non_empty], axis=dim
-                )
+                if not isinstance(
+                    non_empty[0]._plain_encoded, (jnp.ndarray, np.ndarray)
+                ):
+                    from prix.diagnostics.cost_model import _MetaShare
+
+                    result._plain_encoded = _MetaShare(result.shape, np.int64)
+                else:
+                    result._plain_encoded = jnp.concatenate(
+                        [t._plain_encoded for t in non_empty], axis=dim
+                    )
             result._wview = _dealer_mod().cat_wview(
                 [getattr(t, "_wview", None) for t in non_empty], axis=dim
             )
@@ -405,6 +506,14 @@ class TensorOpsMixin:
             )
         tensors = _common_precision(tensors)
         result = tensors[0].clone()
+        if not isinstance(tensors[0].share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            sh = list(tensors[0].shape)
+            d_idx = dim if dim >= 0 else len(sh) + 1 + dim
+            sh.insert(d_idx, len(tensors))
+            result.share = _MetaShare(tuple(sh), tensors[0].share.dtype)
+            return result
         result.share = jnp.stack([t.share for t in tensors], axis=dim)
         return result
 
@@ -429,27 +538,45 @@ class TensorOpsMixin:
                 half = x.size(0) // 2
                 x = x[:half] + x[half:]
                 if extra is not None:
-                    x.share = jnp.concatenate(
-                        [x.share, jnp.expand_dims(extra.share, 0)], axis=0
-                    )
+                    if not isinstance(x.share, (jnp.ndarray, np.ndarray)):
+                        from prix.diagnostics.cost_model import _MetaShare
+
+                        sh = list(x.shape)
+                        sh[0] += 1
+                        x.share = _MetaShare(tuple(sh), x.share.dtype)
+                    else:
+                        x.share = jnp.concatenate(
+                            [x.share, jnp.expand_dims(extra.share, 0)], axis=0
+                        )
             if dim is None:
                 return x.squeeze()
             x = x.transpose(0, dim)
             return x if keepdim else x.squeeze(dim)
 
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            result.share = self.share.sum(axis=dim, keepdims=keepdim)
+            return result
         result.share = jnp.sum(self.share, axis=dim, keepdims=keepdim)
         return result
 
     def cumsum(self, dim=0):
         """Compute cumulative sum of `self` along `dim`."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            result.share = self.share.copy()
+            return result
         result.share = jnp.cumsum(self.share, axis=dim)
         return result
 
     def trace(self):
         """Return the sum along the diagonal of a 2D `Array`."""
         result = self.clone()
+        if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            result.share = _MetaShare((), self.share.dtype)
+            return result
         result.share = jnp.trace(self.share)
         return result
 
@@ -531,6 +658,14 @@ class TensorOpsMixin:
         p = (padding, padding) if isinstance(padding, int) else tuple(padding)
 
         x = self.share
+        if not isinstance(x, (jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            h_out = (x.shape[-2] + 2 * p[0] - k[0]) // s[0] + 1
+            w_out = (x.shape[-1] + 2 * p[1] - k[1]) // s[1] + 1
+            result = self.clone()
+            result.share = _MetaShare(x.shape[:-2] + (h_out, w_out), x.dtype)
+            return result.div(k[0] * k[1])
         added_batch = False
         if x.ndim == 3:
             x = jnp.expand_dims(x, 0)

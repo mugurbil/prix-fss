@@ -119,9 +119,15 @@ def _exact_truncmod(x, m):
     """
     m_i = int(m)
     if m_i <= 0:
+        from prix.diagnostics.cost_model import _MetaShare
+
         q = x.clone()
         rem = x.clone()
-        rem.share = jnp.zeros_like(x.share)
+        rem.share = (
+            _MetaShare(x.shape, np.int64)
+            if isinstance(x.share, _MetaShare)
+            else jnp.zeros_like(x.share)
+        )
         return q, rem
     from prix import comparisons
 
@@ -145,6 +151,100 @@ def _exact_truncmod(x, m):
     return q, rem
 
 
+def _step_exact_index_active() -> bool:
+    """True when `_exact_truncmod` takes its Step-ARS branch."""
+    from prix import comparisons
+
+    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
+    return comparisons.step_active() or (
+        ars_mode is not None and comm.get().get_world_size() >= 2
+    )
+
+
+def _exact_truncmod_gen(x, m):
+    """Round generator for the Step-ARS branch of `_exact_truncmod`."""
+    m_i = int(m)
+    if m_i <= 0:
+        return _exact_truncmod(x, m_i)
+    from prix.step import truncation as step_truncation
+
+    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
+    use_f2 = ars_mode is not None and ars_mode["f2_monos"]
+    (q,) = yield from step_truncation.step_ars_batch_gen(
+        [(x, m_i)], round_nearest=False, f2_monos=use_f2
+    )
+    rem = x.clone()
+    rem.share = x.share - q.share * jnp.int64(1 << m_i)
+    return q, rem
+
+
+def _bior_lut_gen(x, lut_table, truncation):
+    """Round generator: exact index then one-hot opening of a bior/spline_lut.
+
+    Returns the state `_bior_lut_finish_state` turns into the table output.
+    """
+    from prix.protocols import _bior_lut_open_gen
+    from prix.protocols import _bior_lut_scaled_tables
+
+    msb, lsb = yield from _exact_truncmod_gen(x, truncation)
+    luts_scaled, defer, s_out = _bior_lut_scaled_tables(
+        msb, lut_table, truncation
+    )
+    lut0, dlut = yield from _bior_lut_open_gen(msb, luts_scaled)
+    return msb, lsb, lut0, dlut, defer, s_out
+
+
+def _bior_lut_finish_state(state, truncation):
+    """Finish `_bior_lut_gen` as `msb.evaluate_bior_lut(table, lsb, m)`."""
+    from prix.protocols import _bior_lut_finish
+
+    msb, lsb, lut0, dlut, defer, s_out = state
+    out = _bior_lut_finish(msb, lut0, dlut, lsb, truncation, defer, s_out)
+    result = msb.clone()
+    result.share = out.share
+    if out.precision > 0:
+        result.precision = out.precision
+    return result
+
+
+def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
+    """First-order table at `x_lut` and `[x_cmp < t_k]`, rounds overlapped.
+
+    With exact Step-ARS indexing and Step comparisons, the table's index
+    truncation and one-hot opening (3 rounds) run in lockstep with the
+    comparison (2 or 3 rounds) (`prix.communicator.lockstep`): the same
+    messages and bytes in `max` instead of `sum` rounds. Otherwise (FSS,
+    GMW, custom comparisons, probabilistic indexing) the two run in sequence.
+    """
+    from prix import comparisons
+    from prix.protocol_registry import get_comparison
+
+    backend = comparisons.active_backend()
+    if (
+        cfg.encoder.lut_indexing == "exact"
+        and backend in ("step_3r", "step_2r")
+        and get_comparison(backend) is None
+        and _step_exact_index_active()
+    ):
+        from prix.communicator.lockstep import run_concurrently
+        from prix.diagnostics.breakdown import cost_scope
+        from prix.step import comparisons as step_comparisons
+
+        with cost_scope(f"lut+cmp.{backend}"):
+            state, lt = run_concurrently(
+                _bior_lut_gen(x_lut, lut_table, truncation),
+                step_comparisons.step_lt_multi_gen(
+                    x_cmp,
+                    thresholds,
+                    nbits=nbits,
+                    f2_monos=(backend == "step_3r"),
+                ),
+            )
+            return _bior_lut_finish_state(state, truncation), lt
+    lut = _eval_bior_lut(x_lut, lut_table, truncation)
+    return lut, comparisons.lt_multi(x_cmp, thresholds, nbits=nbits)
+
+
 def _poly_rows(x, rows, consts):
     """Evaluate polynomials sharing powers of `x` with one truncation.
 
@@ -164,7 +264,14 @@ def _poly_rows(x, rows, consts):
         device=terms.device,
     )
     res = x.clone()
-    res.share = jnp.sum(jnp.expand_dims(terms.share, 0) * coeffs_enc, axis=1)
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if isinstance(terms.share, _MetaShare):
+        res.share = _MetaShare((len(rows),) + x.size(), np.int64)
+    else:
+        res.share = jnp.sum(
+            jnp.expand_dims(terms.share, 0) * coeffs_enc, axis=1
+        )
     res.precision = terms.precision
     if res.precision > 0:
         res = res.trunc_pr(62, res.precision)
@@ -248,9 +355,16 @@ def _msb_onehot_normalize(
     w = jnp.asarray(
         weights.reshape((-1,) + (1,) * (onehot.dim() - 1)), dtype=DATATYPE
     )
-    S = Array.from_shares(
-        jnp.sum(onehot.share * w, axis=0), precision=0, device=x.device
-    )
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if isinstance(onehot.share, _MetaShare):
+        S = Array.from_shares(
+            _MetaShare(x.size(), np.int64), precision=0, device=x.device
+        )
+    else:
+        S = Array.from_shares(
+            jnp.sum(onehot.share * w, axis=0), precision=0, device=x.device
+        )
     xs = x.clone()
     with IgnoreEncodings([xs, S]):
         prod = xs * S
@@ -275,7 +389,14 @@ def _msb_onehot_normalize(
 def _onehot_combine(onehot, ks, fn):
     """Compute local public combination sum_b onehot_b * fn(k_b)."""
     from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
 
+    if isinstance(onehot.share, _MetaShare):
+        return Array.from_shares(
+            _MetaShare(onehot.size()[1:], np.int64),
+            precision=0,
+            device=onehot.device,
+        )
     coeffs = np.asarray([int(fn(k)) for k in ks], dtype=np.int64)
     w = jnp.asarray(
         coeffs.reshape((-1,) + (1,) * (onehot.dim() - 1)), dtype=DATATYPE
@@ -439,6 +560,20 @@ def _fourier_series(
     t, u, v = dealer.generate_trig_triple(
         x.size(), period_f, terms_int, device=x.device
     )
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(x.share - t.share)
+        res = x.clone()
+        res.share = _MetaShare(x.size(), np.int64)
+        res.precision = x.precision
+        if res.precision > 0:
+            res = res.trunc_pr(62, res.precision)
+        if alpha is not None and float(alpha) != 0.0:
+            res = res + float(alpha)
+        return res
 
     delta_int = to_jax(
         comm.get().all_reduce(x.share - t.share),

@@ -40,6 +40,11 @@ def _unpack_bits_1d_jit(packed_i64, n_orig: int):
 
 def pack_bits(bit_share):
     """Packs an arbitrary-shape {0, 1} array into a 64x smaller 1D array."""
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if isinstance(bit_share, _MetaShare):
+        n = bit_share.size
+        return _MetaShare(((n + 63) // 64 if n > 0 else 0,), np.int64)
     flat = jnp.asarray(bit_share, dtype=DATATYPE).reshape(-1)
     n = flat.shape[0]
     if n == 0:
@@ -52,6 +57,10 @@ def pack_bits(bit_share):
 
 def unpack_bits(packed_i64, shape):
     """Unpacks a 1D packed int64 array back to `shape` with values in {0, 1}."""
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if isinstance(packed_i64, _MetaShare):
+        return _MetaShare(shape, np.int64)
     n = int(np.prod(shape)) if len(shape) > 0 else 1
     if n == 0:
         return jnp.zeros(shape, dtype=DATATYPE)

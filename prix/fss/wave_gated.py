@@ -146,6 +146,34 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
         )
         x_hat_cmp = h_cmp_r1.wait()
         x_open_lut = h_lut_r1.wait()
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
+        if is_symbolic_mode():
+            h_cmp_r2 = reveal_packed_bits(
+                _MetaShare((2,) + shape, np.int64), async_op=True
+            )
+            h_lut_r2 = comm.get().all_reduce(
+                _MetaShare((4, n_per), np.int64), op="sum", async_op=True
+            )
+            h_cmp_r2.wait()
+            h_lut_r2.wait()
+            relu_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=f,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            check_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            lut_arr = _wave._lut_output(
+                _MetaShare((n_per,), np.int64), s_out, shape, x.device
+            )
+            return relu_arr - lut_arr * check_arr
         b_both = fss_msb_eval_3way_jit(
             x_hat_cmp,
             w_int,
@@ -210,6 +238,71 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
 
     r_in_cmp_sh = dcf_outs[0]
     x_hat_cmp = comm.get().all_reduce(x.share + r_in_cmp_sh, op="sum")
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        cmp_bits_sh = shape if gate_mode == "lt_mul" else (2,) + shape
+        lut_rows = 2 if (kind == "haar" or j_depth == 0) else 4
+        h_cmp_r2 = reveal_packed_bits(
+            _MetaShare(cmp_bits_sh, np.int64), async_op=True
+        )
+        h_lut_r2 = comm.get().all_reduce(
+            _MetaShare((lut_rows, n_per), np.int64), op="sum", async_op=True
+        )
+        h_cmp_r2.wait()
+        h_lut_r2.wait()
+        if kind in _FIRST_ORDER_KINDS and j_depth > 0:
+            lut_arr = _wave._lut_output(
+                _MetaShare((n_per,), np.int64), s_out, shape, x.device
+            )
+        else:
+            lut_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=f,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+        if gate_mode == "relu_sub":
+            relu_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=f,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            check_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return relu_arr - lut_arr * check_arr
+        if gate_mode == "lt_mul":
+            check_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return lut_arr * check_arr
+        ltz_arr = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if gate_mode == "sym_sigmoid":
+            limit = 1 - ltz_arr
+            return limit + (lut_arr - limit) * check_arr
+        tail = 1 - 2 * ltz_arr
+        return tail + (lut_arr - tail) * check_arr
 
     if gate_mode == "lt_mul":
         x_open_lut = (-x_hat_cmp).reshape(-1)
@@ -425,6 +518,52 @@ def fss_multi_lut_and_lt(
 
         # Round 1: single collective opening
         x_hat_cmp = comm.get().all_reduce(x.share + r_in_cmp_sh, op="sum")
+
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
+        if is_symbolic_mode():
+            total_hat_elems = sum(
+                (2 if (kind == "haar" or jk == 0) else 4) * n_per
+                for jk in j_depths_t
+            )
+            h_cmp_r2 = reveal_packed_bits(
+                _MetaShare((m,) + x.size(), np.int64), async_op=True
+            )
+            h_lut_r2 = comm.get().all_reduce(
+                _MetaShare((total_hat_elems,), np.int64),
+                op="sum",
+                async_op=True,
+            )
+            h_cmp_r2.wait()
+            h_lut_r2.wait()
+            lt_arr = Array.from_shares(
+                _MetaShare((m,) + x.size(), np.int64),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            y_sh = _MetaShare((K,) + x.size(), np.int64)
+            if kind in _FIRST_ORDER_KINDS:
+                f = int(cfg.encoder.precision_bits)
+                defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
+                ys_arr = Array.from_shares(
+                    y_sh,
+                    precision=f + s_out if defer else f,
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                )
+                if s_out > 0 and not defer:
+                    ys_arr = ys_arr.trunc_pr(62, int(s_out))
+                    ys_arr.precision = f
+            else:
+                ys_arr = Array.from_shares(
+                    y_sh,
+                    precision=int(cfg.encoder.precision_bits),
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                )
+            return ys_arr, lt_arr
         x_open_lut = (-x_hat_cmp).reshape(-1)
 
         b_all = fss_msb_eval_multi_jit(
@@ -645,6 +784,43 @@ def fss_multi_lut_and_lt(
     h_lut_r1 = comm.get().all_reduce(wave_r1_input, op="sum", async_op=True)
     x_hat_cmp = h_cmp_r1.wait()
     x_open_lut = h_lut_r1.wait()
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        lut_rows = 4 if kind in _FIRST_ORDER_KINDS else 2
+        h_cmp_r2 = reveal_packed_bits(
+            _MetaShare((m,) + x.size(), np.int64), async_op=True
+        )
+        h_lut_r2 = comm.get().all_reduce(
+            _MetaShare((lut_rows, int(xs_flat.size)), np.int64),
+            op="sum",
+            async_op=True,
+        )
+        h_cmp_r2.wait()
+        h_lut_r2.wait()
+        lt_arr = Array.from_shares(
+            _MetaShare((m,) + x.size(), np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if kind in _FIRST_ORDER_KINDS:
+            ys_arr = _wave._lut_output(
+                _MetaShare((int(xs_flat.size),), np.int64),
+                s_out,
+                shape_xs,
+                xs.device,
+            )
+        else:
+            ys_arr = Array.from_shares(
+                _MetaShare(shape_xs, np.int64),
+                precision=cfg.encoder.precision_bits,
+                device=xs.device,
+                ptype=Ptype.arithmetic,
+            )
+        return ys_arr, lt_arr
 
     b_all = fss_msb_eval_multi_jit(
         x_hat_cmp,

@@ -202,7 +202,7 @@ def coalesced_linear(x, layers):
         isinstance(x, list)
         or any(not isinstance(layer, Linear) for layer in layers)
         or prix.cfg.mpc.get("he_linear", False)
-        or ringprobe.ENABLED
+        or ringprobe.enabled()
     ):
         return tuple(layer(x) for layer in layers)
 
@@ -245,9 +245,14 @@ def coalesced_linear(x, layers):
             if all(
                 getattr(w, "_plain_encoded", None) is not None for w in weights
             ):
-                w_cat._plain_encoded = jnp.concatenate(
-                    [w._plain_encoded for w in weights], axis=0
-                )
+                from prix.diagnostics.cost_model import _MetaShare
+
+                if isinstance(weights[0]._plain_encoded, _MetaShare):
+                    w_cat._plain_encoded = _MetaShare(w_cat.shape, jnp.int64)
+                else:
+                    w_cat._plain_encoded = jnp.concatenate(
+                        [w._plain_encoded for w in weights], axis=0
+                    )
         if (
             pipe is not None
             and pipe.num_microbatches > 1

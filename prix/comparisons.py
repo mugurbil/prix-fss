@@ -9,25 +9,35 @@
 
 import prix.communicator as comm
 from prix.config import cfg
+from prix.diagnostics.breakdown import cost_scope
 
 CMP_MODES = ("step_3r", "step_2r", "gmw")
 
 
 def cmp_method() -> str:
-    """Return `mpc.cmp`: 'step_3r' (default), 'step_2r', or 'gmw'."""
+    """Return `mpc.cmp`: 'step_3r' (default), 'step_2r', 'gmw', or custom."""
+    from prix.protocol_registry import get_comparison
+    from prix.protocol_registry import list_comparisons
+
     m = str(getattr(cfg.mpc, "cmp", "step_3r") or "step_3r").strip().lower()
-    if m not in CMP_MODES:
-        raise ValueError(f"mpc.cmp must be one of {CMP_MODES}, got {m!r}")
+    if m not in CMP_MODES and get_comparison(m) is None:
+        valid = (*CMP_MODES, *list_comparisons())
+        raise ValueError(f"mpc.cmp must be one of {valid}, got {m!r}")
     return m
 
 
 def active_backend() -> str:
-    """Return active backend: 'fss', 'step_3r', 'step_2r', or 'gmw'."""
+    """Return active backend: 'fss', 'step_3r', 'step_2r', 'gmw', or custom."""
+    from prix.protocol_registry import get_comparison
+
+    m = cmp_method()
+    if get_comparison(m) is not None:
+        return m
     if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss"):
         return "fss"
     if comm.get().get_world_size() < 2:
         return "gmw"
-    return cmp_method()
+    return m
 
 
 def step_active() -> bool:
@@ -56,106 +66,194 @@ def cmp_bit_bound() -> int:
 
 def ltz(x, nbits=None, widen: bool = False):
     """Return 1 for elements < 0 and 0 otherwise (precision=0)."""
+    from prix.protocol_registry import get_comparison
+
     backend = active_backend()
-    if backend == "fss":
-        from prix import fss
-        from prix.diagnostics import ringprobe
+    with cost_scope(f"cmp.{backend}"):
+        custom = get_comparison(backend)
+        if custom is not None:
+            return custom.ltz(x, nbits=nbits, widen=widen)
+        if backend == "fss":
+            from prix import fss
+            from prix.diagnostics import ringprobe
 
-        ringprobe.record("cmp", x.share)
-        return fss.fss_ltz(x)
-    if backend in ("step_3r", "step_2r"):
-        from prix import step
+            ringprobe.record("cmp", x.share)
+            return fss.fss_ltz(x)
+        if backend in ("step_3r", "step_2r"):
+            from prix import step
 
-        return step.step_cmp(
-            x,
-            "ltz",
-            nbits=nbits,
-            widen=widen,
-            f2_monos=(backend == "step_3r"),
-        )
-    from prix import circuit
+            return step.step_cmp(
+                x,
+                "ltz",
+                nbits=nbits,
+                widen=widen,
+                f2_monos=(backend == "step_3r"),
+            )
+        from prix import circuit
 
-    return circuit.gmw_ltz(x)
+        return circuit.gmw_ltz(x)
 
 
 def eqz(x, nbits=None, widen: bool = False):
     """Return 1 for elements == 0 and 0 otherwise (precision=0)."""
+    from prix.protocol_registry import get_comparison
+
     backend = active_backend()
-    if backend in ("step_3r", "step_2r"):
-        from prix import step
+    with cost_scope(f"eq.{backend}"):
+        custom = get_comparison(backend)
+        if custom is not None:
+            if custom.eqz is not None:
+                return custom.eqz(x, nbits=nbits, widen=widen)
+            # Synthesize (x == 0) == (not (x < 0)) and (not (-x < 0)).
+            from prix.array import IgnoreEncodings
 
-        return step.step_cmp(
-            x,
-            "eqz",
-            nbits=nbits,
-            widen=widen,
-            f2_monos=(backend == "step_3r"),
-        )
-    from prix import circuit
+            ge0 = 1 - custom.ltz(x, nbits=nbits, widen=widen)
+            le0 = 1 - custom.ltz(-x, nbits=nbits, widen=widen)
+            with IgnoreEncodings([ge0, le0]):
+                return ge0 * le0
+        if backend in ("step_3r", "step_2r"):
+            from prix import step
 
-    return circuit.gmw_eqz(x)
+            return step.step_cmp(
+                x,
+                "eqz",
+                nbits=nbits,
+                widen=widen,
+                f2_monos=(backend == "step_3r"),
+            )
+        from prix import circuit
+
+        return circuit.gmw_eqz(x)
 
 
 def neq(x, nbits=None, widen: bool = False):
     """Return 1 for elements != 0 and 0 otherwise (precision=0)."""
-    backend = active_backend()
-    if backend in ("step_3r", "step_2r"):
-        return 1 - eqz(x, nbits=nbits, widen=widen)
-    from prix import circuit
+    from prix.protocol_registry import get_comparison
 
-    return circuit.gmw_neq(x)
+    backend = active_backend()
+    if backend in ("step_3r", "step_2r") or get_comparison(backend) is not None:
+        return 1 - eqz(x, nbits=nbits, widen=widen)
+    with cost_scope(f"eq.{backend}"):
+        from prix import circuit
+
+        return circuit.gmw_neq(x)
 
 
 def relu(x, return_ltz: bool = False):
     """Return `max(x, 0)` (and optionally `x < 0`)."""
+    from prix.protocol_registry import get_comparison
+
     backend = active_backend()
-    if backend == "fss":
-        from prix import fss
+    with cost_scope(f"relu.{backend}"):
+        custom = get_comparison(backend)
+        if custom is not None:
+            if custom.relu is not None:
+                return custom.relu(x, return_ltz=return_ltz)
+            is_neg = custom.ltz(x, nbits=None, widen=False)
+            pos = 1 - is_neg
+            out = x * pos
+            return (out, is_neg) if return_ltz else out
+        if backend == "fss":
+            from prix import fss
 
-        return fss.fss_relu(x, return_ltz=return_ltz)
-    if backend in ("step_3r", "step_2r"):
-        from prix import step
+            return fss.fss_relu(x, return_ltz=return_ltz)
+        if backend in ("step_3r", "step_2r"):
+            from prix import step
 
-        return step.step_relu(
-            x, return_ltz=return_ltz, f2_monos=(backend == "step_3r")
-        )
-    from prix import circuit
+            return step.step_relu(
+                x, return_ltz=return_ltz, f2_monos=(backend == "step_3r")
+            )
+        from prix import circuit
 
-    return circuit.gmw_relu(x, return_ltz=return_ltz)
+        return circuit.gmw_relu(x, return_ltz=return_ltz)
 
 
 def abs_val(x, return_ltz: bool = False):
     """Return `|x|` (and optionally `x < 0`)."""
+    from prix.protocol_registry import get_comparison
+
     backend = active_backend()
-    if backend in ("fss", "step_3r", "step_2r"):
+    if (
+        backend in ("fss", "step_3r", "step_2r")
+        or get_comparison(backend) is not None
+    ):
         if return_ltz:
             relu_x, is_neg = relu(x, return_ltz=True)
             return 2 * relu_x - x, is_neg
         return 2 * relu(x) - x
-    from prix import circuit
+    with cost_scope(f"abs.{backend}"):
+        from prix import circuit
 
-    return circuit.gmw_abs(x, return_ltz=return_ltz)
+        return circuit.gmw_abs(x, return_ltz=return_ltz)
+
+
+def gate_cmp_bits(x):
+    """Comparison width for activation tail gates on `x`, or None.
+
+    `mpc.gate_input_bits = b` narrows the Step comparisons of activation tail
+    gates (`ltz_and_abs_lt`, and the two-threshold GeLU/SiLU gate) to
+    `b + precision + 2` bits (capped at `mpc.cmp_bits`; one headroom bit
+    covers the shifted inputs `x -+ width` for `width <= 2^b`): exact for
+    `|x| < 2^b`, silently wrong outside, like `spline_input_bits`.
+    """
+    b = getattr(cfg.mpc, "gate_input_bits", None)
+    if b is None:
+        return None
+    b = int(b)
+    if b < 1:
+        raise ValueError(f"mpc.gate_input_bits must be >= 1, got {b}")
+    from prix.diagnostics import ringprobe
+
+    ringprobe.record_range("gate.cmp", x, -(2.0**b), 2.0**b)
+    return b + int(x.precision) + 2
 
 
 def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
-    """Return `(x < 0, |x| < width[, x * (x < 0)])` in one batched pass."""
+    """Return `(x < 0, |x| < width[, x * (x < 0)])` in one batched pass.
+
+    Under Step, `mpc.gate_input_bits` narrows the comparison (`gate_cmp_bits`).
+    """
+    from prix.protocol_registry import get_comparison
+
     backend = active_backend()
-    if backend == "fss":
-        from prix import fss
+    with cost_scope(f"cmp.{backend}"):
+        custom = get_comparison(backend)
+        if custom is not None:
+            if custom.ltz_and_abs_lt is not None:
+                return custom.ltz_and_abs_lt(
+                    x, width, return_neg_part=return_neg_part
+                )
+            from prix.array import IgnoreEncodings
 
-        return fss.fss_ltz_and_abs_lt(x, width, return_neg_part=return_neg_part)
-    if backend in ("step_3r", "step_2r"):
-        from prix import step
+            is_neg = custom.ltz(x, nbits=None, widen=False)
+            lt_pos = custom.ltz(x - width, nbits=None, widen=False)
+            gt_neg = 1 - custom.ltz(x + width, nbits=None, widen=False)
+            with IgnoreEncodings([lt_pos, gt_neg]):
+                in_band = lt_pos * gt_neg
+            if return_neg_part:
+                return is_neg, in_band, x * is_neg
+            return is_neg, in_band
+        if backend == "fss":
+            from prix import fss
 
-        return step.step_ltz_and_abs_lt(
-            x,
-            width,
-            return_neg_part=return_neg_part,
-            f2_monos=(backend == "step_3r"),
+            return fss.fss_ltz_and_abs_lt(
+                x, width, return_neg_part=return_neg_part
+            )
+        if backend in ("step_3r", "step_2r"):
+            from prix import step
+
+            return step.step_ltz_and_abs_lt(
+                x,
+                width,
+                return_neg_part=return_neg_part,
+                f2_monos=(backend == "step_3r"),
+                nbits=gate_cmp_bits(x),
+            )
+        from prix import circuit
+
+        return circuit.gmw_ltz_and_abs_lt(
+            x, width, return_neg_part=return_neg_part
         )
-    from prix import circuit
-
-    return circuit.gmw_ltz_and_abs_lt(x, width, return_neg_part=return_neg_part)
 
 
 def lt_multi(
@@ -166,42 +264,82 @@ def lt_multi(
     widen: bool = False,
 ):
     """Return stacked `[x < t_0, ..., x < t_{K-1}]` in one batched pass."""
-    backend = active_backend()
-    if backend == "fss":
-        from prix import fss
+    from prix.protocol_registry import get_comparison
 
-        return fss.fss_lt_multi_const(
+    backend = active_backend()
+    with cost_scope(f"cmp.{backend}"):
+        custom = get_comparison(backend)
+        if custom is not None:
+            if custom.lt_multi is not None:
+                return custom.lt_multi(
+                    x,
+                    thresholds,
+                    thresholds_are_raw=thresholds_are_raw,
+                    nbits=nbits,
+                    widen=widen,
+                )
+            import prix
+            from prix.array import Array
+
+            if not thresholds:
+                raise ValueError("lt_multi requires at least one threshold")
+            is_rank0 = comm.get().get_rank() == 0
+            parts = []
+            for t in thresholds:
+                if thresholds_are_raw:
+                    sh = x.share - int(t) if is_rank0 else x.share
+                    diff = Array.from_shares(
+                        sh,
+                        precision=x.precision,
+                        device=x.device,
+                    )
+                else:
+                    diff = x - float(t)
+                parts.append(custom.ltz(diff, nbits=nbits, widen=widen))
+            return prix.stack(parts, dim=0)
+        if backend == "fss":
+            from prix import fss
+
+            return fss.fss_lt_multi_const(
+                x, thresholds, thresholds_are_raw=thresholds_are_raw
+            )
+        if backend in ("step_3r", "step_2r"):
+            from prix import step
+
+            return step.step_lt_multi(
+                x,
+                thresholds,
+                thresholds_are_raw=thresholds_are_raw,
+                nbits=nbits,
+                widen=widen,
+                f2_monos=(backend == "step_3r"),
+            )
+        from prix import circuit
+
+        return circuit.gmw_lt_multi(
             x, thresholds, thresholds_are_raw=thresholds_are_raw
         )
-    if backend in ("step_3r", "step_2r"):
-        from prix import step
-
-        return step.step_lt_multi(
-            x,
-            thresholds,
-            thresholds_are_raw=thresholds_are_raw,
-            nbits=nbits,
-            widen=widen,
-            f2_monos=(backend == "step_3r"),
-        )
-    from prix import circuit
-
-    return circuit.gmw_lt_multi(
-        x, thresholds, thresholds_are_raw=thresholds_are_raw
-    )
 
 
 def max_pairwise(x, y):
     """Return elementwise `max(x, y)`."""
+    from prix.protocol_registry import get_comparison
+
     backend = active_backend()
-    if backend == "fss":
-        from prix import fss
+    with cost_scope(f"cmp.{backend}"):
+        custom = get_comparison(backend)
+        if custom is not None:
+            if custom.max_pairwise is not None:
+                return custom.max_pairwise(x, y)
+            return y + relu(x - y)
+        if backend == "fss":
+            from prix import fss
 
-        return fss.fss_max_pairwise(x, y)
-    if backend in ("step_3r", "step_2r"):
-        from prix import step
+            return fss.fss_max_pairwise(x, y)
+        if backend in ("step_3r", "step_2r"):
+            from prix import step
 
-        return y + step.step_relu(x - y, f2_monos=(backend == "step_3r"))
-    from prix import circuit
+            return y + step.step_relu(x - y, f2_monos=(backend == "step_3r"))
+        from prix import circuit
 
-    return circuit.gmw_max_pairwise(x, y)
+        return circuit.gmw_max_pairwise(x, y)

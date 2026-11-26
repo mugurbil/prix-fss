@@ -258,6 +258,19 @@ def fss_embed(
         (n_elems,), J, device=x.device
     )
     x_open = comm.get().all_reduce(r_sh - x.share.reshape(-1), op="sum")
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        return _finish_embed_lookup(
+            n_elems,
+            n_elems,
+            None,
+            embed,
+            meta,
+            x.device,
+            return_one_hot=return_one_hot,
+            encoded_table=encoded_table,
+        )
     x_J = jax.lax.bitcast_convert_type(x_open, jnp.uint64) & jnp.uint64(
         (1 << J) - 1
     )

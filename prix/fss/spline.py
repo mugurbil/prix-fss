@@ -1315,24 +1315,30 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
             )
         )
         x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
-        y = spline_eval_jit(
-            x_hat,
-            rho_sh,
-            s_init,
-            cw_all,
-            v_cw_all,
-            g_cw,
-            jnp.asarray(starts),
-            jnp.asarray(W),
-            jnp.asarray(a_last),
-            party_id,
-            nbits,
-            shift,
-            jnp.asarray(W_lo),
-            jnp.asarray(W_hi),
-            poly_shift,
-            poly_nbits,
-        )
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
+        if is_symbolic_mode():
+            y = _MetaShare((int(flat.size),), np.int64)
+        else:
+            y = spline_eval_jit(
+                x_hat,
+                rho_sh,
+                s_init,
+                cw_all,
+                v_cw_all,
+                g_cw,
+                jnp.asarray(starts),
+                jnp.asarray(W),
+                jnp.asarray(a_last),
+                party_id,
+                nbits,
+                shift,
+                jnp.asarray(W_lo),
+                jnp.asarray(W_hi),
+                poly_shift,
+                poly_nbits,
+            )
     else:
         raise ValueError(
             "encoder.spline_selector must be 'vdcf' or 'grotto', got "

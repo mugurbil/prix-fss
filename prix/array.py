@@ -206,6 +206,21 @@ class Array(TensorOpsMixin):
                 "Must specify array or size, or set broadcast_size=True"
             )
 
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
+        if is_symbolic_mode() or isinstance(array, _MetaShare):
+            if size is None and array is not None:
+                size = (
+                    tuple(array.shape)
+                    if hasattr(array, "shape")
+                    else np.asarray(array).shape
+                )
+            if broadcast_size:
+                size = comm.get().broadcast_obj(size, src)
+            self.share = _MetaShare(size or (), np.int64)
+            return
+
         if array is not None:
             encoded = encode(array, precision=enc_precision, device=device)
             size = encoded.shape
@@ -234,19 +249,35 @@ class Array(TensorOpsMixin):
         share, precision=None, src=0, device=None, ptype=Ptype.arithmetic
     ):
         """Wrap a raw local share tensor into an `Array`."""
+        from prix.diagnostics.cost_model import _MetaShare
+
         result = Array(
             src=SENTINEL, precision=precision, device=device, ptype=ptype
         )
-        result.share = to_jax(share, device=device, dtype=DATATYPE)
+        if isinstance(share, _MetaShare):
+            result.share = share
+        else:
+            result.share = to_jax(share, device=device, dtype=DATATYPE)
         return result
 
     @staticmethod
     def PRZS(*size, device=None, ptype=Ptype.arithmetic):  # noqa: N802
         """Generate a Pseudo-Random Sharing of Zero across all parties."""
         import prix
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
 
         if len(size) == 1 and isinstance(size[0], (tuple, list)):
             size = tuple(size[0])
+        if is_symbolic_mode():
+            result = Array(
+                src=SENTINEL,
+                precision=(0 if ptype == Ptype.binary else None),
+                device=device,
+                ptype=ptype,
+            )
+            result.share = _MetaShare(tuple(size), np.int64)
+            return result
         result = Array(
             src=SENTINEL,
             precision=(0 if ptype == Ptype.binary else None),
@@ -301,6 +332,9 @@ class Array(TensorOpsMixin):
         """Generate uniform random private Array in [0, 1) or k-bit."""
         if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
             sizes = tuple(sizes[0])
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
         precision_bits = cfg.encoder.precision_bits if bits is None else bits
         bin_arr = Array(
             src=SENTINEL,
@@ -308,9 +342,12 @@ class Array(TensorOpsMixin):
             device=device,
             ptype=Ptype.binary,
         )
-        bin_arr.share = generate_kbit_random_tensor(
-            sizes, bitlength=precision_bits, device=device
-        )
+        if is_symbolic_mode():
+            bin_arr.share = _MetaShare(tuple(sizes), np.int64)
+        else:
+            bin_arr.share = generate_kbit_random_tensor(
+                sizes, bitlength=precision_bits, device=device
+            )
         if Ptype(ptype) == Ptype.binary:
             return bin_arr
         return bin_arr.to(
@@ -467,12 +504,20 @@ class Array(TensorOpsMixin):
                 return AsyncCommHandle(lambda: empty, lambda: True)
             return empty
         revealed = self.reveal(dst=dst, async_op=async_op)
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if isinstance(revealed, _MetaShare):
+            return _MetaShare(revealed.shape, np.float32)
         if async_op:
             from prix.communicator import AsyncCommHandle
 
             precision = self.precision
             return AsyncCommHandle(
-                lambda: decode(revealed.wait(), precision),
+                lambda: (
+                    _MetaShare(r.shape, np.float32)
+                    if isinstance(r := revealed.wait(), _MetaShare)
+                    else decode(r, precision)
+                ),
                 revealed.is_completed,
             )
         return decode(revealed, self.precision)
@@ -507,8 +552,13 @@ class Array(TensorOpsMixin):
         else:
             device = args[0] if args else kwargs.get("device", self.device)
             if device is not None:
+                from prix.diagnostics.cost_model import _MetaShare
+
                 self.device = device
-                self.share = jax.device_put(self.share, resolve_device(device))
+                if not isinstance(self.share, _MetaShare):
+                    self.share = jax.device_put(
+                        self.share, resolve_device(device)
+                    )
             return self
 
     def _to_ptype(self, target_ptype, **kwargs):
@@ -552,22 +602,51 @@ class Array(TensorOpsMixin):
             and cfg.encoder.precision_bits > 0
             and _has_fraction(y)
         ):
+            from prix.diagnostics.cost_model import _conv_shape
+            from prix.diagnostics.cost_model import _matmul_shape
+            from prix.diagnostics.cost_model import _MetaShare
+            from prix.diagnostics.cost_model import is_symbolic_mode
+
             f = int(cfg.encoder.precision_bits)
             if additive_func:
-                result.share = result.share * jnp.int64(1 << f)
+                if not is_symbolic_mode() and not isinstance(
+                    result.share, _MetaShare
+                ):
+                    result.share = result.share * jnp.int64(1 << f)
                 result.precision = f
             elif op in ("mul", "matmul", "conv1d", "conv2d"):
-                y_enc = encode(y, precision=f, device=self.device)
-                result.share = _eval_ring_op(
-                    op, result.share, y_enc, *args, **kwargs
-                )
+                if is_symbolic_mode() or isinstance(result.share, _MetaShare):
+                    y_sh = (
+                        tuple(y.shape)
+                        if hasattr(y, "shape")
+                        else np.asarray(y).shape
+                    )
+                    if op == "mul":
+                        out_sh = tuple(np.broadcast_shapes(result.shape, y_sh))
+                    elif op == "matmul":
+                        out_sh = _matmul_shape(result.shape, y_sh)
+                    else:
+                        out_sh = _conv_shape(
+                            op, result.shape, y_sh, *args, **kwargs
+                        )
+                    result.share = _MetaShare(out_sh, np.int64)
+                else:
+                    y_enc = encode(y, precision=f, device=self.device)
+                    result.share = _eval_ring_op(
+                        op, result.share, y_enc, *args, **kwargs
+                    )
                 result.precision = f
                 return result
 
         if public:
+            from prix.diagnostics.cost_model import _conv_shape
+            from prix.diagnostics.cost_model import _matmul_shape
+            from prix.diagnostics.cost_model import _MetaShare
+            from prix.diagnostics.cost_model import is_symbolic_mode
+
             if isinstance(y, (int, float, np.number)):
                 if additive_func:
-                    if result.rank == 0:
+                    if not is_symbolic_mode() and result.rank == 0:
                         y_int = int(round((1 << result.precision) * float(y)))
                         if y_int != 0:
                             result.share = _add_scalar_jit(
@@ -586,34 +665,61 @@ class Array(TensorOpsMixin):
                     if result.precision + enc_prec > 52:
                         reduced = result.trunc_pr(62, result.precision - f)
                         result.share, result.precision = reduced.share, f
-            y_enc = encode(y, precision=enc_prec, device=self.device)
-
-            if additive_func:
-                if result.rank == 0:
-                    result.share = (
-                        result.share + y_enc
-                        if op == "add"
-                        else result.share - y_enc
-                    )
-                else:
-                    result.share = jnp.broadcast_arrays(result.share, y_enc)[0]
-            else:
-                result.share = _eval_ring_op(
-                    op, result.share, y_enc, *args, **kwargs
+            if is_symbolic_mode() or isinstance(result.share, _MetaShare):
+                y_sh = (
+                    tuple(y.shape)
+                    if hasattr(y, "shape")
+                    else np.asarray(y).shape
                 )
+                if additive_func or op == "mul":
+                    out_sh = tuple(np.broadcast_shapes(result.shape, y_sh))
+                elif op == "matmul":
+                    out_sh = _matmul_shape(result.shape, y_sh)
+                else:
+                    out_sh = _conv_shape(
+                        op, result.shape, y_sh, *args, **kwargs
+                    )
+                result.share = _MetaShare(out_sh, np.int64)
+            else:
+                y_enc = encode(y, precision=enc_prec, device=self.device)
+
+                if additive_func:
+                    if result.rank == 0:
+                        result.share = (
+                            result.share + y_enc
+                            if op == "add"
+                            else result.share - y_enc
+                        )
+                    else:
+                        result.share = jnp.broadcast_arrays(
+                            result.share, y_enc
+                        )[0]
+                else:
+                    result.share = _eval_ring_op(
+                        op, result.share, y_enc, *args, **kwargs
+                    )
         else:
+            from prix.diagnostics.cost_model import _MetaShare
+            from prix.diagnostics.cost_model import is_symbolic_mode
+
             if additive_func:
                 y_copy = y.clone()
                 if result.precision > y_copy.precision:
                     y_copy.encode_as_(result)
                 elif result.precision < y_copy.precision:
                     result.encode_as_(y_copy)
-                r_sh, y_sh = _align_shares(result.share, y_copy.share)
-                result.share = (
-                    _add_jit(r_sh, y_sh)
-                    if op == "add"
-                    else _sub_jit(r_sh, y_sh)
-                )
+                if is_symbolic_mode() or isinstance(result.share, _MetaShare):
+                    out_sh = tuple(
+                        np.broadcast_shapes(result.shape, y_copy.shape)
+                    )
+                    result.share = _MetaShare(out_sh, np.int64)
+                else:
+                    r_sh, y_sh = _align_shares(result.share, y_copy.share)
+                    result.share = (
+                        _add_jit(r_sh, y_sh)
+                        if op == "add"
+                        else _sub_jit(r_sh, y_sh)
+                    )
             else:
                 y_arg = y
                 f = int(cfg.encoder.precision_bits)
@@ -769,13 +875,21 @@ class Array(TensorOpsMixin):
         if not isinstance(y, Array):
             return self._arithmetic_function(jnp.asarray(y) * scale, "matmul")
         if scale == 0.0:
-            batch = jnp.broadcast_shapes(
+            batch = np.broadcast_shapes(
                 self.share.shape[:-2], y.share.shape[:-2]
             )
             out_shape = batch + (self.share.shape[-2], y.share.shape[-1])
             f = int(cfg.encoder.precision_bits)
+            from prix.diagnostics.cost_model import _MetaShare
+            from prix.diagnostics.cost_model import is_symbolic_mode
+
+            sh = (
+                _MetaShare(out_shape, np.int64)
+                if is_symbolic_mode()
+                else jnp.zeros(out_shape, dtype=DATATYPE)
+            )
             return Array.from_shares(
-                jnp.zeros(out_shape, dtype=DATATYPE),
+                sh,
                 precision=f,
                 device=self.device,
                 ptype=self.ptype,
@@ -898,15 +1012,30 @@ class Array(TensorOpsMixin):
 
     def _public_rmatmul(self, other):
         """Public `other` @ private `self` (both at least 2-D)."""
+        from prix.diagnostics.cost_model import _matmul_shape
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
         result = self.clone()
+        sym = is_symbolic_mode() or isinstance(result.share, _MetaShare)
         if (
             result.precision == 0
             and cfg.encoder.precision_bits > 0
             and _has_fraction(other)
         ):
             f = int(cfg.encoder.precision_bits)
-            other_enc = encode(other, precision=f, device=self.device)
-            result.share = _int64_matmul(other_enc, result.share)
+            if sym:
+                o_sh = (
+                    tuple(other.shape)
+                    if hasattr(other, "shape")
+                    else np.asarray(other).shape
+                )
+                result.share = _MetaShare(
+                    _matmul_shape(o_sh, result.shape), np.int64
+                )
+            else:
+                other_enc = encode(other, precision=f, device=self.device)
+                result.share = _int64_matmul(other_enc, result.share)
             result.precision = f
             return result
         f = int(cfg.encoder.precision_bits)
@@ -916,8 +1045,18 @@ class Array(TensorOpsMixin):
             reduced = result.trunc_pr(62, result.precision - f)
             result.share, result.precision = reduced.share, f
             deferred = False
-        other_enc = encode(other, precision=enc_prec, device=self.device)
-        result.share = _int64_matmul(other_enc, result.share)
+        if sym:
+            o_sh = (
+                tuple(other.shape)
+                if hasattr(other, "shape")
+                else np.asarray(other).shape
+            )
+            result.share = _MetaShare(
+                _matmul_shape(o_sh, result.shape), np.int64
+            )
+        else:
+            other_enc = encode(other, precision=enc_prec, device=self.device)
+            result.share = _int64_matmul(other_enc, result.share)
         if self.precision > 0 and _defer_gemm_shift(
             "matmul", result.precision + enc_prec
         ):
@@ -940,12 +1079,26 @@ class Array(TensorOpsMixin):
 
     def div(self, y):
         """Divide `self` by `y` (elementwise)."""
+        from prix.diagnostics.cost_model import _MetaShare
+
         result = self.clone()
         if isinstance(y, Array):
-            result.share = jnp.broadcast_arrays(result.share, y.share)[0]
+            if isinstance(result.share, _MetaShare):
+                result.share = _MetaShare(
+                    np.broadcast_shapes(result.shape, y.shape), np.int64
+                )
+            else:
+                result.share = jnp.broadcast_arrays(result.share, y.share)[0]
             return result.mul(y.reciprocal())
         elif isinstance(y, (jnp.ndarray, np.ndarray)):
-            result.share = jnp.broadcast_arrays(result.share, jnp.asarray(y))[0]
+            if isinstance(result.share, _MetaShare):
+                result.share = _MetaShare(
+                    np.broadcast_shapes(result.shape, y.shape), np.int64
+                )
+            else:
+                result.share = jnp.broadcast_arrays(
+                    result.share, jnp.asarray(y)
+                )[0]
         return result.div_(y)
 
     def div_(self, y):
@@ -1015,7 +1168,10 @@ class Array(TensorOpsMixin):
 
     def neg_(self):
         """Negate `self` in-place."""
-        self.share = _neg_jit(self.share)
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if not isinstance(self.share, _MetaShare):
+            self.share = _neg_jit(self.share)
         return self
 
     def neg(self):
@@ -1082,6 +1238,14 @@ class Array(TensorOpsMixin):
             r_sh, y_sh = _align_shares(self.share, y.share)
             self.share = r_sh ^ y_sh
         elif isinstance(y, (int, np.integer, jnp.ndarray, np.ndarray)):
+            from prix.diagnostics.cost_model import _MetaShare
+
+            if isinstance(self.share, _MetaShare):
+                y_sh = y.shape if hasattr(y, "shape") else ()
+                self.share = _MetaShare(
+                    np.broadcast_shapes(self.shape, y_sh), np.int64
+                )
+                return self
             y_arr = jnp.asarray(y, dtype=DATATYPE)
             if self.rank == 0:
                 self.share = self.share ^ y_arr
@@ -1182,7 +1346,11 @@ class Array(TensorOpsMixin):
             isinstance(other, (int, float, np.number))
             and self.ptype == Ptype.arithmetic
         ):
+            from prix.diagnostics.cost_model import _MetaShare
+
             result = self.clone()
+            if isinstance(result.share, _MetaShare):
+                return result
             if result.rank == 0:
                 y_int = int(round((1 << result.precision) * float(other)))
                 result.share = _rsub_scalar_jit(result.share, y_int)

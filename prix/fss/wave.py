@@ -649,6 +649,19 @@ def wave_haar_lut(x, lut, truncation=0):
     r_sh, s_dpf, cw_dpf, bvr_sh = dealer.generate_wave_key(
         shape, J=J, j_depth=j_depth, mode="haar", device=x.device
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n_tot = int(x_flat.size)
+        comm.get().all_reduce(_MetaShare((n_tot,), np.int64), op="sum")
+        comm.get().all_reduce(_MetaShare((2, n_tot), np.int64), op="sum")
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=cfg.encoder.precision_bits,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
     per_elem = [x_open, s_dpf, cw_dpf, bvr_sh]
     if K == 1:
@@ -776,11 +789,21 @@ def wave_bior_lut(x, luts, truncation):
         return jnp.concatenate(outs, axis=-1)
 
     if cfg.encoder.lut_indexing == "sigma":
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
         x_high_sh = _fss.sigma_tr_trunc(x, j_depth).share.reshape(-1)
-        x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
         r_sh, s_dpf, cw_dpf, bvr_sh = dealer.generate_wave_key(
             shape, J=J, j_depth=0, mode="bior_tr", device=x.device
         )
+        if is_symbolic_mode():
+            n_tot = int(x_flat.size)
+            comm.get().all_reduce(_MetaShare((n_tot,), np.int64), op="sum")
+            comm.get().all_reduce(_MetaShare((4, n_tot), np.int64), op="sum")
+            return _lut_output(
+                _MetaShare((n_tot,), np.int64), s_out, shape, x.device
+            )
+        x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
         x_open = comm.get().all_reduce(r_sh - x_high_sh, op="sum")
         hat_4_sh = _eval_windows(
             lambda xo, xl, sd, cw, b, tbl: _wave_bior_tr_r1_jit(
@@ -804,6 +827,16 @@ def wave_bior_lut(x, luts, truncation):
     ) = dealer.generate_wave_key(
         shape, J=J, j_depth=j_depth, mode="bior", device=x.device
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n_tot = int(x_flat.size)
+        comm.get().all_reduce(_MetaShare((n_tot,), np.int64), op="sum")
+        comm.get().all_reduce(_MetaShare((4, n_tot), np.int64), op="sum")
+        return _lut_output(
+            _MetaShare((n_tot,), np.int64), s_out, shape, x.device
+        )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
     hat_4_sh = _eval_windows(
         lambda xo, rl, sp, cw, sd, cwd, vd, gd, b, tbl: _wave_bior_r1_jit(

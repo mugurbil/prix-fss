@@ -8,6 +8,7 @@
 """Base `Module`, containers, `Parameter`, and `Identity` for PriX."""
 
 from collections import OrderedDict
+import threading
 
 import jax
 import jax.numpy as jnp
@@ -17,6 +18,27 @@ import prix
 from prix.encoder import resolve_device
 
 _PARAM_KEY = None
+_MODULE_HOOKS = threading.local()
+
+
+def push_module_hook(hook):
+    """Install a thread-local `Module.__call__` hook for diagnostics."""
+    stack = getattr(_MODULE_HOOKS, "stack", None)
+    if stack is None:
+        stack = _MODULE_HOOKS.stack = []
+    stack.append(hook)
+
+
+def pop_module_hook(hook):
+    """Remove a previously installed `Module.__call__` hook."""
+    stack = getattr(_MODULE_HOOKS, "stack", None)
+    if not stack:
+        raise ValueError("module hook is not installed")
+    for i in range(len(stack) - 1, -1, -1):
+        if stack[i] is hook:
+            del stack[i]
+            return
+    raise ValueError("module hook is not installed")
 
 
 def _next_init_key():
@@ -44,6 +66,24 @@ class Module:
         object.__setattr__(self, "_requires_grad", {})
         object.__setattr__(self, "private", False)
         object.__setattr__(self, "training", True)
+        object.__setattr__(self, "_mode_override", None)
+
+    def set_mode(self, mode=None, *, overrides=None):
+        """Pin this module (and its subtree) to a scoped MPC mode/overrides.
+
+        When active, every call to this module enters
+        `prix.override_mode(mode, overrides=overrides)` for the duration of
+        its forward pass, enabling per-layer mixed-protocol models that work
+        natively with `prix.run`, `prix.simulate`, `breakdown()`, and
+        `estimate_cost()`.
+        """
+        object.__setattr__(self, "_mode_override", (mode, overrides))
+        return self
+
+    def clear_mode(self):
+        """Remove any per-module MPC mode override set by `set_mode`."""
+        object.__setattr__(self, "_mode_override", None)
+        return self
 
     def __repr__(self):
         kind = "private" if self.private else "public"
@@ -55,7 +95,26 @@ class Module:
 
     def __call__(self, *args, **kwargs):
         """Invokes `forward(*args, **kwargs)`."""
-        return self.forward(*args, **kwargs)
+        mode_ov = getattr(self, "_mode_override", None)
+
+        def _run():
+            stack = getattr(_MODULE_HOOKS, "stack", None)
+            if not stack:
+                return self.forward(*args, **kwargs)
+            hooks = list(stack)
+
+            def _invoke(idx):
+                if idx >= len(hooks):
+                    return self.forward(*args, **kwargs)
+                return hooks[idx](self, args, kwargs, lambda: _invoke(idx + 1))
+
+            return _invoke(0)
+
+        if mode_ov is not None:
+            mode, overrides = mode_ov
+            with prix.override_mode(mode, overrides=overrides):
+                return _run()
+        return _run()
 
     def train(self, mode=True):
         """Sets the module and its children to training (or eval) mode."""
@@ -319,11 +378,23 @@ class Module:
                             param is not None
                             and prix.comm.get().get_rank() == src
                         ):
-                            enc_param._plain_encoded = prix.encoder.encode(
-                                param,
-                                precision=enc_param.precision,
-                                device=param_dev,
+                            from prix.diagnostics.cost_model import _MetaShare
+                            from prix.diagnostics.cost_model import (
+                                is_symbolic_mode,
                             )
+
+                            if is_symbolic_mode() or isinstance(
+                                param, _MetaShare
+                            ):
+                                enc_param._plain_encoded = _MetaShare(
+                                    param.shape, np.int64
+                                )
+                            else:
+                                enc_param._plain_encoded = prix.encoder.encode(
+                                    param,
+                                    precision=enc_param.precision,
+                                    device=param_dev,
+                                )
                         self.set_parameter(name, enc_param)
                 else:
                     if isinstance(param, prix.Array):
