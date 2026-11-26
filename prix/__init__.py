@@ -10,6 +10,7 @@
 __version__ = "0.4.0"
 
 import builtins
+import contextlib
 import copy
 import logging
 import os
@@ -73,7 +74,10 @@ _enable_compilation_cache()
 from prix import autograd as _autograd  # noqa: E402
 from prix import dealer  # noqa: E402
 from prix.approximations import LookupTables  # noqa: E402
+from prix.approximations import list_approximations  # noqa: E402
 from prix.approximations import randn  # noqa: E402
+from prix.approximations import register_approximation  # noqa: E402
+from prix.approximations import unregister_approximation  # noqa: E402
 from prix.array import Array  # noqa: E402
 from prix.array import IgnoreEncodings  # noqa: E402
 from prix.array import Ptype  # noqa: E402
@@ -103,13 +107,30 @@ from prix import diagnostics  # noqa: E402
 from prix import distributed  # noqa: E402
 from prix import optim  # noqa: E402
 from prix import runtime  # noqa: E402
+from prix import testing  # noqa: E402
+from prix.batching import batch_ltz  # noqa: E402
+from prix.batching import batch_open  # noqa: E402
+from prix.batching import batch_relu  # noqa: E402
+from prix.batching import batch_trunc  # noqa: E402
+from prix.batching import open_all  # noqa: E402
 from prix.communicator import AsyncCommHandle  # noqa: E402
+from prix.communicator import RankDesyncError  # noqa: E402
+from prix.config.config import list_presets  # noqa: E402
+from prix.config.config import register_preset  # noqa: E402
+from prix.config.config import unregister_preset  # noqa: E402
+from prix.protocol_registry import list_comparisons  # noqa: E402
+from prix.protocol_registry import list_truncations  # noqa: E402
+from prix.protocol_registry import register_comparison  # noqa: E402
+from prix.protocol_registry import register_truncation  # noqa: E402
+from prix.protocol_registry import unregister_comparison  # noqa: E402
+from prix.protocol_registry import unregister_truncation  # noqa: E402
 from prix.runtime.io import load  # noqa: E402
 from prix.runtime.io import load_shares  # noqa: E402
 from prix.runtime.io import save  # noqa: E402
 from prix.runtime.io import save_shares  # noqa: E402
+from prix.runtime.tls import ThreadLocalDict  # noqa: E402
 
-generators = {}
+generators = ThreadLocalDict()
 
 
 def _xor_bytes(a, b):
@@ -258,26 +279,45 @@ def security_profile():
     he_insecure_toy = bool(
         he_linear and getattr(cfg.mpc, "he_allow_insecure_toy", False)
     )
-    ring_probe_on = bool(_rp.ENABLED)
-    range_probe_on = bool(_rp.RANGE_ENABLED)
+    ring_probe_on = bool(_rp.enabled())
+    range_probe_on = bool(_rp.range_enabled())
+    from prix.communicator.desync import trace_comm_enabled
+
     debug_mode = bool(getattr(cfg.debug, "debug_mode", False))
+    trace_comm = bool(trace_comm_enabled())
+    inproc = bool(c_inst is not None and getattr(c_inst, "inproc", False))
+    det_seed = bool(_rnd.deterministic_seed_active())
+    plaintext_diff = False
+    try:
+        from prix.diagnostics import diff as _diff_mod
+
+        plaintext_diff = bool(_diff_mod.is_active())
+    except ImportError:
+        pass
     return {
         "dealer": dealer.canonical_dealer_mode(),
         "simulated_dealer": bool(sim),
         "plaintext_transport": plain,
+        "inproc_transport": inproc,
+        "deterministic_seed": det_seed,
         "tls_verify_rank": tls_verify_rank,
         "he_linear": he_linear,
         "he_insecure_toy": he_insecure_toy,
         "ring_probe": ring_probe_on,
         "range_probe": range_probe_on,
+        "plaintext_diff": plaintext_diff,
         "debug_mode": debug_mode,
+        "trace_comm": trace_comm,
         "secure": not (
             sim
             or plain
+            or inproc
+            or det_seed
             or not tls_verify_rank
             or he_insecure_toy
             or ring_probe_on
             or range_probe_on
+            or plaintext_diff
             or debug_mode
         ),
         "prng": str(getattr(cfg.mpc, "prng", "auto")),
@@ -339,11 +379,17 @@ TRUNCATION_METHODS = _config_module.TRUNCATION_MODES
 
 def _check_insecure_settings():
     """Refuse unknown truncation and LUT-indexing settings."""
+    from prix.protocol_registry import get_truncation
+    from prix.protocol_registry import list_truncations
+
     truncation = cfg.encoder.get("truncation", None)
-    if truncation not in TRUNCATION_METHODS:
+    if truncation not in TRUNCATION_METHODS and (
+        not isinstance(truncation, str) or get_truncation(truncation) is None
+    ):
+        valid = (*TRUNCATION_METHODS, *list_truncations())
         raise ValueError(
             f"Unknown encoder.truncation {truncation!r}; expected one of "
-            f"{', '.join(TRUNCATION_METHODS)}."
+            f"{', '.join(valid)}."
         )
     lut_indexing = cfg.encoder.get("lut_indexing", None)
     if lut_indexing not in LUT_INDEXING_METHODS:
@@ -357,18 +403,28 @@ def _check_fss_world_size(world_size):
     """Refuse 2-party-only configurations when world_size exceeds 2 parties."""
     if int(world_size) <= 2:
         return
+    from prix.approximations.registry import is_two_party_approximation
+    from prix.protocol_registry import is_two_party_comparison
+    from prix.protocol_registry import is_two_party_truncation
+
     uses = []
     if cfg.mpc.get("protocol", "beaver") == "fss":
         uses.append('mpc.protocol: "fss"')
+    cmp_name = cfg.mpc.get("cmp", None)
+    if cmp_name and is_two_party_comparison(cmp_name):
+        uses.append(f'mpc.cmp: "{cmp_name}"')
     if cfg.encoder.get("lut_indexing", None) in ("wave", "sigma"):
         uses.append(f'encoder.lut_indexing: "{cfg.encoder.lut_indexing}"')
-    if cfg.encoder.get("truncation", None) in _config_module.SIGMA_ARS_MODES:
-        uses.append(f'encoder.truncation: "{cfg.encoder.truncation}"')
+    trunc_name = cfg.encoder.get("truncation", None)
+    if trunc_name in _config_module.SIGMA_ARS_MODES or (
+        trunc_name and is_two_party_truncation(trunc_name)
+    ):
+        uses.append(f'encoder.truncation: "{trunc_name}"')
+
     for fn_name, fcfg in cfg.functions.items():
-        if isinstance(fcfg, dict) and fcfg.get("method") in (
-            "spline",
-            "fusefss",
-            "bior-wave",
+        if isinstance(fcfg, dict) and (
+            fcfg.get("method") in ("spline", "fusefss", "bior-wave")
+            or is_two_party_approximation(fn_name, fcfg.get("method"))
         ):
             uses.append(f'functions.{fn_name}.method: "{fcfg.get("method")}"')
     if uses:
@@ -403,6 +459,9 @@ def set_mode(mode, device=None, overrides=None):
       - 'grotto': Grotto (CCS 2023) spline gates: one DPF with prefix parities
         selects the piece over 64-bit inputs, then a sign-corrected product
         (3 rounds per activation, SIGMA's ARS truncation)
+      - 'step': PriX's N-party non-FSS preset: continuous bior(5,3) one-hot
+        LUTs with exact tails, 3-round Step comparisons,
+        Step-ARS truncation and exact LUT indexing
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), 3-round
         Step comparisons (or GMW via `mpc.cmp="gmw"`) and probabilistic
         truncation (`TruncPr`)
@@ -436,7 +495,7 @@ def set_mode(mode, device=None, overrides=None):
     kept = (
         {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
     )
-    previous = copy.deepcopy(object.__getattribute__(cfg, "config"))
+    previous = copy.deepcopy(cfg.config)
     try:
         cfg.set_mode(mode)
         _apply_overrides(overrides)
@@ -459,6 +518,55 @@ def set_mode(mode, device=None, overrides=None):
     return cfg
 
 
+@contextlib.contextmanager
+def override_mode(mode=None, *, overrides=None, device=None):
+    """Temporarily switch MPC preset and/or config overrides in a `with` block.
+
+    Preserves the active session's dealer/PRG settings (matching `set_mode`),
+    validates security and world-size invariants, and restores the prior
+    configuration on exit. Works cleanly in `prix.run`, `prix.simulate`,
+    `prix.diagnostics.breakdown`, and `prix.diagnostics.estimate_cost` for
+    mixed-protocol models.
+    """
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    previous = copy.deepcopy(cfg.config)
+    in_session = (
+        not is_symbolic_mode()
+        and comm.is_initialized()
+        and comm.get().get_rank() < comm.get().get_world_size()
+    )
+    session_keys = (
+        "dealer",
+        "simulated_dealer",
+        "prng",
+        "fss_prg",
+        "fss_prg_rounds",
+    )
+    kept = (
+        {k: cfg.mpc.get(k, None) for k in session_keys} if in_session else None
+    )
+    try:
+        if mode is not None:
+            cfg.set_mode(mode)
+        if overrides:
+            _apply_overrides(overrides)
+        if in_session:
+            for k, v in kept.items():
+                if cfg.mpc.get(k, None) != v:
+                    setattr(cfg.mpc, k, v)
+        _check_insecure_settings()
+        if comm.is_initialized():
+            _check_fss_world_size(comm.get().get_world_size())
+        if in_session:
+            LookupTables(device=device)
+        yield cfg
+    finally:
+        cfg.set_config(previous)
+        if in_session:
+            LookupTables(device=device)
+
+
 def init(
     rank=0,
     world_size=1,
@@ -474,6 +582,7 @@ def init(
     session=None,
     network=None,
     timeout=None,
+    cluster=None,
 ):
     """Initialize PriX runtime and communication backends.
 
@@ -531,6 +640,7 @@ def init(
         tls=tls,
         session=session,
         timeout=timeout,
+        cluster=cluster,
     )
     if cfg.communicator.get("verbose", False):
         comm.get().set_verbosity(True)
@@ -756,9 +866,11 @@ def log(*args, in_order=False, dst=0, level=logging.INFO):
 
 import prix.models as models  # noqa: E402
 import prix.nn as nn  # noqa: E402
+from prix.runtime.launcher import InProcLauncher  # noqa: E402
 from prix.runtime.launcher import MultiProcessLauncher  # noqa: E402
 from prix.runtime.launcher import run  # noqa: E402
 from prix.runtime.launcher import run_multiprocess  # noqa: E402
+from prix.runtime.launcher import simulate  # noqa: E402
 
 mpc = SimpleNamespace(
     get_dealer=get_dealer,
@@ -778,11 +890,17 @@ __all__ = [
     "Array",
     "AsyncCommHandle",
     "IgnoreEncodings",
+    "InProcLauncher",
     "LookupTables",
     "MultiProcessLauncher",
     "Ptype",
+    "RankDesyncError",
     "arange",
     "array",
+    "batch_ltz",
+    "batch_open",
+    "batch_relu",
+    "batch_trunc",
     "cat",
     "cfg",
     "comm",
@@ -800,6 +918,10 @@ __all__ = [
     "is_private_array",
     "is_grad_enabled",
     "is_initialized",
+    "list_approximations",
+    "list_comparisons",
+    "list_presets",
+    "list_truncations",
     "load",
     "load_shares",
     "log",
@@ -808,10 +930,16 @@ __all__ = [
     "nn",
     "no_grad",
     "ones",
+    "open_all",
     "optim",
+    "override_mode",
     "print",
     "rand",
     "randn",
+    "register_approximation",
+    "register_comparison",
+    "register_preset",
+    "register_truncation",
     "run",
     "run_multiprocess",
     "runtime",
@@ -821,8 +949,14 @@ __all__ = [
     "set_dealer",
     "set_grad_enabled",
     "set_mode",
+    "simulate",
     "stack",
+    "testing",
     "uninit",
+    "unregister_approximation",
+    "unregister_comparison",
+    "unregister_preset",
+    "unregister_truncation",
     "value_and_grad",
     "where",
     "zeros",

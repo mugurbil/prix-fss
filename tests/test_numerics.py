@@ -165,7 +165,7 @@ class TestPresetConfigs(unittest.TestCase):
             )
             self.assertLessEqual(
                 set(preset["mpc"]) - HE_KEYS,
-                {"protocol", "fss_bits", "masked_weights"},
+                {"protocol", "fss_bits", "masked_weights", "gate_input_bits"},
                 f,
             )
             if preset["mpc"]["protocol"] != "fss":
@@ -313,9 +313,11 @@ class TestPresetConfigs(unittest.TestCase):
             "spline_narrow",
             "spline_deg2",
             "spline_grotto",
+            "fusefss_matched",
             "wave_prob",
             "fusefss_prob",
             "grotto_prob",
+            "step_prob",
             "curl_gmw",
             "curl_2r",
             "curl_ars",
