@@ -172,9 +172,8 @@ class TestFromPyTorch(unittest.TestCase):
             def forward(self, x):
                 return torch.fft.fft(x).real
 
-        model = prix.nn.from_pytorch(Odd())
         with self.assertRaisesRegex(NotImplementedError, "fft"):
-            model.forward(np.zeros(3))
+            prix.nn.from_pytorch(Odd())
         with self.assertRaisesRegex(NotImplementedError, "LSTM"):
             prix.nn.from_pytorch(torch.nn.Sequential(torch.nn.LSTM(3, 3)))
 
