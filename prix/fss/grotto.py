@@ -310,6 +310,15 @@ def grotto_eval(
         tuple(shape), *spec, device=device
     )
     x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
+    import numpy as np
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n = int(flat.size)
+        comm.get().all_reduce(_MetaShare((n, 1 + p), np.int64), op="sum")
+        return _MetaShare((n,), np.int64)
     v, w = grotto_select_jit(
         x_hat,
         s_init,

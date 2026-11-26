@@ -16,6 +16,7 @@ import weakref
 
 import numpy as np
 
+from prix.diagnostics.breakdown import scoped
 from prix.he.bfv import BFVContext
 from prix.he.bfv import BFVParams
 from prix.he.ntt import CBD_ETA
@@ -578,6 +579,7 @@ def _lift_mod_t(share_mod_t: np.ndarray, rank: int, plain_bits: int, like):
     return y
 
 
+@scoped("he_linear")
 def evaluate_he_linear_layer(
     x,
     weight,
@@ -657,6 +659,44 @@ def evaluate_he_linear_layer(
     t = he_params.plain_modulus
     tmask = np.int64(t - 1)
     orig_shape = tuple(x.shape)
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode() or isinstance(x.share, _MetaShare):
+        from prix.communicator.communicator import payload_nbytes
+
+        n = int(np.prod(orig_shape[:-1])) if len(orig_shape) > 1 else 1
+        plan = plan_matmul(n, in_features, out_features, he_params, weight_bits)
+        # Exact steady-state client->server payload size (`pk` already cached).
+        L, N = int(he_params.num_primes), int(he_params.poly_degree)
+        n_in_ct = plan.n_rb * plan.n_kc
+        header_bytes = payload_nbytes(
+            {
+                "c0": np.empty((0,), dtype=np.uint32),
+                "c1_seed": bytes(32),
+                "shape": (plan.n, plan.d, plan.m),
+                "pk": None,
+                "fp": bytes(16),
+            }
+        )
+        query_bytes = header_bytes + n_in_ct * L * N * 4
+        c.send_obj(None, dst=1, nbytes=query_bytes)
+        c.recv_obj(src=1)
+        out_sh = orig_shape[:-1] + (out_features,)
+        # Share lift Z_t -> Z_{2^64}: one comparison of `plain_bits + 2` bits.
+        _lift_ltz(
+            Array.from_shares(_MetaShare(out_sh, np.int64), precision=0),
+            he_params.plain_bits,
+        )
+        res = Array.from_shares(
+            _MetaShare(out_sh, np.int64), precision=x.precision, device=x.device
+        )
+        if f_w > 0:
+            res = res.trunc_pr(62, f_w)
+        if bias is not None:
+            res = res + bias
+        return res
+
     x_flat = np.asarray(x.share, dtype=np.int64).reshape(-1, in_features)
     n = x_flat.shape[0]
     plan = plan_matmul(n, in_features, out_features, he_params, weight_bits)

@@ -222,7 +222,7 @@ class InProcessCommunicator(Communicator):
     @classmethod
     def shutdown(cls):
         """Reset the thread-local communicator state."""
-        cls.tls = threading.local()
+        cls.tls.instance = None
 
     def _put_to_mailbox(self, dst, payload, tag=None):
         # multiprocessing.Queue pickles on a feeder thread: snapshot mutable

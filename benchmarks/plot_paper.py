@@ -35,6 +35,7 @@ matplotlib.use("Agg")
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.colors import LogNorm
 import matplotlib.pyplot as plt
+import matplotlib.ticker
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +75,9 @@ PRESETS = [
     ("sigma", "SIGMA", "#1baf7a", "^", "-."),
     ("wave", "Wave", "#eda100", "v", ":"),
     ("grotto", "Grotto", "#8c564b", "h", "-."),
+    # Dark gold: passes every palette check within the non-FSS panels
+    # (spline, step, curl); elsewhere its marker and direct label carry it.
+    ("step", "PriX step", "#b8860b", "d", "-"),
     ("curl", "Curl", "#e87ba4", "D", "--"),
     ("shaft", "SHAFT", "#008300", "P", "-."),
     ("poly", "Poly", "#6250d6", "X", ":"),
@@ -287,6 +291,7 @@ def plot_fig6_real_weights():
         ("wave", "Wave"),
         ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
+        ("step", "PriX step"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
@@ -632,7 +637,7 @@ def plot_fig_sweep():
     fss_specs = [p for p in PRESETS if p[0] in fss_set and p[0] != "spline"] + [
         p for p in PRESETS if p[0] == "spline"
     ]
-    nonfss_set = {"curl", "shaft", "poly", "crypten"}
+    nonfss_set = {"step", "curl", "shaft", "poly", "crypten"}
     nonfss_specs = [p for p in PRESETS if p[0] in nonfss_set] + [
         p for p in PRESETS if p[0] == "spline"
     ]
@@ -959,6 +964,7 @@ def _plot_tradeoff_presets(presets, filename):
         "fusefss": (9, 3),
         "wave": (6, -3),
         "sigma": (5, 4),
+        "step": (6, 4),
         "curl": (6, -3),
         "shaft": (-16, -12),
         "poly": (6, 4),
@@ -1123,12 +1129,145 @@ def plot_fig_sys_tradeoff():
     return _plot_tradeoff_presets(existing, "fig_sys_tradeoff.pdf")
 
 
+PARETO_FSS = ("spline", "grotto", "fusefss", "sigma", "wave")
+PARETO_NONFSS = ("step", "curl")
+# Direct-label offsets (points) at each preset's default level.
+PARETO_LABEL_OFFSETS = {
+    "spline": (6, 3),
+    "step": (6, -10),
+    "grotto": (-30, 6),
+    "fusefss": (6, 3),
+    "sigma": (6, 3),
+    "wave": (6, -9),
+    "curl": (6, 3),
+}
+
+
+def plot_fig_pareto():
+    """Block MAE vs cost along each preset's resolution sweep (BERT-base).
+
+    Rows: FSS presets; non-FSS presets with `spline` as the reference.
+    Columns: measured local CPU time per block; key size per block. Each
+    line joins one preset's levels (`benchmarks/variants_sweep.py`, 2^r x its
+    table bins / pieces); the large filled marker is the preset's default.
+    Rounds and online bytes are constant along a sweep and stay in the cost
+    tables.
+    """
+    import variants_sweep
+
+    d = load_json("fss_pareto_cpu.json")
+    if not d:
+        return False
+    style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
+    curves = {}
+    for name, entry in d.items():
+        if name.startswith("_") or not isinstance(entry, dict):
+            continue
+        m = entry.get("models", {}).get("bert_base")
+        if not m or not all(
+            m.get(f) for f in ("block_time_s", "mae", "key_bytes_1p_l128")
+        ):
+            continue
+        preset, lvl = variants_sweep.sweep_level(name)
+        if preset not in style:
+            continue
+        curves.setdefault(preset, []).append(
+            (lvl, m["block_time_s"], m["key_bytes_1p_l128"] / 1e9, m["mae"])
+        )
+    if not any(len(v) >= 2 for v in curves.values()):
+        return False
+    fig, axes = plt.subplots(
+        2, 2, figsize=(7.1, 4.6), dpi=300, sharey="row", squeeze=False
+    )
+    rows = (
+        ("FSS presets", PARETO_FSS, ("(a)", "(b)")),
+        (
+            "Non-FSS presets (+ spline)",
+            ("spline",) + PARETO_NONFSS,
+            ("(c)", "(d)"),
+        ),
+    )
+    cols = ((1, "CPU time per block (s)"), (2, "Key per block, 1P (GB)"))
+    for r, (row_lbl, keys, tags) in enumerate(rows):
+        for c, (xi, xlbl) in enumerate(cols):
+            ax = axes[r, c]
+            for k in keys:
+                pts = sorted(curves.get(k, []))
+                if not pts:
+                    continue
+                lab, col, mk, ls = style[k]
+                xs = [p[xi] for p in pts]
+                ys = [p[3] for p in pts]
+                ax.plot(
+                    xs,
+                    ys,
+                    color=col,
+                    linestyle=ls,
+                    linewidth=2.0 if k == "spline" else 1.4,
+                    marker=mk,
+                    ms=3.6,
+                    markerfacecolor="white",
+                    markeredgecolor=col,
+                    markeredgewidth=0.9,
+                    label=lab,
+                    zorder=3,
+                )
+                base = [p for p in pts if p[0] == 0.0]
+                if base:
+                    bx, by = base[0][xi], base[0][3]
+                    ax.plot(
+                        [bx],
+                        [by],
+                        marker=mk,
+                        ms=8,
+                        color=col,
+                        markeredgecolor="white",
+                        markeredgewidth=1.0,
+                        linestyle="none",
+                        zorder=4,
+                    )
+                    ax.annotate(
+                        lab,
+                        (bx, by),
+                        xytext=PARETO_LABEL_OFFSETS.get(k, (6, 3)),
+                        textcoords="offset points",
+                        fontsize=6.5,
+                        color="#333333",
+                    )
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            ax.xaxis.set_major_locator(
+                matplotlib.ticker.LogLocator(subs=(1.0, 2.0, 5.0))
+            )
+            ax.xaxis.set_major_formatter(
+                matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}")
+            )
+            ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+            ax.grid(True, which="major", color="#e6e6e6", linewidth=0.5)
+            ax.set_axisbelow(True)
+            ax.set_title(f"{tags[c]} {row_lbl}", fontsize=8, loc="left")
+            if r == 1:
+                ax.set_xlabel(xlbl, fontsize=8)
+            if c == 0:
+                ax.set_ylabel("Block MAE", fontsize=8)
+            ax.tick_params(labelsize=7)
+        handles, labels = axes[r, 0].get_legend_handles_labels()
+        if handles:
+            axes[r, 1].legend(
+                handles, labels, fontsize=6.5, frameon=False, loc="upper right"
+            )
+    fig.tight_layout()
+    _save(fig, "fig_pareto.pdf")
+    return True
+
+
 FIGURES = {
     "fig_range.pdf": plot_fig_range,
     "fig_sweep.pdf": plot_fig_sweep,
     "fig_depth.pdf": plot_fig_depth,
     "fig_tradeoff.pdf": plot_fig_tradeoff,
     "fig_sys_tradeoff.pdf": plot_fig_sys_tradeoff,
+    "fig_pareto.pdf": plot_fig_pareto,
     "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),
     "fig6_real_weights.pdf": lambda: (
         load_json("real_weights_cpu.json") is not None

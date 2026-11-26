@@ -22,15 +22,18 @@
 #                    controls, FSS _prob and non-FSS _ars truncation axes, curl comparison axis,
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
+#   pareto           resolution sweeps (benchmarks/variants_sweep.py: 2^r x each preset's table
+#                    bins / pieces) of spline, grotto, fusefss, sigma, wave, step, curl + their
+#                    base presets on bert_base, 3 sessions x 5 repeats                         (~3 h)
 #   glue_full        full GLUE validation sets at L=128 (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815;
-#                    MODEL_MAX_SAMPLES=bert_base_mnli=1000 to cap) for spline, length-bucketed
+#                    MODEL_MAX_SAMPLES=bert_base_mnli=1000 to cap) for spline and step, length-bucketed
 #                    batches, 8 shards (>=64 cores) / 4 shards, resumable, Linux only; accuracy only, so it
 #                    can run on a second machine                                  (~10 h on 64 vCPUs)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
 #                    local, lan, wan                                                            (~15 min)
 #   comparisons      comparison paper micro-benchmark: Pi_Cmp (2-round), Pi_Cmp^(3), GMW, DCF on
-#                    sign / ReLU / truncation, N in {2,3,4}, local + emulated lan / wan, 4096 elements,
-#                    10 repeats                                                                 (~20 min)
+#                    sign / ReLU / truncation / Softmax row max (128 entries), N in {2,3,4}, local + emulated lan / wan, 4096 elements,
+#                    10 repeats                                                                 (~25 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
 #                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
@@ -61,7 +64,8 @@
 #   OUT           results directory (FULL default: benchmarks/results; SMOKE default: /tmp/prix_smoke_<date>)
 #   PRG_FLAGS     PRG flags passed to every MPC driver (CPU default: --fss-prg auto --prng aes128;
 #                 cuda/tpu default: --fss-prg auto --prng auto)
-#   PRIX_PIN_CORES  core pinning in prix.runtime.launcher (FULL CPU default: 1)
+#   PRIX_PIN_CORES  core pinning in prix.runtime.launcher (FULL CPU default: 1 on
+#                 Linux; unset elsewhere, since pinning needs os.sched_setaffinity)
 #   PRIX_LOAD_WAIT_S  seconds a timing run waits for loadavg_1m to fall below --max-load before
 #                 aborting (FULL default: 900)
 #   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
@@ -96,7 +100,8 @@ if [[ "$SMOKE" == "1" ]]; then
 else
   OUT="${OUT:-$ROOT/benchmarks/results}"
   IGNORE_LOAD="${IGNORE_LOAD:-0}"
-  if [[ "$DEVICE" == "cpu" ]]; then
+  # Core pinning needs os.sched_setaffinity, which exists only on Linux.
+  if [[ "$DEVICE" == "cpu" && "$(uname -s)" == "Linux" ]]; then
     export PRIX_PIN_CORES="${PRIX_PIN_CORES:-1}"
   fi
   # A run that directly follows another waits for the lingering load to fall.
@@ -153,7 +158,7 @@ ablation_variants() {  # every preset the ablation table compares against + benc
 import sys
 sys.path.insert(0, "benchmarks")
 import benchmark_fss_modes as b
-print(",".join(dict.fromkeys(["spline", "sigma", "fusefss", "wave", "grotto", "curl", "poly", "shaft", "crypten", *b.NUMERICS_ABLATION])))
+print(",".join(dict.fromkeys(["spline", "sigma", "fusefss", "wave", "grotto", "step", "curl", "poly", "shaft", "crypten", *b.NUMERICS_ABLATION])))
 EOF
 }
 
@@ -191,10 +196,30 @@ stage_fss_main() {
   fi
 }
 
+pareto_variants() {  # every resolution-sweep point + its base preset
+  "$PY" - <<'EOF'
+import sys
+sys.path.insert(0, "benchmarks")
+import variants_sweep as s
+print(",".join(dict.fromkeys([*s.SWEEP_LEVELS, *s.SWEEP_VARIANTS])))
+EOF
+}
+
+stage_pareto() {
+  local V; V="$(pareto_variants)"
+  if [[ "$SMOKE" == "1" ]]; then
+    $FSS --modes spline,spline@+1,step,step@+1 --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
+      $PRG_FLAGS $LOADF --out "$OUT/fss_pareto_cpu_${CPU}.json"
+    return
+  fi
+  $FSS --modes "$V" --models bert_base --skip-primitives --skip-sublayers --repeats 5 --sessions 3 $PRG_FLAGS $LOADF \
+    --out "$OUT/fss_pareto_cpu_${CPU}.json"
+}
+
 stage_ablation() {
   local V; V="$(ablation_variants)"
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes spline,sigma,sigma_big,spline_prob,table,table_lutonly --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
+    $FSS --modes spline,sigma,sigma_big,spline_prob,table,table_lutonly,fusefss,fusefss_matched --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
       $PRG_FLAGS $LOADF --out "$OUT/fss_ablation_cpu_${CPU}.json"
     return
   fi
@@ -259,7 +284,7 @@ stage_modern() {
       $PRG_FLAGS $LOADF --out "$OUT/fss_modern_cpu_${CPU}.json"
     return
   fi
-  $FSS --modes spline,wave,grotto,sigma,fusefss,curl,shaft,poly \
+  $FSS --modes spline,wave,grotto,sigma,fusefss,step,curl,shaft,poly \
     --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full \
     --skip-primitives --skip-sublayers --repeats 3 $PRG_FLAGS $LOADF \
     --out "$OUT/fss_modern_cpu_${CPU}.json"
@@ -603,7 +628,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main throughput comparisons dealer ablation glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
+STAGES_ALL="smoke fss_main throughput comparisons dealer ablation pareto glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc

@@ -15,6 +15,8 @@ Runs with 2 parties and a simulated dealer, comparing on identical inputs:
   fusefss       mode="fusefss" (SIGMA + FuseFSS DMPF gates)
   grotto        mode="grotto"
                 Grotto (CCS'23) one-DPF spline gates over 64-bit inputs
+  step          mode="step"
+                PriX N-party Step comparisons/ARS + bior(5,3) one-hot LUTs
   curl          mode="curl"
                 Curl 4-rd bior2.2 (pywt) LUTs (one-hot + prob trunc)
   shaft         mode="shaft"
@@ -97,6 +99,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import gc
 import json
 import os
@@ -127,6 +130,7 @@ MAIN_VARIANTS = (
     "sigma",
     "fusefss",
     "grotto",
+    "step",
     "curl",
     "shaft",
     "poly",
@@ -147,6 +151,12 @@ VARIANTS = {
         None,
         None,
         'Grotto (mode="grotto": one-DPF prefix-parity spline gates)',
+    ),
+    "step": (
+        "step",
+        None,
+        None,
+        'PriX step (mode="step": Step comparisons/ARS + bior LUTs)',
     ),
     "curl": ("curl", None, None, 'Curl (mode="curl")'),
     "shaft": ("shaft", None, None, 'SHAFT (mode="shaft")'),
@@ -180,6 +190,11 @@ try:  # noqa: SIM105
     _NUMERICS_OVERRIDES = dict(getattr(_va, "EXTRA_OVERRIDES", {}))
 except Exception:  # noqa: BLE001
     NUMERICS_ABLATION, _NUMERICS_OVERRIDES = {}, {}
+# Resolution sweeps for the Pareto curves (benchmarks/variants_sweep.py):
+# "<preset>@<level>" keys with the same (mode, overrides, title) format.
+import variants_sweep as _vs  # noqa: E402
+
+SWEEP_VARIANTS = dict(_vs.SWEEP_VARIANTS)
 for _k, _v in NUMERICS_ABLATION.items():
     if isinstance(_v, dict):
         _NUMERICS_OVERRIDES.setdefault(_k, dict(_v.get("overrides", {})))
@@ -197,6 +212,9 @@ for _k, _v in NUMERICS_ABLATION.items():
 for _k, _v in _NUMERICS_OVERRIDES.items():
     if _k not in EXTRA_OVERRIDES:
         EXTRA_OVERRIDES[_k] = dict(_v)
+for _k, (_mode, _ov, _title) in SWEEP_VARIANTS.items():
+    VARIANTS.setdefault(_k, (_mode, None, None, _title))
+    EXTRA_OVERRIDES.setdefault(_k, dict(_ov))
 
 # Variants that are presets without extra knobs (GLUE / real-weight drivers).
 PRESET_VARIANTS = {
@@ -384,6 +402,37 @@ def summarize(st):
     return st
 
 
+def _aligned_start(c):
+    """Start every party's timed region at the same instant.
+
+    The all-to-all barrier releases each party when the other parties'
+    barrier messages arrive, so parties that enter at different times leave
+    up to one emulated link delay apart. That skew lands in the timed region
+    and distorts latency by round parity (a 1-round protocol then measures
+    like a 2-round one). Under network emulation, which requires every party
+    on one host and compares time.monotonic() across processes, the parties
+    exchange monotonic stamps and sleep until a common start time. Without
+    emulation the skew is negligible and this is a no-op. Call it before
+    resetting the communication statistics: its messages are not part of
+    the measured protocol.
+    """
+    net = getattr(c, "_net", None)
+    if net is None:
+        return
+    latency = float(net[0] or 0.0)
+    rank, world = c.get_rank(), c.get_world_size()
+    now = time.monotonic()
+    for dst in range(world):
+        if dst != rank:
+            c.send_obj(now, dst)
+    stamps = [now] + [c.recv_obj(src) for src in range(world) if src != rank]
+    # Every party has every stamp by max(stamps) + latency (plus the
+    # transfer time of a few bytes); 2 * latency + 20 ms leaves ample slack.
+    delay = max(stamps) + 2.0 * latency + 0.02 - time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+
+
 def _timed(fn, repeats, c, ref=None):
     """Run `fn` once untimed (JIT warm-up), then `repeats` timed runs.
 
@@ -438,18 +487,22 @@ def _timed(fn, repeats, c, ref=None):
             ks = get_preproc_stats()
             pre.result = None
         c.barrier()
-        c.reset_communication_stats()
         if pre is None:
             reset_preproc_stats()
-        t0 = time.perf_counter()
-        if pre is None:
+        # Under replay, the timer starts inside the context: entering it runs
+        # the bundle-pairing check (an input-independent exchange that belongs
+        # to the offline phase), which must not count as online latency.
+        replay_ctx = (
+            contextlib.nullcontext() if pre is None else dealer.replay(pre)
+        )
+        with replay_ctx:
+            _aligned_start(c)
+            c.reset_communication_stats()
+            t0 = time.perf_counter()
             out = fn()
-        else:
-            with dealer.replay(pre):
-                out = fn()
-            pre = None
-        _block_until_ready(out)
-        st["time_samples"].append(time.perf_counter() - t0)
+            _block_until_ready(out)
+            st["time_samples"].append(time.perf_counter() - t0)
+        pre = None
         if ONLINE_ONLY:
             gc.collect()
         st["rounds_samples"].append(int(c.comm_rounds))

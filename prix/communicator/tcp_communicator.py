@@ -36,6 +36,11 @@ import numpy as np
 from . import wire
 from .communicator import AsyncCommHandle
 from .communicator import _logging
+from .desync import capture_callsite
+from .desync import payload_shape_sig
+from .desync import trace_comm_enabled
+from .desync import unwrap_trace_envelope
+from .desync import wrap_trace_envelope
 from .peer_communicator import PeerCommunicator
 
 _MAGIC = b"PRIX\x02"
@@ -985,10 +990,17 @@ class TCPCommunicator(PeerCommunicator):
             else (array.share if hasattr(array, "share") else array)
         )
         payload = self._host_payload(array, batched)
+        tracing = trace_comm_enabled()
+        cs = capture_callsite() if tracing else None
+        sig = payload_shape_sig(payload) if tracing else None
+        op_name = f"all_reduce:{op}"
+        wire_payload = (
+            wrap_trace_envelope(op_name, payload, cs) if tracing else payload
+        )
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._send_msg(self.rank, dst, payload, tag=seq_id)
+                self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
 
         devices = (
             [self._get_device(a) for a in array]
@@ -997,10 +1009,17 @@ class TCPCommunicator(PeerCommunicator):
         )
         fast_2p = self.world_size == 2 and op in ("sum", "xor", "bxor")
 
+        def _unwrap(r, got):
+            if not tracing:
+                return got
+            return unwrap_trace_envelope(op_name, sig, self.rank, r, cs, got)
+
         def _do_wait():
             if fast_2p:
-                peer_payload = self._recv_msg(
-                    1 - self.rank, self.rank, tag=seq_id
+                peer_rank = 1 - self.rank
+                peer_payload = _unwrap(
+                    peer_rank,
+                    self._recv_msg(peer_rank, self.rank, tag=seq_id),
                 )
                 if batched:
                     return [
@@ -1021,7 +1040,7 @@ class TCPCommunicator(PeerCommunicator):
             received = [
                 payload
                 if r == self.rank
-                else self._recv_msg(r, self.rank, tag=seq_id)
+                else _unwrap(r, self._recv_msg(r, self.rank, tag=seq_id))
                 for r in range(self.world_size)
             ]
             if batched:
@@ -1051,9 +1070,16 @@ class TCPCommunicator(PeerCommunicator):
     def reduce(self, array, dst, op="sum", batched=False, async_op=False):
         """Reduce array data across all parties to `dst`."""
         payload = self._host_payload(array, batched)
+        tracing = trace_comm_enabled()
+        cs = capture_callsite() if tracing else None
+        sig = payload_shape_sig(payload) if tracing else None
+        op_name = f"reduce:{op}:dst={dst}"
+        wire_payload = (
+            wrap_trace_envelope(op_name, payload, cs) if tracing else payload
+        )
         seq_id = self._next_seq_id()
         if self.rank != dst:
-            self._send_msg(self.rank, dst, payload, tag=seq_id)
+            self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
             if async_op:
                 return AsyncCommHandle(lambda: None, lambda: True)
             return None
@@ -1064,11 +1090,16 @@ class TCPCommunicator(PeerCommunicator):
             else self._get_device(array)
         )
 
+        def _unwrap(r, got):
+            if not tracing:
+                return got
+            return unwrap_trace_envelope(op_name, sig, self.rank, r, cs, got)
+
         def _do_wait():
             received = [
                 payload
                 if r == self.rank
-                else self._recv_msg(r, self.rank, tag=seq_id)
+                else _unwrap(r, self._recv_msg(r, self.rank, tag=seq_id))
                 for r in range(self.world_size)
             ]
             if batched:
@@ -1098,6 +1129,9 @@ class TCPCommunicator(PeerCommunicator):
     def broadcast(self, array, src, group=None, async_op=False):
         """Broadcast an array from `src` to all parties in `group`."""
         device = self._get_device(array)
+        tracing = trace_comm_enabled()
+        cs = capture_callsite() if tracing else None
+        op_name = f"broadcast:src={src}"
         if group is None:
             targets = tuple(range(self.world_size))
             tag = self._next_seq_id()
@@ -1113,9 +1147,14 @@ class TCPCommunicator(PeerCommunicator):
             tag = f"bcast:{key[0]}:{','.join(map(str, key[1]))}:{sub_seq}"
         if self.rank == src:
             payload = self._host_payload(array, batched=False)
+            wire_payload = (
+                wrap_trace_envelope(op_name, payload, cs)
+                if tracing
+                else payload
+            )
             for dst in targets:
                 if dst != self.rank:
-                    self._send_msg(self.rank, dst, payload, tag=tag)
+                    self._send_msg(self.rank, dst, wire_payload, tag=tag)
             out = self._device_put(payload, device)
             if async_op:
                 return AsyncCommHandle(lambda: out, lambda: True)
@@ -1124,6 +1163,10 @@ class TCPCommunicator(PeerCommunicator):
 
             def _do_wait():
                 recv_payload = self._recv_msg(src, self.rank, tag=tag)
+                if tracing:
+                    recv_payload = unwrap_trace_envelope(
+                        op_name, None, self.rank, src, cs, recv_payload
+                    )
                 return self._device_put(recv_payload, device)
 
             def _is_ready():
@@ -1138,10 +1181,18 @@ class TCPCommunicator(PeerCommunicator):
     def all_gather(self, array, async_op=False):
         """Gather arrays from all parties to every party."""
         payload = self._host_payload(array, batched=False)
+        tracing = trace_comm_enabled()
+        cs = capture_callsite() if tracing else None
+        sig = payload_shape_sig(payload) if tracing else None
+        wire_payload = (
+            wrap_trace_envelope("all_gather", payload, cs)
+            if tracing
+            else payload
+        )
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._send_msg(self.rank, dst, payload, tag=seq_id)
+                self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
 
         device = self._get_device(array)
 
@@ -1151,11 +1202,12 @@ class TCPCommunicator(PeerCommunicator):
                 if r == self.rank:
                     result.append(self._device_put(payload, device))
                 else:
-                    result.append(
-                        self._device_put(
-                            self._recv_msg(r, self.rank, tag=seq_id), device
+                    got = self._recv_msg(r, self.rank, tag=seq_id)
+                    if tracing:
+                        got = unwrap_trace_envelope(
+                            "all_gather", sig, self.rank, r, cs, got
                         )
-                    )
+                    result.append(self._device_put(got, device))
             return result
 
         def _is_ready():

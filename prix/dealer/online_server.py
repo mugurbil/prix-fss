@@ -57,6 +57,7 @@ class OnlineDealerServer:
             "fusefss_chunk",
             "sigma_tr_key",
             "dpf_embed_key",
+            "custom",
         }
     )
 
@@ -189,6 +190,12 @@ class OnlineDealerServer:
         return (raw.view(jnp.uint64) & jnp.uint64((1 << exp_i) - 1)).astype(
             DATATYPE
         )
+
+    def custom(self, name, args, kwargs):
+        """Dispatch a user-registered custom correlation."""
+        from prix.dealer.registry import execute_server_custom
+
+        return execute_server_custom(self, name, args, kwargs)
 
     def additive(self, size0, size1, op, *args, **kwargs):
         """Generate party 0's share of an arithmetic Beaver triple."""

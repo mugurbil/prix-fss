@@ -93,6 +93,7 @@ FSS_COLS = [
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("grotto", "Grotto", r'\texttt{mode="grotto"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
+    ("step", "PriX step", r'\texttt{mode="step"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
     ("poly", "Poly", r'\texttt{mode="poly"}'),
@@ -103,6 +104,7 @@ EXISTING_PRESETS = (
     "wave",
     "grotto",
     "sigma",
+    "step",
     "curl",
     "shaft",
     "poly",
@@ -673,6 +675,7 @@ def accuracy_table(a):
             "wave",
             "grotto",
             "sigma",
+            "step",
             "curl",
             "shaft",
             "poly",
@@ -1136,12 +1139,29 @@ def fss_tables(d, d_online=None, net_runs=None):
             "CurlVsSigmaTimeX",
             f"{sig_m['total_time_s'] / crl_m['total_time_s']:.1f}",
         )
+    if _bb("step", "curl"):
+        stp_m, crl_m = (
+            d["step"]["models"]["bert_base"],
+            d["curl"]["models"]["bert_base"],
+        )
+        macro(
+            "StepVsCurlMaeX", f"{crl_m['mae'] / max(stp_m['mae'], 1e-30):.0f}"
+        )
+        macro(
+            "StepVsCurlRoundsX",
+            f"{stp_m['total_rounds'] / crl_m['total_rounds']:.2f}",
+        )
+        macro(
+            "StepVsCurlTimeX",
+            f"{stp_m['total_time_s'] / crl_m['total_time_s']:.2f}",
+        )
     for m in (
         "spline",
         "fusefss",
         "wave",
         "grotto",
         "sigma",
+        "step",
         "curl",
         "shaft",
         "poly",
@@ -1184,6 +1204,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         ("wave", "Wave"),
         ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
+        ("step", "PriX step"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
@@ -1275,6 +1296,10 @@ def fss_tables(d, d_online=None, net_runs=None):
         "fusefss": (
             "FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026)"
         ),
+        "step": (
+            "PriX step (bior one-hot LUTs + exact tails, Step comparisons "
+            "and Step-ARS, any N)"
+        ),
         "curl": "Curl wavelet LUTs (one-hot) + probabilistic truncation",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
         "poly": "PUMA / Nimbus-style piecewise polynomials",
@@ -1286,6 +1311,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         "grotto": "`grotto`",
         "sigma": "`sigma`",
         "fusefss": "`fusefss`",
+        "step": "`step`",
         "curl": "`curl`",
         "shaft": "`shaft`",
         "poly": "`poly`",
@@ -1358,6 +1384,11 @@ def fss_ablation_table(d):
         ),
         ("fusefss", r'FuseFSS (\texttt{mode="fusefss"})'),
         (
+            "fusefss_matched",
+            r"\texttt{fusefss} on \texttt{spline}'s functions "
+            r"(\texttt{fusefss\_matched})",
+        ),
+        (
             "fusefss_prob",
             r"\texttt{fusefss} with $\mathsf{TruncPr}$ "
             r"(\texttt{fusefss\_prob})",
@@ -1390,6 +1421,11 @@ def fss_ablation_table(d):
         ),
         ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
+        ("step", r'PriX step (\texttt{mode="step"})'),
+        (
+            "step_prob",
+            r"\texttt{step} with $\mathsf{TruncPr}$ (\texttt{step\_prob})",
+        ),
         (
             "curl_gmw",
             r"\texttt{curl} with 8-round GMW (\texttt{curl\_gmw})",
@@ -1488,6 +1524,7 @@ def fss_ablation_table(d):
                 "spline_narrow",
                 "spline_deg2",
                 "spline_grotto",
+                "fusefss_matched",
                 "spline_prob",
             ],
         ),
@@ -1516,6 +1553,7 @@ def fss_ablation_table(d):
                 "spline_grotto",
                 "wave",
                 "fusefss",
+                "fusefss_matched",
                 "grotto",
             ],
         ),
@@ -1546,6 +1584,8 @@ def fss_ablation_table(d):
         (
             r"Non-FSS comparisons \& $\Pi_{\mathsf{Trunc}}$ truncation",
             [
+                "step",
+                "step_prob",
                 "curl_gmw",
                 "curl",
                 "curl_2r",
@@ -2066,6 +2106,7 @@ RING_MODES = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Piecewise poly"),
@@ -2171,6 +2212,7 @@ NET_VARIANTS = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
@@ -2313,6 +2355,7 @@ MODERN_COLS = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
 ]
@@ -2386,6 +2429,7 @@ RW_VARIANTS = [
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
+    ("step", "PriX step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
@@ -2818,6 +2862,7 @@ def moe_tables():
             ("fusefss", "FuseFSS"),
             ("grotto", "Grotto"),
             ("sigma", "SIGMA"),
+            ("step", "PriX step"),
             ("curl", "Curl"),
             ("crypten", "CrypTen"),
         ]
@@ -3727,6 +3772,98 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
     )
 
 
+def cmp_rowmax_table(d, name="comparisons_cpu.json"):
+    r"""Write paper/tables/cmp_rowmax.tex for paper/comparison.tex.
+
+    One row per backend for the ``rowmax`` op of benchmark_comparisons.py
+    (Softmax row maximum, a pairwise max tree over rows of ``rowmax_len``
+    entries): rounds and median LAN / WAN latency per party count N, and
+    online bytes and preprocessing per row at the smallest N.
+    """
+    if not d:
+        return
+    entries = variant_entries(d)
+    if not guard("tab:cmp_rowmax", entries):
+        return
+
+    def get(net, n, backend):
+        v = d.get(f"{net}/N{n}/{backend}") or {}
+        return (v.get("ops") or {}).get("rowmax")
+
+    parties = sorted(
+        {
+            int(v["parties"])
+            for k, v in d.items()
+            if isinstance(v, dict) and "parties" in v and k != "_env"
+        }
+    )
+    nets = [
+        net for net in ("lan", "wan") if any(k.startswith(f"{net}/") for k in d)
+    ]
+    lines = []
+    for backend, label in CMP_BACKENDS:
+        refs = [
+            next(
+                (
+                    get(net, n, backend)
+                    for net in ("local", "lan", "wan")
+                    if get(net, n, backend) is not None
+                ),
+                None,
+            )
+            for n in parties
+        ]
+        ref = next((r for r in refs if r is not None), None)
+        if ref is None:
+            continue
+        row_len = int(ref.get("rowmax_len") or 128)
+        r_vals = [str(int(r["rounds"])) if r else "--" for r in refs]
+        r_non = [x for x in r_vals if x != "--"]
+        rounds_s = r_non[0] if len(set(r_non)) <= 1 else " / ".join(r_vals)
+        cols = [
+            label,
+            rounds_s,
+            _fmt_rhu(ref["online_bytes_per_elem"] * row_len, 1),
+            _fmt_rhu(ref["key_bytes_per_elem"] * row_len, 1),
+        ]
+        for net in nets:
+            for n in parties:
+                st = get(net, n, backend)
+                cols.append(
+                    "--"
+                    if not st or st.get("time_s") is None
+                    else _fmt_rhu(st["time_s"] * 1e3, 1)
+                )
+        lines.append(" & ".join(cols) + " \\\\")
+    if not lines:
+        return
+    prov_row(
+        "tab:cmp_rowmax (comparison paper)",
+        "benchmark_comparisons.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    p_hdr = " / ".join(f"$N{{=}}{n}$" for n in parties)
+    n0 = parties[0]
+    head_cols = [
+        "Protocol",
+        f"Rounds ({p_hdr})",
+        f"Online B / row ($N{{=}}{n0}$)",
+        r"Preproc.\ B / row",
+    ]
+    for net in nets:
+        head_cols += [f"{net.upper()} ms ($N{{=}}{n}$)" for n in parties]
+    head = " & ".join(head_cols) + " \\\\\n\\midrule\n"
+    write(
+        os.path.join(TABLES, "cmp_rowmax.tex"),
+        tabular(
+            "@{}l" + "r" * (len(head_cols) - 1) + "@{}",
+            head + "\n".join(lines) + "\n",
+        ),
+    )
+
+
 def finalize_placeholders(docs=True):
     r"""Remove tables this run did not produce; mark unfilled docs blocks.
 
@@ -3980,6 +4117,14 @@ def main(argv=None):
     fss_baseline_tables()
     decomp_external_table()
     cmp_micro_table(load("comparisons_cpu.json"))
+    cmp_rowmax_table(load("comparisons_cpu.json"))
+    pareto_d = load("fss_pareto_cpu.json")
+    if pareto_d and guard("fig:pareto", variant_entries(pareto_d)):
+        prov_row(
+            "fig:pareto",
+            "benchmark_fss_modes.py --variants <sweep>",
+            pareto_d,
+        )
     audit_macros()
     write_macros()
     write_provenance()

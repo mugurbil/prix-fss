@@ -76,7 +76,7 @@ def trace(step, world_size=2, mode=None, **run_kwargs):
     """
     import prix
 
-    saved = copy.deepcopy(object.__getattribute__(cfg, "config"))
+    saved = copy.deepcopy(cfg.config)
     try:
         cfg_file = run_kwargs.pop("cfg_file", None)
         if mode is not None or cfg_file is not None:

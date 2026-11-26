@@ -393,11 +393,57 @@ def verify_theorem_ring_borrow(max_c=4):
     print(f"[OK] Theorem 5.5 SNF invariant factors verified for C = 1..{max_c}")
 
 
+def verify_z4_witnesses():
+    """Check the SAT-found Z_4 evaluators at C = 3 (paper/witnesses/*.json).
+
+    Each file gives k functions G_j of (m[, q]), coefficients alpha_j(e) and
+    beta(e) over Z_4. We recompute the borrow and the reachable set here and
+    check z(e, m, q) = beta(e) + sum_j alpha_j(e) G_j(m, q) = F(e xor m, q)
+    mod 4 on every reachable entry, where F = B or q xor B = q + (1 - 2q) B.
+    """
+    import json
+    import os
+
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "witnesses")
+    for fname in ("z4_C3_B_k7.json", "z4_C3_qxorB_k8.json"):
+        with open(os.path.join(here, fname)) as fh:
+            w = json.load(fh)
+        c_chunks, mod, k = w["C"], w["modulus"], w["k"]
+        with_q = w["target"] == "q_xor_B"
+        n_vars = 2 * c_chunks - 1
+        pts = list(itertools.product((0, 1), repeat=n_vars))
+        g = [[int(ch) for ch in s] for s in w["G"]]
+        alpha = [[int(ch) for ch in s] for s in w["alpha"]]
+        beta = [int(ch) for ch in w["beta"]]
+        assert len(g) == len(alpha) == k
+        n_reach = 0
+        for ei, e in enumerate(pts):
+            for mi, m in enumerate(pts):
+                y = tuple(a ^ b for a, b in zip(e, m))
+                y_lt, y_eq = y[:c_chunks], y[c_chunks:]
+                if any(y_lt[i] and y_eq[i - 1] for i in range(1, c_chunks)):
+                    continue
+                b_val = _borrow_int(y_lt, y_eq)
+                for q in (0, 1) if with_q else (0,):
+                    col = 2 * mi + q if with_q else mi
+                    want = (q + (1 - 2 * q) * b_val) % mod
+                    got = (
+                        beta[ei] + sum(alpha[j][ei] * g[j][col] for j in range(k))
+                    ) % mod
+                    assert got == want, (fname, e, m, q, got, want)
+                    n_reach += 1
+        print(
+            f"[OK] {fname}: Z_{mod} evaluator with k = {k} correct on all "
+            f"{n_reach} reachable entries at C = {c_chunks}"
+        )
+
+
 def main():
     """Run all standalone bound verifications."""
     verify_theorem_reachable_c(max_c=4)
     verify_theorem_reachable_d()
     verify_theorem_ring_borrow(max_c=4)
+    verify_z4_witnesses()
 
 
 if __name__ == "__main__":

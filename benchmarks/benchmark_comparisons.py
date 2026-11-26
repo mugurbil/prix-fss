@@ -17,6 +17,8 @@ All comparisons use n = --bits (mpc.cmp_bits / mpc.fss_bits). Operations:
   ltz       1{x < 0}
   relu      (max(x, 0), 1{x < 0}) fused
   trunc     faithful deterministic truncation by 16 bits (Step & FSS/SIGMA ARS)
+  rowmax    Softmax row max over rows of 128 entries (7-level pairwise max tree;
+            per-element costs are per input entry)
 
 For each (network, N, backend, op) we report medians over --repeats timed runs
 after one untimed warm-up (benchmark_fss_modes._timed): rounds, online bytes
@@ -45,9 +47,11 @@ import prix  # noqa: E402
 from prix.config import cfg  # noqa: E402
 
 BACKENDS = ("step_2r", "step_3r", "gmw", "fss")
-OPS = ("ltz", "relu", "trunc")
+OPS = ("ltz", "relu", "trunc", "rowmax")
 NETWORKS = ("local", "lan", "wan")
 TRUNC_SHIFT = 16
+# rowmax: Softmax max over rows of this length (a log2(L)-level max tree).
+ROWMAX_L = 128
 # prix.dealer._acct_fss_key omits the 128-bit DCF root seed (seed-derivable),
 # while Step and GMW accounting report full materialized per-party storage
 # including seed-derivable masks/shares. Adding 16 B aligns FSS storage with
@@ -73,9 +77,25 @@ def _apply_backend(backend, bits, prng=None, fss_prg=None):
     sync_prng_mode()
 
 
+def _rowmax_len(n):
+    """Row length for the rowmax op: ROWMAX_L, or n if n is not a multiple."""
+    return ROWMAX_L if n % ROWMAX_L == 0 else n
+
+
 def _op_fn(op, backend, x):
     from prix import comparisons
 
+    if op == "rowmax":
+        n = int(x.size(0))
+        rows = x.reshape(n // _rowmax_len(n), _rowmax_len(n))
+
+        def _rowmax():
+            # Pairwise max tree; each level is one max_pairwise on the
+            # active comparison backend (Pi_ReLU, Pi_ReLU^(3), GMW or DCF).
+            with cfg.temp_override({"functions.max.method": "tree"}):
+                return rows.max(dim=-1, return_argmax=False)
+
+        return _rowmax
     if op == "ltz":
         return lambda: comparisons.ltz(x)
     if op == "relu":
@@ -97,6 +117,8 @@ def _ref(op, x_np):
         return (x < 0).astype(np.float64)
     if op == "relu":
         return np.maximum(x, 0.0)
+    if op == "rowmax":
+        return x.reshape(-1, _rowmax_len(x.size)).max(axis=1)
     return None  # trunc changes the fixed-point scale; costs only
 
 
@@ -149,6 +171,8 @@ def _party_main(args, network):
                 if "time_offline_s" in st:
                     st["time_offline_ms"] = st["time_offline_s"] * 1000.0
                 st["online_bytes_per_elem"] = st["online_bytes_1p"] / args.n
+                if op == "rowmax":
+                    st["rowmax_len"] = _rowmax_len(args.n)
                 root_seed_b = FSS_ROOT_SEED_BYTES if backend == "fss" else 0.0
                 st["key_bytes_per_elem_cw"] = st["key_bytes_1p_l128"] / args.n
                 st["key_bytes_per_elem"] = (

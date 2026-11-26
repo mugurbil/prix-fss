@@ -545,6 +545,19 @@ def sigma_tr_trunc(x, truncation: int):
             shape, j_depth=j_depth, device=x.device
         )
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(
+            _MetaShare((int(x_flat.size),), np.int64), op="sum"
+        )
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     x_hat = comm.get().all_reduce(x_flat + r_sh.reshape(-1), op="sum")
     msb_sh = _sigma_tr_eval_jit(
         x_hat,
@@ -700,6 +713,19 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
             shape, j_depth=f, device=x.device, with_msb=True
         )
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(
+            _MetaShare((int(x_flat.size),), np.int64), op="sum"
+        )
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     offset = (1 << _ARS_GAP_BITS) + ((1 << (f - 1)) if round_nearest else 0)
     shifted = x_flat + jnp.int64(offset) if party_id == 0 else x_flat
     x_hat = comm.get().all_reduce(shifted + r_sh.reshape(-1), op="sum")

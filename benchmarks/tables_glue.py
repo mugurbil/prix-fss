@@ -52,6 +52,7 @@ VARIANT_LABELS = {
     "wave": "Wave",
     "grotto": "Grotto",
     "sigma": "SIGMA",
+    "step": "PriX step",
     "curl": "Curl",
     "shaft": "SHAFT",
     "poly": "Poly",

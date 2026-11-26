@@ -4372,7 +4372,7 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     assert "PER_LAYER_ALL=${PER_LAYER_ALL:-1}" in glue_src
     assert "LENGTH_BUCKET=${LENGTH_BUCKET:-32}" in glue_src
     assert "MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-}" in glue_src
-    assert "VARIANTS=${VARIANTS:-spline}" in glue_src
+    assert "VARIANTS=${VARIANTS:-spline,step}" in glue_src
     assert (
         re.search(
             r"^\s*MODEL_MAX_SAMPLES=",
@@ -5116,6 +5116,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
                 "model": "bert_base_rte",
                 "variants": {
                     "spline": {"task_acc": 0.722, "agreement": 0.9964},
+                    "step": {"task_acc": 0.718, "agreement": 0.9928},
                     "sigma": {"task_acc": 0.708, "agreement": 0.9675},
                 },
             },
@@ -5123,6 +5124,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
                 "model": "bert_base_mnli",
                 "variants": {
                     "spline": {"task_acc": 0.844, "agreement": 0.997},
+                    "step": {"task_acc": 0.842, "agreement": 0.994},
                     "sigma": {"task_acc": 0.831, "agreement": 0.972},
                 },
             },
@@ -5131,6 +5133,10 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
     gmac = tables_glue.macros(glue_doc)
     assert gmac["GlueRteSplineAgree"] == "99.6"
     assert gmac["GlueRteSplineAcc"] == "72.2"
+    assert gmac["GlueRteStepAgree"] == "99.3"
+    assert gmac["GlueRteStepAcc"] == "71.8"
+    assert gmac["GlueMnliStepAgree"] == "99.4"
+    assert gmac["GlueMnliStepAcc"] == "84.2"
     assert gmac["GlueMnliSigmaAgree"] == "97.2"
     assert gmac["GlueMnliSigmaAcc"] == "83.1"
     assert all(k.isalpha() for k in gmac)
@@ -5147,7 +5153,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         text=True,
     )
     variants = out.strip().splitlines()[-1].split(",")
-    assert len(variants) == 32
+    assert len(variants) == 35
 
     monkeypatch.setattr(mt, "TABLES", str(tmp_path))
     monkeypatch.setattr(mt, "MACROS", {})
@@ -5182,4 +5188,148 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         if ln.endswith(r"\\")
         and not ln.startswith((r"\multicolumn", r"\textbf"))
     ]
-    assert len(data_rows) == 32
+    assert len(data_rows) == 35
+
+
+def _timed_skew_party():
+    """Time a 0-round and a 1-round op with and without replay."""
+    import benchmark_fss_modes as bfm
+
+    import prix
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    x = prix.array(np.ones(16, np.float32), src=0)
+
+    def open_once():
+        x.reconstruct()
+        return x
+
+    out = {}
+    prev = bfm.ONLINE_ONLY
+    try:
+        for online_only in (False, True):
+            bfm.ONLINE_ONLY = online_only
+            for name, fn in (("noop", lambda: x), ("open1", open_once)):
+                _, st = bfm._timed(fn, 3, c)
+                out[(name, online_only)] = (st["rounds"], st["time_s"])
+    finally:
+        bfm.ONLINE_ONLY = prev
+    return out
+
+
+def test_timed_latency_is_linear_in_rounds_under_emulation():
+    """Regression: barrier skew and the replay pairing check stay untimed.
+
+    The all-to-all barrier can release parties up to one link delay apart,
+    and entering dealer.replay() exchanges bundle ids; either one inside the
+    timed region made a 1-round protocol measure like a 2-round one.
+    """
+    import prix
+
+    lat = 0.04
+    res = prix.run(_timed_skew_party, world_size=2, network=(lat * 1e3, None))
+    for online_only in (False, True):
+        rounds0, t0 = res[("noop", online_only)]
+        rounds1, t1 = res[("open1", online_only)]
+        assert (rounds0, rounds1) == (0, 1)
+        assert t0 < 0.25 * lat, (online_only, t0)
+        assert 0.9 * lat < t1 < 1.5 * lat, (online_only, t1)
+
+
+def test_cmp_rowmax_table_and_driver(tmp_path):
+    """benchmark_comparisons rowmax op and make_tables cmp_rowmax_table."""
+    import benchmark_comparisons as bc
+
+    assert "rowmax" in bc.OPS
+    assert bc._rowmax_len(4096) == 128 and bc._rowmax_len(64) == 64
+    ref = bc._ref("rowmax", np.arange(256, dtype=np.float32))
+    assert ref.tolist() == [127.0, 255.0]
+
+    env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+
+    def _var(net, n, backend, rounds, on_b, key_b, t_s):
+        st = {
+            "rounds": rounds,
+            "online_bytes_per_elem": on_b,
+            "key_bytes_per_elem": key_b,
+            "time_s": t_s,
+            "rowmax_len": 128,
+        }
+        return {
+            "network": net,
+            "parties": n,
+            "backend": backend,
+            "_env": env,
+            "ops": {"rowmax": st},
+        }
+
+    doc = {
+        "wan/N2/step_2r": _var("wan", 2, "step_2r", 14, 9.15625, 1206.5, 0.325),
+        "wan/N3/step_2r": _var("wan", 3, "step_2r", 14, 18.3125, 1206.5, 0.344),
+        "wan/N2/gmw": _var("wan", 2, "gmw", 70, 198.4375, 317.625, 1.557),
+        "wan/N3/gmw": _var("wan", 3, "gmw", 119, 714.375, 579.5625, 2.611),
+    }
+    p, td = _run_make_tables(tmp_path, {"comparisons_cpu_test.json": doc})
+    assert p.returncode == 0, p.stderr
+    tex = (td / "cmp_rowmax.tex").read_text()
+    assert "Rounds ($N{=}2$ / $N{=}3$)" in tex
+    assert "WAN ms ($N{=}2$) & WAN ms ($N{=}3$)" in tex
+    # Per-row bytes = per-entry bytes * 128; round-half-up formatting.
+    assert r"$\Pi_{\mathsf{Cmp}}$ (2-round) & 14 & 1172.0 & 154432.0" in tex
+    assert "GMW carry-lookahead & 70 / 119 & 25400.0" in tex
+    assert "& 325.0 & 344.0" in tex
+
+
+def test_pareto_sweep_variants_are_valid():
+    """Every resolution-sweep point loads, changes only read size keys."""
+    import re
+
+    sys.path.insert(0, BENCH)
+    import variants_sweep as vs
+
+    import prix
+    from prix.config.config import METHOD_KEYS
+
+    assert set(vs.SWEEP_LEVELS) == {
+        "spline",
+        "grotto",
+        "fusefss",
+        "sigma",
+        "wave",
+        "step",
+        "curl",
+    }
+    assert len(vs.SWEEP_VARIANTS) >= 25
+    size_keys = set(vs._BITS_KEYS + vs._FLOAT_KEYS + vs._PIECE_KEYS)
+    for name, (mode, ov, desc) in vs.SWEEP_VARIANTS.items():
+        preset, lvl = vs.sweep_level(name)
+        assert preset == mode and lvl != 0.0 and desc, name
+        assert ov, name
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config(mode)
+            for key, val in ov.items():
+                _, fn, k = key.split(".")
+                assert k in size_keys, key
+                method = str(getattr(prix.cfg.functions, fn).method)
+                assert k in METHOD_KEYS[fn][method], (name, key, method)
+                assert val != getattr(getattr(prix.cfg.functions, fn), k)
+            with prix.cfg.temp_override(ov):
+                for key, val in ov.items():
+                    _, fn, k = key.split(".")
+                    assert getattr(getattr(prix.cfg.functions, fn), k) == val
+    # Level +1 doubles piece counts and adds one table bit.
+    sp = vs.sweep_overrides("spline", 1.0)
+    assert sp["functions.gelu.spline_intervals"] == 48
+    cu = vs.sweep_overrides("curl", 1.0)
+    assert cu["functions.gelu.bior_size_bits"] == 5
+    # The pareto stage runs every point and is part of the full study list.
+    src = open(os.path.join(BENCH, "run_studies.sh")).read()
+    assert re.search(r"^stage_pareto\(\) \{", src, re.M)
+    stages = re.search(r'^STAGES_ALL="([^"]+)"', src, re.M).group(1).split()
+    assert stages.index("pareto") == stages.index("ablation") + 1

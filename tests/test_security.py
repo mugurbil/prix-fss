@@ -436,8 +436,14 @@ class TestPRGs(unittest.TestCase):
                 )
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
+                # FSS presets and `step` use standard deterministic ARS; the
+                # other non-FSS presets reproduce their papers' TruncPr.
                 expected_trunc = (
-                    "sigma_ars" if prix.cfg.mpc.protocol == "fss" else "prob"
+                    "sigma_ars"
+                    if prix.cfg.mpc.protocol == "fss"
+                    else "step_ars"
+                    if mode == "step"
+                    else "prob"
                 )
                 self.assertEqual(
                     prix.cfg.encoder.truncation, expected_trunc, mode
@@ -646,6 +652,7 @@ class TestFSSWorldSize(unittest.TestCase):
     )
     OTHER_MODES = (
         "crypten",
+        "step",
         "curl",
         "poly",
         "shaft",

@@ -712,6 +712,34 @@ def dmpf_gate(x, fn_name, params):
     party_id = comm.get().get_rank()
     dealer = get_dealer()
     chunk_n = max(1, _DMPF_MAX_DCFS // m_pieces)
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        if n_elems <= chunk_n:
+            dealer.generate_fusefss_key(tuple(shape), *s_args, device=x.device)
+            comm.get().all_reduce(_MetaShare((n_elems,), np.int64), op="sum")
+        else:
+            dealer.generate_fusefss_key(
+                tuple(shape), *s_args, step="mask", device=x.device
+            )
+            comm.get().all_reduce(_MetaShare((n_elems,), np.int64), op="sum")
+            for off in range(0, n_elems, chunk_n):
+                c_len = min(chunk_n, n_elems - off)
+                dealer.generate_fusefss_key(
+                    (c_len,),
+                    *s_args,
+                    step=("chunk", off, n_elems),
+                    device=x.device,
+                )
+        out = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=f_out,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        return out.trunc_pr(62, scale - f_out)
+
     if n_elems <= chunk_n:
         r_sh, base_sh, s_init, cw_all, v_cw_all, g_cw = (
             dealer.generate_fusefss_key(tuple(shape), *s_args, device=x.device)

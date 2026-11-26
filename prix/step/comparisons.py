@@ -77,6 +77,20 @@ def step_cmp(x, kind, nbits=None, widen: bool = False, f2_monos=None):
         f2_monos=use_f2,
         device=x.device,
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare((n,), np.int64))
+        reveal_packed_bits(_MetaShare((n, lay.nvars), np.int64))
+        if use_f2:
+            reveal_packed_bits(_MetaShare((n,), np.int64))
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
@@ -137,6 +151,29 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None):
         f2_monos=use_f2,
         device=x.device,
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare((n,), np.int64))
+        reveal_packed_bits(_MetaShare((n, lay.nvars), np.int64))
+        if use_f2:
+            reveal_packed_bits(_MetaShare((n,), np.int64))
+        relu_arr = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_ltz:
+            ltz_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return relu_arr, ltz_arr
+        return relu_arr
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
@@ -188,13 +225,20 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None):
     return relu_arr
 
 
-def step_ltz_and_abs_lt(x, width, return_neg_part: bool = False, f2_monos=None):
-    """Compute `(x < 0, |x| < width[, x * (x < 0)])` sharing r and CDF."""
+def step_ltz_and_abs_lt(
+    x, width, return_neg_part: bool = False, f2_monos=None, nbits=None
+):
+    """Compute `(x < 0, |x| < width[, x * (x < 0)])` sharing r and CDF.
+
+    `nbits` narrows the comparison below `mpc.cmp_bits` (never widens).
+    """
     from prix.array import Array
     from prix.array import Ptype
 
     ringprobe.record("cmp", x.share)
-    lay, chunk_bits, use_f2, shape, n = _step_setup(x, "ltz", f2_monos=f2_monos)
+    lay, chunk_bits, use_f2, shape, n = _step_setup(
+        x, "ltz", nbits=nbits, f2_monos=f2_monos
+    )
     if n == 0:
         ltz_arr = Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE),
@@ -229,6 +273,35 @@ def step_ltz_and_abs_lt(x, width, return_neg_part: bool = False, f2_monos=None):
         f2_monos=use_f2,
         device=x.device,
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare((n,), np.int64))
+        reveal_packed_bits(_MetaShare((3, n, lay.nvars), np.int64))
+        if use_f2:
+            reveal_packed_bits(_MetaShare((2, n), np.int64))
+        ltz_arr = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_neg_part:
+            neg_arr = Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=x.precision,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+            return ltz_arr, check_arr, neg_arr
+        return ltz_arr, check_arr
     is_rank0 = comm.get().get_rank() == 0
     w_int = int(round(float(width) * (1 << x.precision)))
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
@@ -363,6 +436,32 @@ def step_lt_multi(
     f2_monos=None,
 ):
     """Compute stacked `[x < t_0, ..., x < t_{K-1}]` sharing r and CDF."""
+    from prix.communicator.lockstep import drive
+
+    return drive(
+        step_lt_multi_gen(
+            x,
+            thresholds,
+            thresholds_are_raw=thresholds_are_raw,
+            nbits=nbits,
+            widen=widen,
+            f2_monos=f2_monos,
+        )
+    )
+
+
+def step_lt_multi_gen(
+    x,
+    thresholds,
+    thresholds_are_raw: bool = False,
+    nbits=None,
+    widen: bool = False,
+    f2_monos=None,
+):
+    """Round generator for `step_lt_multi` (`prix.communicator.lockstep`).
+
+    Yields one async handle per round (2 rounds, or 3 with `F_2` monomials).
+    """
     from prix.array import Array
     from prix.array import Ptype
 
@@ -394,12 +493,32 @@ def step_lt_multi(
         f2_monos=use_f2,
         device=x.device,
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        yield comm.get().all_reduce(_MetaShare((n,), np.int64), async_op=True)
+        yield reveal_packed_bits(
+            _MetaShare((k, n, lay.nvars), np.int64), async_op=True
+        )
+        if use_f2:
+            yield reveal_packed_bits(
+                _MetaShare((k, n), np.int64), async_op=True
+            )
+        return Array.from_shares(
+            _MetaShare((k,) + shape, np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
+    c = yield comm.get().all_reduce(x_flat + r.share, async_op=True)
+    c = to_jax(c, dtype=DATATYPE)
     c_list = [c - jnp.asarray(t, dtype=DATATYPE) for t in raw_t]
-    e_k = reveal_packed_bits(
-        step_kernels.cdf_multi_masked_bits(c_list, blk.share, m.share, lay)
+    e_k = yield reveal_packed_bits(
+        step_kernels.cdf_multi_masked_bits(c_list, blk.share, m.share, lay),
+        async_op=True,
     )
     if use_f2:
         z_xor_k = step_kernels.f2_multi_output_xor_shares(
@@ -411,7 +530,7 @@ def step_lt_multi(
             col_offset=lay.total_words,
         )
         d_bit_k = step_kernels.extract_dabit_bit(m.share).T
-        u_k = reveal_packed_bits(z_xor_k ^ d_bit_k)
+        u_k = yield reveal_packed_bits(z_xor_k ^ d_bit_k, async_op=True)
         d_off = lay.total_words + k * step_kernels.mono_words(lay)
         out_shares = step_kernels.f2_b2a_finish(
             u_k, blk.share[:, d_off : d_off + k].T, is_rank0

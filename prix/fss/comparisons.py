@@ -659,6 +659,18 @@ def fss_ltz(x):
     r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = dealer.generate_dcf_key(
         x.size(), nbits=nbits, mode="ltz", device=x.device
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare(x.size(), np.int64), op="sum")
+        reveal_packed_bits(_MetaShare(x.size(), np.int64))
+        return Array.from_shares(
+            _MetaShare(x.size(), np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
     b_sh = fss_msb_eval_jit(x_hat, s_init, cw_all, msb_r_sh, party_id, nbits)
     z = reveal_packed_bits(b_sh ^ rB_sh)
@@ -790,6 +802,28 @@ def fss_relu(x, return_ltz: bool = False):
             shape, nbits=nbits, mode="relu", device=x.device
         )
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n = int(x.nelement())
+        comm.get().all_reduce(_MetaShare(shape, np.int64), op="sum")
+        n_words = (n + 63) // 64 if n > 0 else 0
+        comm.get().all_reduce(_MetaShare((n_words,), np.int64), op="bxor")
+        relu_arr = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_ltz:
+            return relu_arr, Array.from_shares(
+                _MetaShare(shape, np.int64),
+                precision=0,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+        return relu_arr
     x_hat = comm.get().all_reduce(_add_jit(x.share, r_in_sh), op="sum")
     packed_z_sh = _fss_msb_xor_pack_jit(
         x_hat, s_init, cw_all, msb_r_sh, rB_sh, party_id, nbits
@@ -844,6 +878,20 @@ def fss_max_pairwise(x, y):
             shape, nbits=nbits, mode="relu", device=x.device
         )
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n = int(x.nelement())
+        comm.get().all_reduce(_MetaShare(shape, np.int64), op="sum")
+        n_words = (n + 63) // 64 if n > 0 else 0
+        comm.get().all_reduce(_MetaShare((n_words,), np.int64), op="bxor")
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     x_hat = comm.get().all_reduce(
         _diff_mask_jit(x.share, y.share, r_in_sh), op="sum"
     )
@@ -888,6 +936,36 @@ def fss_ltz_and_abs_lt(x, width, return_neg_part=False):
             x.size(), nbits=nbits, mode="ltz_abs_lt", device=x.device
         )
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare(x.size(), np.int64), op="sum")
+        reveal_packed_bits(_MetaShare((2,) + x.size(), np.int64))
+        ltz_arr = Array.from_shares(
+            _MetaShare(x.size(), np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        check_arr = Array.from_shares(
+            _MetaShare(x.size(), np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if return_neg_part:
+            return (
+                ltz_arr,
+                check_arr,
+                Array.from_shares(
+                    _MetaShare(x.size(), np.int64),
+                    precision=x.precision,
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                ),
+            )
+        return ltz_arr, check_arr
     x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
     b_both = fss_msb_eval_3way_jit(
         x_hat, w_int, s_init, cw_all, msb_r_sh, party_id, nbits
@@ -944,6 +1022,18 @@ def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
     r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = dealer.generate_dcf_key(
         x.size(), nbits=nbits, mode=f"multi_{m}", device=x.device
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare(x.size(), np.int64), op="sum")
+        reveal_packed_bits(_MetaShare((m,) + x.size(), np.int64))
+        return Array.from_shares(
+            _MetaShare((m,) + x.size(), np.int64),
+            precision=0,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
     x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
     b_all = fss_msb_eval_multi_jit(
         x_hat, thr_i64, s_init, cw_all, msb_r_sh, party_id, nbits
@@ -1255,6 +1345,20 @@ def fss_max_radix4(x0, x1, x2, x3):
     r_in_sh, s_init, cw_all, msb_r_sh, rB_sh, e7_sh, re7_sh = (
         dealer.generate_radix4_max_key(shape, nbits=nbits, device=x0.device)
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n = int(x0.nelement())
+        comm.get().all_reduce(_MetaShare((3, n), np.int64), op="sum")
+        n_words = (6 * n + 63) // 64 if n > 0 else 0
+        comm.get().all_reduce(_MetaShare((n_words,), np.int64), op="bxor")
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x0.precision,
+            device=x0.device,
+            ptype=Ptype.arithmetic,
+        )
     d_hat = comm.get().all_reduce(
         _radix4_diff_mask_jit(x0.share, x1.share, x2.share, x3.share, r_in_sh),
         op="sum",

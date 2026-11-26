@@ -61,6 +61,133 @@ def _run_crypten(fn, *args, world_size=2, overrides=None):
         return prix.run(fn, *args, world_size=world_size)
 
 
+def _gate_values():
+    """Activation inputs across the narrowed gate domain |x| < 2^12."""
+    return np.asarray(
+        [0.0, 2.0**-16, -(2.0**-16), 0.5, -0.5, 1.9, -1.9, 3.999, -3.999]
+        + [4.0, -4.0, 4.001, -4.001, 15.9, -15.9, 277.0, -277.0]
+        + [2047.5, -2047.5, 4095.0, -4095.0],
+        dtype=np.float64,
+    )
+
+
+def _party_step_gates():
+    x = prix.array(_gate_values(), src=0)
+    comm.get().reset_communication_stats()
+    reset_preproc_stats()
+    g_ltz, g_abs, g_neg = comparisons.ltz_and_abs_lt(
+        x, 4.0, return_neg_part=True
+    )
+    gate_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+    gate_pre = get_preproc_stats()
+    return {
+        "g_ltz": np.asarray(g_ltz.reconstruct()),
+        "g_abs": np.asarray(g_abs.reconstruct()),
+        "g_neg": np.asarray(g_neg.reconstruct()),
+        "gelu": np.asarray(x.gelu().reconstruct()),
+        "silu": np.asarray(x.silu().reconstruct()),
+        "gate_stats": gate_stats,
+        "gate_pre": gate_pre,
+    }
+
+
+_LOCKSTEP_X = np.asarray(
+    [-4095.0, -277.0, -4.001, -3.999, -1.9, -0.5, 0.0, 0.5, 1.9, 3.999]
+    + [4.0, 15.9, 277.0, 4095.0],
+    dtype=np.float64,
+)
+
+
+def _lockstep_gate_inputs():
+    from prix.approximations.luts import LookupTables
+
+    g = cfg.functions.gelu
+    width = float(2**g.lut_max_bits)
+    trunc = int(g.lut_max_bits) + int(cfg.encoder.precision_bits)
+    trunc -= int(g.bior_size_bits)
+    table = LookupTables(None).get_lut("gelu_bior_lut_only", None)
+    return width, trunc, table
+
+
+def _party_lockstep_lut_and_cmp():
+    from prix.approximations.dispatch import _eval_bior_lut
+    from prix.approximations.dispatch import lut_and_lt_multi
+
+    width, trunc, table = _lockstep_gate_inputs()
+    thr = [-width, width]
+    x = prix.array(_LOCKSTEP_X, src=0)
+    c = comm.get()
+
+    def stats():
+        return int(c.comm_rounds), int(c.comm_bytes)
+
+    c.reset_communication_stats()
+    seq_lut = _eval_bior_lut(x + width, table, trunc)
+    lut_stats = stats()
+    c.reset_communication_stats()
+    seq_lt = comparisons.lt_multi(x, thr)
+    lt_stats = stats()
+
+    def fused(inp):
+        return lut_and_lt_multi(inp + width, table, trunc, inp, thr, None)
+
+    c.reset_communication_stats()
+    f_lut, f_lt = fused(x)
+    fused_stats = stats()
+    pre = bundle_replay.record(fused, x)
+    c.reset_communication_stats()
+    with bundle_replay.replay(pre):
+        r_lut, r_lt = fused(x)
+    rep_stats = stats()
+    return {
+        "seq_lut": np.asarray(seq_lut.reconstruct()),
+        "seq_lt": np.asarray(seq_lt.reconstruct()),
+        "f_lut": np.asarray(f_lut.reconstruct()),
+        "f_lt": np.asarray(f_lt.reconstruct()),
+        "r_lut": np.asarray(r_lut.reconstruct()),
+        "r_lt": np.asarray(r_lt.reconstruct()),
+        "lut_stats": lut_stats,
+        "lt_stats": lt_stats,
+        "fused_stats": fused_stats,
+        "rep_stats": rep_stats,
+    }
+
+
+def _trace_lockstep_gelu():
+    x = prix.array(np.zeros(len(_LOCKSTEP_X), dtype=np.float64), src=0)
+    return x.gelu()
+
+
+def _party_lockstep_gelu_files(bundle_dir):
+    x = prix.array(_LOCKSTEP_X, src=0)
+    r = comm.get().get_rank()
+    pre = bundle_gen.prepare(
+        bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+    )
+    comm.get().reset_communication_stats()
+    with bundle_replay.replay(pre):
+        out = x.gelu()
+    stats = (int(comm.get().comm_rounds), int(comm.get().comm_bytes))
+    return np.asarray(out.reconstruct()), stats
+
+
+def _party_lockstep_gelu_live():
+    x = prix.array(_LOCKSTEP_X, src=0)
+    comm.get().reset_communication_stats()
+    out = x.gelu()
+    stats = (int(comm.get().comm_rounds), int(comm.get().comm_bytes))
+    return np.asarray(out.reconstruct()), stats
+
+
+def _run_step(fn, *args, world_size=2, overrides=None):
+    """Run `fn` under mode='step' with parent-side config overrides."""
+    cfg.set_mode("step")
+    eff = {"communicator.verbose": True}
+    eff.update(overrides or {})
+    with cfg.temp_override(eff):
+        return prix.run(fn, *args, world_size=world_size)
+
+
 def _party_cmp_and_ops():
     x_np = _edge_values()
     y_np = np.asarray(
@@ -714,6 +841,114 @@ class TestStepComparison(unittest.TestCase):
             step_kernels.mode_k_and_neg("multi_0")
         with self.assertRaises(ValueError):
             step_kernels.mode_k_and_neg("multi_-2")
+
+
+class TestStepPresetGates(unittest.TestCase):
+    """Preset `step`: tail gates narrowed by `mpc.gate_input_bits`."""
+
+    def _assert_gates(self, res):
+        from scipy.special import erf
+        from scipy.special import expit
+
+        x = _gate_values()
+        np.testing.assert_allclose(
+            res["g_ltz"], (x < 0).astype(float), atol=1e-4
+        )
+        np.testing.assert_allclose(
+            res["g_abs"], (np.abs(x) < 4.0).astype(float), atol=1e-4
+        )
+        np.testing.assert_allclose(
+            res["g_neg"], np.where(x < 0, x, 0.0), atol=1e-3
+        )
+        gelu = 0.5 * x * (1.0 + erf(x / np.sqrt(2.0)))
+        silu = x * expit(x)
+        np.testing.assert_allclose(res["gelu"], gelu, atol=2e-3)
+        np.testing.assert_allclose(res["silu"], silu, atol=2e-3)
+
+    def test_narrow_gates_exact_and_cheaper_2pc_3pc(self):
+        for ws in (2, 3):
+            narrow = _run_step(_party_step_gates, world_size=ws)
+            wide = _run_step(
+                _party_step_gates,
+                world_size=ws,
+                overrides={"mpc.gate_input_bits": None},
+            )
+            self._assert_gates(narrow)
+            self._assert_gates(wide)
+            self.assertEqual(narrow["gate_stats"][0], 3)
+            self.assertEqual(wide["gate_stats"][0], 3)
+            self.assertLess(narrow["gate_stats"][1], wide["gate_stats"][1])
+            self.assertLess(
+                narrow["gate_pre"]["bytes"], wide["gate_pre"]["bytes"]
+            )
+
+    def test_narrow_gates_dealer_parity(self):
+        on = _run_step(_party_step_gates)
+        sim = _run_step(
+            _party_step_gates,
+            overrides={"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+        )
+        self._assert_gates(sim)
+        self.assertEqual(on["gate_stats"], sim["gate_stats"])
+
+    def test_gate_input_bits_rejects_nonpositive(self):
+        cfg.set_mode("step")
+        with self.assertRaises(ValueError):
+            with cfg.temp_override({"mpc.gate_input_bits": 0}):
+                pass
+
+
+class TestLockstep(unittest.TestCase):
+    """`prix.communicator.lockstep`: overlapped rounds, same bytes/outputs."""
+
+    def _check(self, res):
+        np.testing.assert_allclose(res["f_lut"], res["seq_lut"], atol=1e-3)
+        np.testing.assert_array_equal(res["f_lt"], res["seq_lt"])
+        np.testing.assert_allclose(res["r_lut"], res["seq_lut"], atol=1e-3)
+        np.testing.assert_array_equal(res["r_lt"], res["seq_lt"])
+        lut_r, lut_b = res["lut_stats"]
+        lt_r, lt_b = res["lt_stats"]
+        # The table's index + opening (3 rounds) overlaps the comparison;
+        # its slope product and truncation follow.
+        self.assertLess(res["fused_stats"][0], lut_r + lt_r)
+        self.assertEqual(res["fused_stats"][0], lut_r + lt_r - min(lt_r, 3))
+        self.assertEqual(res["fused_stats"][1], lut_b + lt_b)
+        self.assertEqual(res["rep_stats"], res["fused_stats"])
+
+    def test_lut_and_cmp_online_simulated_record_replay(self):
+        for ws in (2, 3):
+            on = _run_step(_party_lockstep_lut_and_cmp, world_size=ws)
+            self._check(on)
+            sim = _run_step(
+                _party_lockstep_lut_and_cmp,
+                world_size=ws,
+                overrides={
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            )
+            self._check(sim)
+            self.assertEqual(on["fused_stats"], sim["fused_stats"])
+        two = _run_step(
+            _party_lockstep_lut_and_cmp, overrides={"mpc.cmp": "step_2r"}
+        )
+        self._check(two)
+
+    def test_gelu_file_bundles_match_live(self):
+        live, live_stats = _run_step(_party_lockstep_gelu_live)
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg.set_mode("step")
+            with cfg.temp_override({"communicator.verbose": True}):
+                tr = bundle_gen.trace(_trace_lockstep_gelu, world_size=2)
+                setup, bundles = bundle_gen.generate(tr, n=1)
+                bundle_gen.write_bundles(setup, bundles, tmp)
+            got, stats = _run_step(
+                _party_lockstep_gelu_files,
+                tmp,
+                overrides={"mpc.dealer": "files"},
+            )
+        np.testing.assert_allclose(got, live, atol=1e-6)
+        self.assertEqual(stats, live_stats)
 
 
 if __name__ == "__main__":

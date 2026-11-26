@@ -1,0 +1,76 @@
+# Preset step: PriX's N-party non-FSS preset (any N >= 2), built from the Step
+# protocols (prix/step/): 3-round Step comparisons, deterministic Step-ARS
+# truncation (the standard functionality) and exact Step-ARS LUT indexing, with
+# continuous first-order PyWavelets bior(5,3) tables (bior: knot values are
+# local weighted averages, so the error is unbiased, unlike the per-bin
+# Chebyshev-node minimax lines of spline_lut whose mean error is -f''h^2/48)
+# evaluated as one-hot LUTs on PriX's masked-weight linear layers. GeLU, SiLU,
+# erf and sigmoid/tanh carry exact tails, gated by one batched comparison
+# narrowed to |x| < 2^12 (mpc.gate_input_bits); inv_sqrt uses four
+# range-extended windows. Variant
+# step_prob swaps in probabilistic TruncPr for products (Curl's cutoff-revealing
+# functionality) and keeps exact indexing.
+# Keys are documented in default.yaml, which supplies everything not set here.
+encoder:
+  precision_bits: 16
+  truncation: "step_ars"
+  lut_indexing: "exact"
+  haar_sampling: "mean"  # bin averages (unbiased), as Curl
+functions:
+  max:
+    method: "tree"
+  exp:
+    method: "bior"
+    all_neg: True
+    bior_size_bits: 6
+    lut_max_bits: 3
+  log:
+    method: "bior"
+    bior_size_bits: 8
+    lut_max_bits: 6
+  reciprocal:
+    method: "bior"
+    all_pos: True
+    bior_size_bits: 10
+    lut_max_bits: 6
+  sqrt:
+    method: "bior"
+    bior_size_bits: 6
+    lut_max_bits: 6
+  inv_sqrt:
+    method: "bior_scaled"
+    range_scales: [20, 12, 6, 0]  # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16)
+    saturate: True
+    window_endpoint_tables: True
+    bior_size_bits: 12
+    lut_max_bits: 16
+  sigmoid_tanh:
+    method: "bior"
+    bior_size_bits: 9
+    sigmoid_lut_max_bits: 4
+    tanh_lut_max_bits: 3
+  trigonometry:
+    method: "bior"
+    bior_size_bits: 8
+  erf:
+    method: "bior"
+    bior_size_bits: 8
+    lut_max_bits: 5
+  gelu:
+    method: "bior"
+    bior_size_bits: 5
+    lut_max_bits: 2
+  silu:
+    method: "bior"
+    bior_size_bits: 7
+    lut_max_bits: 4
+  softmax:
+    method: "composite"
+  log_softmax:
+    method: "composite"
+  layernorm:
+    method: "composite"
+mpc:
+  protocol: "beaver"
+  masked_weights: True
+  gate_input_bits: 12  # activation inputs of released checkpoints reach |x| = 277

@@ -1,0 +1,10 @@
+\begin{tabular}{@{}lrrrrrrrrr@{}}
+\toprule
+Protocol & Rounds ($N{=}2$ / $N{=}3$ / $N{=}4$) & Online B / row ($N{=}2$) & Preproc.\ B / row & LAN ms ($N{=}2$) & LAN ms ($N{=}3$) & LAN ms ($N{=}4$) & WAN ms ($N{=}2$) & WAN ms ($N{=}3$) & WAN ms ($N{=}4$) \\
+\midrule
+$\Pi_{\mathsf{Cmp}}$ (2-round) & 14 & 1159.0 & 154432.0 & 6.6 & 7.4 & 8.3 & 330.8 & 330.7 & 342.3 \\
+$\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round) & 21 & 1270.3 & 16271.9 & 11.8 & 13.9 & 15.9 & 504.5 & 506.1 & 515.2 \\
+GMW carry-lookahead & 70 / 119 / 119 & 25400.0 & 40655.9 & 20.1 & 46.5 & 55.2 & 1606.7 & 2863.9 & 3130.1 \\
+DCF (FSS, $N = 2$) & 14 & 1032.0 & 88439.8 & 8.4 & -- & -- & 340.8 & -- & -- \\
+\bottomrule
+\end{tabular}

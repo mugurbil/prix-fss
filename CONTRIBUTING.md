@@ -3,8 +3,8 @@
 ## Issues first
 
 Please report bugs, documentation errors, wrong numbers and feature requests as
-[GitHub issues](https://github.com/mugurbil/prix/issues). For bugs, include the mode, the provider,
-the device (CPU, GPU or TPU) and a minimal script that reproduces the problem. Small fixes are made
+[GitHub issues](https://github.com/mugurbil/prix/issues). For bugs, include the mode, the dealer mode,
+the device (CPU, NVIDIA GPU, Google TPU, or Apple Silicon / Metal) and a minimal script that reproduces the problem. Small fixes are made
 by the maintainer from the issue, so you do not need to send a pull request for them.
 
 ## Pull requests
@@ -22,8 +22,9 @@ of an issue.
 A pull request should:
 
 1. Branch from `main` and pass CI.
-2. Test every mode it affects (`prix.run(fn, world_size=2, mode=...)`), with both providers (`TFP` and
-   `TTP`) where relevant.
+2. Test every mode it affects (`prix.run(fn, world_size=2, mode=...)`), with the
+   default `online` dealer and, where relevant, opted-in `simulated` and
+   `offline` dealer modes.
 3. Update `docs/` for any API or configuration change.
 4. Never edit numbers in the docs or the paper by hand. They are generated from
    `benchmarks/results/*.json` by `benchmarks/make_tables.py`: commit the results file and rerun it.

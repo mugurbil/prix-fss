@@ -13,7 +13,7 @@
 # batch is checkpointed (rerun the same command to resume). Afterwards the shards are merged.
 #
 #   MODE=FULL       full validation sets (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815) for
-#                   VARIANTS=spline (+ the fp32 plaintext reference, always included; set
+#                   VARIANTS=spline,step (+ the fp32 plaintext reference, always included; set
 #                   MODEL_MAX_SAMPLES=bert_base_mnli=1000 to cap MNLI-m)
 #   MODE=SUBSET1000 stratified seeded 1000-example subset (MRPC: all 408) for all collapsing presets
 #                   VARIANTS=wave,grotto,sigma,curl,shaft,poly (override with VARIANTS=...)
@@ -63,7 +63,7 @@ if [ "$SMOKE" = "1" ]; then
 elif [ "$MODE" = "FULL" ]; then
   NUM_SHARDS=${NUM_SHARDS:-$(( NPROC >= 64 ? 8 : 4 ))}
   MODELS=${MODELS:-bert_base_rte,bert_base_mrpc,bert_base_sst2,bert_base_mnli}
-  VARIANTS=${VARIANTS:-spline}
+  VARIANTS=${VARIANTS:-spline,step}
   SEQ_LEN=${SEQ_LEN:-128}
   MAX_SAMPLES=0
   MODEL_MAX_SAMPLES=${MODEL_MAX_SAMPLES-}

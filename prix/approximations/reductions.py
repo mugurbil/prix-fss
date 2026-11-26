@@ -14,8 +14,10 @@ import jax.numpy as jnp
 
 import prix
 from prix import comparisons
+from prix.approximations.registry import get_approximation
 import prix.communicator as comm
 from prix.config import cfg
+from prix.diagnostics.breakdown import scoped
 
 
 def ge(self, y):
@@ -91,9 +93,19 @@ def argmin(self, dim=None, keepdim=False, one_hot=True):
     return (-self).argmax(dim=dim, keepdim=keepdim, one_hot=one_hot)
 
 
+@scoped("max")
 def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
     """Returns the maximum value of all elements in the input tensor."""
     method = cfg.functions.max.method
+    custom = get_approximation("max", method)
+    if custom is not None:
+        return custom(
+            self,
+            dim=dim,
+            keepdim=keepdim,
+            one_hot=one_hot,
+            return_argmax=return_argmax,
+        )
     if dim is None:
         if method in ["tree", "radix4_tree", "log_reduction"]:
             max_result = _max_helper_all_tree_reductions(self, method=method)
@@ -501,6 +513,13 @@ def _pool2d_reshape(
         inp.shape[-1], k[1], padding_4d[0], padding_4d[1], s[1], d[1], ceil_mode
     )
     out_size = tuple(n + (h, w))
+
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if isinstance(inp, _MetaShare):
+        import numpy as np
+
+        return _MetaShare(n + (h * w, k[0] * k[1]), np.int64), out_size
 
     pad_val = pad_value if comm.get().get_rank() == 0 else 0
     inp = _torch_pad_2d(inp, padding_4d, pad_value=pad_val)

@@ -458,6 +458,18 @@ def wave_bior_full_lut(x, luts, truncation, left, right):
         linear=linear,
         device=x.device,
     )
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n_tot = int(x_flat.size)
+        comm.get().all_reduce(_MetaShare((n_tot,), np.int64), op="sum")
+        comm.get().all_reduce(
+            _MetaShare((5 if linear else 4, n_tot), np.int64), op="sum"
+        )
+        return _lut_output(
+            _MetaShare((n_tot,), np.int64), s_out, shape, x.device
+        )
     x_open = comm.get().all_reduce(r_sh.reshape(-1) - x_flat, op="sum")
     chunk = _lut_chunk(size)
     hat_sh = _wave._map_chunks(

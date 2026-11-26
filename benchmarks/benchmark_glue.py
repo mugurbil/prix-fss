@@ -108,6 +108,7 @@ DEFAULT_VARIANTS = [
     "grotto",
     "sigma",
     "fusefss",
+    "step",
     "curl",
     "shaft",
     "poly",

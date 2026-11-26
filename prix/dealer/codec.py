@@ -7,6 +7,7 @@
 
 """Pickle-free `.prixpre` serialization and deserialization for bundles."""
 
+import base64
 import io
 import json
 
@@ -70,6 +71,18 @@ def _enc(v, arrays, compress=False):
         return {"t": [_enc(e, arrays, compress=compress) for e in v]}
     if isinstance(v, list):
         return {"l": [_enc(e, arrays, compress=compress) for e in v]}
+    if isinstance(v, dict):
+        return {
+            "d": [
+                [
+                    _enc(k, arrays, compress=compress),
+                    _enc(val, arrays, compress=compress),
+                ]
+                for k, val in v.items()
+            ]
+        }
+    if isinstance(v, (bytes, bytearray)):
+        return {"B": base64.b64encode(bytes(v)).decode("ascii")}
     if isinstance(v, (bool, np.bool_)):
         return {"b": bool(v)}
     if isinstance(v, (np.integer,)):
@@ -150,6 +163,15 @@ def _dec(v, arrays, device=None, stage=False, ram_budget=None):
                 _dec(e, arrays, device, stage=stage, ram_budget=ram_budget)
                 for e in v["l"]
             ]
+        if "d" in v:
+            return {
+                _dec(
+                    k, arrays, device, stage=stage, ram_budget=ram_budget
+                ): _dec(val, arrays, device, stage=stage, ram_budget=ram_budget)
+                for k, val in v["d"]
+            }
+        if "B" in v:
+            return base64.b64decode(v["B"].encode("ascii"))
         if "b" in v:
             return bool(v["b"])
     return v

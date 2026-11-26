@@ -37,6 +37,8 @@ __all__ = [
     "value_and_grad",
     "grad",
     "install",
+    "register_rule",
+    "unregister_rule",
 ]
 
 _MODE = threading.local()  # per party (parties may be threads)
@@ -168,35 +170,141 @@ def _record(name, rule, fn, args, kwargs):
     return _mark(out, Node(name, rule.backward, ctx))
 
 
-def _wrap(name, fn):
-    from prix.autograd import rules as gradients
+_SAVED_RULES = {}
 
-    rule = gradients.RULES.get(name)
-    override = gradients.OVERRIDES.get(name)
-    guarded = name in gradients.UNSUPPORTED
-    inplace = name in gradients.INPLACE
+
+def _wrap(name, fn):
+    from prix.approximations.registry import get_approximation_backward
+    from prix.autograd import rules as gradients
 
     @functools.wraps(fn)
     def wrapped(*args, **kwargs):
         if not _ANY_REQUIRES_GRAD or not _needs_grad(args, kwargs):
             return fn(*args, **kwargs)
-        if inplace:
+        if name in gradients.INPLACE:
             raise RuntimeError(
                 f"in-place Array.{name} on an Array that requires grad would "
                 "break autograd; use the out-of-place version or "
                 "prix.no_grad()"
             )
-        if guarded:
+        # Check custom approximation backward before default/unsupported rules.
+        approx_bwd = get_approximation_backward(name)
+        if approx_bwd is not None:
+
+            def _approx_rule_bwd(ctx, g, _fn=approx_bwd):
+                res = _fn(ctx.args[0], ctx.out, g)
+                if isinstance(res, list):
+                    return res
+                return [(ctx.args[0], res)]
+
+            return _record(
+                name, gradients._Rule(_approx_rule_bwd), fn, args, kwargs
+            )
+        if name in gradients.UNSUPPORTED:
             raise NotImplementedError(
                 f"Array.{name} does not support autograd yet"
             )
+        override = gradients.OVERRIDES.get(name)
         if override is not None:
             res = override(fn, *args, **kwargs)
             if res is not NotImplemented:
                 return res
+        rule = gradients.RULES.get(name)
+        if rule is None:
+            raise NotImplementedError(
+                f"Array.{name} does not have an autograd rule registered"
+            )
         return _record(name, rule, fn, args, kwargs)
 
+    wrapped._prix_autograd_orig = fn
     return wrapped
+
+
+def register_rule(op_name, backward=None, *, forward=None, overwrite=False):
+    """Register or replace an autograd backward rule on `prix.Array.<op_name>`.
+
+    Can be used as a decorator or direct call:
+
+        @prix.autograd.register_rule("gelu", overwrite=True)
+        def _my_gelu_bwd(ctx, g):
+            return [(ctx.args[0], g * ...)]
+    """
+    from prix.array import Array
+    from prix.autograd import rules as gradients
+
+    name = str(op_name).strip()
+    if not name:
+        raise ValueError("op_name must be a non-empty string")
+    if not overwrite and (
+        name in gradients.RULES or name in gradients.OVERRIDES
+    ):
+        raise ValueError(
+            f"Autograd rule for {name!r} already exists; pass overwrite=True "
+            "to replace it"
+        )
+
+    def _register(bwd_fn):
+        if not callable(bwd_fn):
+            raise TypeError(
+                f"Autograd backward must be callable, got {type(bwd_fn)}"
+            )
+        if forward is not None and not callable(forward):
+            raise TypeError(
+                f"Autograd forward must be callable, got {type(forward)}"
+            )
+        # Ensure Array.<name> is wrapped if it wasn't at install() time.
+        raw = Array.__dict__.get(name)
+        wrapped_here = False
+        orig_raw = raw
+        if raw is not None:
+            is_static = isinstance(raw, staticmethod)
+            fn = raw.__func__ if is_static else raw
+            if not hasattr(fn, "_prix_autograd_orig"):
+                wrapped = _wrap(name, fn)
+                setattr(
+                    Array, name, staticmethod(wrapped) if is_static else wrapped
+                )
+                wrapped_here = True
+        if name not in _SAVED_RULES:
+            _SAVED_RULES[name] = (
+                gradients.RULES.get(name),
+                gradients.OVERRIDES.get(name),
+                name in gradients.UNSUPPORTED,
+                wrapped_here,
+                orig_raw,
+            )
+        gradients.UNSUPPORTED.discard(name)
+        gradients.OVERRIDES.pop(name, None)
+        gradients.RULES[name] = gradients._Rule(bwd_fn, forward)
+        return bwd_fn
+
+    if backward is not None:
+        return _register(backward)
+    return _register
+
+
+def unregister_rule(op_name):
+    """Restore or remove a rule installed with `register_rule`."""
+    from prix.array import Array
+    from prix.autograd import rules as gradients
+
+    name = str(op_name).strip()
+    if name not in _SAVED_RULES:
+        return False
+    prev_rule, prev_override, was_unsupported, wrapped_here, orig_raw = (
+        _SAVED_RULES.pop(name)
+    )
+    if prev_rule is None:
+        gradients.RULES.pop(name, None)
+    else:
+        gradients.RULES[name] = prev_rule
+    if prev_override is not None:
+        gradients.OVERRIDES[name] = prev_override
+    if was_unsupported:
+        gradients.UNSUPPORTED.add(name)
+    if wrapped_here and orig_raw is not None:
+        setattr(Array, name, orig_raw)
+    return True
 
 
 def _backward(self, grad=None):
@@ -210,11 +318,17 @@ def _backward(self, grad=None):
     if not self.requires_grad:
         raise RuntimeError("backward() on an Array that does not require grad")
     if grad is None:
-        grad = Array(
-            jnp.ones(self.share.shape, dtype=jnp.float32),
-            src=0,
-            device=self.device,
-        )
+        from prix.diagnostics.cost_model import is_symbolic_mode
+        from prix.diagnostics.cost_model import meta_array
+
+        if is_symbolic_mode():
+            grad = meta_array(self.share.shape, precision=self.precision)
+        else:
+            grad = Array(
+                jnp.ones(self.share.shape, dtype=jnp.float32),
+                src=0,
+                device=self.device,
+            )
 
     # Topological order (root first) over the tape.
     order, seen, stack = [], set(), [(self, False)]

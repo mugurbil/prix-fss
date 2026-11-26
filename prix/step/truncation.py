@@ -73,6 +73,22 @@ def step_ars_batch(
 
     Each pair follows `step_ars`; all pairs share each round's opening.
     """
+    from prix.communicator.lockstep import drive
+
+    return drive(
+        step_ars_batch_gen(
+            items, round_nearest=round_nearest, f2_monos=f2_monos
+        )
+    )
+
+
+def step_ars_batch_gen(
+    items,
+    *,
+    round_nearest: bool = True,
+    f2_monos: bool = False,
+):
+    """Round generator for `step_ars_batch` (`prix.communicator.lockstep`)."""
     from prix.array import Array
     from prix.array import Ptype
 
@@ -84,6 +100,11 @@ def step_ars_batch(
                 f"step_ars requires 0 < shift <= {max_shift}, got shift={m}"
             )
 
+    import numpy as np
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
     if comm.get().get_world_size() == 1:
         outs = []
         for x, m in items:
@@ -91,10 +112,13 @@ def step_ars_batch(
             if m_i <= 0 or int(x.nelement()) == 0:
                 outs.append(x)
                 continue
-            off = (1 << (m_i - 1)) if round_nearest else 0
-            y_sh = jax.lax.shift_right_arithmetic(
-                x.share + jnp.int64(off), jnp.int64(m_i)
-            )
+            if is_symbolic_mode() or isinstance(x.share, _MetaShare):
+                y_sh = _MetaShare(x.size(), np.int64)
+            else:
+                off = (1 << (m_i - 1)) if round_nearest else 0
+                y_sh = jax.lax.shift_right_arithmetic(
+                    x.share + jnp.int64(off), jnp.int64(m_i)
+                )
             outs.append(
                 Array.from_shares(
                     y_sh,
@@ -109,6 +133,51 @@ def step_ars_batch(
     use_f2 = bool(f2_monos)
     dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
+
+    if is_symbolic_mode():
+        total_r1 = 0
+        total_r2 = 0
+        outs = []
+        for x, m in items:
+            m_i = int(m)
+            n_i = int(x.nelement())
+            if m_i <= 0 or n_i == 0:
+                outs.append(x)
+                continue
+            lay = step_kernels.resolve_layout(
+                "ars", m_i, chunk_bits, f2_monos=use_f2
+            )
+            dealer.generate_step(
+                n_i,
+                "ars",
+                m_i,
+                chunk_bits,
+                mode="ars",
+                f2_monos=use_f2,
+                device=x.device,
+            )
+            total_r1 += n_i
+            total_r2 += n_i * lay.nvars
+            outs.append(
+                Array.from_shares(
+                    _MetaShare(x.size(), np.int64),
+                    precision=x.precision,
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                )
+            )
+        if total_r1 > 0:
+            yield comm.get().all_reduce(
+                _MetaShare((total_r1,), np.int64), op="sum", async_op=True
+            )
+            yield reveal_packed_bits(
+                _MetaShare((total_r2,), np.int64), async_op=True
+            )
+            if use_f2:
+                yield reveal_packed_bits(
+                    _MetaShare((total_r1,), np.int64), async_op=True
+                )
+        return tuple(outs)
 
     msgs_r1 = []
     meta = []
@@ -141,10 +210,10 @@ def step_ars_batch(
     if not msgs_r1:
         return tuple(x for _, x, _ in meta)
 
-    c_cat = to_jax(
-        comm.get().all_reduce(jnp.concatenate(msgs_r1, axis=0), op="sum"),
-        dtype=DATATYPE,
+    c_cat = yield comm.get().all_reduce(
+        jnp.concatenate(msgs_r1, axis=0), op="sum", async_op=True
     )
+    c_cat = to_jax(c_cat, dtype=DATATYPE)
 
     c_list = []
     r2_parts = []
@@ -163,7 +232,9 @@ def step_ars_batch(
             ).reshape(-1)
         )
 
-    e_cat = reveal_packed_bits(jnp.concatenate(r2_parts, axis=0))
+    e_cat = yield reveal_packed_bits(
+        jnp.concatenate(r2_parts, axis=0), async_op=True
+    )
 
     if use_f2:
         r3_parts = []
@@ -180,7 +251,9 @@ def step_ars_batch(
             )
             d_bit = step_kernels.extract_dabit_bit(m_sh.share)
             r3_parts.append(b_xor ^ d_bit)
-        u_cat = reveal_packed_bits(jnp.concatenate(r3_parts, axis=0))
+        u_cat = yield reveal_packed_bits(
+            jnp.concatenate(r3_parts, axis=0), async_op=True
+        )
 
         outs = []
         r3_off = 0

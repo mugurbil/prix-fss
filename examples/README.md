@@ -11,10 +11,11 @@ These notebooks skip `pip install` automatically when `prix` is already installe
 | [03_private_transformers_and_llms.ipynb](03_private_transformers_and_llms.ipynb) | Building and running a private Transformer block with `prix.nn` |
 | [04_real_model_accuracy.ipynb](04_real_model_accuracy.ipynb) | Private inference on a fine-tuned Hugging Face BERT checkpoint (SST-2) and LayerNorm calibration |
 | [05_private_training.ipynb](05_private_training.ipynb) | Private model training with autograd and `prix.optim` |
+| [09_research_workbench.ipynb](09_research_workbench.ipynb) | End-to-end research loop: 1-file plugins, `prix.simulate()`, `prix.testing`, range audit, roofline & generation/training cost models, mixed-protocol search, and Pareto sweeps |
 
 ## Colab Accelerator Demos (GPU / TPU)
 
-These notebooks are intended to be opened in Google Colab with a GPU or TPU runtime selected. To run the same benchmarks on your own Linux GPU or Cloud TPU machine, invoke the scripts under `benchmarks/` directly (see [docs/benchmarks.md](../docs/benchmarks.md) and [docs/tpu.md](../docs/tpu.md)).
+These notebooks are intended to be opened in Google Colab with a GPU or TPU runtime selected. To run the same benchmarks on your own Linux GPU or Cloud TPU machine, invoke the scripts under `benchmarks/` directly (see [docs/benchmarks.md](../docs/benchmarks.md) and [docs/hardware.md](../docs/hardware.md#google-tpu)).
 
 | Notebook | Runtime | Topic |
 |---|---|---|

@@ -43,6 +43,7 @@ from prix.nn.conv import Flatten
 from prix.nn.conv import MaxPool2d
 from prix.nn.from_jax import from_jax
 from prix.nn.from_pytorch import from_pytorch
+from prix.nn.from_pytorch import from_torch_export
 from prix.nn.generation import CachedCausalAttention
 from prix.nn.generation import CachedDecoderBlock
 from prix.nn.generation import CachedDecoderLM
@@ -132,6 +133,7 @@ __all__ = [
     "experimental",
     "from_jax",
     "from_pytorch",
+    "from_torch_export",
     "generate_cached",
     "observe_activation_input",
     "rope_inv_freq",

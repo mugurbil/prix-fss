@@ -18,6 +18,7 @@ from prix.config.config import STEP_ARS_MODES
 from prix.config.config import TRUNCATION_MODES
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
+from prix.diagnostics.breakdown import scoped
 from prix.distributed.sharding import infer_triple_devices
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
@@ -251,6 +252,7 @@ def _w_src_kw(w):
     return {"_w_src": src} if src else {}
 
 
+@scoped(lambda op, *a, **kw: str(op))
 def _beaver_protocol(op, x, y, *args, **kwargs):
     """Perform Beaver protocol for additively secret-shared Arrays x and y."""
     from prix.array import Array
@@ -302,6 +304,11 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
                 **_w_src_kw(y),
                 **kwargs,
             )
+            from prix.diagnostics.cost_model import is_symbolic_mode
+
+            if is_symbolic_mode():
+                comm.get().all_reduce(x_sh - a.share, op="sum")
+                return c
             eps_s = _sub_jit(x_sh, a.share)
             epsilon = comm.get().all_reduce(eps_s, op="sum")
             if op == "mul":
@@ -345,6 +352,18 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
             **kwargs,
         )
         verify_beaver_sacrifice(a, b, c, f, g, h, op, *args, **kwargs)
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        if x.size() == y.size() and dev_a == dev_b:
+            comm.get().all_reduce(
+                _MetaShare((2,) + x.size(), np.int64), op="sum"
+            )
+        else:
+            comm.get().all_reduce([x_sh, y_sh], op="sum", batched=True)
+        return c
 
     if x.size() == y.size() and dev_a == dev_b:
         ed_share = _beaver_pre_same_shape(x_sh, y_sh, a.share, b.share)
@@ -396,6 +415,7 @@ def _square_combine_jit(r_share, r2_share, eps, is_rank0: bool):
     return res + jnp.where(is_rank0, eps * eps, jnp.int64(0))
 
 
+@scoped("square")
 def _square(x):
     from prix.array import Array
 
@@ -408,25 +428,34 @@ def _square(x):
         return Array.from_shares(out_share, precision=0, device=x.device)
 
     r, r2 = dealer.square(x.size(), device=x.device)
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(x.share - r.share, op="sum")
+        return r2
     eps_share = _sub_jit(x.share, r.share)
     epsilon = comm.get().all_reduce(eps_share, op="sum")
     r2.share = _square_combine_jit(r.share, r2.share, epsilon, is_rank0)
     return r2
 
 
+@scoped("square_and_mul")
 def _square_and_mul_untruncated(x, w):
     """Compute untruncated `(x * x, x * w)` in a single communication round."""
     from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
 
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         comm.check_fss_parties()
     dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
-    if use_fused_kernels() and hasattr(dealer, "square_and_pre"):
+    sym = is_symbolic_mode()
+    if not sym and use_fused_kernels() and hasattr(dealer, "square_and_pre"):
         eps_sq_sh, r_sh, r2_sh = dealer.square_and_pre(x.share)
     else:
         r, r2 = dealer.square(x.size(), device=x.device)
-        eps_sq_sh = _sub_jit(x.share, r.share)
+        eps_sq_sh = (x.share - r.share) if sym else _sub_jit(x.share, r.share)
         r_sh, r2_sh = r.share, r2.share
 
     use_masked_w = (
@@ -448,6 +477,11 @@ def _square_and_mul_untruncated(x, w):
             _dev_b=w.device,
             **_w_src_kw(w),
         )
+        if sym:
+            comm.get().all_reduce(
+                _MetaShare((2,) + x.size(), np.int64), op="sum"
+            )
+            return r2, c_w
         eps_w_sh = _sub_jit(x.share, a_w.share)
         opened = comm.get().all_reduce(
             jnp.stack([eps_sq_sh, eps_w_sh], axis=0), op="sum"
@@ -461,6 +495,16 @@ def _square_and_mul_untruncated(x, w):
             "mul",
             device=(x.device, w.device, x.device),
         )
+        if sym:
+            if x.size() == w.size() and x.device == w.device:
+                comm.get().all_reduce(
+                    _MetaShare((3,) + x.size(), np.int64), op="sum"
+                )
+            else:
+                comm.get().all_reduce(
+                    [eps_sq_sh, x.share, w.share], op="sum", batched=True
+                )
+            return r2, c_w
         eps_w_sh = _sub_jit(x.share, a_w.share)
         delta_w_sh = _sub_jit(w.share, b_w.share)
         if x.size() == w.size() and x.device == w.device:
@@ -572,15 +616,19 @@ def _secure_int_div(x, y):
         res.share = res.share * jnp.asarray(r, dtype=DATATYPE)
         res = res.trunc_pr(62, k)
     if np.any(neg):
-        res.share = jnp.where(jnp.asarray(neg), -res.share, res.share)
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if not isinstance(res.share, _MetaShare):
+            res.share = jnp.where(jnp.asarray(neg), -res.share, res.share)
     return res
 
 
+@scoped("trunc")
 def _trunc_pr(x, ring_bits, m, impl_fn=None):
     """Apply interactive truncation by `m` bits."""
     fn = _trunc_pr_impl if impl_fn is None else impl_fn
     y = fn(x, ring_bits, m)
-    if ringprobe.ENABLED:
+    if ringprobe.enabled():
         sig = (
             cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
@@ -598,12 +646,18 @@ def _trunc_pr(x, ring_bits, m, impl_fn=None):
 
 def _trunc_pr_impl(x, ring_bits, m):
     from prix.array import Array
+    from prix.protocol_registry import get_truncation
+    from prix.protocol_registry import list_truncations
 
     trunc_mode = cfg.encoder.truncation
+    custom_trunc = get_truncation(trunc_mode)
+    if custom_trunc is not None:
+        return custom_trunc.handler(x, int(ring_bits), int(m))
     if trunc_mode not in TRUNCATION_MODES:
+        valid = (*TRUNCATION_MODES, *list_truncations())
         raise ValueError(
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
-            f"{', '.join(TRUNCATION_MODES)}."
+            f"{', '.join(valid)}."
         )
     if trunc_mode in STEP_ARS_MODES:
         from prix import step
@@ -640,6 +694,13 @@ def _trunc_pr_impl(x, ring_bits, m):
     r, r_p, b = dealer.prob_trunc_rng(
         tensor_size, ring_bits, m, device=x.device
     )
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(x.share, op="sum")
+        return Array.from_shares(
+            r.share, precision=x.precision, device=x.device
+        )
     enc_c_share = _prob_trunc_pre_reveal(
         x.share, r.share, r_p.share, b.share, int(ring_bits), int(m), is_rank0
     )
@@ -650,6 +711,7 @@ def _trunc_pr_impl(x, ring_bits, m):
     return Array.from_shares(y_share, precision=x.precision, device=x.device)
 
 
+@scoped("trunc")
 def _trunc_pr_batch(items, ring_bits=62):
     """Truncate `(x, m)` pairs together in a single batched protocol call."""
     from prix.array import Array
@@ -660,16 +722,29 @@ def _trunc_pr_batch(items, ring_bits=62):
         return (_trunc_pr(x0, ring_bits, m0),)
 
     trunc_mode = cfg.encoder.truncation
+    from prix.protocol_registry import get_truncation
+    from prix.protocol_registry import list_truncations
+
+    custom_trunc = get_truncation(trunc_mode)
+    if custom_trunc is not None:
+        if custom_trunc.batch_handler is not None:
+            return tuple(
+                custom_trunc.batch_handler(items, ring_bits=int(ring_bits))
+            )
+        return tuple(
+            custom_trunc.handler(x, int(ring_bits), int(m)) for x, m in items
+        )
     if trunc_mode not in TRUNCATION_MODES:
+        valid = (*TRUNCATION_MODES, *list_truncations())
         raise ValueError(
             f"Unknown encoder.truncation {trunc_mode!r}; expected one of "
-            f"{', '.join(TRUNCATION_MODES)}."
+            f"{', '.join(valid)}."
         )
     if trunc_mode in STEP_ARS_MODES:
         from prix import step
 
         outs = step.step_ars_batch(items, **STEP_ARS_MODES[trunc_mode])
-        if ringprobe.ENABLED:
+        if ringprobe.enabled():
             tag = ringprobe.trunc_tag("trunc_sigma")
             for (x, m), y in zip(items, outs, strict=True):
                 if int(m) > 0:
@@ -690,8 +765,37 @@ def _trunc_pr_batch(items, ring_bits=62):
     meta = []
 
     if use_sigma_ars:
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
         from prix.fss.truncation import _ARS_GAP_BITS
         from prix.fss.truncation import _sigma_ars_eval_jit
+
+        if is_symbolic_mode():
+            total_n = 0
+            outs = []
+            for x, m in items:
+                f_i = int(m)
+                n_i = int(x.nelement())
+                if f_i <= 0 or n_i == 0:
+                    outs.append(x)
+                    continue
+                dealer.generate_sigma_tr_key(
+                    x.size(), j_depth=f_i, device=x.device, with_msb=True
+                )
+                total_n += n_i
+                outs.append(
+                    Array.from_shares(
+                        _MetaShare(x.size(), np.int64),
+                        precision=x.precision,
+                        device=x.device,
+                        ptype=Ptype.arithmetic,
+                    )
+                )
+            if total_n > 0:
+                comm.get().all_reduce(
+                    _MetaShare((total_n,), np.int64), op="sum"
+                )
+            return tuple(outs)
 
         round_nearest = trunc_mode == "sigma_ars"
         for x, m in items:
@@ -750,6 +854,33 @@ def _trunc_pr_batch(items, ring_bits=62):
                 )
             )
     else:
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
+        if is_symbolic_mode():
+            total_n = 0
+            outs = []
+            for x, m in items:
+                m_i = int(m)
+                n_i = int(x.nelement())
+                if m_i <= 0 or n_i == 0:
+                    outs.append(x)
+                    continue
+                dealer.prob_trunc_rng(x.size(), ring_bits, m_i, device=x.device)
+                total_n += n_i
+                outs.append(
+                    Array.from_shares(
+                        _MetaShare(x.size(), np.int64),
+                        precision=x.precision,
+                        device=x.device,
+                    )
+                )
+            if total_n > 0:
+                comm.get().all_reduce(
+                    _MetaShare((total_n,), np.int64), op="sum"
+                )
+            return tuple(outs)
+
         fused = use_fused_kernels() and hasattr(
             dealer, "prob_trunc_rng_and_pre"
         )
@@ -807,7 +938,7 @@ def _trunc_pr_batch(items, ring_bits=62):
                 Array.from_shares(y_sh, precision=x.precision, device=x.device)
             )
 
-    if ringprobe.ENABLED:
+    if ringprobe.enabled():
         sig = (
             cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
@@ -931,6 +1062,7 @@ def _check_stacked_tables(x, luts, table_ndim):
         )
 
 
+@scoped("lut")
 def _evaluate_lut(x, lut):
     """Evaluate a 1D Wavelet Look-Up Table (Haar) on secret-shared Array x."""
     from prix.array import Array
@@ -957,6 +1089,16 @@ def _evaluate_lut(x, lut):
         z = x_flat - r
         z_revealed = z.reveal()
 
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=one_hot_r.precision,
+            device=x.device,
+        )
+
     if z_revealed.ndim > 0 and z_revealed.size > 0:
         res_share = _lut_gather_dot(one_hot_r.share, z_revealed, lut)
         result = Array.from_shares(
@@ -970,24 +1112,17 @@ def _evaluate_lut(x, lut):
     return result.reshape(shape)
 
 
-def _evaluate_bior_lut(x, luts, scale, bias):
-    """Evaluate a Bior2.2 Wavelet Look-Up Table on secret-shared Array x."""
-    from prix.array import Array
-    from prix.array import IgnoreEncodings
-
-    dealer = get_dealer()
+def _bior_lut_scaled_tables(x, luts, bias):
+    """Return `(luts_scaled, defer, s_out)` for `_evaluate_bior_lut`."""
     luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
     _check_stacked_tables(x, luts, 2)
-    size = luts.shape[-1]
-    shape = x.size()
-    x_flat = x.flatten()
     bias = int(bias)
     defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
     l0, l1 = luts[..., 0, :], luts[..., 1, :]
+    s_out = 0
     if defer:
         from prix.fss.wave import _lut_scale_bits
 
-        f = int(cfg.encoder.precision_bits)
         s_out = _lut_scale_bits(bias) if bias > 0 else 0
         if bias == s_out:
             c0s = l0
@@ -1007,15 +1142,43 @@ def _evaluate_bior_lut(x, luts, scale, bias):
         ds = (l1 - l0 + half) >> jnp.int64(bias)
     else:
         c0s, ds = l0, l1 - l0
-    luts_scaled = jnp.stack([c0s, ds], axis=-2)
+    return jnp.stack([c0s, ds], axis=-2), defer, s_out
 
+
+def _bior_lut_open_gen(x, luts_scaled):
+    """Round generator: open the one-hot index; return `(lut0, dlut)`.
+
+    One round (`x - r` for the dealer's one-hot `r`), then local dot products
+    of the rotated one-hot shares with the two scaled table rows.
+    """
+    from prix.array import Array
+    from prix.array import IgnoreEncodings
+
+    dealer = get_dealer()
+    size = luts_scaled.shape[-1]
+    x_flat = x.flatten()
     r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
-        z_revealed = z.reveal()
+    z_revealed = yield z.reveal(async_op=True)
 
-    if z_revealed.ndim > 0 and z_revealed.size > 0:
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        n_flat = (int(x_flat.nelement()),)
+        lut0 = Array.from_shares(
+            _MetaShare(n_flat, np.int64),
+            precision=one_hot_r.precision,
+            device=x.device,
+        )
+        dlut = Array.from_shares(
+            _MetaShare(n_flat, np.int64),
+            precision=one_hot_r.precision,
+            device=x.device,
+        )
+    elif z_revealed.ndim > 0 and z_revealed.size > 0:
         s0, s1 = _bior_lut_gather_dot(one_hot_r.share, z_revealed, luts_scaled)
         lut0 = Array.from_shares(
             s0, precision=one_hot_r.precision, device=x.device
@@ -1028,19 +1191,40 @@ def _evaluate_bior_lut(x, luts, scale, bias):
         one_hot_r = one_hot_r.roll(int(shift_amount.item()))
         lut0 = (one_hot_r * luts_scaled[0]).sum()
         dlut = (one_hot_r * luts_scaled[1]).sum()
+    return lut0, dlut
 
+
+def _bior_lut_finish(x, lut0, dlut, scale, bias, defer, s_out):
+    """Interpolate `lut0 + dlut * scale` after `_bior_lut_open_gen`.
+
+    One product, plus a truncation unless `encoder.lut_defer_shift`; blocking.
+    """
+    from prix.array import IgnoreEncodings
+
+    shape = x.size()
+    bias = int(bias)
     with IgnoreEncodings([scale, lut0, dlut]):
         scaling = scale.flatten()
         if defer:
             lut = dlut * scaling + lut0
             result = lut.reshape(shape)
-            result.precision = f + s_out
+            result.precision = int(cfg.encoder.precision_bits) + s_out
         else:
             lut = dlut * scaling + (2**bias) * lut0
             result = lut.trunc_pr(62, bias)
             result = result.reshape(shape)
             result.precision = x.precision
     return result
+
+
+@scoped("lut")
+def _evaluate_bior_lut(x, luts, scale, bias):
+    """Evaluate a Bior2.2 Wavelet Look-Up Table on secret-shared Array x."""
+    from prix.communicator.lockstep import drive
+
+    luts_scaled, defer, s_out = _bior_lut_scaled_tables(x, luts, bias)
+    lut0, dlut = drive(_bior_lut_open_gen(x, luts_scaled))
+    return _bior_lut_finish(x, lut0, dlut, scale, bias, defer, s_out)
 
 
 def _resolve_embed_method(method):
@@ -1246,7 +1430,28 @@ def _finish_embed_lookup(
     from prix.array import Array
     from prix.array import Ptype
 
-    is_private_table, _, _, out_shape, out_prec, _ = meta
+    is_private_table, vocab_size, _, out_shape, out_prec, _ = meta
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        oh = Array.from_shares(
+            _MetaShare((n_elems, vocab_size), np.int64),
+            precision=0,
+            device=device,
+            ptype=Ptype.arithmetic,
+        )
+        if is_private_table:
+            out = oh.matmul(table).reshape(out_shape)
+        else:
+            out = Array.from_shares(
+                _MetaShare(out_shape, np.int64),
+                precision=out_prec,
+                device=device,
+                ptype=Ptype.arithmetic,
+            )
+        return (out, oh) if return_one_hot else out
+
     if not is_private_table and not return_one_hot:
         out_sh = _public_embed_matmul_chunks(
             n_elems,

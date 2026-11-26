@@ -102,6 +102,8 @@ def _apply_rope_offset(x, cos, sin, start_pos=0):
     s = sin[start_pos : start_pos + t, None, :]
     x1, x2 = x[..., : d // 2], x[..., d // 2 :]
     if _is_private(x) and not (x.requires_grad and prix.is_grad_enabled()):
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
         from prix.encoder import encode
 
         f = int(prix.cfg.encoder.precision_bits)
@@ -109,12 +111,19 @@ def _apply_rope_offset(x, cos, sin, start_pos=0):
             x = x.trunc_pr(62, x.precision - f)
             x.precision = f
             x1, x2 = x[..., : d // 2], x[..., d // 2 :]
+        shift = x.precision if x.precision > f else f
+        out_prec = f if (x.precision > f and f > 0) else x.precision
+        if is_symbolic_mode() or isinstance(x.share, _MetaShare):
+            out = prix.Array.from_shares(
+                _MetaShare(x.shape, np.int64),
+                precision=out_prec,
+                device=x.device,
+            )
+            return out.trunc_pr(62, shift) if shift > 0 else out
         c_enc = encode(c, precision=f, device=x.device)
         s_enc = encode(s, precision=f, device=x.device)
         r1 = x1.share * c_enc - x2.share * s_enc
         r2 = x2.share * c_enc + x1.share * s_enc
-        shift = x.precision if x.precision > f else f
-        out_prec = f if (x.precision > f and f > 0) else x.precision
         out = prix.Array.from_shares(
             jnp.concatenate([r1, r2], axis=-1),
             precision=out_prec,

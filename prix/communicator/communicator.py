@@ -8,6 +8,7 @@
 """Abstract communicator interface, async handles, and stats accounting."""
 
 import functools
+import threading
 import timeit
 
 import jax
@@ -51,7 +52,7 @@ class Communicator:
     """Abstract base class defining the Communicator interface."""
 
     BYTES_PER_ELEMENT = 8
-    __verbosity = False
+    _verbosity_tls = threading.local()
     # When True (set by prix.diagnostics.profiling), verbose logging first waits
     # device work producing a call's arguments, so comm_time measures only
     # waiting + transfer.
@@ -60,13 +61,13 @@ class Communicator:
     @classmethod
     def is_verbose(cls):
         """Return whether verbose communication logging is enabled."""
-        return Communicator.__verbosity
+        return bool(getattr(Communicator._verbosity_tls, "verbose", False))
 
     @classmethod
     def set_verbosity(cls, verbosity):
         """Enable or disable verbose communication logging."""
         assert isinstance(verbosity, bool), "Verbosity must be a boolean value"
-        Communicator.__verbosity = verbosity
+        Communicator._verbosity_tls.verbose = verbosity
 
     @classmethod
     def is_initialized(cls):

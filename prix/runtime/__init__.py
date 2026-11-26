@@ -23,6 +23,7 @@ from prix.runtime.metal_loader import metal_info
 
 _LAZY_SUBMODS = {"io", "launcher"}
 _LAZY_EXPORTS = {
+    "InProcLauncher": ("prix.runtime.launcher", "InProcLauncher"),
     "MultiProcessLauncher": ("prix.runtime.launcher", "MultiProcessLauncher"),
     "load": ("prix.runtime.io", "load"),
     "load_shares": ("prix.runtime.io", "load_shares"),
@@ -31,6 +32,7 @@ _LAZY_EXPORTS = {
     "runtime_env": ("prix.runtime.launcher", "runtime_env"),
     "save": ("prix.runtime.io", "save"),
     "save_shares": ("prix.runtime.io", "save_shares"),
+    "simulate": ("prix.runtime.launcher", "simulate"),
 }
 
 
@@ -46,6 +48,7 @@ def __getattr__(name):
 
 
 __all__ = [
+    "InProcLauncher",
     "MultiProcessLauncher",
     "accelerate_available",
     "aes_available",
@@ -68,5 +71,6 @@ __all__ = [
     "runtime_env",
     "save",
     "save_shares",
+    "simulate",
     "sync_prng_mode",
 ]

@@ -26,10 +26,13 @@ from prix.approximations.dispatch import _msb_onehot_normalize
 from prix.approximations.dispatch import _mul_pow2_factor
 from prix.approximations.dispatch import _onehot_combine
 from prix.approximations.dispatch import _shl
+from prix.approximations.dispatch import lut_and_lt_multi
 from prix.approximations.luts import LookupTables
+from prix.approximations.registry import get_approximation
 import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics import ringprobe
+from prix.diagnostics.breakdown import scoped
 import prix.fss as fss
 
 
@@ -150,9 +153,13 @@ def _puma_exp(self):
     return result - below * result
 
 
+@scoped("exp")
 def exp(self):
     """Approximates the exponential function."""
     method = cfg.functions.exp.method
+    custom = get_approximation("exp", method)
+    if custom is not None:
+        return custom(self)
 
     if method == "spline":
         from prix.fss import spline
@@ -234,9 +241,14 @@ def exp(self):
             device=terms.device,
         )
         both = self.clone()
-        both.share = jnp.sum(
-            jnp.expand_dims(terms.share, axis=0) * coeffs_enc, axis=1
-        )
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if isinstance(terms.share, _MetaShare):
+            both.share = _MetaShare((2,) + self.size(), np.int64)
+        else:
+            both.share = jnp.sum(
+                jnp.expand_dims(terms.share, axis=0) * coeffs_enc, axis=1
+            )
         both.precision = terms.precision
         if both.precision > 0:
             both = both.trunc_pr(62, both.precision)
@@ -250,6 +262,7 @@ def exp(self):
         raise ValueError(f"Invalid method {method} given for exp function")
 
 
+@scoped("log")
 def log(self, input_in_01=False, at_least_one=False):
     """Approximate the natural logarithm.
 
@@ -266,6 +279,9 @@ def log(self, input_in_01=False, at_least_one=False):
     exp_iterations = cfg.functions.log.exp_iterations
     order = cfg.functions.log.order
     method = cfg.functions.log.method
+    custom = get_approximation("log", method)
+    if custom is not None:
+        return custom(self, input_in_01=input_in_01, at_least_one=at_least_one)
 
     if method in _LUT_METHODS:
         ringprobe.record_range(
@@ -330,6 +346,7 @@ def _spu_reciprocal(self):
     return _mul_pow2_factor(w, factor, q)
 
 
+@scoped("reciprocal")
 def reciprocal(self, input_in_01=False, at_least_one=False):
     """Computes the reciprocal of the input tensor.
 
@@ -344,6 +361,9 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
         return rec
 
     method = cfg.functions.reciprocal.method
+    custom = get_approximation("reciprocal", method)
+    if custom is not None:
+        return custom(self, input_in_01=input_in_01, at_least_one=at_least_one)
     all_pos = cfg.functions.reciprocal.all_pos
     initial = cfg.functions.reciprocal.initial
 
@@ -484,6 +504,12 @@ def _range_ext_inv_sqrt(self, kind):
         ys, lt = fss.fss_multi_lut_and_lt(
             self, xs, tables, truncation, cmp_thresholds, kind=kind
         )
+    elif evaluate is _eval_bior_lut:
+        # Window lookups and window comparisons in lockstep (Step).
+        xs = prix.stack([_shl(self, e) for e in scales])
+        ys, lt = lut_and_lt_multi(
+            xs, tables, truncation, self, cmp_thresholds, None
+        )
     else:
         xs = prix.stack([_shl(self, e) for e in scales])
         ys = evaluate(xs, tables, truncation)
@@ -543,9 +569,13 @@ def _spu_inv_sqrt(self):
     return _mul_pow2_factor(r, factor, q)
 
 
+@scoped("inv_sqrt")
 def inv_sqrt(self, *, _out_scale: float = 1.0):
     """Computes the inverse square root of the input."""
     method = cfg.functions.inv_sqrt.method
+    custom = get_approximation("inv_sqrt", method)
+    if custom is not None:
+        return custom(self, _out_scale=_out_scale)
     if method != "spline" and float(_out_scale) != 1.0:
         return inv_sqrt(self) * float(_out_scale)
 
@@ -681,9 +711,13 @@ def inv_sqrt(self, *, _out_scale: float = 1.0):
         raise ValueError(f"Invalid method {method} given for inv_sqrt function")
 
 
+@scoped("sqrt")
 def sqrt(self):
     """Computes the square root of the input."""
     method = cfg.functions.sqrt.method
+    custom = get_approximation("sqrt", method)
+    if custom is not None:
+        return custom(self)
 
     if method in _LUT_METHODS:
         ringprobe.record_range(
@@ -732,9 +766,13 @@ def _eix(self):
     return re, im
 
 
+@scoped("cossin")
 def cossin(self):
     """Computes cosine and sine of input."""
     method = cfg.functions.trigonometry.method
+    custom = get_approximation("cossin", method)
+    if custom is not None:
+        return custom(self)
     if method in _LUT_METHODS:
         luts = LookupTables(self.device)
         sgn = self.sign()
@@ -788,11 +826,17 @@ def cossin(self):
 
 def cos(self):
     """Computes the cosine of the input."""
+    custom = get_approximation("cos", cfg.functions.trigonometry.method)
+    if custom is not None:
+        return custom(self)
     return cossin(self)[0]
 
 
 def sin(self):
     """Computes the sine of the input."""
+    custom = get_approximation("sin", cfg.functions.trigonometry.method)
+    if custom is not None:
+        return custom(self)
     return cossin(self)[1]
 
 
@@ -856,7 +900,12 @@ def polynomial(self, coeffs, func="mul"):
             device=terms.device,
         )
         res = self.clone()
-        res.share = jnp.sum(terms.share * coeffs_enc, axis=0)
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if isinstance(terms.share, _MetaShare):
+            res.share = _MetaShare(self.size(), np.int64)
+        else:
+            res.share = jnp.sum(terms.share * coeffs_enc, axis=0)
         res.precision = terms.precision
         if res.precision > 0:
             res = res.trunc_pr(62, res.precision)

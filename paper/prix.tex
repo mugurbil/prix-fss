@@ -357,12 +357,12 @@ We implement each family from its paper and released code and use the family's o
 \begin{itemize}
     \item \textbf{Truncation.} Every preset uses interactive truncation ($\mathsf{TruncPr}$ or $\Pi^{\text{ARS}}$; Appendix~\ref{app:truncation}) rather than local share shifts~\cite{mohassel2017secureml,gupta2024sigma}, which PriX rejects unconditionally.
     \item \textbf{Gate and Fourier instantiations.} The \texttt{fusefss} preset evaluates FuseFSS's $m$-cutpoint DMPF piecewise-polynomial gates---sorting the $m$ masked cutpoints per element and secreting step deltas inside $m$ leaf-folded vector DCFs with fresh per-element masks and $\Pi^{\text{ARS}}$ truncation---and \texttt{shaft} samples its Fourier mask uniformly modulo $P \cdot 2^f$.
-    \item \textbf{Comparisons without FSS.} Presets of protocols that do not use FSS (\texttt{curl}, \texttt{shaft}, \texttt{poly}, \texttt{crypten}) compare with the 3-round $N$-party ring comparison protocol $\Pi^{(3)}_{\mathsf{Cmp}}$ of Ugurbil~\cite{ugurbil2026comparison} (Appendix~\ref{app:comparison}); the 2-round variant $\Pi_{\mathsf{Cmp}}$ (\texttt{mpc.cmp: "step\_2r"}) and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remain selectable.
+    \item \textbf{Comparisons without FSS.} Presets that do not use FSS (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{poly}, \texttt{crypten}) compare with the 3-round $N$-party ring comparison protocol $\Pi^{(3)}_{\mathsf{Cmp}}$ of Ugurbil~\cite{ugurbil2026comparison} (Appendix~\ref{app:comparison}); the 2-round variant $\Pi_{\mathsf{Cmp}}$ (\texttt{mpc.cmp: "step\_2r"}) and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remain selectable.
 \end{itemize}
 
 \paragraph{Common settings and truncation axes.}
 Common $f{=}16$ on $\Zring$ increases SIGMA's bit width vs.\ its published $f{=}12$, 50-bit setup, so we report both (\texttt{sigma} and \texttt{sigma\_paper}).
-To decouple protocol families from truncation functionality, all five FSS presets default to deterministic $\Pi^{\text{ARS}}$ and shift no opened value locally; their \texttt{\_prob} variants adopt cutoff-revealing $\mathsf{TruncPr}$ (and local gate/product shifts for \texttt{spline\_prob}, \texttt{fusefss\_prob}, plus published \texttt{wave\_prob}). Non-FSS presets default to $\mathsf{TruncPr}$ and add \texttt{\_ars} controls using 2-round $\Pi_{\mathsf{Trunc}}$~\cite{ugurbil2026comparison} and exact indexing. Section~\ref{sec:eval_cost} isolates protocol costs on one runtime, while \S\ref{sec:eval_decomp} compares against unmodified C++/CUDA/PyTorch artifacts.
+To decouple protocol families from truncation functionality, all five FSS presets default to deterministic $\Pi^{\text{ARS}}$ and shift no opened value locally; their \texttt{\_prob} variants adopt cutoff-revealing $\mathsf{TruncPr}$ (and local gate/product shifts for \texttt{spline\_prob}, \texttt{fusefss\_prob}, plus published \texttt{wave\_prob}). Non-FSS baseline presets default to $\mathsf{TruncPr}$ and add \texttt{\_ars} controls using 2-round $\Pi_{\mathsf{Trunc}}$~\cite{ugurbil2026comparison} and exact indexing; our $N$-party \texttt{step} preset defaults to $\Pi_{\mathsf{Trunc}}$ with exact indexing, and its \texttt{step\_prob} variant uses $\mathsf{TruncPr}$ for products. Section~\ref{sec:eval_cost} isolates protocol costs on one runtime, while \S\ref{sec:eval_decomp} compares against unmodified C++/CUDA/PyTorch artifacts.
 
 \paragraph{Execution, dealer, and API.}
 PriX compiles each local XLA span between rounds and computes bit-exact $\Zring$ matrix products via limb pruning (\texttt{prix/ring.py}): 6 \texttt{float64} GEMMs ($K \le 512$), 10 ($K > 512$, vs.\ 16 in CryptGPU~\cite{tan2021cryptgpu}), and 8 balanced-digit $\text{int8}$ MXU/Tensor Core GEMMs on TPU/FP64-throttled GPU. Trees expand with AES-128 MMO (OpenMP AES-NI/VAES; software ChaCha12 fallback) on CPU and ChaCha12 on GPU using 128-bit OS-entropy seeds. The dealer runs online, offline (single-use bundles), or simulated (cost-only opt-in), with mTLS over TCP and masked-weight correlations hiding weights from the dealer; PyTorch/JAX models run via one \texttt{mode=} switch (Appendix~\ref{app:api}).
@@ -381,6 +381,7 @@ PriX compiles each local XLA span between rounds and computes bit-exact $\Zring$
 \texttt{sigma}~\cite{gupta2024sigma} & point-sampled DPF tables, 13-bit floating-point $x^{-1/2}$ table & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing, full-domain activations with exact tails (Wave \S 6.2) & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{grotto}~\cite{storrier2023grotto} & one-DPF prefix-parity piece selection with sign-corrected product over 64-bit inputs (degree-2 PriX pieces; Grotto uses degree 3) & $\Pi^{\text{ARS}}$ / DCF \\
+\texttt{step} (ours, $N$-party) & continuous biorthogonal wavelet tables (one-hot) with exact tails behind one narrowed two-threshold comparison, four-window $x^{-1/2}$ up to $2^{16}$, exact indexing & $\Pi_{\mathsf{Trunc}}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\mathsf{TruncPr}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\mathsf{TruncPr}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\mathsf{TruncPr}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
@@ -448,8 +449,8 @@ The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowt
 \end{table*}
 
 \paragraph{GLUE.}
-Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base under \texttt{spline} on the full RTE, MRPC, SST-2, and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
-Across all four tasks, \texttt{spline} matches the plaintext model's predictions (\res{GlueRteSplineAgree}\% agreement on RTE, \res{GlueMrpcSplineAgree}\% on MRPC, \res{GlueSsttwoSplineAgree}\% on SST-2, and \res{GlueMnliSplineAgree}\% on MNLI-m, all with McNemar $p = 1$).
+Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base under \texttt{spline} and \texttt{step} on the full RTE, MRPC, SST-2, and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
+Across all four tasks, \texttt{spline} matches the plaintext model's predictions (\res{GlueRteSplineAgree}\% agreement on RTE, \res{GlueMrpcSplineAgree}\% on MRPC, \res{GlueSsttwoSplineAgree}\% on SST-2, and \res{GlueMnliSplineAgree}\% on MNLI-m, all with McNemar $p = 1$), and \texttt{step} reaches \res{GlueRteStepAgree}\%, \res{GlueMrpcStepAgree}\%, \res{GlueSsttwoStepAgree}\%, and \res{GlueMnliStepAgree}\% agreement, respectively.
 
 \begin{table*}[t]
 \centering
@@ -495,6 +496,20 @@ Across 12 BERT-base blocks ($L{=}128$), \texttt{spline} transfers \res{BertBaseS
 With inline dealer generation included, batching ($B{>}1$ vs.\ $B{=}1$) amortizes WAN RTT (\res{TputPreBertBaseSplineWanBatchX}$\times$ prefill tok/min), while micro-batch pipelining ($M{>}1$) overlaps XLA compute and async $\Pi^{\text{ARS}}$ once link bandwidth saturates (reaching \res{TputPreBertBaseSplineLanPeakTokMin} / \res{TputPreBertBaseSplineWanPeakTokMin}~tok/min prefill on LAN / WAN, and \res{TputDecSmollmTwoBlockSplineLanPeakTokMin} / \res{TputDecSmollmTwoBlockSplineWanPeakTokMin}~tok/min decode, \res{TputDecSmollmTwoBlockSplineWanBatchX}$\times$ over $B{=}1$; Appendix~\ref{app:scaling}, Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode}).
 On \res{FtModel} private fine-tuning over \res{FtNet} with inline dealer generation (Table~\ref{tab:training_finetune}), \texttt{spline} reaches \res{FtSplineLoraAcc}\% (LoRA) and \res{FtSplineFullAcc}\% (full; \texttt{sigma}: \res{FtSigmaLoraAcc}\%, \texttt{crypten}: \res{FtCryptenLoraAcc}\%), with LoRA cutting online bytes \res{FtLoraVsFullOnlineX}$\times$ at \res{FtSplineLoraTokMin}~tok/min (\res{FtSplineLoraPipeX}$\times$ pipelined); \texttt{crypten}'s flat $\mathsf{TruncPr}$ triples trade fewer key bytes (\res{FtCryptenLoraKeyGB} vs.\ \res{FtSplineLoraKeyGB}~GB/step) for \res{FtCryptenLoraRounds} vs.\ \res{FtSplineLoraRounds} rounds and \res{FtCryptenVsSplineOnlineX}$\times$ more online traffic.
 Intra-party GSPMD sharding scales \res{MultiDevTpModel} (\res{MultiDevTpShareGB}~GB weights) to $\text{tp}{=}\res{MultiDevTpMaxDeg}$ (\res{MultiDevTpMaxTokMin}~tok/min, \res{MultiDevTpMaxSpeedupX}$\times$) and data-parallel LoRA on \res{MultiDevDpModel} to $\text{dp}{=}\res{MultiDevDpMaxDeg}$ (\res{MultiDevDpMaxTokMin}~tok/min, \res{MultiDevDpMaxScaleX}$\times$) in unchanged \res{MultiDevTpRounds} / \res{MultiDevDpRounds} MPC rounds (Table~\ref{tab:multidevice}).
+
+\paragraph{Resolution sweeps.}
+Table sizes and piece counts set each preset's error, so one configuration per preset can misplace it on the cost--accuracy trade-off.
+Figure~\ref{fig:pareto} sweeps every table- or piece-based preset over $2^r\times$ its own table bins or pieces, keeping its domains, degrees, truncation and comparisons (\texttt{benchmarks/variants\_sweep.py}).
+Rounds and online bytes stay fixed along each sweep, so the curves trade block error against CPU time and key size alone.
+A \texttt{spline} gate's key does not depend on the number of pieces, so finer pieces cost only local evaluation time, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with their table size.
+The non-FSS panels show the same design rules on $N$-party one-hot lookups: \texttt{step} (exact tails, range-extended $x^{-1/2}$, exact indexing, continuous unbiased tables) reaches \res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} with \res{StepVsCurlRoundsX}$\times$ its rounds and \res{StepVsCurlTimeX}$\times$ its CPU time.
+
+\begin{figure*}[t]
+\centering
+\resfig{\textwidth}{fig_pareto}
+\caption{Resolution sweeps on a BERT-base block ($L = 128$): block error against CPU time (left) and key size per party (right, $\lambda = 128$) for $2^r\times$ each preset's table bins or pieces; large filled markers are the presets' defaults. (a, b)~FSS presets; (c, d)~non-FSS presets with \texttt{spline} for reference. Rounds and online bytes are constant along each sweep (Table~\ref{tab:cost}).}
+\label{fig:pareto}
+\end{figure*}
 
 \begin{table*}[t]
 \centering

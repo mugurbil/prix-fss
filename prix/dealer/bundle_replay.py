@@ -90,7 +90,7 @@ def config_hash():
     from prix.fss import fss_prg_tag
     from prix.random import prng_tag
 
-    conf = object.__getattribute__(cfg, "config")
+    conf = cfg.config
     d = conf.to_dict() if hasattr(conf, "to_dict") else conf
     d = json.loads(json.dumps(d, default=str))
     for sec, key in _HASH_EXCLUDE:

@@ -47,6 +47,7 @@ range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
 
 import math
 import os
+import threading
 import warnings
 
 import numpy as np
@@ -110,10 +111,99 @@ RANGE_ENABLED, RANGE_MODE = _parse_range_env(
 # Appended to truncation-outcome tags of built-in hooks (stress buckets).
 TAG_SUFFIX = ""
 
+# Optional thread-local override installed by `audit_ranges()` so concurrent
+# `prix.simulate()` party threads stay isolated from module globals.
+_TLS = threading.local()
+
+
+def _tls_ctx():
+    return getattr(_TLS, "ctx", None)
+
+
+def _cur_stats():
+    ctx = _tls_ctx()
+    return ctx["stats"] if ctx is not None else _STATS
+
+
+def _cur_trunc():
+    ctx = _tls_ctx()
+    return ctx["trunc"] if ctx is not None else _TRUNC
+
+
+def _cur_range():
+    ctx = _tls_ctx()
+    return ctx["range"] if ctx is not None else _RANGE
+
+
+def _cur_seq():
+    ctx = _tls_ctx()
+    return ctx["seq"] if ctx is not None else _SEQ
+
+
+def _cur_ring_bits():
+    ctx = _tls_ctx()
+    return ctx["ring_bits"] if ctx is not None else RING_BITS
+
+
+def _cur_range_mode():
+    ctx = _tls_ctx()
+    return ctx["range_mode"] if ctx is not None else RANGE_MODE
+
 
 def enabled():
     """Returns whether the ring-width probe is currently enabled."""
+    ctx = _tls_ctx()
+    if ctx is not None:
+        return bool(ctx["enabled"])
     return ENABLED
+
+
+def range_enabled():
+    """Returns whether the nonlinearity input-domain probe is enabled."""
+    ctx = _tls_ctx()
+    if ctx is not None:
+        return bool(ctx["range_enabled"])
+    return RANGE_ENABLED
+
+
+def push_thread_context(
+    *,
+    enabled=True,
+    range_enabled=True,
+    range_mode="record",
+    ring_bits=(32, 48, 64),
+):
+    """Install a thread-local probe context; returns previous context."""
+    prev = getattr(_TLS, "ctx", None)
+    rb = parse_ring_bits(
+        ring_bits
+        if isinstance(ring_bits, str)
+        else ",".join(map(str, ring_bits))
+    )
+    mode_norm = str(range_mode).strip().lower()
+    if mode_norm not in ("record", "warn", "raise"):
+        raise ValueError(
+            "range_mode must be 'record', 'warn', or 'raise', "
+            f"got {range_mode!r}"
+        )
+    _TLS.ctx = {
+        "enabled": bool(enabled),
+        "range_enabled": bool(range_enabled),
+        "range_mode": mode_norm,
+        "ring_bits": rb,
+        "stats": {},
+        "trunc": {},
+        "range": {},
+        "seq": {"calls": 0, "max_abs_x_before": 0.0, "first": None},
+    }
+    return prev
+
+
+def pop_thread_context(prev=None):
+    """Restore previous thread-local probe context and return popped state."""
+    cur = getattr(_TLS, "ctx", None)
+    _TLS.ctx = prev
+    return cur
 
 
 def trunc_tag(name):
@@ -135,15 +225,15 @@ def enable(on=True, ring_bits=None):
 
 def reset():
     """Resets all accumulated magnitude, truncation, and range statistics."""
-    _STATS.clear()
+    _cur_stats().clear()
     reset_trunc()
     reset_range()
 
 
 def reset_trunc():
     """Resets accumulated empirical truncation-outcome statistics."""
-    _TRUNC.clear()
-    _SEQ.update(calls=0, max_abs_x_before=0.0, first=None)
+    _cur_trunc().clear()
+    _cur_seq().update(calls=0, max_abs_x_before=0.0, first=None)
 
 
 def enable_range(on=True, mode="record"):
@@ -168,13 +258,13 @@ def enable_range(on=True, mode="record"):
 
 def reset_range():
     """Resets accumulated nonlinearity input-domain statistics."""
-    _RANGE.clear()
+    _cur_range().clear()
 
 
 def stats():
     """Returns per-site element counts, max log2(|x|), and violation counts."""
     out = {}
-    for tag, s in _STATS.items():
+    for tag, s in _cur_stats().items():
         d = {
             "n": int(s["n"]),
             "calls": int(s["calls"]),
@@ -234,22 +324,27 @@ def _open(*shares):
 
 def record(tag, share):
     """Reconstructs `share` and accumulates magnitude statistics under `tag`."""
-    if not ENABLED:
+    if not enabled():
+        return
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
         return
     rank, (v,) = _open(share)
     v = v.ravel()
     if rank != 0 or v.size == 0:
         return
     a = np.abs(v.astype(np.float64))
-    s = _STATS.setdefault(
+    rb = _cur_ring_bits()
+    s = _cur_stats().setdefault(
         tag,
         {
             "n": 0,
             "calls": 0,
             "max": 0.0,
             "hist": {},
-            "ring_bits": RING_BITS,
-            **{f"viol_k{k}": 0 for k in RING_BITS},
+            "ring_bits": rb,
+            **{f"viol_k{k}": 0 for k in rb},
         },
     )
     s["n"] += a.size
@@ -338,7 +433,7 @@ def trunc_outcome_core(
     per-call increments (see `_merge_trunc`).
     """
     l_bits = _pop_l_kwarg(kwargs, l_bits)
-    ring_bits = RING_BITS if ring_bits is None else tuple(ring_bits)
+    ring_bits = _cur_ring_bits() if ring_bits is None else tuple(ring_bits)
     x = np.asarray(x, dtype=np.int64)
     y = np.asarray(y, dtype=np.int64)
     d = np.asarray(divisor, dtype=np.int64)
@@ -434,11 +529,12 @@ def record_trunc_outcome_values(
     """Accumulates one truncation outcome from reconstructed values."""
     l_bits = _pop_l_kwarg(kwargs, l_bits)
     inc = trunc_outcome_core(tag, x, y, divisor, l_bits=l_bits, tol=tol)
-    _SEQ["calls"] += 1
-    if _SEQ["first"] is None:
+    seq = _cur_seq()
+    seq["calls"] += 1
+    if seq["first"] is None:
         if inc["failures"]:
-            _SEQ["first"] = {
-                "call": _SEQ["calls"],
+            seq["first"] = {
+                "call": seq["calls"],
                 "tag": tag,
                 "failures": inc["failures"],
                 "n": inc["n"],
@@ -447,17 +543,17 @@ def record_trunc_outcome_values(
                 "max_abs_x_log2": math.log2(inc["max_abs_x"])
                 if inc["max_abs_x"] > 0
                 else None,
-                "max_abs_x_before": _SEQ["max_abs_x_before"],
+                "max_abs_x_before": seq["max_abs_x_before"],
                 "fail_bitlen_hist": {
                     str(b): c
                     for b, c in sorted(inc.get("fail_bitlen_hist", {}).items())
                 },
             }
         else:
-            _SEQ["max_abs_x_before"] = max(
-                _SEQ["max_abs_x_before"], inc["max_abs_x"]
+            seq["max_abs_x_before"] = max(
+                seq["max_abs_x_before"], inc["max_abs_x"]
             )
-    _merge_trunc(_TRUNC.setdefault(tag, {}), inc)
+    _merge_trunc(_cur_trunc().setdefault(tag, {}), inc)
 
 
 def trunc_first_failure():
@@ -468,10 +564,11 @@ def trunc_first_failure():
     counts after that point measure the cascade, not independent wrap-arounds.
     Includes the total number of calls and the largest `|x|` seen before.
     """
+    seq = _cur_seq()
     return (
         None
-        if _SEQ["first"] is None
-        else {**_SEQ["first"], "total_calls": _SEQ["calls"]}
+        if seq["first"] is None
+        else {**seq["first"], "total_calls": seq["calls"]}
     )
 
 
@@ -495,7 +592,11 @@ def record_trunc_outcome(
     by every party.
     """
     l_bits = _pop_l_kwarg(kwargs, l_bits)
-    if not ENABLED:
+    if not enabled():
+        return
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
         return
     d = (1 << int(divisor_or_bits)) if bits else divisor_or_bits
     if not np.isscalar(d):
@@ -509,7 +610,7 @@ def record_trunc_outcome(
 def trunc_outcomes():
     """Per-tag accumulated detector results (plain dict, JSON-serialisable)."""
     out = {}
-    for tag, s in _TRUNC.items():
+    for tag, s in _cur_trunc().items():
         d = dict(s)
         d["fail_bitlen_hist"] = {
             str(b): int(c)
@@ -542,7 +643,7 @@ def record_range_values(
     viol = below + above
     x_min = float(arr.min())
     x_max = float(arr.max())
-    s = _RANGE.setdefault(
+    s = _cur_range().setdefault(
         tag,
         {
             "n": 0,
@@ -576,21 +677,27 @@ def record_range_values(
             f"Domain violation at {tag!r}: {viol}/{arr.size} elements outside "
             f"[{lo_str}, {hi_str}{rbr} (observed [{x_min:.6g}, {x_max:.6g}])"
         )
-        if RANGE_MODE == "raise":
+        rmode = _cur_range_mode()
+        if rmode == "raise":
             raise ValueError(msg)
-        if RANGE_MODE == "warn" and rank == 0:
+        if rmode == "warn" and rank == 0:
             warnings.warn(msg, RuntimeWarning, stacklevel=3)
 
 
 def record_range(tag, arr_or_share, lo, hi, scale=None, inclusive_hi=False):
     """Reconstructs `arr_or_share` and checks real values against `[lo, hi)`.
 
-    No-op unless `RANGE_ENABLED` is True (`PRIX_RANGE_PROBE=1` or
-    :func:`enable_range`). When enabled, reconstructs the secret-shared input
-    via one extra `all_reduce` across all parties (so timings and round counts
-    are not meaningful while probing) and records per-site domain statistics.
+    No-op unless `range_enabled()` is True (`PRIX_RANGE_PROBE=1`,
+    :func:`enable_range`, or :func:`prix.diagnostics.audit_ranges`). When
+    enabled, reconstructs the secret-shared input via one extra `all_reduce`
+    across all parties (so timings and round counts are not meaningful while
+    probing) and records per-site domain statistics.
     """
-    if not RANGE_ENABLED:
+    if not range_enabled():
+        return
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
         return
     if hasattr(arr_or_share, "share"):
         share = arr_or_share.share
@@ -612,7 +719,7 @@ def record_range(tag, arr_or_share, lo, hi, scale=None, inclusive_hi=False):
 def range_stats():
     """Returns per-site accumulated nonlinearity domain statistics."""
     out = {}
-    for tag, s in _RANGE.items():
+    for tag, s in _cur_range().items():
         d = dict(s)
         d["violation_rate"] = (d["violations"] / d["n"]) if d.get("n") else 0.0
         out[tag] = d

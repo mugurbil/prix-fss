@@ -192,6 +192,39 @@ def _spk_circuit(S, P):
     s_shape = S.size()
     is_rank0 = comm.get().get_rank() == 0
 
+    import numpy as np
+
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        if hasattr(dealer, "generate_spk_triples"):
+            dealer.generate_spk_triples(
+                s_shape, k_rounds=__LOG_BITS, device=S.device
+            )
+            for _ in range(__LOG_BITS):
+                comm.get().all_reduce(
+                    _MetaShare((3,) + s_shape, np.int64), op="bxor"
+                )
+        else:
+            sp_shape = (2,) + s_shape
+            for _ in range(__LOG_BITS):
+                dealer.generate_binary_triple(
+                    s_shape, sp_shape, device=S.device
+                )
+                comm.get().all_reduce(
+                    _MetaShare((3,) + s_shape, np.int64), op="bxor"
+                )
+        s_out = Array(
+            src=SENTINEL, precision=0, device=S.device, ptype=Ptype.binary
+        )
+        s_out.share = _MetaShare(s_shape, np.int64)
+        p_out = Array(
+            src=SENTINEL, precision=0, device=S.device, ptype=Ptype.binary
+        )
+        p_out.share = _MetaShare(s_shape, np.int64)
+        return s_out, p_out
+
     if hasattr(dealer, "generate_spk_triples"):
         a_all, b_all, c_all = dealer.generate_spk_triples(
             s_shape, k_rounds=__LOG_BITS, device=S.device
@@ -257,11 +290,13 @@ def _flip_sign_bit(x):
 
 def _get_sign_bit(x):
     from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
 
     y = x >> 63
     if isinstance(y, Array):
-        y.share = (y.share == -1).astype(DATATYPE)
-    else:
+        if not isinstance(y.share, _MetaShare):
+            y.share = (y.share == -1).astype(DATATYPE)
+    elif not isinstance(y, _MetaShare):
         y = (y == -1).astype(DATATYPE)
     return y
 
@@ -355,6 +390,10 @@ def _binary_and(x, y):
     dealer = get_dealer()
     a, b, c = dealer.generate_binary_triple(x.size(), y.size(), device=x.device)
     epsilon, delta = Array.reveal_batch([x ^ a, y ^ b])
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if is_symbolic_mode():
+        return c
     c.share = _binary_and_combine(
         c.share, epsilon, delta, a.share, b.share, comm.get().get_rank() == 0
     )
@@ -368,6 +407,7 @@ def _b2a_single_bit(xB):
     import prix.communicator as comm
     from prix.config import cfg
     from prix.dealer import get_dealer
+    from prix.diagnostics.cost_model import is_symbolic_mode
 
     if comm.get().get_world_size() < 2:
         return Array(
@@ -387,6 +427,10 @@ def _b2a_single_bit(xB):
         z = reveal_packed_bits(xB.share ^ rB.share)
     else:
         z = (xB ^ rB).reveal()
+    if is_symbolic_mode():
+        return Array.from_shares(
+            rA.share, precision=0, device=xB.device, ptype=Ptype.arithmetic
+        )
     out_share = _b2a_combine(rA.share, z, comm.get().get_rank() == 0)
     return Array.from_shares(
         out_share, precision=0, device=xB.device, ptype=Ptype.arithmetic
@@ -395,10 +439,14 @@ def _b2a_single_bit(xB):
 
 def a2b(self):
     """Convert an arithmetic `Array` to binary sharing via SPK adder."""
+    import numpy as np
+
     from prix.array import Array
     from prix.array import Ptype
     import prix.communicator as comm
     from prix.dealer import get_dealer
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
 
     world_size = comm.get().get_world_size()
     if world_size == 2:
@@ -408,6 +456,20 @@ def a2b(self):
             s_shape, s_shape, device=self.device
         )
         is_rank0 = self.rank == 0
+        if is_symbolic_mode():
+            comm.get().all_reduce(
+                _MetaShare((2,) + s_shape, np.int64), op="bxor"
+            )
+            P = Array.from_shares(
+                _MetaShare(s_shape, np.int64),
+                precision=0,
+                device=self.device,
+                ptype=Ptype.binary,
+            )
+            _spk_circuit(c, P)
+            binary_tensor = P.clone()
+            binary_tensor.precision = self.precision
+            return binary_tensor
         ed_share = _a2b_pre_and(self.share, a.share, b.share, is_rank0)
         ed = comm.get().all_reduce(ed_share, op="bxor")
         c.share = _binary_and_combine(
@@ -448,25 +510,41 @@ def b2a(self, precision=None, bits=None):
         binary_bit = self & 1
         arithmetic_tensor = _b2a_single_bit(binary_bit)
     else:
-        shifts = jnp.arange(bits, dtype=DATATYPE).reshape(
-            (bits,) + (1,) * self.dim()
-        )
-        binary_bits = Array(
-            src=SENTINEL,
-            precision=0,
-            device=self.device,
-            ptype=Ptype.binary,
-        )
-        binary_bits.share = (self.share[None, ...] >> shifts) & jnp.int64(1)
-        arithmetic_bits = _b2a_single_bit(binary_bits)
+        import numpy as np
 
-        u_shifts = jnp.arange(bits, dtype=jnp.uint64)
-        multiplier = jax.lax.bitcast_convert_type(
-            jnp.uint64(1) << u_shifts, DATATYPE
-        )
-        multiplier = multiplier.reshape((bits,) + (1,) * self.dim())
-        arithmetic_bits.share = arithmetic_bits.share * multiplier
-        arithmetic_tensor = arithmetic_bits.sum(dim=0)
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+
+        if is_symbolic_mode():
+            binary_bits = Array(
+                src=SENTINEL,
+                precision=0,
+                device=self.device,
+                ptype=Ptype.binary,
+            )
+            binary_bits.share = _MetaShare((bits,) + self.size(), np.int64)
+            arithmetic_bits = _b2a_single_bit(binary_bits)
+            arithmetic_tensor = arithmetic_bits.sum(dim=0)
+        else:
+            shifts = jnp.arange(bits, dtype=DATATYPE).reshape(
+                (bits,) + (1,) * self.dim()
+            )
+            binary_bits = Array(
+                src=SENTINEL,
+                precision=0,
+                device=self.device,
+                ptype=Ptype.binary,
+            )
+            binary_bits.share = (self.share[None, ...] >> shifts) & jnp.int64(1)
+            arithmetic_bits = _b2a_single_bit(binary_bits)
+
+            u_shifts = jnp.arange(bits, dtype=jnp.uint64)
+            multiplier = jax.lax.bitcast_convert_type(
+                jnp.uint64(1) << u_shifts, DATATYPE
+            )
+            multiplier = multiplier.reshape((bits,) + (1,) * self.dim())
+            arithmetic_bits.share = arithmetic_bits.share * multiplier
+            arithmetic_tensor = arithmetic_bits.sum(dim=0)
 
     target_prec = (
         cfg.encoder.precision_bits if precision is None else int(precision)
@@ -544,7 +622,10 @@ def gmw_ltz(x):
                 ptype=Ptype.arithmetic,
             )
     result = x._to_ptype(Ptype.binary)
-    result.share = (result.share >> jnp.int64(63)) & jnp.int64(1)
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if not isinstance(result.share, _MetaShare):
+        result.share = (result.share >> jnp.int64(63)) & jnp.int64(1)
     result = _b2a_single_bit(result)
     result.precision = 0
     return result

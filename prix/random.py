@@ -33,6 +33,7 @@ Requesting AES when it is unavailable raises; there is no silent fallback.
 
 import ctypes
 import functools
+import hashlib
 import logging
 import secrets
 import threading
@@ -54,6 +55,7 @@ from prix.runtime.metal_loader import metal_active
 from prix.runtime.metal_loader import metal_min_elems
 from prix.runtime.metal_loader import metal_session_requested
 from prix.runtime.metal_loader import set_metal_session
+from prix.runtime.tls import ThreadLocalDict
 
 _M64 = 0xFFFFFFFFFFFFFFFF
 SEED_BITS = 128
@@ -92,8 +94,8 @@ PRNG_TAGS = ("aes128-ni", "chacha12", "siphash24")
 
 # Resolution of "auto" agreed between the parties at prix.init (e.g. "chacha12"
 # when one party has no AES-NI); keys "prng" and "fss_prg". Cleared by
-# prix.uninit.
-_AGREED = {}
+# prix.uninit. Thread-local so `prix.simulate()` party threads stay isolated.
+_AGREED = ThreadLocalDict()
 
 
 # Concrete FSS tree-PRG tags (128-bit keys, cryptographic); `PRNG_TAGS` is
@@ -122,7 +124,14 @@ _BACKEND_IS_CPU = []
 
 # Platform of the device the session computes on ("cpu", "gpu", ...), set by
 # `prix.init(device=...)`; None means JAX's default backend.
-_SESSION_PLATFORM = []
+_SESSION_TLS = threading.local()
+
+
+def _session_platform():
+    p = getattr(_SESSION_TLS, "platform", None)
+    if p is None:
+        p = _SESSION_TLS.platform = []
+    return p
 
 
 def _device_platform(device):
@@ -149,14 +158,15 @@ def set_session_device(device):
     None means JAX's default backend. A CPU session on a GPU host thus still
     uses AES-NI.
     """
-    _SESSION_PLATFORM.clear()
+    sp = _session_platform()
+    sp.clear()
     if device is None:
         set_metal_session(None)
         return
     platform_name = _device_platform(device)
     set_metal_session(platform_name == "metal")
     if platform_name is not None:
-        _SESSION_PLATFORM.append(platform_name)
+        sp.append(platform_name)
 
 
 def _backend_is_cpu():
@@ -165,8 +175,9 @@ def _backend_is_cpu():
     That is the platform of `prix.init(device=...)`, else JAX's default
     backend (cached per process).
     """
-    if _SESSION_PLATFORM:
-        return _SESSION_PLATFORM[0] == "cpu"
+    sp = _session_platform()
+    if sp:
+        return sp[0] == "cpu"
     if metal_session_requested():
         return False
     if not _BACKEND_IS_CPU:
@@ -197,8 +208,9 @@ def resolve_prng_tag(raw=None, agreed=True):
         raw = getattr(getattr(cfg, "mpc", None), "prng", "auto")
     name = normalize_prng_name(raw)
     if name == "auto":
-        if agreed and _AGREED.get("prng"):
-            return _AGREED["prng"]
+        agreed_tag = _AGREED.get("prng")
+        if agreed and agreed_tag:
+            return agreed_tag
         return (
             "aes128-ni"
             if (_backend_is_cpu() and aes_available())
@@ -231,9 +243,37 @@ def _tag_from_flag(tag):
 # Seeds: 128-bit keys (k0, k1)
 # ----------------------------------------------------------------------------
 
+# Thread-local deterministic seed stream used ONLY inside `prix.simulate(...,
+# seed=...)` for reproducible accuracy debugging. Never active in `prix.run`.
+_DET_SEED_TLS = threading.local()
+
+
+def set_deterministic_seed(seed, *, rank=0):
+    """Enable/disable deterministic seed generation on this thread only.
+
+    Used strictly by `prix.simulate(..., seed=...)`. Passing `seed=None`
+    restores OS-entropy seeding (`secrets.token_bytes`).
+    """
+    if seed is None:
+        _DET_SEED_TLS.state = None
+    else:
+        _DET_SEED_TLS.state = [int(seed), int(rank), 0]
+
+
+def deterministic_seed_active():
+    """Return True if deterministic debug seeding is active on this thread."""
+    return getattr(_DET_SEED_TLS, "state", None) is not None
+
 
 def fresh_seed():
-    """128 bits of OS entropy (bytes)."""
+    """128 bits of OS entropy (or deterministic debug seed in simulate)."""
+    st = getattr(_DET_SEED_TLS, "state", None)
+    if st is not None:
+        seed, rank, ctr = st
+        st[2] = ctr + 1
+        return hashlib.sha256(
+            f"prix-simulate-seed:{seed}:{rank}:{ctr}".encode()
+        ).digest()[: SEED_BITS // 8]
     return secrets.token_bytes(SEED_BITS // 8)
 
 

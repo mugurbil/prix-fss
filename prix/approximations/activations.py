@@ -26,12 +26,15 @@ from prix.approximations.dispatch import _fss_gated_wave_active
 from prix.approximations.dispatch import _lut_size_bits
 from prix.approximations.dispatch import _on_sum_of_exps
 from prix.approximations.dispatch import _poly_rows
+from prix.approximations.dispatch import lut_and_lt_multi
 from prix.approximations.elementary import _puma_exp
 from prix.approximations.elementary import norm_prescale
 from prix.approximations.luts import LookupTables
+from prix.approximations.registry import get_approximation
 import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics import ringprobe
+from prix.diagnostics.breakdown import scoped
 import prix.fss as fss
 
 # PUMA / BumbleBee GeLU (Dong et al., 2023; Lu et al., NDSS 2025):
@@ -95,6 +98,29 @@ def _ltz_and_abs_lt(self, width, return_neg_part=False):
     )
 
 
+def _two_sided_gate(x, width, table, truncation, eval_fn):
+    """`x * [x >= w] + T(x) * [-w <= x < w]` from one 2-threshold comparison.
+
+    `table` is the function itself on `[-w, w)` (a `*_lut_only` table), so
+    the tails are exact (0 below `-w`, `x` above `w`) for GeLU and SiLU. One
+    batched `lt_multi` at `[-w, w]` replaces the three comparisons of
+    `ltz_and_abs_lt`, narrowed by `mpc.gate_input_bits` under Step, and runs in
+    lockstep with a first-order table's index and opening (`lut_and_lt_multi`).
+    """
+    nbits = comparisons.gate_cmp_bits(x) if comparisons.step_active() else None
+    thresholds = [-float(width), float(width)]
+    if eval_fn is _eval_bior_lut:
+        lut, lt = lut_and_lt_multi(
+            x + width, table, truncation, x, thresholds, nbits
+        )
+    else:
+        lut = eval_fn(x + width, table, truncation)
+        lt = comparisons.lt_multi(x, thresholds, nbits=nbits)
+    below, inside = lt[0], lt[1]
+    both = prix.stack([x, lut]) * prix.stack([1 - inside, inside - below])
+    return both[0] + both[1]
+
+
 def _bior_wave(x, name, max_bits, size_cfg, left, right):
     """Wave Section 6.2: a bior(5,3) table window plus exact tails.
 
@@ -126,9 +152,13 @@ def _bior_wave(x, name, max_bits, size_cfg, left, right):
     )
 
 
+@scoped("sigmoid")
 def sigmoid(self):
     """Computes the sigmoid function."""
     method = cfg.functions.sigmoid_tanh.method
+    custom = get_approximation("sigmoid", method)
+    if custom is not None:
+        return custom(self)
 
     if method == "spline":
         from prix.fss import spline
@@ -245,9 +275,13 @@ def sigmoid(self):
         raise ValueError(f"Unrecognized method {method} for sigmoid")
 
 
+@scoped("tanh")
 def tanh(self):
     """Computes the hyperbolic tangent function."""
     method = cfg.functions.sigmoid_tanh.method
+    custom = get_approximation("tanh", method)
+    if custom is not None:
+        return custom(self)
 
     if method == "spline":
         from prix.fss import spline
@@ -351,9 +385,13 @@ def tanh(self):
         raise ValueError(f"Unrecognized method {method} for tanh")
 
 
+@scoped("erf")
 def erf(self):
     """Approximates the error function of the input tensor."""
     method = cfg.functions.erf.method
+    custom = get_approximation("erf", method)
+    if custom is not None:
+        return custom(self)
 
     if method == "spline":
         from prix.fss import spline
@@ -458,9 +496,13 @@ def erf(self):
         raise ValueError(f"Unrecognized method {method} for erf")
 
 
+@scoped("gelu")
 def gelu(self):
     """Approximates the GELU function of the input tensor."""
     method = cfg.functions.gelu.method
+    custom = get_approximation("gelu", method)
+    if custom is not None:
+        return custom(self)
 
     if method == "spline":
         from prix.fss import spline
@@ -512,14 +554,13 @@ def gelu(self):
                     truncation,
                 )
                 return (self - neg_part) - lut * check
-            ltz, check = _ltz_and_abs_lt(self, width, return_neg_part=False)
-            lut = eval_fn(
-                self + width,
-                luts.get_lut(f"gelu_{method}_sym", self.device),
+            return _two_sided_gate(
+                self,
+                width,
+                luts.get_lut(f"gelu_{method}_lut_only", self.device),
                 truncation,
+                eval_fn,
             )
-            both = prix.stack([self, lut]) * prix.stack([ltz, check])
-            return (self - both[0]) - both[1]
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.gelu.lut_max_bits, return_neg_part=True
         )
@@ -589,9 +630,13 @@ def gelu(self):
         raise ValueError(f"Unrecognized method {method} for gelu")
 
 
+@scoped("silu")
 def silu(self):
     """Approximates the SiLU (Swish) function of the input tensor."""
     method = cfg.functions.silu.method
+    custom = get_approximation("silu", method)
+    if custom is not None:
+        return custom(self)
 
     if method == "spline":
         from prix.fss import spline
@@ -643,14 +688,13 @@ def silu(self):
                     truncation,
                 )
                 return (self - neg_part) - lut * check
-            ltz, check = _ltz_and_abs_lt(self, width, return_neg_part=False)
-            lut = eval_fn(
-                self + width,
-                luts.get_lut(f"silu_{method}_sym", self.device),
+            return _two_sided_gate(
+                self,
+                width,
+                luts.get_lut(f"silu_{method}_lut_only", self.device),
                 truncation,
+                eval_fn,
             )
-            both = prix.stack([self, lut]) * prix.stack([ltz, check])
-            return (self - both[0]) - both[1]
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.silu.lut_max_bits - 1, return_neg_part=True
         )
@@ -732,6 +776,7 @@ def hardtanh(self, min_value=-1, max_value=1):
     return intermediate.add(min_value)
 
 
+@scoped("softmax")
 def softmax(self, dim=-1, mask=None, **kwargs):
     """Computes the softmax of a tensor's elements along a given dimension."""
     if mask is not None:
@@ -744,6 +789,9 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         return self.new(jnp.ones_like(self.share, dtype=jnp.float32))
 
     method = cfg.functions.softmax.method
+    custom = get_approximation("softmax", method)
+    if custom is not None:
+        return custom(self, dim=dim, mask=mask, **kwargs)
     if mask is not None and method != "ode":
         from prix.nn.attention import causal_mask_value
 
@@ -768,13 +816,18 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             logits_keep = logits.flatten()[idx_keep]
             with cfg.temp_override({"functions.exp.all_neg": True}):
                 num_keep = logits_keep.exp()
-            num_share = (
-                jnp.zeros_like(self.share)
-                .reshape(-1)
-                .at[idx_keep]
-                .set(num_keep.share)
-                .reshape(self.shape)
-            )
+            from prix.diagnostics.cost_model import _MetaShare
+
+            if isinstance(self.share, _MetaShare):
+                num_share = _MetaShare(self.shape, np.int64)
+            else:
+                num_share = (
+                    jnp.zeros_like(self.share)
+                    .reshape(-1)
+                    .at[idx_keep]
+                    .set(num_keep.share)
+                    .reshape(self.shape)
+                )
             numerator = self.from_shares(
                 num_share, precision=num_keep.precision, device=self.device
             )
@@ -789,13 +842,16 @@ def softmax(self, dim=-1, mask=None, **kwargs):
                 idx_keep
             ]
             out_keep = num_keep._mul_unit_bounded(inv_den_keep)
-            out_share = (
-                jnp.zeros_like(self.share)
-                .reshape(-1)
-                .at[idx_keep]
-                .set(out_keep.share)
-                .reshape(self.shape)
-            )
+            if isinstance(self.share, _MetaShare):
+                out_share = _MetaShare(self.shape, np.int64)
+            else:
+                out_share = (
+                    jnp.zeros_like(self.share)
+                    .reshape(-1)
+                    .at[idx_keep]
+                    .set(out_keep.share)
+                    .reshape(self.shape)
+                )
             return self.from_shares(
                 out_share, precision=out_keep.precision, device=self.device
             )
@@ -830,6 +886,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
         raise ValueError(f"Unrecognized method {method} for softmax")
 
 
+@scoped("log_softmax")
 def log_softmax(self, dim=-1, **kwargs):
     """Applies a softmax followed by a logarithm."""
     if self.dim() == 0:
@@ -840,6 +897,9 @@ def log_softmax(self, dim=-1, **kwargs):
         return self.new(jnp.zeros_like(self.share, dtype=jnp.float32))
 
     method = cfg.functions.log_softmax.method
+    custom = get_approximation("log_softmax", method)
+    if custom is not None:
+        return custom(self, dim=dim, **kwargs)
     if method == "composite":
         maximum_value = self.max(dim, keepdim=True, return_argmax=False)
         logits = self - maximum_value
@@ -968,7 +1028,7 @@ def _rms_normalize(diff, weight, eps, s):
             w_f.encode_(f)
         sq_2f, dw_2f = protocols._square_and_mul_untruncated(diff_f, w_f)
         sq_sum = Array.from_shares(
-            jnp.sum(sq_2f.share, axis=-1, keepdims=True),
+            sq_2f.share.sum(axis=-1, keepdims=True),
             precision=2 * f,
             device=diff_f.device,
         )
@@ -983,7 +1043,7 @@ def _rms_normalize(diff, weight, eps, s):
 
     sq_2f = protocols._square(diff_f)
     sq_sum = Array.from_shares(
-        jnp.sum(sq_2f.share, axis=-1, keepdims=True),
+        sq_2f.share.sum(axis=-1, keepdims=True),
         precision=2 * f,
         device=diff_f.device,
     )
@@ -1022,10 +1082,20 @@ def _rms_normalize(diff, weight, eps, s):
     return diff_f * inv_std
 
 
+@scoped("layernorm")
 def layernorm(self, weight=None, bias=None, eps=1e-5, prescale_bits=None):
     """Computes layer normalization over the last dimension."""
     ln_cfg = getattr(cfg.functions, "layernorm", None)
     method = ln_cfg.method if ln_cfg is not None else "composite"
+    custom = get_approximation("layernorm", method)
+    if custom is not None:
+        return custom(
+            self,
+            weight=weight,
+            bias=bias,
+            eps=eps,
+            prescale_bits=prescale_bits,
+        )
     if method == "composite":
         s = _prescale_bits(prescale_bits)
         mean = self.mean(-1, keepdim=True)
