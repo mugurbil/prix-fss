@@ -3727,6 +3727,98 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
     )
 
 
+def cmp_rowmax_table(d, name="comparisons_cpu.json"):
+    r"""Write paper/tables/cmp_rowmax.tex for paper/comparison.tex.
+
+    One row per backend for the ``rowmax`` op of benchmark_comparisons.py
+    (Softmax row maximum, a pairwise max tree over rows of ``rowmax_len``
+    entries): rounds and median LAN / WAN latency per party count N, and
+    online bytes and preprocessing per row at the smallest N.
+    """
+    if not d:
+        return
+    entries = variant_entries(d)
+    if not guard("tab:cmp_rowmax", entries):
+        return
+
+    def get(net, n, backend):
+        v = d.get(f"{net}/N{n}/{backend}") or {}
+        return (v.get("ops") or {}).get("rowmax")
+
+    parties = sorted(
+        {
+            int(v["parties"])
+            for k, v in d.items()
+            if isinstance(v, dict) and "parties" in v and k != "_env"
+        }
+    )
+    nets = [
+        net for net in ("lan", "wan") if any(k.startswith(f"{net}/") for k in d)
+    ]
+    lines = []
+    for backend, label in CMP_BACKENDS:
+        refs = [
+            next(
+                (
+                    get(net, n, backend)
+                    for net in ("local", "lan", "wan")
+                    if get(net, n, backend) is not None
+                ),
+                None,
+            )
+            for n in parties
+        ]
+        ref = next((r for r in refs if r is not None), None)
+        if ref is None:
+            continue
+        row_len = int(ref.get("rowmax_len") or 128)
+        r_vals = [str(int(r["rounds"])) if r else "--" for r in refs]
+        r_non = [x for x in r_vals if x != "--"]
+        rounds_s = r_non[0] if len(set(r_non)) <= 1 else " / ".join(r_vals)
+        cols = [
+            label,
+            rounds_s,
+            _fmt_rhu(ref["online_bytes_per_elem"] * row_len, 1),
+            _fmt_rhu(ref["key_bytes_per_elem"] * row_len, 1),
+        ]
+        for net in nets:
+            for n in parties:
+                st = get(net, n, backend)
+                cols.append(
+                    "--"
+                    if not st or st.get("time_s") is None
+                    else _fmt_rhu(st["time_s"] * 1e3, 1)
+                )
+        lines.append(" & ".join(cols) + " \\\\")
+    if not lines:
+        return
+    prov_row(
+        "tab:cmp_rowmax (comparison paper)",
+        "benchmark_comparisons.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    p_hdr = " / ".join(f"$N{{=}}{n}$" for n in parties)
+    n0 = parties[0]
+    head_cols = [
+        "Protocol",
+        f"Rounds ({p_hdr})",
+        f"Online B / row ($N{{=}}{n0}$)",
+        r"Preproc.\ B / row",
+    ]
+    for net in nets:
+        head_cols += [f"{net.upper()} ms ($N{{=}}{n}$)" for n in parties]
+    head = " & ".join(head_cols) + " \\\\\n\\midrule\n"
+    write(
+        os.path.join(TABLES, "cmp_rowmax.tex"),
+        tabular(
+            "@{}l" + "r" * (len(head_cols) - 1) + "@{}",
+            head + "\n".join(lines) + "\n",
+        ),
+    )
+
+
 def finalize_placeholders(docs=True):
     r"""Remove tables this run did not produce; mark unfilled docs blocks.
 
@@ -3980,6 +4072,7 @@ def main(argv=None):
     fss_baseline_tables()
     decomp_external_table()
     cmp_micro_table(load("comparisons_cpu.json"))
+    cmp_rowmax_table(load("comparisons_cpu.json"))
     audit_macros()
     write_macros()
     write_provenance()

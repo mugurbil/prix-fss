@@ -5213,3 +5213,52 @@ def test_timed_latency_is_linear_in_rounds_under_emulation():
         assert (rounds0, rounds1) == (0, 1)
         assert t0 < 0.25 * lat, (online_only, t0)
         assert 0.9 * lat < t1 < 1.5 * lat, (online_only, t1)
+
+
+def test_cmp_rowmax_table_and_driver(tmp_path):
+    """benchmark_comparisons rowmax op and make_tables cmp_rowmax_table."""
+    import benchmark_comparisons as bc
+
+    assert "rowmax" in bc.OPS
+    assert bc._rowmax_len(4096) == 128 and bc._rowmax_len(64) == 64
+    ref = bc._ref("rowmax", np.arange(256, dtype=np.float32))
+    assert ref.tolist() == [127.0, 255.0]
+
+    env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+
+    def _var(net, n, backend, rounds, on_b, key_b, t_s):
+        st = {
+            "rounds": rounds,
+            "online_bytes_per_elem": on_b,
+            "key_bytes_per_elem": key_b,
+            "time_s": t_s,
+            "rowmax_len": 128,
+        }
+        return {
+            "network": net,
+            "parties": n,
+            "backend": backend,
+            "_env": env,
+            "ops": {"rowmax": st},
+        }
+
+    doc = {
+        "wan/N2/step_2r": _var("wan", 2, "step_2r", 14, 9.15625, 1206.5, 0.325),
+        "wan/N3/step_2r": _var("wan", 3, "step_2r", 14, 18.3125, 1206.5, 0.344),
+        "wan/N2/gmw": _var("wan", 2, "gmw", 70, 198.4375, 317.625, 1.557),
+        "wan/N3/gmw": _var("wan", 3, "gmw", 119, 714.375, 579.5625, 2.611),
+    }
+    p, td = _run_make_tables(tmp_path, {"comparisons_cpu_test.json": doc})
+    assert p.returncode == 0, p.stderr
+    tex = (td / "cmp_rowmax.tex").read_text()
+    assert "Rounds ($N{=}2$ / $N{=}3$)" in tex
+    assert "WAN ms ($N{=}2$) & WAN ms ($N{=}3$)" in tex
+    # Per-row bytes = per-entry bytes * 128; round-half-up formatting.
+    assert r"$\Pi_{\mathsf{Cmp}}$ (2-round) & 14 & 1172.0 & 154432.0" in tex
+    assert "GMW carry-lookahead & 70 / 119 & 25400.0" in tex
+    assert "& 325.0 & 344.0" in tex

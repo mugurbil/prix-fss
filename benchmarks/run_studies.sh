@@ -29,8 +29,8 @@
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
 #                    local, lan, wan                                                            (~15 min)
 #   comparisons      comparison paper micro-benchmark: Pi_Cmp (2-round), Pi_Cmp^(3), GMW, DCF on
-#                    sign / ReLU / truncation, N in {2,3,4}, local + emulated lan / wan, 4096 elements,
-#                    10 repeats                                                                 (~20 min)
+#                    sign / ReLU / truncation / Softmax row max (128 entries), N in {2,3,4}, local + emulated lan / wan, 4096 elements,
+#                    10 repeats                                                                 (~25 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
 #                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
