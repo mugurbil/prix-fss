@@ -455,7 +455,10 @@ class TestRegressions(unittest.TestCase):
 
         gelu_ref = 0.5 * pts * (1.0 + erf(pts / np.sqrt(2.0)))
         silu_ref = pts / (1.0 + np.exp(-pts))
-        np.testing.assert_allclose(g_haar, gelu_ref, atol=0.05)
+        # curl's mean-sampled 0th-order GeLU table: 2^5 bins on [-4, 4), so
+        # h = 0.25; the points sit on bin edges, where exact-floor indexing
+        # is off by up to max|GeLU'| * h / 2 ~ 1.13 * 0.125.
+        np.testing.assert_allclose(g_haar, gelu_ref, atol=0.15)
         np.testing.assert_allclose(s_blo, silu_ref, atol=0.15)
 
     def test_three_party_mpc_and_nonscalar_div(self):

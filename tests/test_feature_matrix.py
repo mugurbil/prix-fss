@@ -21,13 +21,19 @@ import numpy as np
 import prix
 
 # (mode, dealer, world_size, fused); FSS modes are 2-party only.
+# A `<preset>_prob` mode runs the preset with probabilistic TruncPr for
+# products and LUT indices (benchmarks/variants_ablation.py), so TruncPr
+# keeps feature coverage next to the presets' standard Step-ARS.
 CONFIGS = [
     ("crypten", "simulated", 2, "0"),
     ("crypten", "online", 2, "1"),
-    ("crypten", "simulated", 3, "0"),
     ("crypten", "online", 3, "0"),
+    ("crypten_prob", "simulated", 3, "0"),
+    ("crypten_prob", "online", 2, "1"),
+    ("crypten_prob", "online", 3, "0"),
     ("curl", "simulated", 2, "1"),
     ("curl", "online", 3, "0"),
+    ("curl_prob", "online", 2, "0"),
     ("fusefss", "simulated", 2, "1"),
     ("fusefss", "online", 2, "0"),
     ("sigma", "online", 2, "1"),
@@ -36,17 +42,22 @@ CONFIGS = [
 
 # Per-config overrides. Curl's `prob` LUT indexing rounds each table index up
 # at random (Curl's boundary error), so two runs of the same softmax differ
-# by up to ~0.3; exact indexing makes runs repeatable, which lets replay be
-# checked against a direct run. Curl's own accuracy is covered by
+# by up to ~0.3; exact indexing (the preset's) makes runs repeatable, which
+# lets replay be checked against a direct run, so curl_prob keeps it and
+# takes only TruncPr products. Curl's own accuracy is covered by
 # tests/test_mode_ranges.py and tests/test_regressions.py.
-MODE_CFG = {"curl": {"encoder": {"lut_indexing": "exact"}}}
+_PROB = {"truncation": "prob", "lut_indexing": "prob"}
+MODE_CFG = {
+    "crypten_prob": {"encoder": _PROB},
+    "curl_prob": {"encoder": {"truncation": "prob"}},
+}
 
 # "forward" and "grad" and "moe" are errors against plaintext; "replay" is the
 # difference between a replayed and a direct MPC run (truncation noise only).
 TOL = {"forward": 0.02, "replay": 5e-3, "grad": 0.02, "moe": 0.05}
 # Curl's coarse tables (exp: 2^5 bior2.2 entries on [-64, 0)) give a
 # repeatable softmax error of ~0.06 under exact indexing.
-MODE_TOL = {"curl": {"forward": 0.1}}
+MODE_TOL = {"curl": {"forward": 0.1}, "curl_prob": {"forward": 0.1}}
 
 
 def _workload(fused):
@@ -108,7 +119,7 @@ class TestFeatureMatrix(unittest.TestCase):
         bad = []
         for mode, dlr, ws, fused in CONFIGS:
             with prix.cfg.temp_override({}):
-                prix.cfg.load_config(mode)
+                prix.cfg.load_config(mode.removesuffix("_prob"))
                 for section, values in MODE_CFG.get(mode, {}).items():
                     getattr(prix.cfg, section).update(values)
                 prix.cfg.mpc.dealer = dlr

@@ -39,7 +39,7 @@ paths, where failures MUST be observed and match theory.
 
 Usage (from the repository root):
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
-        --models smollm2_135m --layers 6 --presets crypten,default \
+        --models smollm2_135m --layers 6 --presets crypten_prob,spline \
         --trials 2 --seq 16 --stress
     JAX_PLATFORMS=cpu python benchmarks/trunc_failure_study.py \
         --stress-only --trials 2
@@ -91,17 +91,18 @@ N_LAYERS = {
     "gemma2_2b": 26,
 }
 # Interactive truncation: sigma_ars (site trunc_sigma) in spline/sigma/fusefss,
-# TruncPr (site trunc_prob) in every non-FSS preset. All four non-FSS presets
-# run, so the trunc_prob count (TruncCalls in paper/prix.tex) covers every
-# TruncPr user.
+# TruncPr (site trunc_prob) in the non-FSS <preset>_prob variants (the
+# presets themselves use Step-ARS, also logged as trunc_sigma). All four
+# non-FSS _prob variants run, so the trunc_prob count (TruncCalls in
+# paper/prix.tex) covers TruncPr in each non-FSS protocol family.
 DEFAULT_PRESETS = (
     "spline",
     "fusefss",
     "sigma",
-    "curl",
-    "poly",
-    "shaft",
-    "crypten",
+    "curl_prob",
+    "poly_prob",
+    "shaft_prob",
+    "crypten_prob",
 )
 F_BITS = 16
 
@@ -491,7 +492,7 @@ def main():
         help="also run the synthetic stress mode",
     )
     p.add_argument("--stress-only", action="store_true")
-    p.add_argument("--stress-presets", default="spline,sigma,crypten")
+    p.add_argument("--stress-presets", default="spline,sigma,crypten_prob")
     p.add_argument(
         "--stress-n",
         type=int,

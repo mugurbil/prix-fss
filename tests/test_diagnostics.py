@@ -102,6 +102,9 @@ def test_breakdown_exact_totals_and_exports():
 # ---------------------------------------------------------------------------
 
 
+_PROB = {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"}
+
+
 @pytest.mark.parametrize(
     "mode,world_size,overrides",
     [
@@ -118,6 +121,9 @@ def test_breakdown_exact_totals_and_exports():
         ("curl", 2, {"mpc.cmp": "gmw"}),
         ("curl", 3, {}),
         ("crypten", 3, {}),
+        # TruncPr (the non-FSS <preset>_prob variants)
+        ("crypten", 2, _PROB),
+        ("curl", 3, _PROB),
         ("spline", 2, {"mpc.he_linear": True}),
     ],
 )

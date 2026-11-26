@@ -1,12 +1,14 @@
 # Preset curl: reproduces jimouris/curl's published wavelet approximations
-# (configs/default.yaml: bior2.2 wavelet one-hot LUTs and [EGK+20] TruncPr)
-# with 3-round Step comparisons (set mpc.cmp: "gmw" for 8-round GMW) on
-# PriX's masked-weight linear layers.
+# (configs/default.yaml: bior2.2 wavelet one-hot LUTs) with 3-round Step
+# comparisons (set mpc.cmp: "gmw" for 8-round GMW) on PriX's masked-weight
+# linear layers, under the standard truncation functionality (Step-ARS and
+# exact LUT indexing). Curl's own [EGK+20] TruncPr is the curl_prob variant
+# (benchmarks/variants_ablation.py).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "prob"
-  lut_indexing: "prob"
+  truncation: "step_ars"
+  lut_indexing: "exact"
   haar_sampling: "mean"   # Curl: pywt.wavedec(..., 'haar')
 functions:
   max:

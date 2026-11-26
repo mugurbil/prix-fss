@@ -307,7 +307,7 @@ def test_attribution_labels_derived_from_live_config():
         case = ra.annotate(
             {
                 "_env": {
-                    "cfg": _resolved(mode, {"encoder.lut_indexing": "prob"})
+                    "cfg": _resolved(mode, {"encoder.lut_indexing": "exact"})
                 }
             },
             _resolved(mode),
@@ -1195,19 +1195,29 @@ def _trunc_study():
 
 
 def test_trunc_failure_default_presets_cover_every_truncpr_user(_trunc_study):
-    """TruncCalls (prix.tex) counts every TruncPr call: all prob presets run."""
+    """TruncCalls (prix.tex) counts TruncPr in every non-FSS family.
+
+    No preset uses TruncPr; the study runs each non-FSS family's TruncPr
+    variant (`<preset>_prob`, TruncPr products and LUT indices).
+    """
+    from variants_ablation import ABLATION_VARIANTS
     import yaml
 
     from prix.config.config import PrixConfig
 
     cfg_dir = os.path.join(ROOT, "prix", "config")
-    prob = set()
     for mode, fname in PrixConfig._PRESET_FILES.items():
         with open(os.path.join(cfg_dir, fname)) as fh:
             enc = (yaml.safe_load(fh) or {}).get("encoder", {})
-        if enc.get("truncation") == "prob":
-            prob.add(mode)
-    assert prob == {"curl", "poly", "shaft", "crypten"}
+        assert enc.get("truncation") != "prob", mode
+    prob = {
+        name
+        for name, (_, ov, _) in ABLATION_VARIANTS.items()
+        if ov.get("encoder.truncation") == "prob"
+        and ov.get("encoder.lut_indexing") == "prob"
+        and name.endswith("_prob")
+    }
+    assert prob == {"curl_prob", "poly_prob", "shaft_prob", "crypten_prob"}
     assert prob <= set(_trunc_study.DEFAULT_PRESETS)
 
 
@@ -2162,7 +2172,16 @@ def test_prix_vs_crypten_micro_refs_and_modes():
         "curl_gmw",
     ):
         assert expected in mode_keys, f"Missing mode {expected}"
-    assert bpc.PRIX_MODE_OVERRIDES["curl_gmw"] == {"cmp": "gmw"}
+    # The PriX side of every upstream pair runs TruncPr, as upstream does.
+    for key, cfg_name in ((m[0], m[2]) for m in bpc.MODES):
+        variant, ov = bpc._prix_variant(key, cfg_name)
+        if key == "spline":
+            assert (variant, ov) == (None, {})
+        else:
+            assert variant == bpc.PRIX_VARIANTS[key]
+            assert ov["encoder.truncation"] == "prob", key
+            assert ov["encoder.lut_indexing"] == "prob", key
+    assert bpc._prix_variant("curl_gmw", "curl.yaml")[1]["mpc.cmp"] == "gmw"
 
     inputs = bpc._micro_inputs()
     refs = bpc._micro_refs(inputs)

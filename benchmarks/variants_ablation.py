@@ -30,28 +30,28 @@ Groups:
     function settings: the equal-function protocol control), sigma_mid
     (midpoint-sampled tables: the zero-cost bias fix), sigma_big (8x larger
     tables: SIGMA near spline's accuracy);
-  * truncation axis: every FSS preset truncates with SIGMA's ARS and shifts
-    no opened value locally (the standard functionality); <preset>_prob
-    (spline_prob, sigma_prob, wave_prob, fusefss_prob, grotto_prob) swaps in
-    probabilistic TruncPr [CdH10, EGK+20] (Curl's cutoff-revealing
-    functionality). spline_prob and fusefss_prob also take what that
-    functionality allows their gates: reading the producing matmul's
-    untruncated output and, for spline, a coarse gate index with a deferred
-    1-round output;
-  * truncation axis (non-FSS): every non-FSS preset truncates with
-    probabilistic TruncPr [CdH10, EGK+20] (Curl's cutoff-revealing
-    functionality); <preset>_ars (curl_ars, poly_ars, shaft_ars, crypten_ars)
-    swaps in PriX's N-party 2-round Pi_Trunc and exact LUT indexing (the
-    standard functionality);
-  * step_prob: the step preset (standard Step-ARS) with probabilistic TruncPr
-    for products (Curl's cutoff-revealing functionality), keeping exact LUT
-    indexing;
-  * comparison axis (non-FSS): `curl_gmw` swaps 3-round Pi_Cmp^(3) back to
-    8-round GMW carry-lookahead comparisons (matching upstream jimouris/curl
-    for pure compiler-isolation decomposition), and `curl_2r` selects the
-    2-round ring-monomial Pi_Cmp variant;
+  * truncation axis: every preset truncates under the standard
+    functionality and shifts no opened value locally (FSS presets with
+    SIGMA's ARS, non-FSS presets with PriX's N-party 2-round Pi_Trunc and
+    exact LUT indexing); <preset>_prob swaps in probabilistic TruncPr
+    [CdH10, EGK+20] (Curl's cutoff-revealing functionality):
+      - FSS: spline_prob, sigma_prob, wave_prob, fusefss_prob, grotto_prob.
+        spline_prob and fusefss_prob also take what that functionality
+        allows their gates: reading the producing matmul's untruncated
+        output and, for spline, a coarse gate index with a deferred 1-round
+        output;
+      - non-FSS: curl_prob, poly_prob, shaft_prob, crypten_prob also index
+        their LUTs with TruncPr, as Curl, PUMA, SHAFT and CrypTen do (the
+        configurations the upstream baselines are compared against);
+        step_prob keeps exact LUT indexing;
+  * comparison axis (non-FSS): `curl_gmw` is curl_prob with 8-round GMW
+    carry-lookahead comparisons in place of 3-round Pi_Cmp^(3) (matching
+    upstream jimouris/curl for pure compiler-isolation decomposition:
+    curl_gmw -> curl_prob -> curl -> curl_2r changes one component per
+    step), and `curl_2r` selects the 2-round ring-monomial Pi_Cmp variant;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
-    (PUMA / BumbleBee's approximations on top of `poly`).
+    (PUMA / BumbleBee's approximations and probabilistic truncation on top
+    of `poly`).
 
 `python benchmarks/variants_ablation.py` prints the table.
 """
@@ -206,12 +206,12 @@ for _fn, _m, _b in (
         }
     )
 
-# <preset>_ars: the standard truncation functionality without FSS. Step-ARS
-# (round-half-up) for every product and gate output, and the exact Step-ARS
-# floor for LUT indices in place of TruncPr's probabilistic index.
-_STEP_ARS = {
-    "encoder.truncation": "step_ars",
-    "encoder.lut_indexing": "exact",
+# Non-FSS <preset>_prob: Curl's cutoff-revealing functionality. Probabilistic
+# TruncPr for every product and gate output, and TruncPr's probabilistic LUT
+# index in place of the exact Step-ARS floor, as the upstream frameworks do.
+_PROB = {
+    "encoder.truncation": "prob",
+    "encoder.lut_indexing": "prob",
 }
 
 ABLATION_VARIANTS = {
@@ -369,22 +369,23 @@ ABLATION_VARIANTS = {
         "(Curl's cutoff-revealing functionality); LUT indices stay exact",
     ),
     **{
-        f"{_p}_ars": (
+        f"{_p}_prob": (
             _p,
-            dict(_STEP_ARS),
-            f"{_p} with 2-round Pi_Trunc (deterministic round-half-up, "
-            "standard functionality, any N >= 2) in place of TruncPr, and "
-            "exact Step-ARS LUT indexing in place of TruncPr indexing",
+            dict(_PROB),
+            f"{_p} with probabilistic TruncPr (Curl's cutoff-revealing "
+            "functionality) in place of 2-round Pi_Trunc, and TruncPr LUT "
+            "indexing in place of exact Step-ARS indexing",
         )
         for _p in ("curl", "poly", "shaft", "crypten")
     },
     # ---------------- non-FSS comparison axis ----------------
     "curl_gmw": (
         "curl",
-        {"mpc.cmp": "gmw"},
-        "curl with 8-round GMW carry-lookahead comparisons instead of 3-round "
-        "Pi_Cmp^(3) (same nonlinearities, GMW comparisons, and TruncPr as "
-        "upstream jimouris/curl; keeps PriX masked-weight linear layers)",
+        {**_PROB, "mpc.cmp": "gmw"},
+        "curl_prob with 8-round GMW carry-lookahead comparisons instead of "
+        "3-round Pi_Cmp^(3) (same nonlinearities, GMW comparisons, and "
+        "TruncPr as upstream jimouris/curl; keeps PriX masked-weight linear "
+        "layers)",
     ),
     "curl_2r": (
         "curl",
@@ -414,6 +415,7 @@ ABLATION_VARIANTS = {
     "puma": (
         "poly",
         {
+            **_PROB,
             "encoder.precision_bits": 18,
             # PUMA Pi_exp: 0 below -14, else (1 + x/2^8)^(2^8)
             "functions.exp.method": "puma",
@@ -434,7 +436,8 @@ ABLATION_VARIANTS = {
         },
         "PUMA / BumbleBee approximations in 2PC + dealer: exp with -14 clip, "
         "4-segment GeLU (deg 3 / deg 6), SPU-style rsqrt / reciprocal with "
-        "MSB normalisation, f = 18",
+        "MSB normalisation, f = 18, probabilistic TruncPr products and LUT "
+        "indices (as PUMA's ABY3 truncation)",
     ),
 }
 

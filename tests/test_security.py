@@ -436,18 +436,18 @@ class TestPRGs(unittest.TestCase):
                 )
                 self.assertEqual(str(prix.cfg.mpc.prng), "auto", mode)
                 self.assertEqual(str(prix.cfg.mpc.fss_prg), "auto", mode)
-                # FSS presets and `step` use standard deterministic ARS; the
-                # other non-FSS presets reproduce their papers' TruncPr.
-                expected_trunc = (
-                    "sigma_ars"
-                    if prix.cfg.mpc.protocol == "fss"
-                    else "step_ars"
-                    if mode == "step"
-                    else "prob"
-                )
+                # Every preset uses standard deterministic ARS (SIGMA's with
+                # FSS, Step-ARS with exact LUT indexing without); TruncPr is
+                # only the <preset>_prob variants.
+                fss = prix.cfg.mpc.protocol == "fss"
+                expected_trunc = "sigma_ars" if fss else "step_ars"
                 self.assertEqual(
                     prix.cfg.encoder.truncation, expected_trunc, mode
                 )
+                if not fss:
+                    self.assertEqual(
+                        prix.cfg.encoder.lut_indexing, "exact", mode
+                    )
                 self.assertNotIn("trunc_pr", prix.cfg.encoder, mode)
                 self.assertNotIn("lut_shift", prix.cfg.encoder, mode)
                 self.assertNotIn("he_backend", prix.cfg.mpc, mode)

@@ -246,17 +246,16 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
-        _, cfg = _load("poly")
-        self.assertEqual(cfg.encoder.truncation, "prob")
-        self.assertEqual(cfg.encoder.lut_indexing, "prob")
+        # Every preset truncates under the standard functionality; the
+        # non-FSS ones with Step-ARS and exact LUT indexing (TruncPr is the
+        # <preset>_prob variant).
+        for mode in ("curl", "poly", "crypten", "shaft"):
+            _, cfg = _load(mode)
+            self.assertEqual(cfg.encoder.truncation, "step_ars", mode)
+            self.assertEqual(cfg.encoder.lut_indexing, "exact", mode)
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")
-        self.assertEqual(cfg.encoder.truncation, "prob")
-        self.assertEqual(cfg.encoder.lut_indexing, "prob")
-        _, cfg = _load("shaft")
-        self.assertEqual(cfg.encoder.truncation, "prob")
-        self.assertEqual(cfg.encoder.lut_indexing, "prob")
         _, cfg = _load("poly", _puma_overrides())
         self.assertEqual(
             (
@@ -320,10 +319,10 @@ class TestPresetConfigs(unittest.TestCase):
             "step_prob",
             "curl_gmw",
             "curl_2r",
-            "curl_ars",
-            "poly_ars",
-            "shaft_ars",
-            "crypten_ars",
+            "curl_prob",
+            "poly_prob",
+            "shaft_prob",
+            "crypten_prob",
         }
         self.assertEqual(set(ABLATION_VARIANTS), required)
         for name, (mode, ov, desc) in ABLATION_VARIANTS.items():
@@ -863,7 +862,15 @@ class TestMPCNumerics(unittest.TestCase):
                 timeout=900,
             )
 
-        rounds, got = run("curl", _SCALED)
+        # curl_prob: TruncPr products and one-hot `prob` LUT indexing.
+        rounds, got = run(
+            "curl",
+            {
+                **_SCALED,
+                "encoder.truncation": "prob",
+                "encoder.lut_indexing": "prob",
+            },
+        )
         self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
         # 4 rounds of LUT + batched 3-round Pi_Cmp^(3) comparison + 1 mux round
         self.assertLessEqual(rounds, 9, rounds)
@@ -896,10 +903,10 @@ class TestMPCNumerics(unittest.TestCase):
         known = {
             "curl_gmw.softmax": (0.15, None),
             "curl_2r.softmax": (0.15, None),
-            "curl_ars.softmax": (0.15, None),
+            "curl_prob.softmax": (0.15, None),
             # crypten's 8-term Taylor erf diverges for |x| > ~2 under any
             # truncation (the crypten preset itself returns GeLU(-3.5) ~ -12).
-            "crypten_ars.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
+            "crypten_prob.gelu": (0.06, np.abs(_X_ACT) <= 2.0),
         }
         bad = []
         for mode, names in groups.items():

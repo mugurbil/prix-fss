@@ -2164,19 +2164,28 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
         Row width 16 is a power of two; 12 is not, and needs the public
         `sqrt(d / 2^ceil(log2 d))` factor, which costs `wave` one round (its
         `inv_sqrt` output keeps extra bits, so the factor cannot fold).
+        RMSNorm skips LayerNorm's mean, saving one truncation: 1 round under
+        SIGMA's ARS or TruncPr, 2 under Step-ARS (the non-FSS presets).
         """
-        for mode, ln16, ln12 in [
-            ("fusefss", 7, 7),
-            ("sigma", 11, 11),
-            ("wave", 8, 9),
-            ("curl", 9, 9),
-            ("poly", 46, 46),
+        prob = {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"}
+        for mode, ov, ln16, ln12, saved in [
+            ("fusefss", {}, 7, 7, 1),
+            ("sigma", {}, 11, 11, 1),
+            ("wave", {}, 8, 9, 1),
+            ("curl", {}, 14, 14, 2),
+            ("curl", prob, 9, 9, 1),
+            ("poly", {}, 73, 73, 2),
+            ("poly", prob, 46, 46, 1),
         ]:
-            r = prix.run(_norm_rounds_party, world_size=2, mode=mode)
-            self.assertEqual(r[("ln", 16)], ln16, f"{mode}/ln16")
-            self.assertEqual(r[("ln", 12)], ln12, f"{mode}/ln12")
-            self.assertEqual(r[("rms", 16)], ln16 - 1, f"{mode}/rms16")
-            self.assertEqual(r[("rms", 12)], ln12 - 1, f"{mode}/rms12")
+            tag = f"{mode}{'_prob' if ov else ''}"
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(mode)
+                with prix.cfg.temp_override(ov):
+                    r = prix.run(_norm_rounds_party, world_size=2)
+            self.assertEqual(r[("ln", 16)], ln16, f"{tag}/ln16")
+            self.assertEqual(r[("ln", 12)], ln12, f"{tag}/ln12")
+            self.assertEqual(r[("rms", 16)], ln16 - saved, f"{tag}/rms16")
+            self.assertEqual(r[("rms", 12)], ln12 - saved, f"{tag}/rms12")
 
     def test_radix4_tree_lengths_and_prgs(self):
         """radix4_tree hits 2*ceil(log_4(n)) rounds under auto & chacha12."""

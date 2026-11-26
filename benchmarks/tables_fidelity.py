@@ -1109,7 +1109,9 @@ def decomp_blocks(
 
     # Curl: 3-step decomposition separating pure compiler/implementation
     # speedup (`curl_gmw`, 8-round GMW) from the comparison protocol change
-    # (`curl`, 3-round Pi_Cmp^(3)) and the full move to `spline`.
+    # (`curl_prob`, 3-round Pi_Cmp^(3)) and the full move to `spline`. The
+    # PyTorch results' "curl" / "shaft" keys hold PriX's `curl_prob` /
+    # `shaft_prob` (benchmark_prix_vs_crypten.PRIX_VARIANTS).
     curl_sides = (
         (
             ("crypten", "curl"),
@@ -1138,7 +1140,7 @@ def decomp_blocks(
                 (
                     r"Official Curl (PyTorch, TFP, GMW)",
                     r"PriX \texttt{curl\_gmw} (same protocol)",
-                    r"PriX \texttt{curl} ($\Pi^{(3)}_{\mathsf{Cmp}}$)",
+                    r"PriX \texttt{curl\_prob} ($\Pi^{(3)}_{\mathsf{Cmp}}$)",
                     *(
                         (r"PriX \texttt{spline} (ours)",)
                         if include_spline
@@ -1178,7 +1180,7 @@ def decomp_blocks(
                 r"\textbf{SHAFT}\\1-Blk ($L{=}16$)",
                 (
                     r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
-                    r"PriX \texttt{shaft} ($\mathsf{TruncPr}$, "
+                    r"PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, "
                     r"$\Pi^{(3)}_{\mathsf{Cmp}}$, $\bmod P$)",
                     *(
                         (r"PriX \texttt{spline} (ours)",)

@@ -7,9 +7,13 @@
 
 """Head-to-head benchmark: PyTorch CrypTen/Curl/SHAFT vs PriX non-FSS presets.
 
-Compares all four non-FSS protocol presets (`curl`, `shaft`, `poly`, `crypten`)
-in PriX (3-round Pi_Cmp^(3) comparisons by default) against their PyTorch
-CrypTen counterparts (8-round GMW comparisons):
+Compares all four non-FSS protocol families (`curl`, `shaft`, `poly`,
+`crypten`) in PriX (3-round Pi_Cmp^(3) comparisons by default) against their
+PyTorch CrypTen counterparts (8-round GMW comparisons). Each key names the
+compared pair; PriX runs that preset's `<key>_prob` variant
+(`benchmarks/variants_ablation.py`: probabilistic TruncPr products and LUT
+indices, as upstream) so both sides compute the same truncation functionality,
+and records the variant in each result's `_env`:
   - `curl`: official jimouris/curl (`configs/default.yaml`: bior2.2 wavelet
     one-hot LUTs + [EGK+20] TruncPr)
   - `shaft`: official andeskyl/SHAFT (`shaft.yaml`: Fourier activations + ODE
@@ -20,8 +24,9 @@ CrypTen counterparts (8-round GMW comparisons):
     (CrypTen polynomial/NR/limit approximations + [EGK+20] TruncPr)
 
 For pure compiler/implementation isolation at identical protocol math against
-official Curl, PriX also exposes `curl_gmw` (`curl` with `mpc.cmp: "gmw"`,
-8-round GMW carry-lookahead comparisons).
+official Curl, PriX also exposes `curl_gmw` (`curl_prob` with
+`mpc.cmp: "gmw"`, 8-round GMW carry-lookahead comparisons). `spline` runs the
+preset itself.
 
 Both frameworks simulate the dealer locally (`mpc.dealer: simulated` with the
 explicit `mpc.simulated_dealer: true` opt-in for PriX; `mpc.provider: TFP` for
@@ -64,8 +69,14 @@ MODES = [
     ("curl", "Curl wavelet LUTs", "curl.yaml"),
     ("curl_gmw", "Curl wavelet LUTs (GMW)", "curl.yaml"),
 ]
-PRIX_MODE_OVERRIDES = {
-    "curl_gmw": {"cmp": "gmw"},
+# PriX side of each compared pair: a benchmarks/variants_ablation.py variant
+# whose base preset is the key's config file. Keys not listed run the preset.
+PRIX_VARIANTS = {
+    "crypten": "crypten_prob",
+    "poly": "poly_prob",
+    "shaft": "shaft_prob",
+    "curl": "curl_prob",
+    "curl_gmw": "curl_gmw",
 }
 MODE_KEYS = [m[0] for m in MODES]
 CRYPTEN_MODES = ("curl", "shaft", "poly", "crypten")
@@ -376,6 +387,26 @@ def _cfg_path(root, cfg_name):
     return path
 
 
+def _prix_variant(key, cfg_name):
+    """(variant name or None, dotted overrides) for the PriX side of `key`."""
+    variant = PRIX_VARIANTS.get(key)
+    if variant is None:
+        return None, {}
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    from variants_ablation import ABLATION_VARIANTS
+
+    base, overrides, _ = ABLATION_VARIANTS[variant]
+    preset = os.path.splitext(_PRIX_CFG_NAMES.get(cfg_name, cfg_name))[0]
+    if base != preset:
+        raise ValueError(
+            f"PRIX_VARIANTS[{key!r}] = {variant!r} is based on {base!r}, "
+            f"but {key!r} loads {cfg_name!r}"
+        )
+    return variant, dict(overrides)
+
+
 def _merged_config(
     root,
     cfg_name,
@@ -384,21 +415,30 @@ def _merged_config(
     fallback_root=None,
     prix_mpc=None,
     mode_key=None,
+    prix_overrides=None,
 ):
     """default.yaml <- mode yaml, simulated dealer on; written to tmp_dir.
 
     `prix_mpc` holds `mpc` settings for the PriX side only (the PRGs asked
-    for on the command line).
+    for on the command line); `prix_overrides` holds the dotted overrides of
+    the PriX side's variant (`_prix_variant`), applied before `prix_mpc`.
     """
     import yaml
 
     with open(os.path.join(_config_dir(root), "default.yaml")) as f:
         base = yaml.safe_load(f)
     mode_cfg_path = _cfg_path(root, cfg_name)
+    from_prix = False
     if not os.path.exists(mode_cfg_path) and fallback_root is not None:
         mode_cfg_path = _cfg_path(fallback_root, cfg_name)
+        from_prix = True
     with open(mode_cfg_path) as f:
         mode = yaml.safe_load(f)
+    if from_prix:
+        # CrypTen side on PriX's yaml (`poly`): CrypTen truncates by
+        # `encoder.trunc_method`, so PriX's truncation keys do not apply.
+        for k in ("truncation", "lut_indexing"):
+            mode.get("encoder", {}).pop(k, None)
     merged = _deep_merge(base, mode)
     if fallback_root is not None:
         # CrypTen side: use PriX's value for every setting both merged configs
@@ -460,6 +500,12 @@ def _merged_config(
     else:  # PriX side: the simulated dealer needs an explicit opt-in
         merged.setdefault("mpc", {})["dealer"] = "simulated"
         merged["mpc"]["simulated_dealer"] = True
+        for dotted, val in (prix_overrides or {}).items():
+            *grps, leaf = dotted.split(".")
+            node = merged
+            for g in grps:
+                node = node.setdefault(g, {})
+            node[leaf] = val
         merged["mpc"].update(prix_mpc or {})
     merged.setdefault("functions", {}).setdefault("exp", {}).setdefault(
         "all_neg", False
@@ -1053,6 +1099,7 @@ def _run_workload(
                 extra={
                     "framework": fw,
                     "mode": a["mode"],
+                    "variant": a.get("variant"),
                     "device": a["device"],
                     "online_only": bool(a.get("online_only")),
                 }
@@ -1203,15 +1250,15 @@ def run_prix(
     for key, _title, cfg_name in MODES:
         if key not in modes:
             continue
-        mpc_ov = dict(bench_args.get("prix_mpc") or {})
-        mpc_ov.update(PRIX_MODE_OVERRIDES.get(key, {}))
+        variant, overrides = _prix_variant(key, cfg_name)
         cfg_path = _merged_config(
             prix_root,
             cfg_name,
             tmp_dir,
             "prix",
-            prix_mpc=mpc_ov,
+            prix_mpc=dict(bench_args.get("prix_mpc") or {}),
             mode_key=key,
+            prix_overrides=overrides,
         )
         suffix = "_online" if online_only else ""
         # One process pair per part (micro ops, then each LLM): compiled
@@ -1235,6 +1282,7 @@ def run_prix(
                 out_path=part,
                 device=device,
                 mode=key,
+                variant=variant,
                 part=p,
                 transport=transport,
                 online_only=online_only,

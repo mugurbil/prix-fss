@@ -19,7 +19,7 @@
 #   fss_main         main FSS tables: all variants x {bert_base(L=128), bert_large, gpt2_64,
 #                    gpt2_128}, primitives + sublayers, 10 repeats (--online-only on GPU/TPU)   (~5 h)
 #   ablation         every variant in benchmarks/variants_ablation.py (spline ablations and
-#                    controls, FSS _prob and non-FSS _ars truncation axes, curl comparison axis,
+#                    controls, _prob truncation axis (FSS and non-FSS), curl comparison axis,
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
 #   pareto           resolution sweeps (benchmarks/variants_sweep.py: 2^r x each preset's table
@@ -393,11 +393,11 @@ stage_crypten() {
 stage_trunc_failure() {
   local T="$PY benchmarks/trunc_failure_study.py"
   if [[ "$SMOKE" == "1" ]]; then
-    $T --models smollm2_135m --layers 6 --presets crypten,spline --trials 2 --seq 16 --stress --stress-n 5000 \
+    $T --models smollm2_135m --layers 6 --presets crypten_prob,spline --trials 2 --seq 16 --stress --stress-n 5000 \
       --stress-presets spline,sigma $PRG_FLAGS --out "$OUT/trunc_failure_${CPU}.json"
     return
   fi
-  # Every preset uses prob / SIGMA-ARS truncation: rare events, 2 trials still yields >1e8 calls
+  # SIGMA-ARS / Step-ARS presets and the non-FSS TruncPr variants: rare events, 2 trials still yields >1e8 calls
   $T --layers 2,6,12 --trials 2 --seq 64 --stress --stress-n 2000 $PRG_FLAGS \
     --out "$OUT/trunc_failure_${CPU}.json"
 }

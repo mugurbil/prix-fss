@@ -463,16 +463,18 @@ def set_mode(mode, device=None, overrides=None):
         LUTs with exact tails, 3-round Step comparisons,
         Step-ARS truncation and exact LUT indexing
       - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), 3-round
-        Step comparisons (or GMW via `mpc.cmp="gmw"`) and probabilistic
-        truncation (`TruncPr`)
+        Step comparisons (or GMW via `mpc.cmp="gmw"`), Step-ARS truncation
+        and exact LUT indexing (variant 'curl_prob': TruncPr)
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
-        (no LUTs) with 3-round Step comparisons; PUMA's own approximations
-        are the 'puma' variant in benchmarks/variants_ablation.py
+        (no LUTs) with 3-round Step comparisons and Step-ARS truncation
+        (variant 'poly_prob': TruncPr; PUMA's own approximations are the
+        'puma' variant in benchmarks/variants_ablation.py)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with 3-round Step comparisons and probabilistic truncation
+        with 3-round Step comparisons and Step-ARS truncation (variant
+        'shaft_prob': TruncPr)
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
-        with 3-round Step comparisons, probabilistic truncation and PriX's
-        softmax
+        with 3-round Step comparisons, Step-ARS truncation and PriX's softmax
+        (variant 'crypten_prob': TruncPr)
 
     HE linear layers are not a mode: set `mpc.he_linear: True` (through
     `overrides`) on a 2-party preset.

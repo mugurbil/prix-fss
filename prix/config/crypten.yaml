@@ -1,9 +1,9 @@
-# Preset crypten: CrypTen's approximations with probabilistic truncation (TruncPr) and PriX's softmax.
+# Preset crypten: CrypTen's approximations with Step-ARS truncation and PriX's softmax (variant crypten_prob: TruncPr).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "prob"
-  lut_indexing: "prob"
+  truncation: "step_ars"
+  lut_indexing: "exact"
 functions:
   max:
     method: "log_reduction"

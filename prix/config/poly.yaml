@@ -3,8 +3,8 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "prob"  # probabilistic TruncPr after every product (paper Table 1); variant poly_ars: Step-ARS
-  lut_indexing: "prob"
+  truncation: "step_ars"  # 2-round Pi_Trunc (standard functionality); variant poly_prob: TruncPr after every product (paper Table 1)
+  lut_indexing: "exact"
 functions:
   max:
     method: "log_reduction"

@@ -1300,7 +1300,7 @@ def fss_tables(d, d_online=None, net_runs=None):
             "PriX step (bior one-hot LUTs + exact tails, Step comparisons "
             "and Step-ARS, any N)"
         ),
-        "curl": "Curl wavelet LUTs (one-hot) + probabilistic truncation",
+        "curl": "Curl wavelet LUTs (one-hot) + Step-ARS truncation",
         "shaft": "SHAFT Fourier activations + ODE Softmax",
         "poly": "PUMA / Nimbus-style piecewise polynomials",
         "crypten": "CrypTen Taylor / Newton-Raphson approximations",
@@ -1428,39 +1428,37 @@ def fss_ablation_table(d):
         ),
         (
             "curl_gmw",
-            r"\texttt{curl} with 8-round GMW (\texttt{curl\_gmw})",
+            r"\texttt{curl\_prob} with 8-round GMW (\texttt{curl\_gmw})",
+        ),
+        (
+            "curl_prob",
+            r"\texttt{curl} with $\mathsf{TruncPr}$ (\texttt{curl\_prob})",
         ),
         (
             "curl",
-            r"\texttt{curl} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$",
+            r'Curl (\texttt{mode="curl"}, 3-round '
+            r"$\Pi^{(3)}_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$)",
         ),
         (
             "curl_2r",
             r"\texttt{curl} with 2-round $\Pi_{\mathsf{Cmp}}$ "
             r"(\texttt{curl\_2r})",
         ),
-        (
-            "curl_ars",
-            r"\texttt{curl} with $\Pi_{\mathsf{Trunc}}$ "
-            r"(\texttt{curl\_ars})",
-        ),
         ("poly", r'Polynomials (\texttt{mode="poly"})'),
         (
-            "poly_ars",
-            r"\texttt{poly} with $\Pi_{\mathsf{Trunc}}$ "
-            r"(\texttt{poly\_ars})",
+            "poly_prob",
+            r"\texttt{poly} with $\mathsf{TruncPr}$ (\texttt{poly\_prob})",
         ),
         ("shaft", r'SHAFT (\texttt{mode="shaft"})'),
         (
-            "shaft_ars",
-            r"\texttt{shaft} with $\Pi_{\mathsf{Trunc}}$ "
-            r"(\texttt{shaft\_ars})",
+            "shaft_prob",
+            r"\texttt{shaft} with $\mathsf{TruncPr}$ (\texttt{shaft\_prob})",
         ),
         ("crypten", r'CrypTen (\texttt{mode="crypten"})'),
         (
-            "crypten_ars",
-            r"\texttt{crypten} with $\Pi_{\mathsf{Trunc}}$ "
-            r"(\texttt{crypten\_ars})",
+            "crypten_prob",
+            r"\texttt{crypten} with $\mathsf{TruncPr}$ "
+            r"(\texttt{crypten\_prob})",
         ),
         ("puma", r"PUMA ($f{=}18$, poly + SPU)"),
     ]
@@ -1540,7 +1538,15 @@ def fss_ablation_table(d):
         ),
         (
             r"SIGMA \& non-FSS comparison axes",
-            ["sigma", "sigma_mid", "sigma_big", "curl_gmw", "curl", "curl_2r"],
+            [
+                "sigma",
+                "sigma_mid",
+                "sigma_big",
+                "curl_gmw",
+                "curl_prob",
+                "curl",
+                "curl_2r",
+            ],
         ),
     ]
     full_groups = [
@@ -1582,20 +1588,21 @@ def fss_ablation_table(d):
             ["sigma", "sigma_mid", "sigma_big", "sigma_paper"],
         ),
         (
-            r"Non-FSS comparisons \& $\Pi_{\mathsf{Trunc}}$ truncation",
+            r"Non-FSS comparisons \& cutoff-revealing $\mathsf{TruncPr}$ "
+            r"vs.\ $\Pi_{\mathsf{Trunc}}$",
             [
                 "step",
                 "step_prob",
                 "curl_gmw",
+                "curl_prob",
                 "curl",
                 "curl_2r",
-                "curl_ars",
                 "poly",
-                "poly_ars",
+                "poly_prob",
                 "shaft",
-                "shaft_ars",
+                "shaft_prob",
                 "crypten",
-                "crypten_ars",
+                "crypten_prob",
                 "puma",
             ],
         ),
