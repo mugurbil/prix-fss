@@ -6,14 +6,14 @@
 [![Contributing](https://img.shields.io/badge/contributing-guide-brightgreen.svg)](https://github.com/mugurbil/prix/blob/main/CONTRIBUTING.md)
 --------------------------------------------------------------------------------
 
-**Fast private Transformer inference in JAX: every major MPC method, one API, CPU, GPU or TPU.**
+**Fast private Transformer inference in JAX: every major MPC method, one API — CPU, NVIDIA GPU, Google TPU, or Apple Silicon.**
 
 PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3, ModernBERT and sparse mixture-of-experts models (Kimi K2 / Moonlight, Inkling-2-Mini) together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
 
 ## Why PriX?
 
-- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore / TPU MXU or FP64 4-limb GEMM), AES-NI / ARM64 Crypto FSS key generation and evaluation (4-way interleaved, OpenMP-parallel), asynchronous micro-batch software pipelining (`prix.distributed.pipeline`), and intra-party multi-device sharding (`prix.distributed.sharding`). No per-operation Python overhead.
-- **Every method, one API.** PriX's default single-DCF `spline` gates plus [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Wave](https://doi.org/10.56553/popets-2025-0083), [Grotto](https://doi.org/10.1145/3576915.3623147), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/) and [CrypTen](https://arxiv.org/abs/2109.00984) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
+- **Fast.** MPC protocols compile into fused XLA kernels, with architecture-aware 64-bit ring matmuls (INT8 TensorCore / TPU MXU, FP64 4-limb GEMM, or Apple Silicon Metal `uint64` / Accelerate AMX), AES-NI / ARM64 Crypto and Metal ChaCha FSS key generation and evaluation (4-way interleaved, OpenMP/pthreads-parallel on CPU), asynchronous micro-batch software pipelining (`prix.distributed.pipeline`), and intra-party multi-device sharding (`prix.distributed.sharding`). No per-operation Python overhead.
+- **Every method, one API.** PriX's default single-DCF `spline` gates and $N$-party `step` preset plus [SIGMA](https://doi.org/10.56553/popets-2024-0107), [FuseFSS](https://arxiv.org/abs/2606.09551), [Wave](https://doi.org/10.56553/popets-2025-0083), [Grotto](https://doi.org/10.1145/3576915.3623147), [Curl](https://eprint.iacr.org/2024/1127), [PUMA](https://arxiv.org/abs/2307.12533)-style polynomials, [SHAFT](https://www.ndss-symposium.org/ndss-paper/shaft-secure-handy-accurate-and-fast-transformer-inference/) and [CrypTen](https://arxiv.org/abs/2109.00984) are one `mode=` argument away, so comparing papers fairly is a `for` loop, not a port.
 <!-- generated:fss_claim:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
 <!-- generated:fss_claim:end -->
@@ -44,7 +44,7 @@ if __name__ == "__main__":  # prix.run spawns processes that re-import this file
 ```bash
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
-Python 3.10–3.13; JAX on CPU, CUDA (`pip install "jax[cuda12]"`) or TPU (bit-exact int8 ring kernels, one chip per party; see [PriX on TPU](docs/tpu.md)). Optional extras: `pip install -e ".[torch,test,lint]"` for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc`) builds the AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
+Python 3.10–3.13; runs on CPU, NVIDIA GPU (`pip install "jax[cuda12]"`), Google TPU (bit-exact int8 ring kernels, one chip per party), and Apple Silicon (`device="metal"`, native Metal/Accelerate kernels compiled on first use with Apple Clang); see [Supported hardware](docs/hardware.md). Optional extras: `pip install -e ".[torch,test,lint]"` for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc` / `clang`) builds the native AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
 
 ## Quickstart
 
@@ -64,6 +64,7 @@ if __name__ == "__main__":
         "fusefss",
         "wave",
         "grotto",
+        "step",
         "curl",
         "poly",
         "shaft",
@@ -136,14 +137,15 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
 | Migrating from [PyTorch](docs/migrate_pytorch.md) · [JAX](docs/migrate_jax.md) · [CrypTen](docs/migrate_crypten.md) | Converting models, API equivalents, and what changes under MPC. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
+| [Extending PriX](docs/extending_prix.md) | 1-file protocol plugins (`@register_approximation`, `@register_correlation`, `register_preset`), `prix.simulate()`, `breakdown()`, `estimate_cost()`, and `diff_plaintext()`. |
 | [Benchmarks](docs/benchmarks.md) | CPU/GPU speedups, FSS protocol study with key sizes (not yet regenerated with the current code). Reproduce with `benchmarks/run_studies.sh`; every number traces to a results file ([provenance](docs/provenance.md)). |
 | [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |
 | [Multi-device & GCP](docs/gcp_multidevice.md) | Intra-party multi-GPU/TPU sharding (`prix.distributed.sharding`, `prix.nn.sharded`) and multi-instance GCP deployments. |
 | [Dealers (online, offline, files)](docs/dealer.md) | Online dealer vs. offline dealer vs. bundle files vs. simulated dealer; public traces, single-use bundles shipped as files or over TCP, masked static weights, offline costs. |
-| [PriX on TPU](docs/tpu.md) | int8-digit ring kernels, per-party chip placement, `prix.diagnostics.profiling`, [TPU Colab](examples/08_colab_tpu.ipynb). |
+| [Supported hardware](docs/hardware.md) | CPU, NVIDIA GPU (CUDA), Google TPU, and Apple Silicon (Metal / Accelerate): bit-exact ring kernels, per-party placement, mixed-backend runs, and `prix.diagnostics.profiling`. |
 | [Security](docs/security.md) | Threat model, dealer sources, PRGs, `prix.security_profile()`, transport, HE and input-range caveats. |
 | [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`, `prix.distributed.pipeline`. |
-| [Tutorials](examples/README.md) *(local CPU or Colab)* | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Real Hugging Face model](examples/04_real_model_accuracy.ipynb) · [05 Private training](examples/05_private_training.ipynb) |
+| [Tutorials](examples/README.md) *(local CPU or Colab)* | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Real Hugging Face model](examples/04_real_model_accuracy.ipynb) · [05 Private training](examples/05_private_training.ipynb) · [09 Research workbench](examples/09_research_workbench.ipynb) |
 | Colab GPU & TPU demos | [06 Protocols on GPU](examples/06_colab_protocols_gpu.ipynb) · [07 PriX vs. CrypTen on GPU](examples/07_colab_prix_vs_crypten_gpu.ipynb) · [08 TPU](examples/08_colab_tpu.ipynb) |
 
 Tests & lint: `make test`, `make lint` / `make format`; see [CONTRIBUTING.md](CONTRIBUTING.md).
