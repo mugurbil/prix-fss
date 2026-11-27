@@ -5073,7 +5073,7 @@ def test_plot_tradeoff_aliases_extrapolated_and_cmp_micro_online_only(
     )
     assert p_cmp.returncode == 0, p_cmp.stderr
     tex = (td_cmp / "cmp_micro.tex").read_text()
-    assert "Offline ms ($N{=}2$)" in tex
+    assert "Local off.\\ ms ($N{=}2$)" in tex
     assert "Online LAN ms ($N{=}2$)" in tex
     assert "Online WAN ms ($N{=}2$)" in tex
     assert "Preproc.\\ B ($N{=}2$ / $N{=}3$)" in tex
@@ -5291,6 +5291,8 @@ def test_cmp_rowmax_table_and_driver(tmp_path):
     doc = {
         "wan/N2/step_2r": _var("wan", 2, "step_2r", 14, 9.15625, 1206.5, 0.325),
         "wan/N3/step_2r": _var("wan", 3, "step_2r", 14, 18.3125, 1206.5, 0.344),
+        "wan/N2/edabit": _var("wan", 2, "edabit", 63, 46.6875, 79.75, 1.38),
+        "wan/N3/edabit": _var("wan", 3, "edabit", 63, 93.375, 79.75, 1.42),
         "wan/N2/gmw": _var("wan", 2, "gmw", 70, 198.4375, 317.625, 1.557),
         "wan/N3/gmw": _var("wan", 3, "gmw", 119, 714.375, 579.5625, 2.611),
     }
@@ -5298,11 +5300,247 @@ def test_cmp_rowmax_table_and_driver(tmp_path):
     assert p.returncode == 0, p.stderr
     tex = (td / "cmp_rowmax.tex").read_text()
     assert "Rounds ($N{=}2$ / $N{=}3$)" in tex
+    assert "Online B / row ($N{=}2$, per peer)" in tex
+    assert "Preproc.\\ B / row ($N{=}2$ / $N{=}3$)" in tex
     assert "WAN ms ($N{=}2$) & WAN ms ($N{=}3$)" in tex
     # Per-row bytes = per-entry bytes * 128; round-half-up formatting.
     assert r"$\Pi_{\mathsf{Cmp}}$ (2-round) & 14 & 1172.0 & 154432.0" in tex
-    assert "GMW carry-lookahead & 70 / 119 & 25400.0" in tex
+    assert "edaBit carry tree & 63 & 5976.0 & 10208.0 & 1380.0 & 1420.0" in tex
+    assert "GMW carry-lookahead & 70 / 119 & 25400.0 & 40656.0 / 74184.0" in tex
     assert "& 325.0 & 344.0" in tex
+
+
+def test_cmp_gate_and_scale_tables(tmp_path):
+    """benchmark_comparisons gate op and make_tables cmp_scale / cmp_parties."""
+    import benchmark_comparisons as bc
+    import benchmark_comparisons_scale as bcs
+
+    assert "gate" in bc.OPS
+    x = np.array([-10.0, -3.0, 2.0, 12.0], dtype=np.float32)
+    assert np.allclose(bc._ref("gate", x), [-10.0, -2.0, 1.0, 0.0])
+    assert bcs.DEALER_BYTES_PER_ELEM["step_2r"] == 824.0
+    assert bcs.DEALER_BYTES_PER_ELEM["malten4_4in"] == 45.625
+    assert bcs.DEALER_BYTES_PER_ELEM["edabit"] == 26.75
+
+    env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "prg": {"fss_prg_effective": "aes128", "secure": True},
+        "cpu": "TestCPU",
+    }
+
+    def _bvar(net, b, backend, key_b, t_on, t_dlr):
+        return {
+            "kind": "batch",
+            "network": net,
+            "parties": 3,
+            "batch_size": b,
+            "backend": backend,
+            "_env": env,
+            "ops": {
+                "ltz": {
+                    "rounds": 2 if backend == "step_2r" else 8,
+                    "online_bytes_per_elem": 18.25,
+                    "key_bytes_per_elem": key_b,
+                    "time_s": t_on,
+                    "time_dealer_xfer_s": t_dlr,
+                    "time_total_pipelined_s": t_on + t_dlr,
+                }
+            },
+        }
+
+    def _pvar(net, n, backend, rds, on_b, t_s):
+        return {
+            "kind": "parties",
+            "network": net,
+            "parties": n,
+            "n": 4096,
+            "backend": backend,
+            "_env": env,
+            "ops": {
+                "ltz": {
+                    "rounds": rds,
+                    "online_bytes_per_elem": on_b,
+                    "key_bytes_per_elem": 840.0,
+                    "time_s": t_s,
+                }
+            },
+        }
+
+    doc = {
+        "batch/lan/N3/b256/step_2r": _bvar(
+            "lan", 256, "step_2r", 840.0, 0.001, 0.0005
+        ),
+        "batch/wan/N3/b256/step_2r": _bvar(
+            "wan", 256, "step_2r", 840.0, 0.055, 0.037
+        ),
+        "batch/lan/N3/b4096/step_2r": _bvar(
+            "lan", 4096, "step_2r", 840.0, 0.002, 0.003
+        ),
+        "batch/wan/N3/b4096/step_2r": _bvar(
+            "wan", 4096, "step_2r", 840.0, 0.058, 0.290
+        ),
+        "parties/lan/N2/step_2r": _pvar("lan", 2, "step_2r", 2, 9.125, 0.0018),
+        "parties/lan/N8/step_2r": _pvar("lan", 8, "step_2r", 2, 63.875, 0.0032),
+        "parties/wan/N2/step_2r": _pvar("wan", 2, "step_2r", 2, 9.125, 0.052),
+        "parties/wan/N8/step_2r": _pvar("wan", 8, "step_2r", 2, 63.875, 0.068),
+    }
+    p, td = _run_make_tables(tmp_path, {"comparisons_scale_cpu_test.json": doc})
+    assert p.returncode == 0, p.stderr
+    scale_tex = (td / "cmp_scale.tex").read_text()
+    assert "Batch $b$" in scale_tex
+    assert "256 &" in scale_tex and "4,096 &" in scale_tex
+    assert "55.0 & 37.0 & 92.0" in scale_tex
+    parties_tex = (td / "cmp_parties.tex").read_text()
+    assert "Online B ($N{=}2$) & Online B ($N{=}8$)" in parties_tex
+    assert "9.13 & 63.88 & 1.8 & 3.2 & 52.0 & 68.0" in parties_tex
+
+
+def _edabit_baseline_worker(backend="edabit", bits=48):
+    """Module-level worker verifying edaBit/malten4/4-in baselines & costs."""
+    if BENCH not in sys.path:
+        sys.path.insert(0, BENCH)
+    import edabit_baseline
+
+    import prix
+
+    prix.set_mode(
+        "poly", overrides={"mpc.cmp": backend, "mpc.cmp_bits": int(bits)}
+    )
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    ws = c.get_world_size()
+    rng = np.random.RandomState(42)
+    n = 128
+    x_np = rng.uniform(-500.0, 500.0, size=n).astype(np.float32)
+    x = prix.array(x_np, src=0)
+
+    c.reset_communication_stats()
+    prix.dealer.reset_preproc_stats()
+    ltz = prix.comparisons.ltz(x)
+    ltz_rounds = c.comm_rounds
+    ltz_bytes = c.comm_bytes / n
+    ltz_preproc = prix.dealer.get_preproc_stats()["bytes"] / n
+    np.testing.assert_allclose(
+        np.asarray(ltz.reveal()), (x_np < 0).astype(np.float64), atol=0
+    )
+
+    c.reset_communication_stats()
+    prix.dealer.reset_preproc_stats()
+    rel, ltz2 = prix.comparisons.relu(x, return_ltz=True)
+    relu_rounds = c.comm_rounds
+    relu_bytes = c.comm_bytes / n
+    relu_preproc = prix.dealer.get_preproc_stats()["bytes"] / n
+    np.testing.assert_allclose(
+        np.asarray(ltz2.reveal()), (x_np < 0).astype(np.float64), atol=0
+    )
+    np.testing.assert_allclose(
+        np.asarray(rel.reveal(), dtype=np.float64) / (1 << rel.precision),
+        np.maximum(x_np, 0.0),
+        atol=1e-4,
+    )
+
+    raw = rng.randint(-(1 << 40), 1 << 40, size=n, dtype=np.int64)
+    xr = prix.Array.from_shares(
+        raw if c.get_rank() == 0 else np.zeros_like(raw), precision=16
+    )
+    trunc_map = {
+        "edabit": edabit_baseline.edabit_trunc,
+        "malten4": edabit_baseline.malten4_trunc,
+        "malten4_4in": edabit_baseline.malten4_4in_trunc,
+    }
+    trunc_fn = trunc_map[backend]
+    c.reset_communication_stats()
+    prix.dealer.reset_preproc_stats()
+    tr_r = trunc_fn(xr, 16, round_nearest=True)
+    trunc_rounds = c.comm_rounds
+    trunc_bytes = c.comm_bytes / n
+    trunc_preproc = prix.dealer.get_preproc_stats()["bytes"] / n
+    tr_f = trunc_fn(xr, 16, round_nearest=False)
+    np.testing.assert_array_equal(
+        np.asarray(c.all_reduce(tr_r.share)), (raw + (1 << 15)) >> 16
+    )
+    np.testing.assert_array_equal(
+        np.asarray(c.all_reduce(tr_f.share)), raw >> 16
+    )
+
+    return {
+        "ws": ws,
+        "ltz": (ltz_rounds, ltz_bytes, ltz_preproc),
+        "relu": (relu_rounds, relu_bytes, relu_preproc),
+        "trunc": (trunc_rounds, trunc_bytes, trunc_preproc),
+    }
+
+
+def test_edabit_baseline_online_and_simulated():
+    """edaBit, Malten4 & 4-in AND baselines match outputs and costs."""
+    if BENCH not in sys.path:
+        sys.path.insert(0, BENCH)
+    import edabit_baseline  # noqa: F401
+
+    import prix
+
+    expected = {
+        ("edabit", 48): (
+            (8, 29.625, 56.375),
+            (9, 45.625, 80.375),
+            (6, 14.625, 43.875),
+        ),
+        ("malten4", 48): (
+            (6, 12.625, 44.5),
+            (7, 28.625, 68.5),
+            (4, 9.125, 41.125),
+        ),
+        ("malten4_4in", 48): (
+            (4, 11.625, 49.25),
+            (5, 27.625, 73.25),
+            (3, 9.0, 42.375),
+        ),
+        ("malten4_4in", 64): (
+            (4, 12.875, 62.0),
+            (5, 28.875, 86.0),
+            (3, 9.0, 42.375),
+        ),
+    }
+    for (backend, bits), (exp_ltz, exp_relu, exp_trunc) in expected.items():
+        for ws in (2, 3):
+            # Default online dealer.
+            res_on = prix.run(
+                _edabit_baseline_worker,
+                backend,
+                bits,
+                world_size=ws,
+                mode="poly",
+                transport="shm",
+            )
+            assert res_on["ltz"] == (
+                exp_ltz[0],
+                exp_ltz[1] * (ws - 1),
+                exp_ltz[2],
+            )
+            assert res_on["relu"] == (
+                exp_relu[0],
+                exp_relu[1] * (ws - 1),
+                exp_relu[2],
+            )
+            assert res_on["trunc"] == (
+                exp_trunc[0],
+                exp_trunc[1] * (ws - 1),
+                exp_trunc[2],
+            )
+            # Opted-in simulated dealer parity.
+            with prix.cfg.temp_override(
+                {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
+            ):
+                res_sim = prix.run(
+                    _edabit_baseline_worker,
+                    backend,
+                    bits,
+                    world_size=ws,
+                    mode="poly",
+                    transport="shm",
+                )
+            assert res_sim == res_on
 
 
 def test_pareto_sweep_variants_are_valid():

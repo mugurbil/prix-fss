@@ -3640,10 +3640,18 @@ _BLOCK_RE = re.compile(r"<!-- generated:([A-Za-z0-9_]+):begin -->")
 CMP_BACKENDS = [
     ("step_2r", r"$\Pi_{\mathsf{Cmp}}$ (2-round)"),
     ("step_3r", r"$\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round)"),
+    ("malten4_4in", r"4-in AND ($\nu = 4$)"),
+    ("malten4", r"Malten et al.\ ($\nu = 4$)"),
+    ("edabit", "edaBit carry tree"),
     ("gmw", "GMW carry-lookahead"),
     ("fss", "DCF (FSS, $N = 2$)"),
 ]
-CMP_OPS = [("ltz", "sign"), ("relu", "ReLU"), ("trunc", "trunc.")]
+CMP_OPS = [
+    ("ltz", "sign"),
+    ("relu", "ReLU"),
+    ("gate", "gate"),
+    ("trunc", "trunc."),
+]
 
 
 def _fmt_rhu(val, ndigits):
@@ -3655,19 +3663,24 @@ def _fmt_rhu(val, ndigits):
     return str(Decimal(str(float(val))).quantize(q, rounding=ROUND_HALF_UP))
 
 
-def cmp_micro_table(d, name="comparisons_cpu.json"):
-    r"""Write paper/tables/cmp_micro.tex for paper/comparison.tex.
+def cmp_micro_table(
+    d,
+    name="comparisons_cpu.json",
+    out_file="cmp_micro.tex",
+    table_id="tab:cmp_micro",
+):
+    r"""Write paper/tables/<out_file> for paper/comparison.tex.
 
     One row per (backend, op) from benchmark_comparisons.py: rounds, online
     bytes sent per party, materialized preprocessing storage per party,
-    optional offline generation time (when run with --online-only), and median
-    wall-clock latency on emulated LAN and WAN across the measured party
+    optional local offline generation time (when run with --online-only), and
+    median wall-clock latency on emulated LAN and WAN across the measured party
     counts N.
     """
     if not d:
         return
     entries = variant_entries(d)
-    if not guard("tab:cmp_micro", entries):
+    if not guard(table_id, entries):
         return
 
     def get(net, n, backend, op):
@@ -3746,7 +3759,7 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
     if not lines:
         return
     prov_row(
-        "tab:cmp_micro (comparison paper)",
+        f"{table_id} (comparison paper)",
         "benchmark_comparisons.py",
         d,
         fallback_file=f"results/{name}",
@@ -3756,7 +3769,7 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
     preproc_hdr = (
         f"Preproc.\\ B ({p_hdr})" if preproc_varies else r"Preproc.\ B"
     )
-    off_hdr = [f"Offline ms ($N{{=}}{parties[0]}$)"] if has_offline else []
+    off_hdr = [f"Local off.\\ ms ($N{{=}}{parties[0]}$)"] if has_offline else []
     lan_prefix = "Online LAN" if has_offline else "LAN"
     wan_prefix = "Online WAN" if has_offline else "WAN"
     head_cols = (
@@ -3774,7 +3787,7 @@ def cmp_micro_table(d, name="comparisons_cpu.json"):
     n_num = len(head_cols) - 2
     head = " & ".join(head_cols) + " \\\\\n\\midrule\n"
     write(
-        os.path.join(TABLES, "cmp_micro.tex"),
+        os.path.join(TABLES, out_file),
         tabular("@{}ll" + "r" * n_num + "@{}", head + "\n".join(lines) + "\n"),
     )
 
@@ -3808,6 +3821,7 @@ def cmp_rowmax_table(d, name="comparisons_cpu.json"):
         net for net in ("lan", "wan") if any(k.startswith(f"{net}/") for k in d)
     ]
     lines = []
+    preproc_varies = False
     for backend, label in CMP_BACKENDS:
         refs = [
             next(
@@ -3827,11 +3841,19 @@ def cmp_rowmax_table(d, name="comparisons_cpu.json"):
         r_vals = [str(int(r["rounds"])) if r else "--" for r in refs]
         r_non = [x for x in r_vals if x != "--"]
         rounds_s = r_non[0] if len(set(r_non)) <= 1 else " / ".join(r_vals)
+        p_vals = [
+            _fmt_rhu(r["key_bytes_per_elem"] * row_len, 1) if r else "--"
+            for r in refs
+        ]
+        p_non = [x for x in p_vals if x != "--"]
+        if len(set(p_non)) > 1:
+            preproc_varies = True
+        preproc_s = p_non[0] if len(set(p_non)) <= 1 else " / ".join(p_vals)
         cols = [
             label,
             rounds_s,
             _fmt_rhu(ref["online_bytes_per_elem"] * row_len, 1),
-            _fmt_rhu(ref["key_bytes_per_elem"] * row_len, 1),
+            preproc_s,
         ]
         for net in nets:
             for n in parties:
@@ -3853,11 +3875,16 @@ def cmp_rowmax_table(d, name="comparisons_cpu.json"):
     )
     p_hdr = " / ".join(f"$N{{=}}{n}$" for n in parties)
     n0 = parties[0]
+    preproc_hdr = (
+        f"Preproc.\\ B / row ({p_hdr})"
+        if preproc_varies
+        else r"Preproc.\ B / row"
+    )
     head_cols = [
         "Protocol",
         f"Rounds ({p_hdr})",
-        f"Online B / row ($N{{=}}{n0}$)",
-        r"Preproc.\ B / row",
+        f"Online B / row ($N{{=}}{n0}$, per peer)",
+        preproc_hdr,
     ]
     for net in nets:
         head_cols += [f"{net.upper()} ms ($N{{=}}{n}$)" for n in parties]
@@ -3866,6 +3893,202 @@ def cmp_rowmax_table(d, name="comparisons_cpu.json"):
         os.path.join(TABLES, "cmp_rowmax.tex"),
         tabular(
             "@{}l" + "r" * (len(head_cols) - 1) + "@{}",
+            head + "\n".join(lines) + "\n",
+        ),
+    )
+
+
+def cmp_scale_table(d, name="comparisons_scale_cpu.json"):
+    r"""Write paper/tables/cmp_scale.tex for paper/comparison.tex.
+
+    Batch-size and seed-compressed dealer-transfer scaling at N = batch_parties
+    on ``ltz`` (sign) from benchmark_comparisons_scale.py.
+    """
+    if not d:
+        return
+    batch_items = {
+        k: v
+        for k, v in d.items()
+        if isinstance(v, dict) and v.get("kind") == "batch"
+    }
+    if not batch_items:
+        return
+    entries = variant_entries(batch_items)
+    if not guard("tab:cmp_scale", entries):
+        return
+
+    batch_sizes = sorted({int(v["batch_size"]) for v in batch_items.values()})
+    n_p = sorted({int(v["parties"]) for v in batch_items.values()})[0]
+    has_lan = any(v.get("network") == "lan" for v in batch_items.values())
+    has_wan = any(v.get("network") == "wan" for v in batch_items.values())
+
+    def get(net, b, backend):
+        v = batch_items.get(f"batch/{net}/N{n_p}/b{b}/{backend}") or {}
+        return (v.get("ops") or {}).get("ltz")
+
+    def ms(st, key="time_s"):
+        return (
+            "--"
+            if (not st or st.get(key) is None)
+            else _fmt_rhu(st[key] * 1e3, 1)
+        )
+
+    lines = []
+    scale_backends = [
+        (b, lbl)
+        for b, lbl in CMP_BACKENDS
+        if any(
+            get(net, bs, b) is not None
+            for bs in batch_sizes
+            for net in ("local", "lan", "wan")
+        )
+    ]
+    for bi, b in enumerate(batch_sizes):
+        if bi > 0:
+            lines.append(r"\midrule")
+        for idx, (backend, label) in enumerate(scale_backends):
+            st_ref = next(
+                (
+                    get(net, b, backend)
+                    for net in ("wan", "lan", "local")
+                    if get(net, b, backend) is not None
+                ),
+                None,
+            )
+            if st_ref is None:
+                continue
+            pre_mb = _fmt_rhu(st_ref["key_bytes_per_elem"] * b / (1024**2), 2)
+            row = [f"{b:,}" if idx == 0 else "", label, pre_mb]
+            if has_lan:
+                row.append(ms(get("lan", b, backend), "time_s"))
+            if has_wan:
+                st_w = get("wan", b, backend)
+                row.append(ms(st_w, "time_s"))
+                row.append(ms(st_w, "time_dealer_xfer_s"))
+                row.append(ms(st_w, "time_total_pipelined_s"))
+            lines.append(" & ".join(row) + " \\\\")
+    if not lines:
+        return
+    prov_row(
+        "tab:cmp_scale (comparison paper)",
+        "benchmark_comparisons_scale.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    head_cols = ["Batch $b$", "Protocol", "Preproc.\\ MB"]
+    if has_lan:
+        head_cols.append("LAN on.\\ ms")
+    if has_wan:
+        head_cols.extend(["WAN on.\\ ms", "WAN dlr.\\ ms", "WAN on.+dlr.\\ ms"])
+    head = " & ".join(head_cols) + " \\\\\n\\midrule\n"
+    write(
+        os.path.join(TABLES, "cmp_scale.tex"),
+        tabular(
+            "@{}rl" + "r" * (len(head_cols) - 2) + "@{}",
+            head + "\n".join(lines) + "\n",
+        ),
+    )
+
+
+def cmp_parties_table(d, name="comparisons_scale_cpu.json"):
+    r"""Write paper/tables/cmp_parties.tex for paper/comparison.tex.
+
+    Party-count scaling up to N = 8 on ``ltz`` and ``relu`` from
+    benchmark_comparisons_scale.py.
+    """
+    if not d:
+        return
+    party_items = {
+        k: v
+        for k, v in d.items()
+        if isinstance(v, dict) and v.get("kind") == "parties"
+    }
+    if not party_items:
+        return
+    entries = variant_entries(party_items)
+    if not guard("tab:cmp_parties", entries):
+        return
+
+    parties = sorted({int(v["parties"]) for v in party_items.values()})
+    has_lan = any(v.get("network") == "lan" for v in party_items.values())
+    has_wan = any(v.get("network") == "wan" for v in party_items.values())
+    ops = [
+        (op, lbl)
+        for op, lbl in CMP_OPS
+        if any(op in (v.get("ops") or {}) for v in party_items.values())
+    ]
+
+    def get(net, n, backend, op):
+        v = party_items.get(f"parties/{net}/N{n}/{backend}") or {}
+        return (v.get("ops") or {}).get(op)
+
+    def ms(st):
+        return (
+            "--"
+            if (not st or st.get("time_s") is None)
+            else _fmt_rhu(st["time_s"] * 1e3, 1)
+        )
+
+    lines = []
+    n_lo, n_hi = parties[0], parties[-1]
+    for backend, label in CMP_BACKENDS:
+        for op, op_label in ops:
+            refs = [
+                next(
+                    (
+                        get(net, n, backend, op)
+                        for net in ("wan", "lan", "local")
+                        if get(net, n, backend, op) is not None
+                    ),
+                    None,
+                )
+                for n in parties
+            ]
+            ref = next((r for r in refs if r is not None), None)
+            if ref is None:
+                continue
+            row = [
+                label,
+                op_label,
+                str(int(ref["rounds"])),
+                _fmt_rhu(refs[0]["online_bytes_per_elem"], 2)
+                if refs[0]
+                else "--",
+                _fmt_rhu(refs[-1]["online_bytes_per_elem"], 2)
+                if refs[-1]
+                else "--",
+            ]
+            if has_lan:
+                row.extend(ms(get("lan", n, backend, op)) for n in parties)
+            if has_wan:
+                row.extend(ms(get("wan", n, backend, op)) for n in parties)
+            lines.append(" & ".join(row) + " \\\\")
+    if not lines:
+        return
+    prov_row(
+        "tab:cmp_parties (comparison paper)",
+        "benchmark_comparisons_scale.py",
+        d,
+        fallback_file=f"results/{name}",
+        entries=entries,
+    )
+    head_cols = [
+        "Protocol",
+        "Op",
+        "Rounds",
+        f"Online B ($N{{=}}{n_lo}$)",
+        f"Online B ($N{{=}}{n_hi}$)",
+    ]
+    if has_lan:
+        head_cols.extend(f"LAN ms ($N{{=}}{n}$)" for n in parties)
+    if has_wan:
+        head_cols.extend(f"WAN ms ($N{{=}}{n}$)" for n in parties)
+    head = " & ".join(head_cols) + " \\\\\n\\midrule\n"
+    write(
+        os.path.join(TABLES, "cmp_parties.tex"),
+        tabular(
+            "@{}ll" + "r" * (len(head_cols) - 2) + "@{}",
             head + "\n".join(lines) + "\n",
         ),
     )
@@ -4125,6 +4348,15 @@ def main(argv=None):
     decomp_external_table()
     cmp_micro_table(load("comparisons_cpu.json"))
     cmp_rowmax_table(load("comparisons_cpu.json"))
+    cmp_micro_table(
+        load("comparisons_64_cpu.json"),
+        name="comparisons_64_cpu.json",
+        out_file="cmp_64.tex",
+        table_id="tab:cmp_64",
+    )
+    d_cmp_scale = load("comparisons_scale_cpu.json")
+    cmp_scale_table(d_cmp_scale)
+    cmp_parties_table(d_cmp_scale)
     pareto_d = load("fss_pareto_cpu.json")
     if pareto_d and guard("fig:pareto", variant_entries(pareto_d)):
         prov_row(

@@ -9,14 +9,17 @@
 
 Measures standalone comparison primitives for N in --parties on identical
 inputs, with a simulated dealer (cost measurement only):
-  step_2r   2-round Pi_Cmp (ring monomials, mpc.cmp = step_2r)
-  step_3r   3-round Pi_Cmp^(3) (merged F_2 values + daBit, mpc.cmp = step_3r)
-  gmw       8-round GMW carry-lookahead circuit (mpc.cmp = gmw)
-  fss       2-party DCF comparison (mode sigma, N = 2 only)
+  step_2r      2-round Pi_Cmp (ring monomials, mpc.cmp = step_2r)
+  step_3r      3-round Pi_Cmp^(3) (merged F_2 + daBit, mpc.cmp = step_3r)
+  malten4_4in  4-round nu=4 Mobius chunks + 4-input AND tree + daBit
+  malten4      6-round Malten et al. P^{logR, nu=4} (Mobius + tree + daBit)
+  edabit       8-round edaBit + binary prefix-borrow tree + daBit (any N >= 2)
+  gmw          GMW carry-lookahead circuit (mpc.cmp = gmw; full A2B)
+  fss          2-party DCF comparison (mode sigma, N = 2 only)
 All comparisons use n = --bits (mpc.cmp_bits / mpc.fss_bits). Operations:
   ltz       1{x < 0}
   relu      (max(x, 0), 1{x < 0}) fused
-  trunc     faithful deterministic truncation by 16 bits (Step & FSS/SIGMA ARS)
+  trunc     faithful deterministic truncation by 16 bits (Step, edaBit & FSS)
   rowmax    Softmax row max over rows of 128 entries (7-level pairwise max tree;
             per-element costs are per input entry)
 
@@ -41,15 +44,25 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import benchmark_fss_modes as _fm  # noqa: E402
+import edabit_baseline as _edabit  # noqa: E402, F401
 import provenance  # noqa: E402
 
 import prix  # noqa: E402
 from prix.config import cfg  # noqa: E402
 
-BACKENDS = ("step_2r", "step_3r", "gmw", "fss")
-OPS = ("ltz", "relu", "trunc", "rowmax")
+BACKENDS = (
+    "step_2r",
+    "step_3r",
+    "malten4_4in",
+    "malten4",
+    "edabit",
+    "gmw",
+    "fss",
+)
+OPS = ("ltz", "relu", "gate", "trunc", "rowmax")
 NETWORKS = ("local", "lan", "wan")
 TRUNC_SHIFT = 16
+GATE_WIDTH = 8.0
 # rowmax: Softmax max over rows of this length (a log2(L)-level max tree).
 ROWMAX_L = 128
 # prix.dealer._acct_fss_key omits the 128-bit DCF root seed (seed-derivable),
@@ -100,10 +113,29 @@ def _op_fn(op, backend, x):
         return lambda: comparisons.ltz(x)
     if op == "relu":
         return lambda: comparisons.relu(x, return_ltz=True)[0]
+    if op == "gate":
+
+        def _gate():
+            _is_neg, in_band, neg_part = comparisons.ltz_and_abs_lt(
+                x, GATE_WIDTH, return_neg_part=True
+            )
+            # Local combination (zero comm) keeps all gate outputs live and
+            # lets _timed verify both x * 1{x < 0} and 1{|x| < GATE_WIDTH}.
+            return neg_part + in_band
+
+        return _gate
     if backend == "fss":
         from prix import fss
 
         return lambda: fss.sigma_ars_trunc(x, TRUNC_SHIFT, round_nearest=True)
+    if backend == "edabit":
+        return lambda: _edabit.edabit_trunc(x, TRUNC_SHIFT, round_nearest=True)
+    if backend == "malten4_4in":
+        return lambda: _edabit.malten4_4in_trunc(
+            x, TRUNC_SHIFT, round_nearest=True
+        )
+    if backend == "malten4":
+        return lambda: _edabit.malten4_trunc(x, TRUNC_SHIFT, round_nearest=True)
     from prix import step
 
     return lambda: step.step_ars(
@@ -117,6 +149,10 @@ def _ref(op, x_np):
         return (x < 0).astype(np.float64)
     if op == "relu":
         return np.maximum(x, 0.0)
+    if op == "gate":
+        return np.where(x < 0.0, x, 0.0) + (np.abs(x) < GATE_WIDTH).astype(
+            np.float64
+        )
     if op == "rowmax":
         return x.reshape(-1, _rowmax_len(x.size)).max(axis=1)
     return None  # trunc changes the fixed-point scale; costs only
@@ -160,6 +196,9 @@ def _party_main(args, network):
                 if op == "trunc" and backend not in (
                     "step_2r",
                     "step_3r",
+                    "malten4_4in",
+                    "malten4",
+                    "edabit",
                     "fss",
                 ):
                     continue

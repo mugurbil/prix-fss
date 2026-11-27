@@ -323,11 +323,19 @@ stage_inkling() {
 stage_comparisons() {
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --n 64 --repeats 2 --online-only $PRG_FLAGS $LOADF \
-      --out "$OUT/comparisons_cpu_${CPU}.json"
+      --out "$OUT/comparisons_cpu_${CPU}.json" || return 1
+    "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --bits 64 --backends step_2r,step_3r,malten4_4in,malten4,edabit,fss --ops ltz,relu --n 64 --repeats 2 --online-only $PRG_FLAGS $LOADF \
+      --out "$OUT/comparisons_64_cpu_${CPU}.json" || return 1
+    "$PY" benchmarks/benchmark_comparisons_scale.py --batch-parties 3 --batch-sizes 64,256 --batch-networks local --scale-parties 2,4 --scale-n 64 --scale-networks local --repeats 2 $PRG_FLAGS $LOADF \
+      --out "$OUT/comparisons_scale_cpu_${CPU}.json"
     return
   fi
   "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks local,lan,wan --n 4096 --repeats 10 --online-only $PRG_FLAGS $LOADF \
-    --out "$OUT/comparisons_cpu_${CPU}.json"
+    --out "$OUT/comparisons_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks lan,wan --bits 64 --backends step_2r,step_3r,malten4_4in,malten4,edabit,fss --ops ltz,relu --n 4096 --repeats 5 --online-only $PRG_FLAGS $LOADF \
+    --out "$OUT/comparisons_64_cpu_${CPU}.json" || return 1
+  "$PY" benchmarks/benchmark_comparisons_scale.py --batch-parties 3 --batch-sizes 256,4096,16384,65536 --batch-networks lan,wan --scale-parties 2,3,4,8 --scale-n 4096 --scale-networks lan,wan --repeats 5 $PRG_FLAGS $LOADF \
+    --out "$OUT/comparisons_scale_cpu_${CPU}.json"
 }
 
 stage_dealer() {

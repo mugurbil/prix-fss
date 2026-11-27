@@ -11,10 +11,21 @@ Verifies:
        reachable pairs.
      - Exhaustive nonexistence of any 3-value Z_{2^ell} evaluator at C = 2 for
        ell >= 3 (4 rank-4 F_2 completions -> 16 Z_4 lifts -> 0 Z_8 lifts).
-  3. Theorem 5.5: exact 2-adic invariant factors (Smith normal form) of A^o_B
+  3. Theorem 5.6: exact 2-adic invariant factors (Smith normal form) of A^o_B
      and A^o_{q xor B} over Z for C <= 4, confirming
      L_B ~= Z_{2^ell}^{2^C - 1} + Z_{2^{ell-1}}^{2^{C-1} - 1} and
      L_{q xor B} ~= Z_{2^ell}^{2^C - 1} + Z_{2^{ell-1}}^{2^{C-1}} (C >= 2).
+  4. Proposition 7.4 dealerless improvements and Section 7.4 evaluation cost:
+     - Direct recursive construction of merged F_2 values Gamma_W and m^U in
+       2^C - C - 1 ANDs (247 at C = 8).
+     - Recursive outer-product one-hot step table in ceil(log2(w)) rounds and
+       2^w - w - 1 ANDs.
+     - Exact offline Beaver AND evaluation communication for Pi^(3)_Cmp
+       (C = 8, widths (5, 6^7)): 1,344 bits/peer (336 B across 2 peers) naive,
+       and 391 bits/peer (97.75 B across 2 peers) with wire-mask reuse.
+  5. Section 7.5 MAC-weighted chunk optimization (ell = 64, sigma = 64, n = 48):
+     - Pi_Cmp^act optimal at C = 7 (12,489.625 B vs 30,729.125 B at C = 5).
+     - Pi_Cmp^(3),act optimal at C = 8 (6,165.875 B).
 """
 
 import itertools
@@ -55,6 +66,28 @@ def _mux_functions(c_chunks):
     return [mp[0]] + r_list, mp, meq
 
 
+def _rank_mod_p(mat, p=1_000_000_007):
+    """Compute exact rank of an integer matrix over F_p."""
+    a = [[int(x) % p for x in row] for row in mat]
+    rows = len(a)
+    cols = len(a[0]) if rows else 0
+    r = 0
+    for c in range(cols):
+        piv = next((i for i in range(r, rows) if a[i][c] != 0), None)
+        if piv is None:
+            continue
+        a[r], a[piv] = a[piv], a[r]
+        inv_p = pow(a[r][c], -1, p)
+        row_r = [(x * inv_p) % p for x in a[r]]
+        a[r] = row_r
+        for i in range(r + 1, rows):
+            f = a[i][c]
+            if f:
+                a[i] = [(a[i][j] - f * row_r[j]) % p for j in range(cols)]
+        r += 1
+    return r
+
+
 def verify_theorem_reachable_c(max_c=4):
     """Verify Theorem 5.3(c) for 1 <= C <= max_c."""
     for c_chunks in range(1, max_c + 1):
@@ -66,8 +99,8 @@ def verify_theorem_reachable_c(max_c=4):
 
         # Stack [1, G_0, ..., G_{k-1}] as (k + 1) x 2^(2C-1) integer matrix.
         basis = np.vstack([np.ones(n_pts, dtype=np.int64)] + g_list)
-        # Check linear independence over Q (and integrality of coefficients).
-        rank = np.linalg.matrix_rank(basis.astype(np.float64))
+        # Exact linear independence over Q (certified via full rank mod p).
+        rank = _rank_mod_p(basis)
         assert rank == expected + 1, (
             f"C={c_chunks}: rank {rank} != {expected + 1}"
         )
@@ -361,7 +394,7 @@ def _snf_2adic_valuations(mat, max_v=4):
 
 
 def verify_theorem_ring_borrow(max_c=4):
-    """Verify Theorem 5.5 (2-adic SNF of A^o_B and A^o_{q xor B})."""
+    """Verify Theorem 5.6 (2-adic SNF of A^o_B and A^o_{q xor B})."""
     for c_chunks in range(1, max_c + 1):
         n_vars = 2 * c_chunks - 1
         # Build A^o_B rows using the Horner coefficient recurrence (eq. 10).
@@ -390,7 +423,7 @@ def verify_theorem_ring_borrow(max_c=4):
         else:
             exp_qb = [0] * ((1 << c_chunks) - 1) + [1] * (1 << (c_chunks - 1))
         assert vals_qb == exp_qb, f"C={c_chunks} q^B: {vals_qb} != {exp_qb}"
-    print(f"[OK] Theorem 5.5 SNF invariant factors verified for C = 1..{max_c}")
+    print(f"[OK] Theorem 5.6 SNF invariant factors verified for C = 1..{max_c}")
 
 
 def verify_z4_witnesses():
@@ -419,7 +452,7 @@ def verify_z4_witnesses():
         n_reach = 0
         for ei, e in enumerate(pts):
             for mi, m in enumerate(pts):
-                y = tuple(a ^ b for a, b in zip(e, m))
+                y = tuple(a ^ b for a, b in zip(e, m, strict=True))
                 y_lt, y_eq = y[:c_chunks], y[c_chunks:]
                 if any(y_lt[i] and y_eq[i - 1] for i in range(1, c_chunks)):
                     continue
@@ -427,9 +460,8 @@ def verify_z4_witnesses():
                 for q in (0, 1) if with_q else (0,):
                     col = 2 * mi + q if with_q else mi
                     want = (q + (1 - 2 * q) * b_val) % mod
-                    got = (
-                        beta[ei] + sum(alpha[j][ei] * g[j][col] for j in range(k))
-                    ) % mod
+                    lin = sum(alpha[j][ei] * g[j][col] for j in range(k))
+                    got = (beta[ei] + lin) % mod
                     assert got == want, (fname, e, m, q, got, want)
                     n_reach += 1
         print(
@@ -438,12 +470,194 @@ def verify_z4_witnesses():
         )
 
 
+def verify_dealerless_improvements():
+    """Verify Proposition 7.4 dealerless recurrences (Gamma_W and one-hot)."""
+    # 1. Direct recursive Gamma_W uses 2^(C-1) - 1 ANDs (total 2^C - C - 1).
+    for c_chunks in range(1, 7):
+        n_vars = 2 * c_chunks - 1
+        n_pts = 1 << n_vars
+        idx = np.arange(n_pts, dtype=np.int64)
+        mlt = [(idx >> i) & 1 for i in range(c_chunks)]
+        meq = [(idx >> (c_chunks + i)) & 1 for i in range(c_chunks - 1)]
+
+        # Inductive construction: keys are bitmasks W over {eq_1, ..., eq_{i}}.
+        gamma = {0: mlt[0]}
+        ands = 0
+        for i in range(1, c_chunks):
+            bit_i = 1 << (i - 1)
+            nxt = {}
+            for w_mask, g_prev in gamma.items():
+                nxt[w_mask | bit_i] = g_prev
+                prod = meq[i - 1] & g_prev
+                ands += 1
+                nxt[w_mask] = (mlt[i] ^ prod) if w_mask == 0 else prod
+            gamma = nxt
+        assert ands == (1 << (c_chunks - 1)) - 1
+
+        # Compare against direct definition of Gamma_W in Theorem 5.2.
+        for w_mask in range(1 << (c_chunks - 1)):
+            iota = next(
+                (j + 1 for j in range(c_chunks - 1) if (w_mask >> j) & 1),
+                c_chunks,
+            )
+            want = np.zeros(n_pts, dtype=np.int64)
+            for i in range(iota):
+                term = mlt[i].copy()
+                for j in range(i + 1, c_chunks):
+                    if not ((w_mask >> (j - 1)) & 1):
+                        term = term & meq[j - 1]
+                want ^= term
+            assert np.array_equal(gamma[w_mask], want), (c_chunks, w_mask)
+
+    # 2. Recursive outer-product one-hot table: ceil(log2(w)) rounds, 2^w-w-1.
+    def build_onehot(bits):
+        w = len(bits)
+        if w == 1:
+            return [1 ^ bits[0], bits[0]], 0, 0
+        a = w // 2
+        b = w - a
+        oh_a, and_a, rnd_a = build_onehot(bits[:a])
+        oh_b, and_b, rnd_b = build_onehot(bits[a:])
+        na, nb = 1 << a, 1 << b
+        # Multiply (na - 1) x (nb - 1) entries; recover last row/col by parity.
+        grid = [[0] * nb for _ in range(na)]
+        for i in range(na - 1):
+            row_xor = 0
+            for j in range(nb - 1):
+                val = oh_a[i] & oh_b[j]
+                grid[i][j] = val
+                row_xor ^= val
+            grid[i][nb - 1] = oh_a[i] ^ row_xor
+        for j in range(nb):
+            col_xor = 0
+            for i in range(na - 1):
+                col_xor ^= grid[i][j]
+            grid[na - 1][j] = oh_b[j] ^ col_xor
+        flat = [grid[v & (na - 1)][v >> a] for v in range(1 << w)]
+        return flat, and_a + and_b + (na - 1) * (nb - 1), max(rnd_a, rnd_b) + 1
+
+    for w in range(1, 9):
+        exp_rounds = (w - 1).bit_length()
+        exp_ands = (1 << w) - w - 1
+        for r in range(1 << w):
+            bits = [(r >> j) & 1 for j in range(w)]
+            oh, ands, rnds = build_onehot(bits)
+            assert ands == exp_ands and rnds == exp_rounds
+            assert oh == [1 if v == r else 0 for v in range(1 << w)]
+
+    # 3. Exact offline AND-evaluation bits/peer for Pi^(3)_Cmp (C=8, (5, 6^7)).
+    def onehot_eval_bits(w):
+        if w == 1:
+            return 0, 0, 0
+        a = w // 2
+        b = w - a
+        a_and, a_naive, a_reuse = onehot_eval_bits(a)
+        b_and, b_naive, b_reuse = onehot_eval_bits(b)
+        na, nb = 1 << a, 1 << b
+        cur = (na - 1) * (nb - 1)
+        return (
+            a_and + b_and + cur,
+            a_naive + b_naive + 2 * cur,
+            a_reuse + b_reuse + (na - 1) + (nb - 1),
+        )
+
+    widths = [5] + [6] * 7
+    oh_ands = sum(onehot_eval_bits(w)[0] for w in widths)
+    oh_naive = sum(onehot_eval_bits(w)[1] for w in widths)
+    oh_reuse = sum(onehot_eval_bits(w)[2] for w in widths)
+    assert (oh_ands, oh_naive, oh_reuse) == (425, 850, 200)
+    c_chunks = 8
+    mono_ands = (1 << c_chunks) - c_chunks - 1
+    mono_naive = 2 * mono_ands
+    # Wire-mask reuse: C-1 singletons m_{eq_1..7}, deg>=2 m^U not containing
+    # eq_{C-1} (2^{C-2} - 1 - (C - 2)), and all Gamma^{(0..C-2)} (2^{C-1} - 1).
+    mono_reuse = (
+        (c_chunks - 1)
+        + ((1 << (c_chunks - 2)) - 1 - (c_chunks - 2))
+        + ((1 << (c_chunks - 1)) - 1)
+    )
+    assert (mono_ands, mono_naive, mono_reuse) == (247, 494, 191)
+    assert oh_ands + mono_ands == 672
+    assert oh_naive + mono_naive == 1344
+    assert oh_reuse + mono_reuse == 391
+    print(
+        "[OK] Proposition 7.4 dealerless recurrences & Section 7.4 offline "
+        "eval verified (Gamma_W in 2^(C-1)-1 ANDs; one-hot in ceil(log2(w)) "
+        "rounds; 672 ANDs -> 1344 naive / 391 mask-reuse bits/peer)"
+    )
+
+
+def verify_active_mac_optimization():
+    """Verify Section 7.5 MAC-weighted chunk optima (n=48, ell=64, sigma=64)."""
+    span = 47
+    ring_bits = 2 * (64 + 64)  # 256 bits = 32 B per authenticated ring word
+    bit_bits = 1 + 64  # 65 bits = 8.125 B per authenticated F_2 bit
+
+    def balanced_table_bits(s, c):
+        w_lo, delta = divmod(s, c)
+        return (c - delta) * (1 << w_lo) + delta * (1 << (w_lo + 1))
+
+    # 2-round Pi_Cmp^act: table bits + (2C-1) mask bits + (1 + 3*2^(C-1)-1) ring
+    costs_2r = {}
+    for c in range(2, 11):
+        auth_bits = balanced_table_bits(span, c) + (2 * c - 1)
+        auth_rings = 1 + (3 * (1 << (c - 1)) - 1)
+        costs_2r[c] = (auth_bits * bit_bits + auth_rings * ring_bits) / 8.0
+    best_2r = min(costs_2r, key=costs_2r.get)
+    assert best_2r == 7
+    assert costs_2r[5] == 30729.125
+    assert costs_2r[7] == 12489.625
+
+    # 3-round Pi_Cmp^(3),act: table + (2^C-1) merged + (2C-1) mask + 1 daBit bit
+    # plus 2 authenticated ring words (r and arithmetic half of daBit).
+    costs_3r = {}
+    for c in range(2, 12):
+        auth_bits = (
+            balanced_table_bits(span, c) + ((1 << c) - 1) + (2 * c - 1) + 1
+        )
+        costs_3r[c] = (auth_bits * bit_bits + 2 * ring_bits) / 8.0
+    best_3r = min(costs_3r, key=costs_3r.get)
+    assert best_3r == 8
+    assert costs_3r[8] == 6165.875
+    print(
+        "[OK] Section 7.5 MAC-weighted optimization verified "
+        f"(2R opt C={best_2r}: {costs_2r[best_2r]:.3f} B vs C=5: "
+        f"{costs_2r[5]:.3f} B; 3R opt C={best_3r}: {costs_3r[best_3r]:.3f} B)"
+    )
+
+
+def verify_breakeven_table():
+    """Verify Table 4 break-even batch sizes b* at n = 48, N = 3."""
+    lan_bw_d = 0.1e-3 * (10e9 / 8.0)  # 125,000 B
+    wan_bw_d = 20e-3 * (100e6 / 8.0)  # 250,000 B
+    # (proto_r, proto_on, proto_dlr, base_r, base_on, base_dlr, lan_b, wan_b)
+    cases = [
+        (2, 9.125, 824.0, 8, 29.625, 26.75, 992, 1983),
+        (3, 10.0, 104.0, 8, 29.625, 26.75, 16447, 32895),
+        (2, 9.125, 824.0, 6, 12.625, 39.875, 643, 1287),
+        (3, 10.0, 104.0, 6, 12.625, 39.875, 6369, 12739),
+        (2, 9.125, 824.0, 4, 11.625, 45.625, 323, 647),
+        (3, 10.0, 104.0, 4, 11.625, 45.625, 2268, 4535),
+    ]
+    for pr, pon, pdlr, br, bon, bdlr, exp_lan, exp_wan in cases:
+        dr = br - pr
+        dbytes = (pdlr - bdlr) + 2.0 * (pon - bon)
+        assert round(dr * lan_bw_d / dbytes) == exp_lan
+        assert round(dr * wan_bw_d / dbytes) == exp_wan
+    print(
+        "[OK] Table 4 break-even batch sizes verified against all 3 baselines"
+    )
+
+
 def main():
     """Run all standalone bound verifications."""
     verify_theorem_reachable_c(max_c=4)
     verify_theorem_reachable_d()
     verify_theorem_ring_borrow(max_c=4)
     verify_z4_witnesses()
+    verify_dealerless_improvements()
+    verify_active_mac_optimization()
+    verify_breakeven_table()
 
 
 if __name__ == "__main__":

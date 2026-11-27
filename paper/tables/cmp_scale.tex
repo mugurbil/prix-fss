@@ -1,0 +1,29 @@
+\begin{tabular}{@{}rlrrrrr@{}}
+\toprule
+Batch $b$ & Protocol & Preproc.\ MB & LAN on.\ ms & WAN on.\ ms & WAN dlr.\ ms & WAN on.+dlr.\ ms \\
+\midrule
+256 & $\Pi_{\mathsf{Cmp}}$ (2-round) & 0.21 & 0.8 & 48.7 & 39.4 & 88.1 \\
+ & $\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round) & 0.03 & 1.6 & 67.4 & 25.0 & 92.4 \\
+ & 4-in AND ($\nu = 4$) & 0.01 & 1.6 & 95.6 & 24.0 & 119.6 \\
+ & Malten et al.\ ($\nu = 4$) & 0.01 & 2.4 & 141.8 & 23.7 & 165.6 \\
+ & edaBit carry tree & 0.01 & 3.3 & 192.2 & 22.6 & 214.8 \\
+\midrule
+4,096 & $\Pi_{\mathsf{Cmp}}$ (2-round) & 3.28 & 1.8 & 57.6 & 293.2 & 350.8 \\
+ & $\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round) & 0.47 & 4.9 & 87.4 & 55.9 & 143.3 \\
+ & 4-in AND ($\nu = 4$) & 0.19 & 2.4 & 104.0 & 37.8 & 141.9 \\
+ & Malten et al.\ ($\nu = 4$) & 0.17 & 3.2 & 154.0 & 36.2 & 190.2 \\
+ & edaBit carry tree & 0.22 & 7.9 & 219.3 & 32.0 & 251.3 \\
+\midrule
+16,384 & $\Pi_{\mathsf{Cmp}}$ (2-round) & 13.13 & 4.7 & 84.6 & 1105.5 & 1190.1 \\
+ & $\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round) & 1.88 & 17.5 & 120.3 & 158.9 & 279.2 \\
+ & 4-in AND ($\nu = 4$) & 0.77 & 4.6 & 131.1 & 83.0 & 214.1 \\
+ & Malten et al.\ ($\nu = 4$) & 0.70 & 5.8 & 178.4 & 75.7 & 254.1 \\
+ & edaBit carry tree & 0.88 & 20.6 & 278.9 & 56.9 & 335.8 \\
+\midrule
+65,536 & $\Pi_{\mathsf{Cmp}}$ (2-round) & 52.50 & 21.3 & 166.5 & 4353.7 & 4520.1 \\
+ & $\Pi^{(3)}_{\mathsf{Cmp}}$ (3-round) & 7.51 & 67.4 & 242.2 & 569.8 & 812.1 \\
+ & 4-in AND ($\nu = 4$) & 3.08 & 13.2 & 226.3 & 263.7 & 489.9 \\
+ & Malten et al.\ ($\nu = 4$) & 2.78 & 15.5 & 285.3 & 232.3 & 517.5 \\
+ & edaBit carry tree & 3.52 & 76.2 & 545.4 & 162.3 & 707.7 \\
+\bottomrule
+\end{tabular}
