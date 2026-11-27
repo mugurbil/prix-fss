@@ -1,5 +1,5 @@
 \PassOptionsToPackage{hyphens}{url}
-\documentclass[11pt,letterpaper]{article}
+\documentclass[10pt,letterpaper]{article}
 
 \usepackage[margin=1in]{geometry}
 \usepackage[T1]{fontenc}
@@ -126,7 +126,7 @@ In the semi-honest preprocessing model (correlated randomness is generated befor
     \item \textbf{Chunked arithmetic protocols (prime fields, or $\Omega(\log(n/\nu))$ rounds).}
     Constant-round protocols~\cite{damgard2006unconditionally,nishide2007multiparty,catrina2010improved} reduce comparison to prefix products, which need $2$ to be invertible. Malten et al.~\cite{malten2023comparisons} give $\mathcal{P}^{3\mathrm{R},\nu}$ over odd moduli ($3$ rounds with an honest majority, $4$ with a dishonest one) and a ring-compatible $\mathcal{P}^{\mathrm{logR},\nu}$ with $\lceil \log_2 \lceil (n-1)/\nu \rceil \rceil + 2$ rounds ($5$--$8$ at $n = 48$); Wang et al.~\cite{wang2026efficient} are constant-round only over $\mathbb{F}_p$. Switching to a field from $\Zring$ costs a conversion round and a separate field preprocessing stack.
 
-    \item \textbf{Multi-input gates, truth tables, garbling and encodings.}
+    \item \textbf{Multi-input gates, truth tables and garbling.}
     Multi-input AND gates (ABY2.0~\cite{patra2021aby2}) and client-aided protocols~\cite{morita2018constant,ohata2020communication} take $3$--$5$ rounds; at the $3$-round end, per-chunk truth tables, one level of high-fan-in multi-input AND gates and a daBit give $10\text{ B}$ online and $136\text{ B}$ of preprocessing at $n = 48$, a direct composition that our $\Pi^{(3)}_{\mathsf{Cmp}}$ improves on only modestly. One-time truth tables (OTTT)~\cite{ishai2013power} give one round with $2^n$ entries, and two OTTT layers give $2$ rounds with $2^{(1 + o(1))\sqrt{2n}}$ preprocessing ($2{,}832\text{ B}$ at $n = 48$, already with our step tables in layer~1). $N$-party garbling~\cite{beaver1990round,wang2017global} takes $O(1)$ rounds but $O(n \lambda N)$ communication, and branching-program encodings~\cite{ishai2000randomizing} and the two-round $\mathsf{NC}^1$ protocols~\cite{garg2018two,applebaum2018perfect} send messages polynomial in a formula or branching-program size (about $1.2\text{ KB}$ online).
 \end{enumerate}
 

@@ -31,9 +31,6 @@
 #                    can run on a second machine                                  (~10 h on 64 vCPUs)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
 #                    local, lan, wan                                                            (~15 min)
-#   comparisons      comparison paper micro-benchmark: Pi_Cmp (2-round), Pi_Cmp^(3), GMW, DCF on
-#                    sign / ReLU / truncation / Softmax row max (128 entries), N in {2,3,4}, local + emulated lan / wan, 4096 elements,
-#                    10 repeats                                                                 (~25 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
 #                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
@@ -323,24 +320,6 @@ stage_inkling() {
       --moe-routing "$r" --topk-method pairwise $PRG_FLAGS $LOADF \
       --out "$OUT/inkling_${r}_pairwise_cpu_${CPU}.json" || return 1
   done
-}
-
-stage_comparisons() {
-  if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --n 64 --repeats 2 --online-only $PRG_FLAGS $LOADF \
-      --out "$OUT/comparisons_cpu_${CPU}.json" || return 1
-    "$PY" benchmarks/benchmark_comparisons.py --parties 2,3 --networks local --bits 64 --backends step_2r,step_3r,malten4_4in,malten4,edabit,fss --ops ltz,relu --n 64 --repeats 2 --online-only $PRG_FLAGS $LOADF \
-      --out "$OUT/comparisons_64_cpu_${CPU}.json" || return 1
-    "$PY" benchmarks/benchmark_comparisons_scale.py --batch-parties 3 --batch-sizes 64,256 --batch-networks local --scale-parties 2,4 --scale-n 64 --scale-networks local --repeats 2 $PRG_FLAGS $LOADF \
-      --out "$OUT/comparisons_scale_cpu_${CPU}.json"
-    return
-  fi
-  "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks local,lan,wan --n 4096 --repeats 10 --online-only $PRG_FLAGS $LOADF \
-    --out "$OUT/comparisons_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/benchmark_comparisons.py --parties 2,3,4 --networks lan,wan --bits 64 --backends step_2r,step_3r,malten4_4in,malten4,edabit,fss --ops ltz,relu --n 4096 --repeats 5 --online-only $PRG_FLAGS $LOADF \
-    --out "$OUT/comparisons_64_cpu_${CPU}.json" || return 1
-  "$PY" benchmarks/benchmark_comparisons_scale.py --batch-parties 3 --batch-sizes 256,4096,16384,65536 --batch-networks lan,wan --scale-parties 2,3,4,8 --scale-n 4096 --scale-networks lan,wan --repeats 5 $PRG_FLAGS $LOADF \
-    --out "$OUT/comparisons_scale_cpu_${CPU}.json"
 }
 
 stage_dealer() {
@@ -641,7 +620,7 @@ stage_tables() {  # every table from the stage outputs in $OUT, with the provena
   "$PY" benchmarks/make_tables.py --results-dir "$OUT" --tables-dir "$OUT/tables" --no-docs
 }
 
-STAGES_ALL="smoke fss_main throughput comparisons dealer ablation pareto glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
+STAGES_ALL="smoke fss_main throughput dealer ablation pareto glue_full training_finetune real_weights range llm_fidelity trunc_failure baselines fss_baselines network crypten multidevice tables"
 
 run_stage() {
   local s="$1" t0 t1 rc
