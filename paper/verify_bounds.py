@@ -23,9 +23,9 @@ Verifies:
      - Exact offline Beaver AND evaluation communication for Pi^(3)_Cmp
        (C = 8, widths (5, 6^7)): 1,344 bits/peer (336 B across 2 peers) naive,
        and 391 bits/peer (97.75 B across 2 peers) with wire-mask reuse.
-  5. Section 7.5 MAC-weighted chunk optimization (ell = 64, sigma = 64, n = 48):
-     - Pi_Cmp^act optimal at C = 7 (12,489.625 B vs 30,729.125 B at C = 5).
-     - Pi_Cmp^(3),act optimal at C = 8 (6,165.875 B).
+  5. The 3-round step-table + 1-level multi-input AND baseline (n = 48):
+     optimal at C = 8 with 136.125 B, against 120.125 B for Pi^(3)_Cmp.
+  6. The break-even batch sizes b* of the break-even table.
 """
 
 import itertools
@@ -587,42 +587,34 @@ def verify_dealerless_improvements():
     )
 
 
-def verify_active_mac_optimization():
-    """Verify Section 7.5 MAC-weighted chunk optima (n=48, ell=64, sigma=64)."""
+def verify_multi_and_baseline():
+    """Verify the 3-round step-table + 1-level multi-input AND baseline."""
     span = 47
-    ring_bits = 2 * (64 + 64)  # 256 bits = 32 B per authenticated ring word
-    bit_bits = 1 + 64  # 65 bits = 8.125 B per authenticated F_2 bit
 
-    def balanced_table_bits(s, c):
+    def table_words(s, c):
         w_lo, delta = divmod(s, c)
-        return (c - delta) * (1 << w_lo) + delta * (1 << (w_lo + 1))
+        widths = [w_lo] * (c - delta) + [w_lo + 1] * delta
+        return sum(max(1, 2 ** (w - 6)) for w in widths)
 
-    # 2-round Pi_Cmp^act: table bits + (2C-1) mask bits + (1 + 3*2^(C-1)-1) ring
-    costs_2r = {}
-    for c in range(2, 11):
-        auth_bits = balanced_table_bits(span, c) + (2 * c - 1)
-        auth_rings = 1 + (3 * (1 << (c - 1)) - 1)
-        costs_2r[c] = (auth_bits * bit_bits + auth_rings * ring_bits) / 8.0
-    best_2r = min(costs_2r, key=costs_2r.get)
-    assert best_2r == 7
-    assert costs_2r[5] == 30729.125
-    assert costs_2r[7] == 12489.625
+    def words(bits):
+        return -(-bits // 64)
 
-    # 3-round Pi_Cmp^(3),act: table + (2^C-1) merged + (2C-1) mask + 1 daBit bit
-    # plus 2 authenticated ring words (r and arithmetic half of daBit).
-    costs_3r = {}
+    base, ours = {}, {}
     for c in range(2, 12):
-        auth_bits = (
-            balanced_table_bits(span, c) + ((1 << c) - 1) + (2 * c - 1) + 1
-        )
-        costs_3r[c] = (auth_bits * bit_bits + 2 * ring_bits) / 8.0
-    best_3r = min(costs_3r, key=costs_3r.get)
-    assert best_3r == 8
-    assert costs_3r[8] == 6165.875
+        prods = 3 * (1 << (c - 1)) - 2 * c - 1
+        # Products of >= 2 masks equal the downward closure minus the empty
+        # set and the 2C - 1 singletons.
+        assert prods == (3 * (1 << (c - 1)) - 1) - 1 - (2 * c - 1)
+        fixed = 1 + table_words(span, c) + words(2 * c - 1)
+        base[c] = int(8 * (fixed + words(prods))) + 8.125
+        ours[c] = int(8 * (fixed + words((1 << c) - 1))) + 8.125
+    best = min(base, key=base.get)
+    assert best == 8 and base[8] == 136.125
+    assert 3 * (1 << 7) - 2 * 8 - 1 == 367
+    assert min(ours, key=ours.get) == 8 and ours[8] == 120.125
     print(
-        "[OK] Section 7.5 MAC-weighted optimization verified "
-        f"(2R opt C={best_2r}: {costs_2r[best_2r]:.3f} B vs C=5: "
-        f"{costs_2r[5]:.3f} B; 3R opt C={best_3r}: {costs_3r[best_3r]:.3f} B)"
+        "[OK] 1-level multi-input AND baseline verified "
+        f"(opt C={best}: {base[best]:.3f} B vs Pi^(3)_Cmp {ours[8]:.3f} B)"
     )
 
 
@@ -638,6 +630,7 @@ def verify_breakeven_table():
         (3, 10.0, 104.0, 6, 12.625, 39.875, 6369, 12739),
         (2, 9.125, 824.0, 4, 11.625, 45.625, 323, 647),
         (3, 10.0, 104.0, 4, 11.625, 45.625, 2268, 4535),
+        (2, 9.125, 824.0, 3, 10.0, 120.0, 178, 356),
     ]
     for pr, pon, pdlr, br, bon, bdlr, exp_lan, exp_wan in cases:
         dr = br - pr
@@ -645,7 +638,7 @@ def verify_breakeven_table():
         assert round(dr * lan_bw_d / dbytes) == exp_lan
         assert round(dr * wan_bw_d / dbytes) == exp_wan
     print(
-        "[OK] Table 4 break-even batch sizes verified against all 3 baselines"
+        "[OK] Table 4 break-even batch sizes verified against all 4 baselines"
     )
 
 
@@ -656,7 +649,7 @@ def main():
     verify_theorem_ring_borrow(max_c=4)
     verify_z4_witnesses()
     verify_dealerless_improvements()
-    verify_active_mac_optimization()
+    verify_multi_and_baseline()
     verify_breakeven_table()
 
 
