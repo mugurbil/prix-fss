@@ -1,7 +1,3 @@
-% NOTE: ePrint format. For IACR CiC submission, switch to the official
-% `iacrcc` class (submission option; check the current CiC author
-% instructions), remove pdfauthor below, and anonymize \author{}, PriX,
-% repository paths and verify_bounds.py (move to an anonymized artifact).
 \PassOptionsToPackage{hyphens}{url}
 \documentclass[11pt,letterpaper]{article}
 
@@ -123,30 +119,23 @@ Every nonlinear layer, however (ReLU, max-pooling, $\operatorname{Softmax}$ maxi
 
 \subsection{Comparison over Rings}
 
-In the semi-honest preprocessing model (correlated randomness is generated before the inputs exist, by a non-colluding dealer $\Fdealer$ or by an interactive offline protocol), dishonest-majority comparison protocols fall into four families, each with a limitation (concrete costs at $n = 48$ are in Tables~\ref{tab:main_comp} and~\ref{tab:main_comp_2pc}, with derivations in Appendix~\ref{app:baselines}):
+In the semi-honest preprocessing model (correlated randomness is generated before the inputs exist, by a non-colluding dealer $\Fdealer$ or by an interactive offline protocol), dishonest-majority comparison protocols fall into four families, each with a limitation (costs at $n = 48$ are in Tables~\ref{tab:main_comp} and~\ref{tab:main_comp_2pc}, derivations in Appendix~\ref{app:baselines}):
 
 \begin{enumerate}[leftmargin=1.8em]
     \item \textbf{Function secret sharing (two parties).}
-    Distributed comparison functions (DCFs)~\cite{boyle2015function,boyle2016function,boyle2021fss} compare in $1$ online round with $\Zring$ payloads, and Grotto~\cite{storrier2023grotto}, Orca~\cite{jawalkar2024orca} and SIGMA~\cite{gupta2024sigma} shrink keys to about $688\text{ B}$ (including the input mask and daBit) with $1$-bit outputs in $2$ rounds.
-    At $N = 2$, $1$-bit DCF+daBit already reaches two rounds with slightly less online traffic and per-party storage than our 2-round protocol, though with $O(n)$ online PRG calls and larger total dealer transfer.
-    Practical tree-based DCFs do not extend to dishonest-majority $N \ge 3$: dishonest-majority $N$-party FSS~\cite{boyle2015function} has keys of size $O(2^{n/2})$, while information-theoretic DPFs~\cite{boyle2022information} and 3PC helper-aided FSS frameworks such as Pika~\cite{wagh2022pika} require an honest majority.
+    Distributed comparison functions (DCFs)~\cite{boyle2015function,boyle2016function,boyle2021fss} compare in $1$ round with $\Zring$ payloads; Grotto~\cite{storrier2023grotto}, Orca~\cite{jawalkar2024orca} and SIGMA~\cite{gupta2024sigma} shrink keys to about $688\text{ B}$ (with mask and daBit) and output $1$ bit in $2$ rounds, with slightly less online traffic and storage than our 2-round protocol but $O(n)$ online PRG calls. Dishonest-majority $N$-party FSS has keys of size $O(2^{n/2})$~\cite{boyle2015function}; information-theoretic DPFs~\cite{boyle2022information} and helper-aided FSS such as Pika~\cite{wagh2022pika} need an honest majority.
 
     \item \textbf{Boolean carry circuits ($\Omega(\log n)$ rounds).}
-    GMW~\cite{goldreich1987how}, edaBits~\cite{escudero2020improved}, Rabbit~\cite{makri2021rabbit} and the ring primitives of Damg{\aa}rd et al.~\cite{damgard2019new} open $c = x + r$ and evaluate a logarithmic-depth carry tree plus a B2A step: $8$ rounds at $n = 64$.
-    Chunked millionaires' protocols~\cite{garay2007practical,rathee2020cryptflow2,couteau2018new} compute per-chunk less-than and equality bits with oblivious transfer, but still combine chunks with an AND tree ($O(\log\log \ell)$ rounds in Couteau's OT-based 2PC protocol~\cite{couteau2018new}).
+    GMW~\cite{goldreich1987how}, edaBits~\cite{escudero2020improved}, Rabbit~\cite{makri2021rabbit} and Damg{\aa}rd et al.~\cite{damgard2019new} open $c = x + r$ and evaluate a carry tree plus a B2A step: $8$ rounds at $n = 64$. Chunked millionaires' protocols~\cite{garay2007practical,rathee2020cryptflow2,couteau2018new} compute per-chunk less-than and equality bits by oblivious transfer but still combine them with an AND tree.
 
     \item \textbf{Chunked arithmetic protocols (prime fields, or $\Omega(\log(n/\nu))$ rounds).}
-    Starting with Damg{\aa}rd et al.~\cite{damgard2006unconditionally}, Nishide and Ohta~\cite{nishide2007multiparty} and Catrina and de Hoogh~\cite{catrina2010improved}, constant-round protocols reduce comparison to prefix products, which need $2$ to be invertible.
-    Malten et al.~\cite{malten2023comparisons} give a constant-round protocol $\mathcal{P}^{3\mathrm{R},\nu}$ over odd moduli $\mathbb{Z}/m\mathbb{Z}$ (such as $\mathbb{F}_p$, taking $3$ rounds with an honest majority and $4$ with a dishonest majority) and a ring-compatible protocol $\mathcal{P}^{\mathrm{logR},\nu}$ with $\lceil \log_2 \lceil (n-1)/\nu \rceil \rceil + 2$ rounds ($5$--$8$ at $n = 48$). Wang et al.~\cite{wang2026efficient} are likewise constant-round only over $\mathbb{F}_p$.
-    Over $\Zring$ one can open $c$ and run a field comparison on field shares of $r$, but this costs a conversion round and a separate field preprocessing stack.
+    Constant-round protocols~\cite{damgard2006unconditionally,nishide2007multiparty,catrina2010improved} reduce comparison to prefix products, which need $2$ to be invertible. Malten et al.~\cite{malten2023comparisons} give $\mathcal{P}^{3\mathrm{R},\nu}$ over odd moduli ($3$ rounds with an honest majority, $4$ with a dishonest one) and a ring-compatible $\mathcal{P}^{\mathrm{logR},\nu}$ with $\lceil \log_2 \lceil (n-1)/\nu \rceil \rceil + 2$ rounds ($5$--$8$ at $n = 48$); Wang et al.~\cite{wang2026efficient} are constant-round only over $\mathbb{F}_p$. Switching to a field from $\Zring$ costs a conversion round and a separate field preprocessing stack.
 
-    \item \textbf{Multi-input gates, garbling and randomized encodings.}
-    Multi-input AND gates (ABY2.0~\cite{patra2021aby2}) and client-aided protocols~\cite{morita2018constant,ohata2020communication} take $3$--$5$ rounds; at the $3$-round end, per-chunk truth tables followed by one level of high-fan-in multi-input AND gates and a daBit give $10\text{ B}$ online and $136\text{ B}$ of preprocessing at $n = 48$ (Table~\ref{tab:main_comp}), a direct composition of these techniques that our $\Pi^{(3)}_{\mathsf{Cmp}}$ improves on only modestly. $N$-party garbled circuits~\cite{beaver1990round,wang2017global} take $O(1)$ rounds but $O(n \lambda N)$ communication. Branching-program randomized encodings~\cite{ishai2000randomizing} after opening $c$ give $2$ perfectly secure rounds with $O(n^3)$ preprocessing, but send an $O(n) \times O(n)$ matrix online (about $1.2\text{ KB}$). More generally, every function in $\mathsf{NC}^1$ has a two-round information-theoretic protocol from OT correlations~\cite{garg2018two} (see also~\cite{applebaum2018perfect} for honest majority), with online communication polynomial in the size of a formula or branching program for the function.
+    \item \textbf{Multi-input gates, truth tables, garbling and encodings.}
+    Multi-input AND gates (ABY2.0~\cite{patra2021aby2}) and client-aided protocols~\cite{morita2018constant,ohata2020communication} take $3$--$5$ rounds; at the $3$-round end, per-chunk truth tables, one level of high-fan-in multi-input AND gates and a daBit give $10\text{ B}$ online and $136\text{ B}$ of preprocessing at $n = 48$, a direct composition that our $\Pi^{(3)}_{\mathsf{Cmp}}$ improves on only modestly. One-time truth tables (OTTT)~\cite{ishai2013power} give one round with $2^n$ entries, and two OTTT layers give $2$ rounds with $2^{(1 + o(1))\sqrt{2n}}$ preprocessing ($2{,}832\text{ B}$ at $n = 48$, already with our step tables in layer~1). $N$-party garbling~\cite{beaver1990round,wang2017global} takes $O(1)$ rounds but $O(n \lambda N)$ communication, and branching-program encodings~\cite{ishai2000randomizing} and the two-round $\mathsf{NC}^1$ protocols~\cite{garg2018two,applebaum2018perfect} send messages polynomial in a formula or branching-program size (about $1.2\text{ KB}$ online).
 \end{enumerate}
 
-At the other extreme, one-time truth tables (OTTT)~\cite{ishai2013power} give every function one round with $2^n$ entries, and two OTTT layers (one per chunk, one over the $2C - 1$ chunk bits) give $2$ rounds with $2^{(1 + o(1))\sqrt{2n}}$ preprocessing ($2{,}832\text{ B}$ at $n = 48$, already using the step tables of \S\ref{sec:cdf_leaves} in the first layer; separate $\mathrm{lt}$ and $\mathrm{eq}$ tables would double it).
-
-So two rounds are not new in themselves. What prior work does not give is the \emph{combination} that matters in practice: two rounds, $\ell + o(n)$ online bits (under $10\text{ B}$ at $n = 48$, about the size of the opened mask), sub-kilobyte preprocessing, and any number of parties, all over $\Zring$. Figure~\ref{fig:pareto} shows this design space for $n = 48$: every $N$-party protocol over $\Zring$ alone that we know of, or that we could assemble from known techniques, takes at least $3$ rounds, at least $2.8\text{ KB}$ of preprocessing, or more than $1\text{ KB}$ online. Mixed-field protocols reach $3$--$5$ rounds with polynomial preprocessing, but only by adding a prime-field preprocessing stack and conversions (Table~\ref{tab:main_comp}). We ask whether this corner can be reached, and how much preprocessing it needs.
+So two rounds are not new in themselves. What is missing is the \emph{combination}: two rounds, $\ell + o(n)$ online bits (under $10\text{ B}$ at $n = 48$), sub-kilobyte preprocessing and any number of parties, all over $\Zring$. In Figure~\ref{fig:pareto}, every $N$-party protocol over $\Zring$ alone that we know of, or could assemble from known techniques, takes at least $3$ rounds, at least $2.8\text{ KB}$ of preprocessing, or more than $1\text{ KB}$ online. We ask whether this corner can be reached, and how much preprocessing it needs.
 
 \begin{figure}[t!]
 \centering
@@ -190,30 +179,21 @@ So two rounds are not new in themselves. What prior work does not give is the \e
 \end{figure}
 
 \paragraph{When the protocol is the right choice.}
-At $N = 2$, a $1$-bit DCF with a daBit already takes two rounds with slightly less online traffic and storage (\S\ref{sec:comparison}), so our protocols matter for $N \ge 3$ with a dishonest majority. There they pay for fewer rounds with more preprocessing: $4$--$31\times$ the dealer transfer of an edaBit carry tree (Table~\ref{tab:dealer_total}), or $8$--$41\times$ its AND triples when the parties generate the correlations themselves (\S\ref{sec:dealerless}). The trade pays off when latency dominates: on wide-area links, in deep sequential compositions such as $\operatorname{Softmax}$ max-reductions, and when correlations are produced ahead of time by a dealer or a pseudorandom correlation generator~\cite{boyle2019efficient,boyle2019secure,yang2020ferret}. Section~\ref{sec:breakeven} quantifies the break-even point. In particular, the round savings of $\Pi_{\mathsf{Cmp}}$ assume that its preprocessing was delivered before the inputs arrive: if the dealer's $824\text{ B}$ per element instead shares the link with the online phase, $\Pi_{\mathsf{Cmp}}$ loses to the baselines beyond about $350$--$2{,}000$ elements on our WAN setting (Tables~\ref{tab:breakeven} and~\ref{tab:cmp_scale}), and a BERT-base forward pass needs about $14\text{ GB}$ of it per party (\S\ref{sec:eval}). The 3-round variants, with $7\times$ less preprocessing, are the default when preprocessing is stored or streamed.
+At $N = 2$ a $1$-bit DCF with a daBit is slightly cheaper, so our protocols matter for $N \ge 3$ with a dishonest majority. There they buy rounds with preprocessing: $4$--$31\times$ the dealer transfer of an edaBit carry tree (Table~\ref{tab:dealer_total}), or $8$--$41\times$ its AND triples without a dealer (\S\ref{sec:dealerless}). The trade pays off when latency dominates (wide-area links, deep compositions such as $\operatorname{Softmax}$ max-reductions) \emph{and} the preprocessing is delivered before the inputs arrive. If the dealer's $824\text{ B}$ per element of $\Pi_{\mathsf{Cmp}}$ instead shares the link with the online phase, $\Pi_{\mathsf{Cmp}}$ loses to the baselines beyond about $350$--$2{,}000$ elements on our WAN setting (\S\ref{sec:breakeven}), and a BERT-base forward pass needs about $14\text{ GB}$ of it per party (\S\ref{sec:eval}). The 3-round variants, with $7\times$ less preprocessing, are then the default.
 
 \subsection{Our Approach}
 
-Round~1 of $\Pi_{\mathsf{Cmp}}$ is the chunked millionaires' structure~\cite{garay2007practical,rathee2020cryptflow2,couteau2018new} with per-chunk OT replaced by a preshared truth table, and Round~2 is the multi-input-gate technique~\cite{patra2021aby2,ohata2020communication}. What is new is that one round combines \emph{all} chunks with sub-kilobyte preprocessing and lands the sign in $\Zring$:
-
-\paragraph{Step tables.}
-After opening $c = x + r$, $\ind{x < 0} = p \oplus q \oplus B$ with public $p = \MSB_n(c)$, dealer-known $q = \MSB_n(r)$ and the $(n-1)$-bit borrow $B = \ind{\bar{c} < \bar{r}}$.
-From the step table $\mathrm{cdf}_i[v] = \ind{v < r_i}$ each party reads XOR shares of $\mathrm{lt}_i = \ind{c_i < r_i}$ and $\mathrm{eq}_i = \ind{c_i = r_i}$ with two lookups, so chunks can be wide ($C = 5$ at $n = 48$).
-
-\paragraph{Sparse mask monomials.}
-The borrow $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$ is exact over $\mathbb{Z}$ on the chunk patterns that occur. Round~2 opens $e_k = y_k \oplus m_k$ for the $2C - 1$ chunk bits, and $y_k = e_k + (1 - 2e_k) m_k$ is affine in the mask over every ring. Substituting this can only produce monomials that divide a monomial of $B$, and there are $3 \cdot 2^{C-1} - 1$ of these ($47$ at $C = 5$) rather than $2^{2C-1}$.
-
-\paragraph{Folding the sign bit.}
-Sharing $G_\emptyset = q$ and $G_T = (1 - 2q) \prod_{k \in T} m_k$ evaluates $p \oplus q \oplus B$ in $\Zring$ with the same $47$ words, with no product with $q$ and no B2A conversion.
+Round~1 of $\Pi_{\mathsf{Cmp}}$ is the chunked millionaires' structure~\cite{garay2007practical,rathee2020cryptflow2,couteau2018new} with per-chunk OT replaced by a preshared truth table, and Round~2 is the multi-input-gate technique~\cite{patra2021aby2,ohata2020communication}. What is new is that one round combines \emph{all} chunks with sub-kilobyte preprocessing and lands the sign in $\Zring$.
+After opening $c = x + r$, $\ind{x < 0} = p \oplus q \oplus B$ with public $p = \MSB_n(c)$, dealer-known $q = \MSB_n(r)$ and the borrow $B = \ind{\bar{c} < \bar{r}}$ of the low $n - 1$ bits. A \emph{step table} $\mathrm{cdf}_i[v] = \ind{v < r_i}$ yields XOR shares of both $\mathrm{lt}_i = \ind{c_i < r_i}$ and $\mathrm{eq}_i = \ind{c_i = r_i}$ in two lookups, so chunks can be wide.
+Round~2 opens $e_k = y_k \oplus m_k$ for the $2C - 1$ chunk bits; since $y_k = e_k + (1 - 2e_k) m_k$ over every ring, $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$ expands only into the $3 \cdot 2^{C-1} - 1$ mask monomials that divide its own monomials ($47$ at $C = 5$), not $2^{2C-1}$. Sharing $G_\emptyset = q$ and $G_T = (1 - 2q) \prod_{k \in T} m_k$ then evaluates $p \oplus q \oplus B$ in $\Zring$ with the same $47$ words, with no product with $q$ and no B2A conversion.
 
 \subsection{Contributions}
 
 \begin{itemize}[leftmargin=1.8em]
-    \item \textbf{Two-round comparison for any $N \ge 2$ (\S\ref{sec:template}--\S\ref{sec:protocol}):} $9.125\text{ B}$ to each peer and $840\text{ B}$ of preprocessing per party at $n = 48$, or $120\text{ B}$ in three rounds. The protocol is an instance of a two-round template whose cost is governed by the downward closure of a polynomial's support (Lemma~\ref{lem:downclosure}).
-    \item \textbf{Preprocessing bounds for the combining round (\S\ref{sec:optimal}):} in a model of masked evaluators that covers Beaver multiplication, multi-input gates and one-time truth tables, the borrow needs exactly $2^C - 1$ bits over $\Ftwo$; over $\Zring$ the count is an exact module invariant ($3 \cdot 2^{C-1} - 1$ values for the signed borrow, which $\Pi_{\mathsf{Cmp}}$ meets) when correctness is required on every bit pattern, and lies between $2^C$ and $3 \cdot 2^{C-1} - 2$ on the patterns that can occur. The lower bounds hold also for coefficients that depend on $c$.
-    \item \textbf{Fused primitives and generalizations (\S\ref{sec:extensions}):} equality, Beaver-free ReLU and oblivious selection, $K$ thresholds and zero-slack cyclic intervals from one opening, faithful deterministic truncation for any $N$, and extensions to arbitrary odd moduli $\mathbb{Z}/m\mathbb{Z}$ (including $\mathbb{F}_p$) and general LSSS (including a pure-$\mathbb{F}_p$ two-round variant), each in two rounds.
-    \item \textbf{Rounds against preprocessing (\S\ref{sec:asymptotics}):} $R$ rounds with $2^{(1 + o(1)) n^{1/R}}$ preprocessing, against $2^{(1 + o(1))2^{(R-1)/R} n^{1/R}}$ for $R$-layer OTTT.
-    \item \textbf{Security, offline phase and measurements (\S\ref{sec:security}, \S\ref{sec:eval}):} one lemma gives perfect UC $\Fdealer$-hybrid security for the whole family; $\Fdealer$ is realized by a seed-compressed dealer or without a dealer, with a break-even analysis against carry trees, chunked M{\"o}bius and $4$-input AND baselines; comparison, ReLU, $3$-way spline gates, truncation, full-ring $n = 64$, batch scaling (up to $65{,}536$ elements with dealer transfer) and party scaling ($N \in \{2, 3, 4, 8\}$) are measured in PriX.
+    \item \textbf{Two-round comparison for any $N \ge 2$ (\S\ref{sec:template}--\S\ref{sec:protocol}):} $9.125\text{ B}$ to each peer and $840\text{ B}$ of preprocessing per party at $n = 48$, or $120\text{ B}$ in three rounds, from a template whose cost is the downward closure of a polynomial's support.
+    \item \textbf{Bounds for the combining round (\S\ref{sec:optimal}):} for masked evaluators (covering Beaver multiplication, multi-input gates and one-time truth tables), exactly $2^C - 1$ bits over $\Ftwo$; over $\Zring$, between $2^C$ and $3 \cdot 2^{C-1} - 2$ values on the patterns that occur, and an exact module invariant if every bit pattern must be correct.
+    \item \textbf{Fused primitives (\S\ref{sec:extensions}):} equality, Beaver-free ReLU, $K$ thresholds and zero-slack intervals from one opening, and faithful truncation for any $N$, each in two rounds, with extensions to odd moduli and general LSSS; and $R$ rounds with $2^{(1 + o(1)) n^{1/R}}$ preprocessing (\S\ref{sec:asymptotics}).
+    \item \textbf{Security, offline phase and measurements (\S\ref{sec:security}, \S\ref{sec:eval}):} one lemma gives perfect UC $\Fdealer$-hybrid security for the whole family; $\Fdealer$ is realized by a seed-compressed dealer or without a dealer, with a break-even analysis; and sign, ReLU, spline gates and truncation are measured in PriX for $N \le 8$.
 \end{itemize}
 
 Table~\ref{tab:roadmap} summarizes the results.
@@ -263,24 +243,14 @@ When $u$ is public, the right-hand side is affine in $v$ with coefficients $u \i
 \subsection{Threat Model and Preprocessing Realizations}
 \label{sec:threat_model}
 
-We work in the semi-honest model with static corruptions in the $\Fdealer$-hybrid model.
-The adversary corrupts any proper subset $I \subsetneq \mathcal{P}$ (up to $N - 1$ parties).
-$\Fdealer$ (\S\ref{sec:security}) generates input-independent correlated randomness and never sees inputs, activations or weights. We realize it with a non-colluding seed-compressed dealer (\S\ref{sec:prss_security}) or with a dealerless offline protocol (\S\ref{sec:dealerless}).
-This adversary structure is not comparable to that of honest-majority $(N + 1)$-party MPC, which tolerates any $\lfloor N/2 \rfloor$ corruptions. At $N = 3$ it is strictly larger: every single corruption, including the dealer alone, is tolerated in both models, and ours also tolerates two corrupt computing parties. For $N \ge 4$ the two are incomparable: ours tolerates up to $N - 1$ corrupt computing parties, but not the dealer together with any computing party, which honest-majority MPC tolerates when $\lfloor N/2 \rfloor \ge 2$. In both models the dealer alone learns nothing about inputs or model weights.
+We work in the semi-honest model with static corruptions in the $\Fdealer$-hybrid model, against an adversary corrupting any proper subset $I \subsetneq \mathcal{P}$.
+$\Fdealer$ (\S\ref{sec:security}) generates input-independent correlated randomness and never sees inputs, activations or weights; we realize it with a non-colluding seed-compressed dealer (\S\ref{sec:prss_security}) or with a dealerless offline protocol (\S\ref{sec:dealerless}).
+This structure is not comparable to honest-majority $(N + 1)$-party MPC: it tolerates $N - 1$ corrupt computing parties, but not the dealer together with a computing party, which honest-majority MPC tolerates once $\lfloor N/2 \rfloor \ge 2$ (for $N = 3$ ours is strictly larger).
 
 \paragraph{Seed-compressed dealer.}
-Each party $P_j$ shares a 128-bit PRF seed $s_j$ with the dealer, as in SIGMA's and Curl's dealers~\cite{gupta2024sigma,santos2024curl} (and in the spirit of pseudorandom secret sharing~\cite{cramer2005share}, although here a dealer knows all seeds).
-All parties expand their shares of the independent masks $(\share{r}, \shareB{m})$ from their seeds, and $P_1, \dots, P_{N-1}$ also expand their shares of every dependent correlation ($\mathrm{cdf}_i$, $G_T$, $H_T$); only $P_0$ receives a corrective share for each dependent correlation. We report two offline figures:
-\begin{itemize}[leftmargin=1.8em]
-    \item \textbf{Storage per party}: the materialized correlated randomness each party holds (the same for all $N$ parties, and equal to an uncompressed offline bundle).
-    \item \textbf{Dealer transfer}: the corrective shares sent to $P_0$; the other parties receive nothing. For $\Pi_{\mathsf{Cmp}}$ this is $8(W_{\mathrm{cdf}} + |\mathcal{M}_{C-1}|)$ bytes per element ($824\text{ B}$ at $n = 48$) for any $N$. Rotating the receiving party across a batch spreads per-party \emph{ingress} from the dealer to $824/N\text{ B}$, while the dealer's own \emph{egress} stays $824\text{ B}$.
-\end{itemize}
-For a two-party DCF the $16\text{ B}$ root seeds and independent masks can be derived the same way, leaving $656.25\text{ B}$ of secret-dependent correction words per key that are common to both keys; sending them to \emph{both} parties costs $2 \times 656.25 + 8 = 1{,}320.5\text{ B}$ of dealer egress at $n = 48$ (against $824\text{ B}$ to one party here), though if $P_0$ forwards the identical correction words to $P_1$ (or multicast is available) DCF dealer egress drops to $664.25\text{ B}$.
+Each party $P_j$ shares a 128-bit PRF seed with the dealer, as in SIGMA's and Curl's dealers~\cite{gupta2024sigma,santos2024curl}. All parties expand their shares of the independent masks $(\share{r}, \shareB{m})$ from their seeds, $P_1, \dots, P_{N-1}$ also expand their shares of every \emph{dependent} correlation (one the dealer cannot derive from a seed: step tables, monomials, the arithmetic half of a daBit, the product bit of an AND triple), and $P_0$ receives a corrective share for each. We report \emph{storage per party} (the materialized correlations, equal to an uncompressed offline bundle) and \emph{dealer transfer} (the corrective shares, $8(W_{\mathrm{cdf}} + |\mathcal{M}_{C-1}|) = 824\text{ B}$ per element for $\Pi_{\mathsf{Cmp}}$ at $n = 48$, for any $N$). Rotating the receiving party spreads the dealer's $824\text{ B}$ egress over the $N$ parties' ingress. A two-party DCF dealer can derive seeds and masks the same way but must send the $656.25\text{ B}$ of correction words common to both keys to both parties ($1{,}320.5\text{ B}$ in all, or $664.25\text{ B}$ if $P_0$ forwards them).
 
-\paragraph{Where the dealer traffic goes.}
-Our online figures count party-to-party traffic after the input is known, and assume the preprocessing was delivered beforehand. If the dealer instead streams correlations during the computation, the dealer transfer becomes online traffic on the dealer--$P_0$ link and, at $824\text{ B}$ against $9.125\text{ B}$, dominates the bandwidth of $\Pi_{\mathsf{Cmp}}$; the $120\text{ B}$ of $\Pi^{(3)}_{\mathsf{Cmp}}$ is then usually the better choice.
-Seed expansion costs PRG work comparable to evaluating a DCF (about $53$ AES blocks per element for $840\text{ B}$), but it can be done before the input arrives; this is what we mean by \emph{no online PRG calls}.
-Table~\ref{tab:dealer_total} puts both costs side by side. A dependent correlation is one the dealer cannot derive from a party's seed: step tables, monomials, the arithmetic half of an edaBit or daBit, and the product bit of an AND triple.
+Our online figures count party-to-party traffic after the input is known and assume the preprocessing was delivered beforehand. If the dealer streams correlations during the computation, its $824\text{ B}$ per element dominate the $9.125\text{ B}$ online traffic of $\Pi_{\mathsf{Cmp}}$, and the $104\text{ B}$ of $\Pi^{(3)}_{\mathsf{Cmp}}$ is usually the better choice. Seed expansion costs about $53$ AES blocks per element, comparable to a DCF evaluation, but runs before the input arrives; this is what we mean by \emph{no online PRG calls}. Table~\ref{tab:dealer_total} compares the costs.
 
 \begin{table}[t!]
 \centering
@@ -506,71 +476,6 @@ The table is $r_i$ ones followed by zeros, so it steps down exactly at $v = r_i$
 
 \noindent Since $c_i$ is public, the case split is local, and the cost does not depend on $w_i$.
 
-\begin{figure}[t!]
-\centering
-\resizebox{\textwidth}{!}{%
-\begin{tikzpicture}[
-    font=\small,
-    >=Latex,
-    cell/.style={draw=boxframe, fill=boxbg, minimum width=0.95cm, minimum height=0.68cm, thick, align=center},
-    onecell/.style={draw=accentgreen!75, fill=accentgreen!12, minimum width=0.95cm, minimum height=0.68cm, thick, align=center},
-    blkA/.style={draw=accentblue!75, fill=accentblue!10, rounded corners=2pt, minimum height=0.62cm, thick, align=center, font=\footnotesize},
-    blkB/.style={draw=accentgreen!75, fill=accentgreen!12, rounded corners=2pt, minimum height=0.62cm, thick, align=center, font=\footnotesize},
-    blkC/.style={draw=accentamber!80, fill=accentamber!12, rounded corners=2pt, minimum height=0.62cm, thick, align=center, font=\footnotesize}
-]
-    % ---- Left panel: CDF step lookup ----
-    \node[font=\small\bfseries, anchor=west] at (-8.0, 2.35) {(a) Step-Bitmask Lookup ($r_0 = 2$)};
-    \node[onecell] (c0) at (-6.95, 1.25) {$1$};
-    \node[onecell] (c1) at (-6.00, 1.25) {$1$};
-    \node[cell]    (c2) at (-5.05, 1.25) {$0$};
-    \node[cell]    (c3) at (-4.10, 1.25) {$0$};
-
-    \node[font=\footnotesize, text=black!70] at (-6.95, 1.80) {$v=0$};
-    \node[font=\footnotesize, text=black!70] at (-6.00, 1.80) {$v=1$};
-    \node[font=\footnotesize, text=accentamber!85!black] at (-5.05, 1.80) {$v=2$};
-    \node[font=\footnotesize, text=black!70] at (-4.10, 1.80) {$v=3$};
-
-    % Step-edge marker between v=1 and v=2
-    \draw[accentamber!85!black, very thick, dashed] (-5.525, 0.72) -- (-5.525, 1.68);
-    \node[font=\footnotesize, text=accentamber!85!black, align=center] at (-5.525, 0.36) {step drop at $v = r_0 = 2$};
-
-    \node[font=\footnotesize, align=left, anchor=west] at (-8.0, -0.45) {%
-        $\bullet\;\; \mathrm{lt}_i = \mathrm{cdf}_i[c_i]$ \;(1 bit: $c_i < r_i$)\\[2pt]
-        $\bullet\;\; \mathrm{eq}_i = \mathrm{cdf}_i[c_i\!-\!1] \oplus \mathrm{cdf}_i[c_i]$ \;(step edge)%
-    };
-
-    % Divider
-    \draw[boxframe, thick] (-1.20, -0.95) -- (-1.20, 2.60);
-
-    % ---- Right panel: Horner 3-block concatenation ----
-    \node[font=\small\bfseries, anchor=west] at (-0.70, 2.35) {(b) Horner 3-Block Concatenation ($|\mathcal{M}_i| = 2|\mathcal{M}_{i-1}| + 1$)};
-
-    % Level 0
-    \node[font=\footnotesize, anchor=east] at (1.15, 1.45) {$M^{(0)}$ (len $2$):};
-    \node[blkA, minimum width=1.65cm, anchor=west] (m0) at (1.28, 1.45) {$1,\; m_{\mathrm{lt}_0}$};
-
-    % Level 1
-    \node[font=\footnotesize, anchor=east] at (1.15, 0.45) {$M^{(1)}$ (len $5$):};
-    \node[blkA, minimum width=1.65cm, anchor=west] (m1a) at (1.28, 0.45) {$M^{(0)}$};
-    \node[blkB, minimum width=2.30cm, anchor=west] (m1b) at ($(m1a.east)+(0.12,0)$) {$m_{\mathrm{eq}_1}\!\cdot\! M^{(0)}$};
-    \node[blkC, minimum width=1.15cm, anchor=west] (m1c) at ($(m1b.east)+(0.12,0)$) {$m_{\mathrm{lt}_1}$};
-
-    % Level 2
-    \node[font=\footnotesize, anchor=east] at (1.15, -0.55) {$M^{(2)}$ (len $11$):};
-    \node[blkA, minimum width=3.45cm, anchor=west] (m2a) at (1.28, -0.55) {$M^{(1)}$ (len $5$)};
-    \node[blkB, minimum width=3.70cm, anchor=west] (m2b) at ($(m2a.east)+(0.12,0)$) {$m_{\mathrm{eq}_2}\!\cdot\! M^{(1)}$ (len $5$)};
-    \node[blkC, minimum width=1.15cm, anchor=west] (m2c) at ($(m2b.east)+(0.12,0)$) {$m_{\mathrm{lt}_2}$};
-
-    % Arrows showing block reuse
-    \draw[->, accentblue!75, thick] (m0.south) -- (m1a.north);
-    \draw[->, accentgreen!75, thick] (m0.south) -- (m1b.north);
-    \draw[->, accentblue!75, thick] ($(m1a.south east)!0.3!(m1b.south)$) -- (m2a.north);
-    \draw[->, accentgreen!75, thick] ($(m1b.south)!0.4!(m1c.south)$) -- (m2b.north);
-\end{tikzpicture}%
-}
-\caption{Visualizing the two core mechanisms of $\Pi_{\mathsf{Cmp}}$. (a)~Because $\mathrm{cdf}_i$ consists of $r_i$ ones followed by zeros, both $\mathrm{lt}_i$ and $\mathrm{eq}_i$ take at most two single-bit lookups. (b)~Each Horner stage concatenates three disjoint blocks of monomials---old monomials, old monomials scaled by $m_{\mathrm{eq}_i}$, and the lone singleton $m_{\mathrm{lt}_i}$---matching $\boldsymbol{\alpha}^{(i)}$ in~\eqref{eq:coeff_rec} element-for-element.}
-\label{fig:cdf_horner}
-\end{figure}
 
 
 \subsection{Ordering the Monomials}
@@ -587,7 +492,7 @@ Substituting~\eqref{eq:yk_affine} into one step splits it into three parts with 
 \label{eq:horner_three_parts}
     B_i = \big(a_{\mathrm{lt}_i} + a_{\mathrm{eq}_i} B_{i-1}\big) + b_{\mathrm{eq}_i} m_{\mathrm{eq}_i} B_{i-1} + b_{\mathrm{lt}_i} m_{\mathrm{lt}_i},
 \end{equation}
-so the dealer's monomials and the parties' coefficients are built by the same concatenation (Figure~\ref{fig:cdf_horner}(b)).
+so the dealer's monomials and the parties' coefficients are built by the same concatenation: old monomials, old monomials times $m_{\mathrm{eq}_i}$, and the singleton $m_{\mathrm{lt}_i}$.
 
 \begin{proposition}[Horner order of the monomials]
 \label{prop:monos}
@@ -648,30 +553,14 @@ Table~\ref{tab:layouts} in Appendix~\ref{app:layouts} lists the optimal layouts 
 \section{How Much Preprocessing Does the Combining Round Need?}
 \label{sec:optimal}
 
-Round~2 of every protocol in this paper evaluates a fixed function of XOR-shared bits by opening them under masks and taking one public linear combination of preshared values.
-This section bounds how many preshared values such a round needs.
-The relevant problem asks for correctness only on the chunk patterns that can occur, and for it we prove a lower bound of $2^C$ ring values for the signed borrow and an upper bound of $3 \cdot 2^{C-1} - 2$, one fewer than $\Pi_{\mathsf{Cmp}}$ uses (\S\ref{sec:reachable}); over $\Ftwo$ the answer is exactly $2^C - 1$.
-The lower bounds also hold when the coefficients may depend on the Round-1 opening $c$.
-If correctness is required on every bit pattern, the count becomes an exact module invariant, which is what $\Pi_{\mathsf{Cmp}}$ and $\Pi_{\mathsf{Trunc}}$ use (\S\ref{sec:fullcube}); this is a statement about the integer polynomial $B$, since it also constrains patterns that never occur.
+Round~2 of every protocol in this paper opens XOR-masked bits and takes one public linear combination of preshared values. This section bounds how many preshared values such a round needs. On the chunk patterns that can occur, the signed borrow needs between $2^C$ and $3 \cdot 2^{C-1} - 2$ ring values (\S\ref{sec:reachable}), one fewer than $\Pi_{\mathsf{Cmp}}$ uses at the top, and exactly $2^C - 1$ bits over $\Ftwo$; the lower bounds also hold when the coefficients depend on the Round-1 opening $c$. If every bit pattern must be correct, the count is an exact module invariant of the integer polynomial $B$, which $\Pi_{\mathsf{Cmp}}$ and $\Pi_{\mathsf{Trunc}}$ meet (\S\ref{sec:fullcube}).
 
 \paragraph{Masked evaluators.}
-Let $\mathcal{R} \in \{\Ftwo, \Zring\}$, and let $F \colon \{0, 1\}^V \times \{0, 1\}^u \to \mathcal{R}$, where $y \in \{0, 1\}^V$ are the bits to be opened and $h \in \{0, 1\}^u$ are bits known only to the dealer (for instance $h = q$).
-A \emph{masked evaluator} for $F$ with $k$ preshared values works as follows.
-$\Fdealer$ samples $m \leftarrow \{0, 1\}^V$, the bits $h$ and further coins $\omega$ independent of $y$, and shares $k$ values $G_1, \dots, G_k \in \mathcal{R}$, each an arbitrary function of $(m, h, \omega)$.
-Given $\shareB{y}$, the parties open $e = y \oplus m$ and output $\share{z} = (\beta(e))_{P_0} + \sum_{i=1}^{k} \alpha_i(e) \share{G_i}$ for public functions $\alpha_i, \beta$.
-The evaluator is \emph{correct on $\mathcal{Y} \subseteq \{0, 1\}^V$} if $z = F(y, h)$ for all $y \in \mathcal{Y}$ and all $h$, $m$, $\omega$.
-Round~2 of $\Pi_{\mathsf{Mask}}$ (before the public bit $p$ is folded in), of $\Pi_{\mathsf{Eq}}$ and of $\Pi_{\mathsf{Trunc}}$, the $\Ftwo$ reconstruction of the 3-round variants, and every internal layer of Proposition~\ref{prop:r_round} are masked evaluators.
+Let $\mathcal{R} \in \{\Ftwo, \Zring\}$ and $F \colon \{0, 1\}^V \times \{0, 1\}^u \to \mathcal{R}$, where $y \in \{0, 1\}^V$ are the bits to be opened and $h \in \{0, 1\}^u$ are bits known only to the dealer (such as $h = q$).
+A \emph{masked evaluator} for $F$ with $k$ preshared values works as follows: $\Fdealer$ samples $m \leftarrow \{0, 1\}^V$, $h$ and coins $\omega$ independent of $y$, and shares $G_1, \dots, G_k \in \mathcal{R}$, each an arbitrary function of $(m, h, \omega)$; given $\shareB{y}$, the parties open $e = y \oplus m$ and output $\share{z} = (\beta(e))_{P_0} + \sum_{i=1}^{k} \alpha_i(e) \share{G_i}$ for public functions $\alpha_i, \beta$. It is \emph{correct on $\mathcal{Y} \subseteq \{0, 1\}^V$} if $z = F(y, h)$ for all $y \in \mathcal{Y}$ and all $h$, $m$, $\omega$.
+Round~2 of $\Pi_{\mathsf{Mask}}$, $\Pi_{\mathsf{Eq}}$ and $\Pi_{\mathsf{Trunc}}$, the $\Ftwo$ reconstruction of the 3-round variants and every internal layer of Proposition~\ref{prop:r_round} are masked evaluators, and so are the standard one-round building blocks: a Beaver multiplication ($F = y_1 y_2$, $k = 3$), a $V$-input multi-input AND gate~\cite{patra2021aby2,ohata2020communication} ($2^V - 1$ mask products), and a one-time truth table layer~\cite{ishai2013power} ($k = 2^V$, $G_v = F(v \oplus m)$, $\alpha_v(e) = \ind{v = e}$). The bounds therefore say how far these techniques can be pushed for the borrow in one round; unlike entropy bounds on correlated randomness~\cite{winkler2010efficiency}, they apply only inside the model.
 
-The model fixes one XOR mask per opened bit, and preshared values that do not depend on $y$ except through $h$; Round-1 material such as the step tables, which depends on $r$ and hence on $y$, is outside it (allowing $G_i$ to depend arbitrarily on $r$ would collapse the combining round into a single-round $2^n$-entry OTTT, so bounding $r$-dependent Round-2 material requires a joint Round-1/Round-2 model).
-It does not fix how the chunk states are encoded: any invertible $\Ftwo$-affine re-encoding $y' = Ay + a$ maps masked evaluators for $F$ with masks $m$ bijectively to evaluators for $F(A^{-1}(y' - a))$ with masks $Am$, at the same $k$. Since the affine group of $\Ftwo^2$ acts on its four points as the full symmetric group, every injective $2$-bit encoding of the three chunk states $\{<, =, >\}$ gives the same counts as $(\mathrm{lt}_i, \mathrm{eq}_i)$. Moreover, the reachable lower bounds of Theorem~\ref{thm:reachable}(a) and~(b) hold unchanged for \emph{any} injective per-chunk binary encoding $E_i \colon \{<, =, >\} \to \{0, 1\}^{d_i}$ of arbitrary bit-length $d_i$ (such as $3$-bit one-hot $(\mathrm{lt}_i, \mathrm{eq}_i, \mathrm{gt}_i)$ or redundant codes) and, more generally, for any injective cross-chunk $\Ftwo$-affine encoding $y' = L y \oplus a \in \{0, 1\}^{V'}$, so opening extra or XOR-combined bits in Round~2 cannot push the combining-round preprocessing below $2^C - 1$ over $\Ftwo$ or $2^C$ over $\Zring$.
-
-\paragraph{Why this model.}
-Masked evaluators are the common shape of the standard one-round building blocks for preprocessed MPC, so the bounds below apply to each of them.
-A Beaver multiplication of XOR- or additively shared bits is a masked evaluator for $F = y_1 y_2$ with $k = 3$ values $(a, b, ab)$, and a GMW or carry-tree layer is a parallel composition of such evaluators.
-A $V$-input multi-input gate (ABY2.0~\cite{patra2021aby2}, client-aided protocols~\cite{ohata2020communication}) is a masked evaluator for a monomial with all $2^V - 1$ nonempty mask products.
-A one-time truth table layer~\cite{ishai2013power} over the opened bits is a masked evaluator with $k = 2^V$ values $G_v = F(v \oplus m)$ and coefficients $\alpha_v(e) = \ind{v = e}$; this is the second layer of two-layer OTTT, and the combining stage of chunked M{\"o}bius protocols~\cite{malten2023comparisons} is a composition of Beaver layers.
-The bounds are therefore statements about how far these techniques can be pushed for the borrow in one round.
-They are of a different kind from general lower bounds on correlated randomness, such as the information-theoretic monotones of Winkler and Wullschleger~\cite{winkler2010efficiency}. Those apply to every protocol, but they are entropy bounds and so cannot exceed the input length, whereas within our model the bounds are exponential in $C$ and tight up to a factor $3/2$. Structurally, the reachable lower bounds of Theorem~\ref{thm:reachable}(a)--(b) reduce masked-evaluator size to the rank (over $\Ftwo$) and module-generator rank (over $\Zring$) of a $2^C \times 2^C$ submatrix isomorphic to the Equality/Disjointness matrix $1 - P_\pi$, mirroring classic communication-complexity matrix-rank arguments.
+The model fixes one uniform XOR mask per opened bit and preshared values that depend on $y$ only through $h$, so the Round-1 step tables, which depend on $r$, are outside it (letting $G_i$ depend on $r$ arbitrarily would collapse both rounds into one $2^n$-entry OTTT). It does not fix the encoding of the chunk states: an invertible $\Ftwo$-affine re-encoding $y' = Ay + a$ maps evaluators bijectively at the same $k$, and the reachable lower bounds below hold for any injective per-chunk encoding of $\{<, =, >\}$ and any injective $\Ftwo$-affine re-encoding across chunks (Theorem~\ref{thm:reachable}(b)), so opening extra or XOR-combined bits does not help.
 
 Every function $\{0, 1\}^{V + u} \to \mathcal{R}$ is a unique multilinear polynomial over $\mathcal{R}$, so for each $e$ we may write
 \[
@@ -782,17 +671,8 @@ Since $G_0 = m'_0 = q \oplus m_{\mathrm{lt}_0}$ has coefficient $1 - 2\alpha_{C-
 
 \noindent We checked the construction of part~(c) by computer for $C \le 4$ (standalone script \path{paper/verify_bounds.py}): the $3 \cdot 2^{C-1} - 2$ functions of $\mathcal{G}_{C-1}$, together with $1$, are linearly independent, and for every $e$ the unique coefficient vector is integral.
 At $C = 5$, the reachable optimum over $\Zring$ therefore lies between $32$ and $46$ words, against the $47$ that $\Pi_{\mathsf{Cmp}}$ uses.
-
-\begin{remark}[Exact values over $\mathbb{Z}_4$ at $C = 3$]
-\label{rem:z4_c3}
-A SAT search over $\mathbb{Z}_4$ found reachable-correct evaluators at $C = 3$ with $7$ values for $B$ and $8$ for $q \oplus B$. We checked both witnesses independently on all $576$ and $1{,}152$ reachable entries (\path{paper/witnesses/}, checked by \path{paper/verify_bounds.py}). With parts~(a) and~(b), which hold over $\mathbb{Z}_4$, the reachable optimum over $\mathbb{Z}_4$ is exactly $2^C - 1 = 7$ for $B$ and $2^C = 8$ for $q \oplus B$, as at $C = 2$. So the recursive construction of part~(d), with $8$ values for $B$ at $C = 3$, is not optimal (and seeding the same $k_C = 2k_{C-1} + 2$ recursion from the $C = 3$ witness lowers the $\mathbb{Z}_4$ upper bound for $C \ge 3$ to $9 \cdot 2^{C-3} - 2$).
-Over $\mathbb{Z}_4$, then, the lower bounds of parts~(a) and~(b) are tight for $C \le 3$. Part~(d) shows that this does not carry over to larger moduli: at $C = 2$, $B$ needs $4$ values over $\mathbb{Z}_8$. For $\ell \ge 3$ the optimum at $C = 3$ is still only known to lie between $8$ and $10$. Computational attempts to settle it over $\mathbb{Z}_8$ were inconclusive. These included lifting $\mathbb{Z}_4$ evaluators, whose top bits solve a linear system over $\Ftwo$ once the $\mathbb{Z}_4$ part is fixed, and SAT search. An exhaustive lift is out of reach, since there are more than $10^5$ optimal $\Ftwo$ evaluators at $C = 3$, against $4$ at $C = 2$.
-\end{remark}
 \paragraph{Why $\Pi_{\mathsf{Cmp}}$ keeps the monomial basis.}
-The multiplexer basis is a drop-in replacement: it saves one word, $8\text{ B}$ or $1\%$ ($832\text{ B}$ at $n = 48$), and $16\text{ B}$ on $\Pi_{\mathsf{ReLU}}$ via $r \cdot \mathcal{G}_{C-1}$ with pad $r \cdot m'_0$. We keep the signed monomials for three reasons.
-First, they are correct on every bit pattern, and for that problem they are exactly optimal (Theorem~\ref{thm:ring_borrow}); on $\mathcal{Y}$ neither basis is known to be optimal, so the multiplexer basis is not a final answer either.
-Second, the same monomials and recurrence~\eqref{eq:coeff_rec} serve $\Pi_{\mathsf{Eq}}$, $\Pi_{\mathsf{Trunc}}$, $\Pi_{\mathsf{Gate}}$ and the products $H_T = r G_T$ of $\Pi_{\mathsf{ReLU}}$ unchanged, while the multiplexer coefficients need a case split on $\alpha_{i-1}(e) = e_{\mathrm{lt}_i}$ at every stage, which in a vectorized implementation means evaluating both branches.
-Third, all measured numbers in \S\ref{sec:eval} are for the implemented monomial form; we report the $1\%$ saving rather than fold an unmeasured variant into them.
+The multiplexer basis of part~(c) is a drop-in replacement that saves one word ($8\text{ B}$, $1\%$). We keep the signed monomials because they are correct on every bit pattern, where they are exactly optimal (Theorem~\ref{thm:ring_borrow}), because the same monomials and recurrence~\eqref{eq:coeff_rec} serve $\Pi_{\mathsf{Eq}}$, $\Pi_{\mathsf{Trunc}}$, $\Pi_{\mathsf{Gate}}$ and $H_T = r G_T$ unchanged, whereas the multiplexer coefficients branch on $\alpha_{i-1}(e) = e_{\mathrm{lt}_i}$ at every stage, and because all measurements in \S\ref{sec:eval} are of the monomial form.
 
 \begin{proposition}[Coefficients that depend on $c$]
 \label{prop:c_dependent}
@@ -842,27 +722,23 @@ The two spaces intersect exactly in the span of $\{m^U : \emptyset \ne U \subset
 The sum therefore has dimension $2(2^C - 1) - (2^{C-1} - 1) = 3 \cdot 2^{C-1} - 1$.
 \end{proof}
 
-\paragraph{Scope and open questions.}
-These results bound the combining round of any protocol that opens the chunk bits under one XOR mask per bit; they do not bound the step tables of Round~1, nor preshared values that depend on $r$ beyond $q$.
-Within this model, the remaining question is where between $2^C$ and $3 \cdot 2^{C-1} - 2$ the reachable optimum over $\Zring$ lies for $C \ge 3$ and $\ell \ge 3$; over $\mathbb{Z}_4$ the lower bound is attained at $C \le 3$ (Remark~\ref{rem:z4_c3}), so any improvement of the lower bound for larger $\ell$ must use the modulus, as part~(d) does at $C = 2$. Leaving the model, for example opening each chunk's ternary state under a mask in $\mathbb{Z}_3$, needs shares outside $\Zring$ and $\Ftwo$.
+\paragraph{Open question.}
+Within the model, it remains open where between $2^C$ and $3 \cdot 2^{C-1} - 2$ the reachable optimum over $\Zring$ lies for $C \ge 3$ and $\ell \ge 3$. Over $\mathbb{Z}_4$ the lower bound is attained for $C \le 3$ (Remark~\ref{rem:z4_c3} in Appendix~\ref{app:proofs}), so a better lower bound for larger $\ell$ must use the modulus, as part~(d) does at $C = 2$.
 
 \section{Further Instances}
 \label{sec:extensions}
 
-Each protocol here is the template, one of its variants, or a reuse of the Round-1 opening (Table~\ref{tab:instances}). In machine learning, comparisons gate values, test several thresholds at once, or fix the rounding of truncation.
+Each protocol here is the template, one of its variants, or a reuse of the Round-1 opening (Table~\ref{tab:instances}).
 
 \subsection{Equality}
 \label{sec:eqz}
 
-With all $n$ bits split into $C$ chunks, $x \equiv 0 \pmod{2^n}$ if and only if $c \bmod 2^n = r \bmod 2^n$, that is,
+With all $n$ bits split into $C$ chunks,
 \begin{equation}
 \label{eq:eqz_prod}
     \ind{x \equiv 0 \pmod{2^n}} = \prod_{i=0}^{C-1} \mathrm{eq}_i,
 \end{equation}
-the template with $p = q = 0$. Each $\mathrm{eq}_i$ is one lookup in the point table $\mathrm{oh}_i$, Round~2 opens $V = C$ bits, and the $2^C - 1$ nonempty monomials $G_T = \prod_{i \in T} m_i$ have coefficients $\boldsymbol{\alpha}^{(i)} = [a_i \boldsymbol{\alpha}^{(i-1)}, b_i \boldsymbol{\alpha}^{(i-1)}]$; the top coefficient $\prod_i (1 - 2e_i) = \pm 1$ makes the top monomial the pad.
-At $n = 48$ with six $8$-bit chunks, $\Pi_{\mathsf{Eq}}$ takes $2$ rounds, $8.75\text{ B}$ online and $712\text{ B}$ of storage.
-Here the downward closure is all $2^C$ subsets, so there is no sparsity gain: a $2^C$-entry point table indexed by $e$ ($720\text{ B}$) is equivalent and replaces the $O(2^C)$ local work by one lookup.
-Under Variant~2 (reconstructing $\prod_i \mathrm{eq}_i$ over $\Ftwo$ with $2^C - 1$ preshared bits—optimal by Corollary~\ref{cor:eq_blocks}(a)—and converting with a daBit in Round~3), $\Pi^{(3)}_{\mathsf{Eq}}$ at $n = 48$ with eight $6$-bit chunks takes $3$ rounds, $9.125\text{ B}$ online and $120.125\text{ B}$ of storage ($8$ point-table words, $4$ monomial words, $2$ mask words and a daBit).
+the template with $p = q = 0$: each $\mathrm{eq}_i$ is one lookup in the point table $\mathrm{oh}_i$, Round~2 opens $V = C$ bits, and the $2^C - 1$ nonempty monomials $\prod_{i \in T} m_i$ have coefficients $\boldsymbol{\alpha}^{(i)} = [a_i \boldsymbol{\alpha}^{(i-1)}, b_i \boldsymbol{\alpha}^{(i-1)}]$, the top one $\prod_i (1 - 2e_i) = \pm 1$ serving as the pad. At $n = 48$ with six $8$-bit chunks, $\Pi_{\mathsf{Eq}}$ takes $8.75\text{ B}$ online and $712\text{ B}$ of storage. Here the downward closure is all $2^C$ subsets, so there is no sparsity gain. Reconstructing over $\Ftwo$ (optimal by Corollary~\ref{cor:eq_blocks}(a)) with a daBit gives $\Pi^{(3)}_{\mathsf{Eq}}$: eight $6$-bit chunks, $3$ rounds, $9.125\text{ B}$ online and $120.125\text{ B}$.
 
 \subsection{A Three-Round Variant with Less Storage}
 \label{sec:f2_3r}
@@ -872,10 +748,10 @@ Variant~2 of the template stores bits instead of ring words. Over $\Ftwo$ the mo
 \label{eq:f2_reconstruct}
     \shareB{\ind{x < 0}} = \big(p \oplus B(e)\big)_{P_0} \oplus \bigoplus_{W \subseteq E} e^W\, \shareB{\Gamma'_W} \oplus \bigoplus_{\emptyset \ne U \subseteq E} Q_U(e)\, \shareB{m^U},
 \end{equation}
-a packed inner product of length $2^C - 1$ with coefficients from the Horner recurrence modulo $2$; note that the $2^C - 1$ merged bits (including the singleton shares $\shareB{m^{\{\mathrm{eq}_i\}}}$) are shared independently of the Round-2 mask $\shareB{m}$, preserving Lemma~\ref{lem:masked_open}(i). A daBit $(\shareB{d}, \share{d})$~\cite{rotaru2019marbled,escudero2020improved} converts the result in Round~3: open $u = z \oplus d$ and output $(u)_{P_0} + (1 - 2u)\share{d}$.
-Cheap monomials shift the optimum to more, narrower chunks: at $n = 48$, $C = 8$ chunks $(5, 6^7)$ give $8$ step-table words, $255$ merged bits in $4$ words, $2$ mask words and a daBit, for $120.125\text{ B}$ of storage ($7\times$ less than $\Pi_{\mathsf{Cmp}}$) and $10\text{ B}$ online in $3$ rounds. At $n = 64$, nine $7$-bit chunks give $232.125\text{ B}$ and $10.25\text{ B}$.
+a packed inner product of length $2^C - 1$. The merged bits, including the singletons $m^{\{\mathrm{eq}_i\}}$, are shared independently of the Round-2 mask $\shareB{m}$, preserving Lemma~\ref{lem:masked_open}(i). A daBit $(\shareB{d}, \share{d})$~\cite{rotaru2019marbled,escudero2020improved} converts the result in Round~3: open $u = z \oplus d$ and output $(u)_{P_0} + (1 - 2u)\share{d}$.
+Cheap monomials favor more, narrower chunks: at $n = 48$, $C = 8$ chunks $(5, 6^7)$ give $8$ step-table words, $255$ merged bits in $4$ words, the masks and a daBit, for $120.125\text{ B}$ ($7\times$ less than $\Pi_{\mathsf{Cmp}}$) and $10\text{ B}$ online; at $n = 64$, nine $7$-bit chunks give $232.125\text{ B}$ and $10.25\text{ B}$.
 
-\subsection{Beaver-Free ReLU, Absolute Value and Max}
+\subsection{Beaver-Free ReLU and Oblivious Selection}
 \label{sec:relu}
 
 Black-box, $\operatorname{ReLU}(x) = x - x \cdot \ind{x < 0}$ needs a Beaver multiplication after the comparison: a third round and $16\text{ B}$ more online. But Round~1 already opened $c = (x + r) \bmod 2^\ell$, so for $z = \ind{x < 0}$,
@@ -890,65 +766,41 @@ where $c \cdot \share{z}$ is local. With $z = p + (1 - 2p)(q \oplus B)$ and~\eqr
     \qquad
     H_T := r \cdot G_T \bmod 2^\ell,
 \end{equation}
-with the same coefficients as for $z$. So $\share{r z} = p\share{r} + (1 - 2p)\big(\alpha_\emptyset \share{r} + \sum_T \alpha'_T \share{H_T}\big)$, and $\operatorname{ReLU}(x) = x - x z$, $|x| = x - 2xz$ and $\max(x, y) = y + \operatorname{ReLU}(x - y)$ follow locally.
-
-\protocolbox{$\Pi_{\mathsf{ReLU}}$: 2-Round Beaver-Free $\operatorname{ReLU}$ over $\Zring$}{prot:relu}{
-\textbf{Offline:} As $\Pi_{\mathsf{Cmp}}$, plus $\share{H_T}$ for $H_T = r \cdot G_T$, $T \in \mathcal{M}_{C-1}$.
-
-\textbf{Rounds 1--2:} As $\Pi_{\mathsf{Cmp}}$, opening $c$ modulo $2^\ell$.
-
-\textbf{Local:} Compute $\share{z}$ as in $\Pi_{\mathsf{Cmp}}$, $\share{r z}$ by~\eqref{eq:rz_expand}, $\share{x_{\mathrm{neg}}} = c\share{z} - \share{r z}$, and output $\big(\share{z}, \share{x} - \share{x_{\mathrm{neg}}}\big)$.
-
-\textbf{Cost ($n = 48$):} $2$ rounds, $9.125\text{ B}$ online, no Beaver triple; $840 + 376 = \mathbf{1{,}216\text{ B}}$ storage ($1{,}200\text{ B}$ dealer transfer).
-}
-
-\paragraph{Three rounds ($\Pi^{(3)}_{\mathsf{ReLU}}$).}
-After Round~3 of $\Pi^{(3)}_{\mathsf{Cmp}}$ opens $u = z \oplus d$, $z = u + (1 - 2u) d$, so
+with the same coefficients as for $z$. So $\Pi_{\mathsf{ReLU}}$ adds the $47$ words $\share{H_T}$ to $\Pi_{\mathsf{Cmp}}$ and outputs $\share{z}$ and $\share{x} - c\share{z} + \share{r z}$ with $\share{r z} = p\share{r} + (1 - 2p)\big(\alpha_\emptyset \share{r} + \sum_T \alpha'_T \share{H_T}\big)$: $2$ rounds, $9.125\text{ B}$ online, no Beaver triple and $1{,}216\text{ B}$ of storage at $n = 48$. Then $|x| = x - 2xz$ and $\max(x, y) = y + \operatorname{ReLU}(x - y)$ are local.
+In the 3-round version, $z = u + (1 - 2u) d$ after Round~3, so
 \begin{equation}
 \label{eq:rz_3r}
     r \cdot z = u \cdot r + (1 - 2u)(r \cdot d) \pmod{2^\ell},
 \end{equation}
-and a single extra word $\share{r \cdot d}$ replaces all $H_T$: $3$ rounds, $10\text{ B}$ online and $128.125\text{ B}$ of storage at $n = 48$, $9.5\times$ less than $\Pi_{\mathsf{ReLU}}$ and $5.4\times$ less than two-party FSS ReLU.
-
-\paragraph{Oblivious selection and arbitrary secret multipliers.}
-The same splitting computes $\share{w \cdot z}$ for an arbitrary online secret $w \in \Zring$ (generalizing the preprocessed multiplier $[w \cdot (c < r)]$ of Malten et al.~\cite{malten2023comparisons}, and yielding oblivious selection $\operatorname{mux}(z, w_1, w_0) = w_0 + (w_1 - w_0)z$): $\Fdealer$ samples an independent mask $r_w \leftarrow \Zring$ and shares $H^{(w)}_T = r_w G_T$ (or $\share{r_w \cdot d}$ in $\Pi^{(3)}$), Round~1 opens $c_w = (w + r_w) \bmod 2^\ell$ in parallel with $c$, and after Round~2 each party outputs $\share{w z} = c_w \share{z} - \share{r_w z}$ locally using the same coefficients $\alpha'_T(e)$.
-This stays in $2$ rounds (or $3$ for $\Pi^{(3)}$), adds $8\text{ B}$ online ($17.13\text{ B}$ against $25.13\text{ B}$ for comparison plus a Beaver multiplication) and $384\text{ B}$ of storage ($16\text{ B}$ in $\Pi^{(3)}$); $c_w$ is padded by $r_w$ and $w z$ by $H^{(w)}_\emptyset$ (or $r_w d$), preserving Lemma~\ref{lem:masked_open}.
+and the single word $\share{r \cdot d}$ replaces all $H_T$ ($128.125\text{ B}$, $9.5\times$ less than $\Pi_{\mathsf{ReLU}}$).
+The same splitting computes $\share{w \cdot z}$ for any online secret $w$, and hence oblivious selection $w_0 + (w_1 - w_0)z$, generalizing the preprocessed multiplier of Malten et al.~\cite{malten2023comparisons}: open $c_w = w + r_w$ in Round~1 alongside $c$ and preshare $r_w G_T$ (or $r_w d$), for $8\text{ B}$ more online and still $2$ rounds.
 
 \subsection{Several Thresholds from One Opening}
 \label{sec:multi}
 
-Splines and range-extended normalizations compare one $x$ with $K$ public thresholds $\tau_t$ (with $x - \tau_t \in [-2^{n-1}, 2^{n-1})$); for example, tail-safe GeLU needs $\ind{x < 0}$, $\ind{|x| < \theta}$ and $x_{\mathrm{neg}} = x \cdot \ind{x < 0}$, where for any integer $\theta \ge 1$,
+Splines and range-extended normalizations compare one $x$ with $K$ public thresholds $\tau_t$ (with $x - \tau_t \in [-2^{n-1}, 2^{n-1})$); tail-safe GeLU, for example, needs $\ind{x < 0}$, $x \cdot \ind{x < 0}$ and, for an integer $\theta \ge 1$,
 \begin{equation}
 \label{eq:abs_lt}
     \ind{|x| < \theta} = \ind{x - \theta < 0} - \ind{x + (\theta - 1) < 0}.
 \end{equation}
-All shifts $c - \tau_t \equiv (x - \tau_t) + r$ are masked by the same $r$, so one Round-1 opening and one set of step tables serve all $K$ thresholds (variant~1), saving $(K - 1) \times 448\text{ B}$ at $n = 48$. The $y^{(t)}$ are correlated, so each threshold gets its own masks and monomials.
-For $K = 3$ with $x_{\mathrm{neg}}$, $\Pi_{\mathsf{Gate}}$ takes $2$ rounds, $11.375\text{ B}$ online ($3.8\times$ less than three comparisons and a multiplication) and $1{,}984\text{ B}$ of storage. In the 3-round version $\Pi^{(3)}_{\mathsf{Gate}}$, since $\ind{x + (\theta - 1) < 0} \le \ind{x - \theta < 0}$ for $\theta \ge 1$, the difference~\eqref{eq:abs_lt} equals the XOR $\ind{x - \theta < 0} \oplus \ind{x + (\theta - 1) < 0}$ and is computed locally over $\Ftwo$ before Round~3; only two daBits are needed (for $\ind{x < 0}$ and $\ind{|x| < \theta}$), giving $13.875\text{ B}$ online and $216.25\text{ B}$ of storage.
+All shifts $c - \tau_t$ are masked by the same $r$, so one Round-1 opening and one set of step tables serve all $K$ thresholds (variant~1); since the $y^{(t)}$ are correlated, each threshold gets its own masks and monomials. For $K = 3$ with $x_{\mathrm{neg}}$, $\Pi_{\mathsf{Gate}}$ takes $2$ rounds, $11.375\text{ B}$ online ($3.8\times$ less than three comparisons and a multiplication) and $1{,}984\text{ B}$. In $\Pi^{(3)}_{\mathsf{Gate}}$ the difference~\eqref{eq:abs_lt} equals the XOR of the two bits, computed over $\Ftwo$ before Round~3, so two daBits suffice ($13.875\text{ B}$ online, $216.25\text{ B}$).
 
 \paragraph{Zero-slack cyclic intervals.}
-On a full modulus $[0, M)$ ($M \ge 2$, e.g.\ $M = 2^\ell$ or an odd prime $p$) with no slack, any proper nonempty public interval $[a, b) \subset [0, M)$ ($0 \le a < b \le M$, $b - a < M$) satisfies
+On a full modulus $[0, M)$ ($M = 2^\ell$, or any $M \ge 2$) with no slack, a proper public interval $[a, b)$ ($b - a < M$) satisfies
 \begin{equation}
 \label{eq:cyclic_interval}
     \ind{x \in [a, b)} = \ind{c_2 < c_1} + \ind{c_1 < r} - \ind{c_2 < r} \qquad \text{in } \mathbb{Z},
 \end{equation}
-where $c = (x + r) \bmod M$, $c_1 := (c - b) \bmod M$ and $c_2 := (c - a) \bmod M$: indeed $x = (c - r) \bmod M \in [a, b)$ iff $r$ lies in the cyclic interval $(c_1, c_2] \bmod M$, which equals $\ind{c_1 < r} - \ind{c_2 < r}$ when $c_1 < c_2$ and $1 - (\ind{c_2 < r} - \ind{c_1 < r})$ when $c_2 < c_1$ (since $b - a < M$, $c_1 \ne c_2$).
-Both borrows share the single Round-1 opening $c$ and the same step tables, with independent masks and unsigned monomials (no $q$ to fold), so $\ind{x \in [a, b)}$ runs in $2$ rounds over $\mathbb{Z}/M\mathbb{Z}$; the arithmetic share of $m^{(1)}_{\mathrm{lt}_{C-1}}$ is shared independently of the XOR mask and has coefficient $1 - 2e^{(1)}_{\mathrm{lt}_{C-1}} \in \{\pm 1\}$, serving as an unconditional unit pad in Lemma~\ref{lem:masked_open}(ii).
-In the $3$-round variant,~\eqref{eq:cyclic_interval} reduces modulo $2$ to $\ind{c_2 < c_1} \oplus \ind{c_1 < r} \oplus \ind{c_2 < r}$ locally over $\Ftwo$ and needs a single daBit.
+with $c = (x + r) \bmod M$, $c_1 := (c - b) \bmod M$ and $c_2 := (c - a) \bmod M$, since $x \in [a, b)$ iff $r$ lies in the cyclic interval $(c_1, c_2]$. Both borrows share $c$ and the step tables, with their own masks and unsigned monomials, so the gate takes $2$ rounds; the arithmetic share of $m^{(1)}_{\mathrm{lt}_{C-1}}$ is the pad. Modulo $2$,~\eqref{eq:cyclic_interval} is an XOR, so the 3-round variant needs one daBit.
 
 \subsection{Faithful Deterministic Truncation}
 \label{sec:exact_floor}
 
-Fixed-point rescaling and lookup-table indexing shift a signed $x$ right by $s$ bits ($1 \le s \le \ell - 2$): the exact floor $\lfloor x / 2^s \rfloor$ (with residue $x - 2^s \lfloor x / 2^s \rfloor$) or round-half-up $\lfloor (x + 2^{s-1}) / 2^s \rfloor$.
-Probabilistic truncation $\TruncPr$~\cite{catrina2010secure,escudero2020improved} opens $c = x' + r$ and outputs $\lfloor x' / 2^s \rfloor + b_{\mathrm{lo}}$ with $b_{\mathrm{lo}} = \ind{(c \bmod 2^s) < (r \bmod 2^s)}$; Li et al.~\cite{li2023efficient} show it does not realize the standard truncation functionality, only a weaker one that reveals a random rounding cutoff~\cite{santos2024curl}.
-Faithful $N$-party alternatives over $\Zring$ evaluate an $s$-bit carry circuit on edaBits ($6$ rounds at $s = 16$)~\cite{escudero2020improved,damgard2019new}, follow $\TruncPr$ by a comparison on the remainder ($3$--$4$ rounds)~\cite{keller2022secure}, or use interactive $2$-party OT/FSS constructions~\cite{rathee2021sirnn,jawalkar2024orca}; SIGMA's DCF-based $\Pi^{\mathsf{ARS}}$~\cite{gupta2024sigma} takes one round with $432\text{ B}$ keys at $s = 16$, for two parties.
-Here, the only nonlinear term is $b_{\mathrm{lo}}$, which is the template with $f = B$ on the low $s$ bits and $p = q = 0$; the pad is $r_{\mathrm{hi}}$, so $G_\emptyset$ need not be stored.
+Fixed-point rescaling and lookup-table indexing shift a signed $x$ right by $s$ bits ($1 \le s \le \ell - 2$), as $\lfloor x / 2^s \rfloor$ or $\lfloor (x + 2^{s-1}) / 2^s \rfloor$.
+Probabilistic truncation $\TruncPr$~\cite{catrina2010secure,escudero2020improved} opens $c = x' + r$ and outputs $\lfloor x' / 2^s \rfloor + b_{\mathrm{lo}}$ with $b_{\mathrm{lo}} = \ind{(c \bmod 2^s) < (r \bmod 2^s)}$; it does not realize the standard truncation functionality~\cite{li2023efficient}, only a weaker one that reveals a random rounding cutoff~\cite{santos2024curl}.
+Faithful $N$-party alternatives over $\Zring$ run an $s$-bit carry circuit on edaBits ($6$ rounds at $s = 16$)~\cite{escudero2020improved,damgard2019new} or follow $\TruncPr$ by a comparison ($3$--$4$ rounds)~\cite{keller2022secure}; SIGMA's DCF-based $\Pi^{\mathsf{ARS}}$~\cite{gupta2024sigma} takes one round with $432\text{ B}$ keys at $s = 16$, for two parties. Here the only nonlinear term is $b_{\mathrm{lo}}$, the template with $f = B$ on the low $s$ bits.
 
-\paragraph{Fusing the truncation opening with an $s$-bit borrow.}
-Assume $x + \delta_{\mathrm{rnd}} \in [-2^{\ell - 2}, 2^{\ell - 2})$, and let $P_0$ add $2^{\ell - 2} + \delta_{\mathrm{rnd}}$, so that $x' \in [0, 2^{\ell - 1})$. Write $r = r_{\mathrm{hi}} 2^s + r_{\mathrm{lo}}$ and $r_{\mathrm{msb}} = \MSB_\ell(r)$. Opening $c = (x' + r) \bmod 2^\ell$ gives
-\[
-    x' + r = c + \mathrm{wrap} \cdot 2^\ell, \qquad \mathrm{wrap} = \big(1 - \MSB_\ell(c)\big)\, r_{\mathrm{msb}},
-\]
-since $x' < 2^{\ell - 1}$. Writing $c = c_{\mathrm{hi}} 2^s + c_{\mathrm{lo}}$ and dividing by $2^s$,
+Assume $x + \delta_{\mathrm{rnd}} \in [-2^{\ell - 2}, 2^{\ell - 2})$ and let $P_0$ add $2^{\ell - 2} + \delta_{\mathrm{rnd}}$, so that $x' \in [0, 2^{\ell - 1})$. Write $r = r_{\mathrm{hi}} 2^s + r_{\mathrm{lo}}$, $c = c_{\mathrm{hi}} 2^s + c_{\mathrm{lo}}$ and $r_{\mathrm{msb}} = \MSB_\ell(r)$. Since $x' < 2^{\ell - 1}$, opening $c = (x' + r) \bmod 2^\ell$ gives $x' + r = c + 2^\ell (1 - \MSB_\ell(c)) r_{\mathrm{msb}}$, and dividing by $2^s$,
 \begin{equation}
 \label{eq:ars_exact}
     \lfloor x' / 2^s \rfloor - 2^{\ell - 2 - s}
@@ -960,9 +812,9 @@ since $x' < 2^{\ell - 1}$. Writing $c = c_{\mathrm{hi}} 2^s + c_{\mathrm{lo}}$ a
 whose only nonlinear term is the $s$-bit borrow
 \begin{equation}
 \label{eq:ars_borrow}
-    b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}},
+    b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}}
 \end{equation}
-on a value that is already public after Round~1. So $\Fdealer$ attaches step tables for the chunks of $r_{\mathrm{lo}}$ and unsigned monomials for $b_{\mathrm{lo}}$; with no $q$ to fold, $\alpha_\emptyset$ is public and $3 \cdot 2^{C-1} - 2$ nonempty monomials are stored ($4$ words at $C = 2$). The merged $\Ftwo$ values with $q = 0$ and a daBit give $\Pi^{(3)}_{\mathsf{Trunc}}$. By Theorem~\ref{thm:ring_borrow}, $3 \cdot 2^{C-1} - 2$ is the minimum for evaluators correct on every bit pattern; on reachable patterns Theorem~\ref{thm:reachable} leaves room down to $2^C - 1$.
+of a value that is public after Round~1. $\Fdealer$ attaches step tables for the chunks of $r_{\mathrm{lo}}$ and the $3 \cdot 2^{C-1} - 2$ nonempty unsigned monomials for $b_{\mathrm{lo}}$ (no $q$ to fold), and $r_{\mathrm{hi}}$ is the pad; by Theorem~\ref{thm:ring_borrow} this count is minimal for evaluators correct on every bit pattern. The merged $\Ftwo$ values with $q = 0$ and a daBit give $\Pi^{(3)}_{\mathsf{Trunc}}$.
 
 \protocolbox{$\Pi_{\mathsf{Trunc}}$: 2-Round Faithful Deterministic Truncation over $\Zring$}{prot:ars}{
 \textbf{Parameters:} shift $s \in [1, \ell - 2]$, offset $\delta_{\mathrm{rnd}} \in \{0, 2^{s-1}\}$ (floor or round-half-up), balanced widths of $s$ bits.
@@ -976,115 +828,47 @@ on a value that is already public after Round~1. So $\Fdealer$ attaches step tab
 \textbf{Cost ($s = 16$):} $\Pi_{\mathsf{Trunc}}$ with widths $(8, 8)$: $2$ rounds, $8.375\text{ B}$ online, $\mathbf{128\text{ B}}$ storage ($112\text{ B}$ dealer transfer). $\Pi^{(3)}_{\mathsf{Trunc}}$ with widths $(5, 5, 6)$: $3$ rounds, $8.75\text{ B}$, $72.125\text{ B}$.
 }
 
-\paragraph{Variants.}
-At $s = 16$, $\Pi_{\mathsf{Trunc}}$ needs $128\text{ B}$ ($3.4\times$ less than SIGMA's ARS key) against $72.1\text{ B}$ for $\Pi^{(3)}_{\mathsf{Trunc}}$, so the 2-round version is the default for $s \le 20$ ($152\text{ B}$ at $s = 20$), and the 3-round version for wide shifts ($88.1$ against $304\text{ B}$ at $s = 30$).
-Without the 1-bit gap, shifting by $2^{\ell-1}$ and computing $\mathrm{wrap} = \ind{c < r}$ as an $\ell$-bit borrow on the same opening keeps two rounds; if the chunk partition aligns with bit $s$, $b_{\mathrm{lo}}$ is a prefix $B_{C_{\mathrm{lo}} - 1}$ of the Horner recurrence for $\mathrm{wrap}$, so both share one Round-2 opening and one set of monomials.
-Truncation of $x + \beta$ can also share the Round-1 opening of $\Pi_{\mathsf{Gate}}(x)$ through the public shift $c + \beta$, completing gating and exact-floor indexing in two rounds ($11.75\text{ B}$ online).
+At $s = 16$, $\Pi_{\mathsf{Trunc}}$ needs $3.4\times$ less storage than SIGMA's ARS key; the 2-round version is the better default for $s \le 20$ and the 3-round one for wider shifts ($88.1$ against $304\text{ B}$ at $s = 30$). Truncation of $x + \beta$ can also share the Round-1 opening of $\Pi_{\mathsf{Gate}}(x)$ through the public shift $c + \beta$ ($11.75\text{ B}$ online in two rounds).
 
-\subsection{Extension to Odd Moduli, Prime Fields and General LSSS}
+\subsection{Odd Moduli, Prime Fields and General LSSS}
 \label{sec:general_domain}
 
-Although our focus is additive sharing over $\Zring$, the template of \S\ref{sec:template} uses only integer identities and lifts directly to arbitrary moduli $\mathbb{Z}/m\mathbb{Z}$ (in particular prime fields $\mathbb{F}_p$) and general linear secret-sharing schemes (LSSS), matching the generality of Malten et al.~\cite{malten2023comparisons}.
-
-\paragraph{Odd moduli $\mathbb{Z}/m\mathbb{Z}$ and prime fields $\mathbb{F}_p$.}
-Let $m \ge 3$ be odd, $\ell := \lceil \log_2 m \rceil$ ($2^{\ell - 1} < m < 2^\ell$), and $x \in (-\frac{m}{2}, \frac{m}{2})$ (accommodating $a - b$ for inputs in a range of size $s$ with $s - 1 < m/2$).
-Following Nishide--Ohta~\cite{nishide2007multiparty} and Malten et al.~\cite{malten2023comparisons}, set $z := (2x) \bmod m$ locally; because $2x \in [0, m - 1]$ is even for $x \ge 0$ and $2x + m \in [1, m - 2]$ is odd for $x < 0$, we have $\ind{x < 0} = \mathrm{LSB}(z)$.
-Opening $c = (z + r) \bmod m$ for uniform $r \in \mathbb{Z}/m\mathbb{Z}$ gives $z + r = c + m \cdot \ind{c < r}$ over $\mathbb{Z}$, and reducing modulo $2$ ($m$ odd) yields
+The template uses only integer identities, so it lifts to odd moduli $\mathbb{Z}/m\mathbb{Z}$ (including $\mathbb{F}_p$) and to general linear secret-sharing schemes, as in Malten et al.~\cite{malten2023comparisons}. For odd $m$, $\ell := \lceil \log_2 m \rceil$ and $x \in (-\frac{m}{2}, \frac{m}{2})$, the value $z := 2x \bmod m$ is odd exactly when $x < 0$~\cite{nishide2007multiparty}, and opening $c = (z + r) \bmod m$ gives $z + r = c + m \cdot \ind{c < r}$ over $\mathbb{Z}$, hence
 \begin{equation}
 \label{eq:odd_lsb}
-    \ind{x < 0} = \mathrm{LSB}(c) \oplus \mathrm{LSB}(r) \oplus \ind{c < r}.
+    \ind{x < 0} = \mathrm{LSB}(c) \oplus \mathrm{LSB}(r) \oplus \ind{c < r},
 \end{equation}
-This has the exact $p \oplus q \oplus B$ form~\eqref{eq:template_out} with $p = \mathrm{LSB}(c)$, $q = \mathrm{LSB}(r)$ and an $\ell$-bit borrow $B = \ind{c < r}$ on the bits of $c, r \in [0, m)$.
-Since~\eqref{eq:yk_affine},~\eqref{eq:disjoint_borrow} and~\eqref{eq:q_fold} are integer identities, $\Pi_{\mathsf{Cmp}}$ runs verbatim with $G_T \in \mathbb{Z}/m\mathbb{Z}$ in $2$ rounds and $\ell + 2C - 1$ online bits, folding $q = \mathrm{LSB}(r)$ into $G_T$ at no extra cost (avoiding the separate multiplication by $2r_1 - 1$ in~\cite{malten2023comparisons}).
-In Lemma~\ref{lem:masked_open}(ii), the singleton monomial $G_{\{\mathrm{lt}_{C-1}\}} = (1 - 2q) m_{\mathrm{lt}_{C-1}}$ (which is shared independently of the XOR mask $m_{\mathrm{lt}_{C-1}}$ and appears in no opening) has coefficient $(1 - 2p)(1 - 2e_{\mathrm{lt}_{C-1}}) \in \{\pm 1\}$ by Proposition~\ref{prop:monos}, which is unconditionally a unit in every $\mathbb{Z}/m\mathbb{Z}$ with no coprimality restriction on $m$.
-Moreover, the determinant argument in the proof of Theorem~\ref{thm:reachable}(b) (Appendix~\ref{app:proofs}) carries over directly to $\mathbb{F}_p$, showing that the lower bound $k \ge 2^C$ holds over $\mathbb{F}_p$ whenever $p \nmid 2(2^{C-1} - 1)$ (in particular, for every prime $p > 2^{C-1}$).
-For general even $m$ not divisible by $2^n$, the cyclic interval~\eqref{eq:cyclic_interval} on $[m - s, m)$ still gives $2$ rounds; and for full-range $a, b \in [0, m)$ without slack over odd $m$, the $3$-round $\operatorname{maj}$ reduction of Remark~\ref{rem:two_input} applies with $s(v) := \mathrm{LSB}(2v \bmod m)$ in place of $\MSB_\ell$ (as $\operatorname{maj}(s(a), 1 - s(b), s(a - b))$ for centered signed inputs, and $\operatorname{maj}(1 - s(a), s(b), s(a - b))$ for unsigned inputs).
-
-\paragraph{General LSSS and a pure-$\mathbb{F}_p$ two-round variant.}
-Because the online phase uses only linear operations and openings, $\Pi_{\mathsf{Cmp}}$ lifts from additive sharing to any perfectly private LSSS over $\mathbb{Z}/m\mathbb{Z}$, including honest-majority Shamir sharing.
-In particular, Round~1 can accept unreshared degree-$2t$ Shamir inputs $[\![ z ]\!]$ (such as the output of a multiplication or dot product, as in~\cite{malten2023comparisons}) with no extra round by masking with a degree-$2t$ sharing $[\![ r ]\!]$ (equivalently $[r] + [\![0_{\mathrm{in}}]\!]$ via a fresh degree-$2t$ zero-sharing or PRZS~\cite{cramer2005share}); a degree-$t$ mask $[r]$ alone would leave the upper $t$ polynomial coefficients of $[\![ z ]\!]$ unmasked and leak input information.
-Under Shamir sharing (where $\Ftwo$ is too small for $N \ge 2$), the binary step tables and masks only undergo linear operations online (lookup, XOR, reveal), so they can be shared over $\mathbb{F}_{2^d}$ ($2^d > N$), packing $d$ bits into each opened $\mathbb{F}_{2^d}$ element in Round~2 to keep $2C - 1$ online bits per element.
-
-Alternatively, over any odd $\mathbb{Z}/m\mathbb{Z}$ (where $2$ is invertible), binary shares can be eliminated entirely by replacing the XOR masks $m_k \in \{0, 1\}$ with multiplicative sign masks $s_k \leftarrow \{\pm 1\} \subset \mathbb{Z}/m\mathbb{Z}$.
-$\Fdealer$ shares one arithmetic step table $\mathrm{cdf}_i[v] \in \{0, 1\} \subset \mathbb{Z}/m\mathbb{Z}$ per chunk (since $\mathrm{cdf}_i$ is monotone, $\mathrm{eq}_i = \mathrm{cdf}_i[c_i - 1] - \mathrm{cdf}_i[c_i]$, and $1 - \mathrm{cdf}_i[0]$ at $c_i = 0$, is exact and linear in $\mathbb{Z}/m\mathbb{Z}$) together with $G_\emptyset = q$ and $G_T = (1 - 2q)\prod_{k \in T} s_k$ ($T \in \mathcal{M}_{C-1} \setminus \{\emptyset\}$).
-After Round~1 opens $c$, each party forms $[1 - 2y_k]$ locally; in Round~2, honest-majority Shamir opens $e_k = s_k(1 - 2y_k) \in \{\pm 1\}$ in one round via $2C - 1$ parallel public multiplications $\mathcal{P}_{\mathsf{PubMult}}([s_k], [1 - 2y_k])$~\cite{catrina2010improved,malten2023comparisons}, each adding a fresh degree-$2t$ sharing of $0$ before reconstruction so the degree-$2t$ product reveals nothing beyond $e_k$ ($2C - 1$ extra offline elements for perfect UC security, or zero offline storage with pseudorandom zero-sharing~\cite{cramer2005share} for computational UC security).
-For a dishonest majority over odd $\mathbb{Z}/m\mathbb{Z}$, $\Fdealer$ instead folds each sign mask $s_k$ directly into separate $\mathbb{Z}/m\mathbb{Z}$ tables $T^{\mathrm{lt}}_i[v] := s_{\mathrm{lt}_i}(1 - 2\cdot\ind{v < r_i})$ and $T^{\mathrm{eq}}_i[v] := s_{\mathrm{eq}_i}(1 - 2\cdot\ind{v = r_i})$ ($i \ge 1$), so Round~2 is a plain additive opening of $e_k$ with no multiplication and no separate shares of $s_k$.
-Since $y_k = \frac{1}{2} - \frac{e_k}{2} s_k$ is affine in $s_k$, Lemma~\ref{lem:downclosure} reconstructs $q \oplus B$ locally from the same $3 \cdot 2^{C-1} - 1$ monomials; for every $C \ge 1$, the singleton monomial $G_{\{\mathrm{lt}_{C-1}\}} = (1 - 2q) s_{\mathrm{lt}_{C-1}}$ has coefficient $(1 - 2p)(-e_{\mathrm{lt}_{C-1}}/2) \in \{\pm 2^{-1}\}$, which is unconditionally a unit in every odd $\mathbb{Z}/m\mathbb{Z}$ and serves as the pad of Lemma~\ref{lem:masked_open}(ii).
-Protocol~\ref{prot:odd_mod} collects both the binary-assisted and pure-$\mathbb{Z}/m\mathbb{Z}$ variants.
-At $\ell = 48$ over $\mathbb{F}_p$ ($C = 8$, widths $(6^8)$), this pure-$\mathbb{F}_p$ protocol takes $2$ rounds and $16$ field elements online ($1$ reveal and $15$ public multiplications or folded-table reveals), with $911$ field elements offline under honest-majority Shamir with PRZS ($926$ with $\Fdealer$ zero-sharings for degree-$t$ inputs, or $927$ when adding $[\![0_{\mathrm{in}}]\!]$ for degree-$2t$ inputs) and $1{,}344$ field elements offline ($15 \times 64$ folded tables, $383$ monomials and $r$) under dishonest-majority additive sharing---against $3$ (honest majority) or $4$ (dishonest majority) rounds, $25$ online elements and $149$ offline elements for $\mathcal{P}^{3\mathrm{R},\nu=4}$~\cite{malten2023comparisons} (Table~\ref{tab:main_comp}).
-
-\protocolbox{$\Pi_{\mathsf{Cmp}}^{\mathbb{Z}_m}$: 2-Round Comparison over Odd $\mathbb{Z}/m\mathbb{Z}$ and General LSSS}{prot:odd_mod}{
-\textbf{Parameters:} odd modulus $m \ge 3$, $\ell = \lceil \log_2 m \rceil$, balanced partition $(w_0, \dots, w_{C-1})$ of $\ell$ bits, $V = 2C - 1$; input share $[x]$ (or degree-$2t$ $[\![x]\!]$ under Shamir) with $x \in (-m/2, m/2)$ in a perfectly private LSSS over $\mathbb{Z}/m\mathbb{Z}$.
-
-\textbf{Offline ($\Fdealer$):} Sample $r \leftarrow \mathbb{Z}/m\mathbb{Z}$, set $q = \mathrm{LSB}(r)$ and chunks $r_0, \dots, r_{C-1}$ of $r \in [0, m)$, and share $[r]$ (or a degree-$2t$ sharing $[\![r]\!] = [r] + [\![0_{\mathrm{in}}]\!]$ via a fresh degree-$2t$ zero-sharing or PRZS when accepting degree-$2t$ Shamir inputs $[\![x]\!]$). Choose one Round-2 masking mode:
-\begin{itemize}[leftmargin=1.4em, itemsep=1pt, topsep=1pt]
-    \item \emph{Binary-assisted ($\Ftwo$ or $\mathbb{F}_{2^d}$ with $2^d > N$):} share $\mathrm{cdf}_i$, $m \leftarrow \{0,1\}^V$, and $G_\emptyset = q$, $G_T = (1 - 2q)\prod_{k \in T} m_k \in \mathbb{Z}/m\mathbb{Z}$ ($T \in \mathcal{M}_{C-1} \setminus \{\emptyset\}$).
-    \item \emph{Pure-$\mathbb{Z}/m\mathbb{Z}$ (honest-majority Shamir, $N \ge 2t + 1$):} sample $s \leftarrow \{\pm 1\}^V$; share $[s_k]$, arithmetic step tables $[\mathrm{cdf}_i[v]]$, degree-$2t$ zero-sharings $[\![0_k]\!]$ (or PRZS), and $[G_\emptyset] = [q]$, $[G_T] = [(1 - 2q)\prod_{k \in T} s_k]$.
-    \item \emph{Pure-$\mathbb{Z}/m\mathbb{Z}$ (dishonest-majority additive):} sample $s \leftarrow \{\pm 1\}^V$; share folded tables $T^{\mathrm{lt}}_i[v] = s_{\mathrm{lt}_i}(1 - 2\cdot\ind{v < r_i})$, $T^{\mathrm{eq}}_i[v] = s_{\mathrm{eq}_i}(1 - 2\cdot\ind{v = r_i})$ ($i \ge 1$), and $G_T$ as above.
-\end{itemize}
-
-\textbf{Round 1:} Locally compute $[z] = 2[x]$ (or $[\![z]\!] = 2[\![x]\!]$), open $c = (z + r) \bmod m$ from $[z] + [r]$ (or $[\![z]\!] + [\![r]\!]$), set $p = \mathrm{LSB}(c)$ and chunks $c_0, \dots, c_{C-1}$.
-
-\textbf{Round 2:} Open $e = (e_k)_{k=1}^V$: in binary-assisted mode, read $y_k$ from $\mathrm{cdf}_i$ and open $e = y \oplus m$; in pure-$\mathbb{Z}/m\mathbb{Z}$ Shamir, form $[1 - 2y_k]$ from $[\mathrm{cdf}_i]$ and open $e_k = s_k(1 - 2y_k)$ via $\mathcal{P}_{\mathsf{PubMult}}([s_k], [1 - 2y_k]) + [\![0_k]\!]$; in pure-$\mathbb{Z}/m\mathbb{Z}$ additive, open the selected entries $\share{T^{\mathrm{lt}}_i[c_i]}, \share{T^{\mathrm{eq}}_i[c_i]}$.
-
-\textbf{Local:} Compute $\boldsymbol{\alpha}(e)$ via~\eqref{eq:coeff_rec} with $(a_k, b_k) = (e_k, 1 - 2e_k)$ (binary-assisted) or $(\frac{1}{2}, -\frac{e_k}{2})$ (pure-$\mathbb{Z}/m\mathbb{Z}$), form $\alpha'$ as in Protocol~\ref{prot:template}, and output $\big[p + (1 - 2p)\alpha_\emptyset\big]_{\mathrm{pub}} + (1 - 2p)\sum_{T \in \mathcal{M}_{C-1}} \alpha'_T(e)[G_T] \pmod m$, where $[u]_{\mathrm{pub}}$ adds $u$ to $P_0$'s share under additive sharing and to every party's share under Shamir sharing.
-}
+the $p \oplus q \oplus B$ form with an $\ell$-bit borrow. $\Pi_{\mathsf{Cmp}}$ then runs verbatim with $G_T \in \mathbb{Z}/m\mathbb{Z}$ in $2$ rounds and $\ell + 2C - 1$ online bits, folding $q = \mathrm{LSB}(r)$ at no cost. Because $1 - 2\alpha_\emptyset(e)$ need not be a unit modulo $m$, the pad is the singleton $G_{\{\mathrm{lt}_{C-1}\}}$, whose coefficient $(1 - 2p)(1 - 2e_{\mathrm{lt}_{C-1}})$ is always $\pm 1$. The online phase uses only openings and linear maps, so it lifts to any perfectly private LSSS; under Shamir sharing the binary tables and masks can be shared over $\mathbb{F}_{2^d}$ ($2^d > N$), and degree-$2t$ inputs are masked by a degree-$2t$ sharing of $r$.
+Over odd $m$, binary shares can also be avoided altogether by replacing each XOR mask with a sign $s_k \leftarrow \{\pm 1\}$: opening $e_k = s_k(1 - 2y_k)$ makes $y_k = \frac{1}{2} - \frac{e_k}{2} s_k$ affine in $s_k$, so the same $3 \cdot 2^{C-1} - 1$ monomials (now in the $s_k$) reconstruct $q \oplus B$, with pad coefficient $\pm 2^{-1}$. With an honest majority, $e_k$ is opened by a public multiplication with a fresh degree-$2t$ zero-sharing; with a dishonest majority, the dealer folds $s_k$ into per-chunk tables $s_{\mathrm{lt}_i}(1 - 2\cdot\ind{v < r_i})$ and $s_{\mathrm{eq}_i}(1 - 2\cdot\ind{v = r_i})$, whose selected entries are opened directly. At $\ell = 48$ ($C = 8$) this pure-$\mathbb{F}_p$ variant takes $2$ rounds and $16$ field elements online, against $3$--$4$ rounds and $25$ elements for $\mathcal{P}^{3\mathrm{R},\nu=4}$~\cite{malten2023comparisons}, at the price of $911$--$1{,}344$ offline elements against $149$.
 
 \section{Security and the Offline Phase}
 \label{sec:security}
 
-Figure~\ref{fig:fcmp} specifies the target functionality $\Fcmp$ and the preprocessing functionality $\Fdealer$. Theorem~\ref{thm:security} collects the security of every protocol as a check of Lemma~\ref{lem:masked_open}; we then realize $\Fdealer$ with a seed-compressed dealer or without a dealer.
-
-\begin{figure}[t!]
-\centering
-\fcolorbox{boxframe}{boxbg}{%
-\begin{minipage}{0.955\textwidth}
-\vspace{3pt}
-\small
-\textbf{Functionality $\Fcmp$}\par\vspace{3pt}\hrule\vspace{5pt}
-Parameterized by a perfectly private LSSS over $\Zring$ or odd $\mathbb{Z}/m\mathbb{Z}$ (default: $(N, N)$ additive sharing over $\Zring$; for $(t, N)$-Shamir sharing, inputs may also be degree-$2t$ shares $[\![x]\!]$ under the promise that honest input shares lie in the LSSS code). On secret shares of $x$ (and, for oblivious selection, $w$; for two-input full-range comparison, $a, b$) and public parameters ($n$ or odd modulus $m$; thresholds $\tau_t$; interval $[a, b)$; or shift $s \in [1, \ell - 2]$ and offset $\delta_{\mathrm{rnd}} \in \{0, 2^{s-1}\}$):
-\begin{enumerate}[leftmargin=1.8em, itemsep=1pt, topsep=2pt]
-    \item Reconstruct the input(s). For comparisons and gates, outside the signed range $x - \tau_t \in [-2^{n-1}, 2^{n-1})$ the functionality is total and computes $\MSB_n((x - \tau_t) \bmod 2^n)$ (so simulation security holds unconditionally). Truncation is a \emph{promise} functionality defined only for $x + \delta_{\mathrm{rnd}} \in [-2^{\ell-2}, 2^{\ell-2})$: outside this range, the wrap approximation~\eqref{eq:ars_exact} incurs an error that depends on $r$ and is therefore correlated with the opened $c$, so the promise is required for both correctness and simulation security.
-    \item Compute $\mathrm{out}$: $\ind{x < 0}$ (sign); $\ind{x \equiv 0 \pmod{2^n}}$ (equality); $(\ind{x < 0}, \operatorname{ReLU}(x))$ (ReLU); $(\ind{x < 0}, w \cdot \ind{x < 0})$ (oblivious selection); $(\ind{x < \tau_t})_{t \le K}$, optionally with $\operatorname{ReLU}(x)$ or $\ind{|x| < \theta}$ (gates); $\ind{x \in [a, b)}$ (cyclic interval); full-range $\ind{a < b}$ (3-round $\operatorname{maj}$); odd-modulus $\ind{x < 0}$; or $\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor$ (truncation).
-    \item Receive the corrupted parties' output shares from the ideal adversary, and give the honest parties fresh shares sampled uniformly from the LSSS coset consistent with $\mathrm{out}$ and the corrupted output shares.
-\end{enumerate}
-\vspace{3pt}\hrule\vspace{5pt}
-\textbf{Functionality $\Fdealer$}\par\vspace{3pt}
-For a mode and chunk layout: sample $r \leftarrow \Zring$ (or $\mathbb{Z}/m\mathbb{Z}$, shared as a degree-$2t$ sharing $[\![r]\!] = [r] + [\![0_{\mathrm{in}}]\!]$ when accepting degree-$2t$ Shamir inputs; plus independent $r_w$ for oblivious selection, or three masks for full-range $\operatorname{maj}$); form the step tables of the chunks of $r \bmod 2^{n-1}$ (of $r \bmod 2^s$ for truncation; $r \bmod M$ for cyclic intervals and odd moduli; point tables for equality) and $q = \MSB_n(r)$ (or $\mathrm{LSB}(r)$ for odd $m$); sample independent masks $m^{(1)}, \dots, m^{(K)}$ (or multiplicative signs $s_k \leftarrow \{\pm 1\}$ for pure-$\mathbb{F}_p$, folded into separate $T^{\mathrm{lt}}_i, T^{\mathrm{eq}}_i$ tables for dishonest majority, or paired with fresh degree-$2t$ zero-sharings $[\![0_k]\!]$ for honest-majority Shamir $\mathcal{P}_{\mathsf{PubMult}}$); form the monomials $G^{(t)}$ of~\eqref{eq:G_def} (unsigned for truncation, equality and cyclic intervals; merged $\Ftwo$ values and daBits $d^{(t)}$ for the 3-round variants; 7 nonempty ring monomials for $\operatorname{maj}$), $H^{(1)} = r G^{(1)}$ or $r d^{(1)}$ for ReLU (resp.\ $r_w G^{(1)}$ or $r_w d^{(1)}$ for oblivious selection), and $r_{\mathrm{hi}}$, $r_{\mathrm{msb}}$ for truncation. Share every value independently (additively over $\Zring$ or via the LSSS over $\mathbb{Z}/m\mathbb{Z}$, and by XOR over $\Ftwo$ or $\mathbb{F}_{2^d}$) and send each party its shares.
-\vspace{2pt}
-\end{minipage}%
-}
-\caption{The target functionality $\Fcmp$ and the preprocessing functionality $\Fdealer$.}
-\label{fig:fcmp}
-\label{fig:fdealer}
-\end{figure}
+\paragraph{Functionalities.}
+The target functionality $\Fcmp$ is parameterized by a perfectly private LSSS (by default $(N, N)$ additive sharing over $\Zring$) and the public parameters of the protocol (bit length $n$ or odd modulus $m$, thresholds $\tau_t$, interval $[a, b)$, or shift $s$ and offset $\delta_{\mathrm{rnd}}$). On shares of its inputs it reconstructs them, computes $\mathrm{out}$ (the sign, equality, ReLU, selection, gate, interval or truncation output of \S\ref{sec:protocol}--\S\ref{sec:extensions}), receives the corrupted parties' output shares from the ideal adversary, and gives the honest parties fresh shares sampled uniformly from the LSSS coset consistent with $\mathrm{out}$ and the corrupted shares. Comparisons and gates are total: outside the signed range they output $\MSB_n((x - \tau_t) \bmod 2^n)$. Truncation is a \emph{promise} functionality, defined only for $x + \delta_{\mathrm{rnd}} \in [-2^{\ell-2}, 2^{\ell-2})$, since outside this range the wrap correction in~\eqref{eq:ars_exact} errs by an amount that depends on $r$.
+The preprocessing functionality $\Fdealer$ samples $r$ (and $r_w$ for selection), forms the step or point tables of the relevant chunks of $r$ and the bit $q$, samples independent masks $m^{(t)}$ for each opened group of bits, forms the monomials $G^{(t)}$ (signed, unsigned or merged over $\Ftwo$), the products $H$ for ReLU and selection, daBits for the 3-round variants and $r_{\mathrm{hi}}, r_{\mathrm{msb}}$ for truncation, shares every value independently, and sends each party its shares.
 
 \subsection{Security of the Family}
 \label{sec:perfect_security}
 
-We prove security in the Universal Composability (UC) framework~\cite{canetti2001universally} against a static semi-honest adversary corrupting any $I \subsetneq \mathcal{P}$ (up to $t < N/2$ for the honest-majority Shamir variant of \S\ref{sec:general_domain}). Because the simulator of Lemma~\ref{lem:masked_open} is straight-line, non-rewinding and depends only on the corrupted parties' shares and uniformly sampled openings, and $\Fcmp$ lets the ideal adversary choose the corrupted output shares while sampling fresh uniform honest shares, every protocol realizes $\Fcmp$ with perfect UC security in the $\Fdealer$-hybrid model. In particular, protocols compose arbitrarily both sequentially and in parallel---covering batched evaluations, parallel threshold gates, coalesced truncation and tree reductions such as $\operatorname{Softmax}$ row maxima---whenever each invocation uses fresh $\Fdealer$ material.
+We prove security in the UC framework~\cite{canetti2001universally} against a static semi-honest adversary. The simulator of Lemma~\ref{lem:masked_open} is straight-line and needs only the corrupted parties' shares and uniform openings, so every protocol realizes $\Fcmp$ with perfect UC security in the $\Fdealer$-hybrid model, and protocols compose sequentially and in parallel (batches, threshold gates, $\operatorname{Softmax}$ reductions) as long as each invocation uses fresh $\Fdealer$ material.
 
 \begin{theorem}[Correctness and perfect UC $\Fdealer$-hybrid security over $\Zring$]
 \label{thm:security}
-Let $N \ge 2$ and $2 \le n \le \ell$. Under the input promise for truncation (and unconditionally for comparisons and gates), $\Pi_{\mathsf{Cmp}}$, $\Pi^{(3)}_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Eq}}$, $\Pi^{(3)}_{\mathsf{Eq}}$, $\Pi_{\mathsf{ReLU}}$, $\Pi^{(3)}_{\mathsf{ReLU}}$, $\Pi_{\mathsf{Gate}}$, $\Pi^{(3)}_{\mathsf{Gate}}$, $\Pi_{\mathsf{Trunc}}$, $\Pi^{(3)}_{\mathsf{Trunc}}$, oblivious selection (\S\ref{sec:relu}), zero-slack cyclic intervals (\S\ref{sec:multi}) and $3$-round full-range $\operatorname{maj}$ comparison (Remark~\ref{rem:two_input}) are correct and realize $\Fcmp$ over $\Zring$ with perfect UC security in the $\Fdealer$-hybrid model against a static semi-honest adversary corrupting any $I \subsetneq \mathcal{P}$.
+Let $N \ge 2$ and $2 \le n \le \ell$. Under the input promise for truncation, $\Pi_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Eq}}$, $\Pi_{\mathsf{ReLU}}$, $\Pi_{\mathsf{Gate}}$, $\Pi_{\mathsf{Trunc}}$ and their 3-round variants, oblivious selection, zero-slack cyclic intervals and the $3$-round $\operatorname{maj}$ comparison of Remark~\ref{rem:two_input} are correct and realize $\Fcmp$ over $\Zring$ with perfect UC security in the $\Fdealer$-hybrid model against a static semi-honest adversary corrupting any $I \subsetneq \mathcal{P}$.
 \end{theorem}
 \begin{proof}
-Correctness follows from Lemmas~\ref{lem:sign_borrow} and~\ref{lem:cdf_extract}, Proposition~\ref{prop:monos}, Remark~\ref{rem:two_input}, and~\eqref{eq:q_fold}--\eqref{eq:ars_borrow}. We verify conditions~(i) and~(ii) of Lemma~\ref{lem:masked_open}. For~(i): $c$ (and $c_w$ for oblivious selection, or the three openings for $\operatorname{maj}$) is additively padded by independent uniform ring masks; each $e^{(t)}$ is additively padded by its own independent XOR mask $m^{(t)}$; and each Round-3 opening is additively padded by a fresh daBit (or three fresh masks for $\operatorname{maj}$), with the merged $\Ftwo$ bits (including singletons $m^{\{\mathrm{eq}_i\}}$) shared independently of $m^{(t)}$. Thus the joint tuple of openings is uniform and independent of the inputs even when the $y^{(t)}$ are correlated. For~(ii), the pads (none of which appear in any opening; we use $G^{(t)}_{\{\mathrm{lt}_{C-1}\}}$ here rather than $G_\emptyset$ of Theorem~\ref{thm:template} because its coefficient is unconditionally $\pm 1$, carrying over verbatim to odd $\mathbb{Z}/m\mathbb{Z}$ where $1 - 2\alpha_\emptyset(e)$ need not be a unit) are:
-$G^{(t)}_{\{\mathrm{lt}_{C-1}\}}$ for each sign output (with $\kappa = (1 - 2p^{(t)})(1 - 2e^{(t)}_{\mathrm{lt}_{C-1}}) \in \{\pm 1\}$; for $\ind{|x| < \theta} = \ind{x - \theta < 0} - \ind{x + \theta - 1 < 0}$ in $\Pi_{\mathsf{Gate}}$, $G^{(2)}_{\{\mathrm{lt}_{C-1}\}}$ appears with coefficient $\pm 1$ and is absent from the other outputs);
-$H^{(1)}_{\{\mathrm{lt}_{C-1}\}}$ (resp.\ $H^{(w)}_{\{\mathrm{lt}_{C-1}\}}$) for ReLU (resp.\ oblivious selection), ordered after the sign, with $\kappa = \pm 1$;
-the top monomial for $\Pi_{\mathsf{Eq}}$, with $\kappa = \pm 1$;
-the arithmetic part of $d^{(t)}$ (and $r d^{(1)}$ or $r_w d^{(1)}$ for ReLU / oblivious selection) in the 3-round variants ($\Pi^{(3)}_{\mathsf{Cmp}}$, $\Pi^{(3)}_{\mathsf{Eq}}$, $\Pi^{(3)}_{\mathsf{ReLU}}$, $\Pi^{(3)}_{\mathsf{Gate}}$, $\Pi^{(3)}_{\mathsf{Trunc}}$), with $\kappa = 1 - 2u^{(t)} \in \{\pm 1\}$;
-the arithmetic share of $m^{(1)}_{\mathrm{lt}_{C-1}}$ for cyclic intervals, with $\kappa = 1 - 2e^{(1)}_{\mathrm{lt}_{C-1}} \in \{\pm 1\}$;
-any degree-$2$ monomial for $3$-round $\operatorname{maj}$, with $\kappa = b_1 b_2 b_3 \in \{\pm 1\}$;
-and $r_{\mathrm{hi}}$ for truncation, with $\kappa = -1$, which stays distinct from the $G^{(t)}_{\{\mathrm{lt}_{C-1}\}}$ when truncation shares an opening with $\Pi_{\mathsf{Gate}}$.
+Correctness follows from Lemmas~\ref{lem:sign_borrow} and~\ref{lem:cdf_extract}, Proposition~\ref{prop:monos}, Remark~\ref{rem:two_input} and~\eqref{eq:q_fold}--\eqref{eq:ars_borrow}.
+For condition~(i) of Lemma~\ref{lem:masked_open}: $c$ (and $c_w$, or the three openings of $\operatorname{maj}$) is padded by independent uniform ring masks, each $e^{(t)}$ by its own XOR mask $m^{(t)}$, and each Round-3 opening by a fresh daBit (or fresh masks for $\operatorname{maj}$), with the merged $\Ftwo$ values shared independently of $m^{(t)}$; so the openings are jointly uniform and independent of the inputs even when the $y^{(t)}$ are correlated.
+For condition~(ii), no pad appears in any opening, and each has a coefficient $\kappa \in \{\pm 1\}$: $G^{(t)}_{\{\mathrm{lt}_{C-1}\}}$ for each sign output, with $\kappa = (1 - 2p^{(t)})(1 - 2e^{(t)}_{\mathrm{lt}_{C-1}})$ (for $\ind{|x| < \theta}$ in $\Pi_{\mathsf{Gate}}$, the pad of the second threshold, which no other output uses); $H^{(1)}_{\{\mathrm{lt}_{C-1}\}}$ or $H^{(w)}_{\{\mathrm{lt}_{C-1}\}}$ for ReLU or selection, ordered after the sign; the top monomial for $\Pi_{\mathsf{Eq}}$; the arithmetic half of the daBit $d^{(t)}$ (and $r d^{(1)}$ or $r_w d^{(1)}$) in the 3-round variants, with $\kappa = 1 - 2u^{(t)}$; the arithmetic share of $m^{(1)}_{\mathrm{lt}_{C-1}}$ for cyclic intervals; a degree-$2$ monomial for $\operatorname{maj}$, with $\kappa = b_1 b_2 b_3$; and $r_{\mathrm{hi}}$ for truncation, with $\kappa = -1$.
 \end{proof}
 
-\begin{corollary}[Odd moduli, general LSSS and pure-$\mathbb{Z}/m\mathbb{Z}$ variants]
+\begin{corollary}[Odd moduli and general LSSS]
 \label{cor:odd_lsss_security}
-Under the promise that honest input shares lie in the LSSS code, all three modes of Protocol~\ref{prot:odd_mod} (binary-assisted LSSS, honest-majority Shamir with $\Fdealer$-supplied degree-$2t$ zero-sharings in $\mathcal{P}_{\mathsf{PubMult}}$, and dishonest-majority additive folded tables), as well as the odd-modulus cyclic interval and $3$-round $\operatorname{maj}$ extensions of \S\ref{sec:general_domain}, are correct and realize $\Fcmp$ over $\mathbb{Z}/m\mathbb{Z}$ with perfect UC security in the $\Fdealer$-hybrid model against a static semi-honest adversary corrupting any unqualified set $I \in \mathcal{A}$ ($I \subsetneq \mathcal{P}$ for additive sharing, $|I| \le t < N/2$ for Shamir). Replacing the $\Fdealer$ zero-sharings by PRZS~\cite{cramer2005share} yields computational UC security.
+Under the promise that honest input shares lie in the LSSS code, the variants of \S\ref{sec:general_domain} realize $\Fcmp$ over $\mathbb{Z}/m\mathbb{Z}$ with perfect UC security in the $\Fdealer$-hybrid model against a static semi-honest adversary corrupting any unqualified set ($I \subsetneq \mathcal{P}$ for additive sharing, $|I| \le t < N/2$ for Shamir), and with computational security when pseudorandom zero-sharings~\cite{cramer2005share} replace the dealer's.
 \end{corollary}
 \begin{proof}
-Correctness follows from~\eqref{eq:odd_lsb} and the discussion in \S\ref{sec:general_domain}. For Round~1, degree-$t$ inputs use the degree-$t$ mask $[r]$ and degree-$2t$ Shamir inputs use the degree-$2t$ mask $[\![r]\!] = [r] + [\![0_{\mathrm{in}}]\!]$, so Round~1 is an additive opening inside the matching Shamir code (Lemma~\ref{lem:masked_open}(i)). Each Round-2 mode likewise satisfies Lemma~\ref{lem:masked_open}(i): additive masking for binary-assisted mode, re-randomized degree-$2t$ products for honest-majority Shamir $\mathcal{P}_{\mathsf{PubMult}}$, and index-selected table entries $\share{T^{\mathrm{lt}}_i[c_i]}, \share{T^{\mathrm{eq}}_i[c_i]}$ (each shared independently of all other entries and of $G_T$, with $e_k \in \{\pm 1\}$ uniform) for dishonest-majority folded tables. For Lemma~\ref{lem:masked_open}(ii), the pad $G_{\{\mathrm{lt}_{C-1}\}}$ has coefficient $(1 - 2p)(1 - 2e_{\mathrm{lt}_{C-1}}) \in \{\pm 1\}$ (binary-assisted) or $(1 - 2p)(-e_{\mathrm{lt}_{C-1}}/2) \in \{\pm 2^{-1}\}$ (pure-$\mathbb{Z}/m\mathbb{Z}$), both unconditional units in every odd $\mathbb{Z}/m\mathbb{Z}$; cyclic intervals and $3$-round $\operatorname{maj}$ keep unit coefficients $\pm 1$ as in Theorem~\ref{thm:security}. When PRZS replaces $\Fdealer$'s degree-$2t$ zero-sharings, standard PRF indistinguishability yields computational UC security.
+Round~1 is an additive opening in the matching code (degree-$2t$ inputs use a degree-$2t$ mask). Round~2 is an additive opening (XOR masks), a re-randomized degree-$2t$ product (honest-majority signs) or an index-selected table entry (folded tables, each entry shared independently and opened value uniform in $\{\pm 1\}$), all covered by Lemma~\ref{lem:masked_open}(i). The pad $G_{\{\mathrm{lt}_{C-1}\}}$ has coefficient $\pm 1$ or $\pm 2^{-1}$, a unit for every odd $m$.
 \end{proof}
 
 \subsection{A Seed-Compressed Dealer}
@@ -1128,23 +912,17 @@ which takes $\sum_{i=1}^{C-1} 2^{i-1} = 2^{C-1} - 1$ ANDs in $C - 1$ rounds (che
 Security follows by UC composition of semi-honest multiplications and local operations.
 \end{proof}
 
-At $n = 48$ this is $57$ daBits, $3{,}532$ AND triples and $46$ ring triples in $5$ offline rounds for $\Pi_{\mathsf{Cmp}}$ ($4$ rounds for the $10$-bit step tables, $5$ for the monomials). Every ring product multiplies by a bit, so bit-by-ring multiplication suffices, and the daBits for $r$ can be replaced by an edaBit. For $\Pi^{(3)}_{\mathsf{Cmp}}$ ($C = 8$), the direct $\Gamma_W$ recurrence needs $2^8 - 8 - 1 = 247$ ANDs (instead of $367$ for all unmerged monomials) plus $425$ ANDs for the step tables ($3$ rounds for the $6$-bit tables, $7$ for $\Gamma_W$), for $672$ ANDs in total and no ring triples.
-These counts are $41\times$ an edaBit carry tree ($86$ ANDs at $n = 48$) and $24\times$ $\mathcal{P}^{\mathrm{logR},4}$ (about $150$) for $\Pi_{\mathsf{Cmp}}$, and $7.8\times$ and $4.5\times$ for $\Pi^{(3)}_{\mathsf{Cmp}}$, which is the natural dealerless choice. With silent OT or multiparty pseudorandom correlation generators~\cite{boyle2019efficient,boyle2019secure,boyle2020pcg,yang2020ferret}, triples are cheap in communication and bound by local computation.
-
-\paragraph{Cheaper step tables.}
-The step tables dominate the dealerless cost of $\Pi_{\mathsf{Cmp}}$ ($3{,}532$ of the ANDs). For $N = 2$, XOR shares of a one-hot vector of length $2^w$ at a secret index can instead be produced by distributed DPF key generation~\cite{doerner2017scaling}, with $O(w)$ oblivious transfers and $O(2^w)$ local PRG work, followed by a local suffix XOR. The index must then be tied to the bits of $r$, for example by deriving those bits from the same daBits. We do not know an $N$-party analogue with communication sublinear in $2^w$ for dishonest majority, and we leave it open.
+At $n = 48$ this is $57$ daBits, $3{,}532$ AND triples and $46$ bit-by-ring triples in $5$ offline rounds for $\Pi_{\mathsf{Cmp}}$, and $672$ AND triples ($425$ for the step tables, $247$ for the $\Gamma_W$) and no ring triples for $\Pi^{(3)}_{\mathsf{Cmp}}$: $41\times$ and $7.8\times$ the $86$ ANDs of an edaBit carry tree, so $\Pi^{(3)}_{\mathsf{Cmp}}$ is the natural dealerless choice. Silent OT and pseudorandom correlation generators~\cite{boyle2019efficient,boyle2019secure,boyle2020pcg,yang2020ferret} make triples cheap in communication but not in local computation. For $N = 2$, distributed DPF key generation~\cite{doerner2017scaling} would produce step tables with $O(w)$ OTs instead of $2^w$ ANDs; we know of no dishonest-majority $N$-party analogue.
 
 \subsection{Break-Even Against Carry Trees}
 \label{sec:breakeven}
 
-Our protocols save rounds and pay in preprocessing. To compare them with an edaBit carry tree (8 rounds), consider a batch of $b$ comparisons on a bottleneck link with one-way latency $\delta$ and bandwidth $\mathsf{BW}$, where preprocessing is pipelined/buffered in advance on the same shared link rather than generated synchronously inside the online phase (synchronous on-the-fly dealerless generation would also add the $\max(\lceil \log_2 w_i \rceil, C)$ offline rounds of Proposition~\ref{prop:dealerless} ($\max(\lceil \log_2 w_i \rceil, C - 1)$ for $\Pi^{(3)}_{\mathsf{Cmp}}$), erasing the round gain). Under pipelined bandwidth sharing, $\Pi$ is faster when
+Our protocols save rounds and pay in preprocessing. Consider a batch of $b$ comparisons on a bottleneck link with one-way latency $\delta$ and bandwidth $\mathsf{BW}$ that also carries the preprocessing, pipelined ahead of the online phase. Then $\Pi$ beats a baseline when
 \[
     b < b^* := \frac{\Delta R \cdot \delta \cdot \mathsf{BW}}{\Delta \mathrm{bytes}},
 \]
-where $\Delta R$ is the number of online rounds saved and $\Delta\mathrm{bytes}$ the extra traffic per element: the change in one party's total online traffic across its $N - 1$ peers plus the extra preprocessing traffic on the bottleneck link. When preprocessing is generated ahead of time on an idle link, $\Delta\mathrm{bytes} < 0$ online and our protocols are faster at every batch size.
-Table~\ref{tab:breakeven} evaluates $b^*$ at $N = 3$ on the LAN and WAN settings of \S\ref{sec:eval}.
-For the seed-compressed dealer rows, we conservatively charge the full dealer-to-$P_0$ corrective transfer to a single party's shared link ($\Delta\mathrm{bytes} = (824 - 26.75) + 2(9.125 - 29.625) = 756.25\text{ B}$ for $\Pi_{\mathsf{Cmp}}$, and $(104 - 26.75) + 2(10.00 - 29.625) = 38.00\text{ B}$ for $\Pi^{(3)}_{\mathsf{Cmp}}$ against edaBits; analogously against Malten et al.\ $\nu = 4$ with $6$ rounds, $12.625\text{ B}$/peer online and $39.875\text{ B}$ dealer transfer, and against the $4$-round chunked $\nu = 4$ + $4$-input AND baseline with $11.625\text{ B}$/peer online and $45.625\text{ B}$ dealer transfer). Rotating the receiving party across a batch spreads each party's \emph{ingress} from the dealer to $1/N$, reducing per-party $\Delta\mathrm{bytes}$ against edaBits to $224.75\text{ B}$ for $\Pi_{\mathsf{Cmp}}$ ($b^* = 3{,}337$ LAN / $6{,}674$ WAN, a $3.4\times$ increase) and making $\Delta\mathrm{bytes} < 0$ for $\Pi^{(3)}_{\mathsf{Cmp}}$ at every batch size---note, however, that rotation does not reduce the dealer's own \emph{egress} ($824\text{ B}$/elem), so this gain applies when party links rather than dealer egress are the bottleneck.
-In the dealerless rows, two offline costs enter $\Delta\mathrm{bytes}$: (1) generating the $672 - 86 = 586$ extra AND triples at $c_{\mathsf{AND}}$ bits per triple across $N - 1 = 2$ peers ($256$ bits models $128$ bits/peer for correlated OT extension; $4$ bits models $2$ bits/peer for a low-communication multiparty PCG~\cite{boyle2020pcg}, noting that Ring-LPN OLE PCGs natively target larger rings/fields whereas pairwise 2-party silent OT / subfield VOLE~\cite{boyle2019efficient,yang2020ferret} gives binary triples directly at $c_{\mathsf{AND}} \approx 8$ bits across two cross-terms per peer), and (2) \emph{evaluating} the $672$ offline AND gates of Proposition~\ref{prop:dealerless} (whereas edaBit's $86$ ANDs are evaluated online and already counted in its online bytes). With standard independent AND triples ($2$ bits/peer per AND), evaluating $672$ offline ANDs adds $1{,}344\text{ bits/peer} = 336\text{ B}$ across $2$ peers; reusing opened wire masks across fan-out wires (which requires correlated fan-out triples sharing one mask per fan-out wire, produced directly by COT/VOLE/PCG at the same $c_{\mathsf{AND}}$ per triple: opening $(2^a - 1) + (2^b - 1)$ bits per outer-product step and opening each $m_{\mathrm{eq}_i}$, $m^U$ and $\Gamma_W$ wire once, checked by \path{paper/verify_bounds.py}) cuts this to $391\text{ bits/peer} = 97.75\text{ B}$. The remaining correlations are identical for both protocols (one edaBit for $r$ and one daBit for the conversion, since the masks of $\Pi^{(3)}_{\mathsf{Cmp}}$ are over $\Ftwo$ only). Only $\Pi^{(3)}_{\mathsf{Cmp}}$ is shown dealerless, since it needs no ring triples. Note that $b^*$ captures network bandwidth against latency only; with multiparty PCGs, generating $7.8\times$ more triples also incurs $7.8\times$ more local PCG expansion work.
+where $\Delta R$ is the number of rounds saved and $\Delta\mathrm{bytes}$ the extra per-element traffic: the change in one party's online traffic to its $N - 1$ peers plus the extra preprocessing on the link. If the preprocessing travels earlier on an idle link, our protocols win at every batch size. (Generating it synchronously without a dealer would add the offline rounds of Proposition~\ref{prop:dealerless} and erase the gain.)
+Table~\ref{tab:breakeven} evaluates $b^*$ at $N = 3$ on the LAN and WAN settings of \S\ref{sec:eval}. With a dealer we conservatively charge the whole corrective transfer to one party's link, e.g.\ $\Delta\mathrm{bytes} = (824 - 26.75) + 2(9.125 - 29.625) = 756.25\text{ B}$ for $\Pi_{\mathsf{Cmp}}$ against edaBits; rotating the receiving party would cut this to $224.75\text{ B}$ ($b^* = 6{,}674$ on WAN) when party links rather than dealer egress are the bottleneck. Without a dealer, $\Delta\mathrm{bytes}$ counts generating the $586$ extra AND triples at $c_{\mathsf{AND}}$ bits each over two peers ($256$ for OT extension, $4$ for a multiparty PCG~\cite{boyle2020pcg}) plus evaluating the $672$ offline ANDs ($336\text{ B}$, or $97.75\text{ B}$ if wire masks are reused across fan-out).
 
 \begin{table}[t!]
 \centering
@@ -1172,17 +950,17 @@ $\Pi^{(3)}_{\mathsf{Cmp}}$ & edaBit ($8\text{ R}$) & dealerless, $c_{\mathsf{AND
 }
 \end{table}
 
-\noindent With a dealer, the 3-round variant beats edaBits for batches up to $32{,}895$ elements on WAN, Malten et al.\ ($\nu = 4$) up to $12{,}739$, and the $4$-round $4$-input AND baseline up to $4{,}535$ even without rotating $P_0$ (Table~\ref{tab:cmp_scale} empirically tests these crossovers). Dealerless, the protocols need cheap triples: with OT extension they pay off only for small, latency-critical batches, while with PCGs/silent OT the break-even against edaBits is $1{,}060$--$3{,}556$ elements (or $708$ LAN / $1{,}416$ WAN at $c_{\mathsf{AND}} = 8$ for pairwise 2-party silent OT with standard evaluation).
+\noindent With a dealer, $\Pi^{(3)}_{\mathsf{Cmp}}$ beats edaBits up to $32{,}895$ elements on WAN, Malten et al.\ up to $12{,}739$ and the $4$-input AND tree up to $4{,}535$, while $\Pi_{\mathsf{Cmp}}$ wins only below $356$--$1{,}983$ elements. Without a dealer, the protocols need cheap triples: with OT extension they pay off only for small, latency-critical batches, and with PCGs the break-even against edaBits is $1{,}060$--$3{,}556$ elements.
 
 \section{Trading Rounds for Preprocessing}
 \label{sec:asymptotics}
 
 
 With $C$ balanced chunks, $\Pi_{\mathsf{Cmp}}$ takes $2$ rounds and $\ell + 2C - 1$ online bits ($n + 2C - 1$ with $c$ packed modulo $2^n$), stores $2\ell + \sum_i \max(\ell, 2^{w_i}) + \ell(3 \cdot 2^{C-1} - 1)$ bits per party, and computes $2C - 1$ bit lookups, $O(2^C)$ additions and one inner product of length $3 \cdot 2^{C-1} - 1$ locally.
-Balancing the step tables $2^{(n-1)/C}$ against the monomials $\ell \cdot 2^C$ puts the optimum near $C \approx \big(\sqrt{\log_2^2 \ell + 4(n - 1)} - \log_2 \ell\big)/2$ ($\approx 4.5$ at $n = 48$, against the optimum $C = 5$), for $2^{(1 + o(1))\sqrt{n}}$ storage: $840\text{ B}$ at $n = 48$ and $1{,}928\text{ B}$ at $n = 64$. By Theorem~\ref{thm:reachable}(b), no choice of Round-2 preprocessing brings the monomial term below $\ell \cdot 2^C$ bits for a given $C$.
+Balancing the step tables $2^{(n-1)/C}$ against the monomials $\ell \cdot 2^C$ puts the optimum near $C \approx \big(\sqrt{\log_2^2 \ell + 4(n - 1)} - \log_2 \ell\big)/2$ ($\approx 4.5$ at $n = 48$, against the optimum $C = 5$), for $2^{(1 + o(1))\sqrt{n}}$ storage: $840\text{ B}$ at $n = 48$ and $1{,}928\text{ B}$ at $n = 64$. By Theorem~\ref{thm:reachable}(b), no masked evaluator brings the monomial term below $\ell \cdot 2^C$ bits for a given $C$.
 
-\paragraph{Scaling to large bitwidths ($n \ge 128$) in $R \ge 2$ rounds.}
-For very large rings (e.g., $\ell = n = 128$), $2^{O(\sqrt{n})}$ storage can be compressed sharply by composing our Horner reduction hierarchically across $R - 1$ layers:
+\paragraph{More rounds, less preprocessing.}
+For large rings (e.g., $\ell = n = 128$), composing the Horner reduction hierarchically over $R - 1$ layers shrinks the $2^{O(\sqrt{n})}$ storage:
 
 \begin{proposition}[$R$-Round Hierarchical Horner Comparison]
 \label{prop:r_round}
@@ -1192,33 +970,21 @@ For any fixed integer $R \ge 2$, bitwidth $n \in [2, \ell]$ with $\ell = \mathrm
 Set leaf width $w = \lceil n^{1/R} \rceil$ and fan-ins $C_1 = \dots = C_{R-1} = \lceil n^{1/R} \rceil$, so $w \prod_{j=1}^{R-1} C_j \ge n > n - 1$, trimming unused leaves and blocks beyond the $\lceil (n - 1)/w \rceil$ leaves covering $\bar{c}, \bar{r}$.
 A \emph{level-$j$ block} is a group of $C_j$ consecutive level-$(j-1)$ blocks, and a level-$0$ block is a leaf chunk.
 
-\emph{Construction.} In Round~1, the parties open $c = x + r$ and read XOR shares of each leaf's $(\mathrm{lt}^{(0)}, \mathrm{eq}^{(0)})$ from its step table, as in Lemma~\ref{lem:cdf_extract}.
-In Round $j + 1$ for $1 \le j \le R - 2$, they open every level-$(j-1)$ bit under a fresh XOR mask; the least significant child of the least significant block omits its $\mathrm{eq}$ bit, which is never used, so that block opens $2C_j - 1$ bits and every other block opens $2C_j$.
-Each level-$j$ block then computes XOR shares of the following bits ($\mathrm{eq}^{(j)}$ only for blocks other than the least significant one):
+\emph{Construction.} Round~1 opens $c$ and reads each leaf's $(\mathrm{lt}^{(0)}, \mathrm{eq}^{(0)})$ from its step table (Lemma~\ref{lem:cdf_extract}). In Round $j + 1$ ($1 \le j \le R - 2$) the parties open every level-$(j-1)$ bit under a fresh XOR mask (the least significant leaf omits its unused $\mathrm{eq}$ bit), and each level-$j$ block computes XOR shares of
 \[
     \mathrm{lt}^{(j)} = \bigoplus_{t=0}^{C_j - 1} \mathrm{lt}^{(j-1)}_t \prod_{u > t} \mathrm{eq}^{(j-1)}_u,
     \qquad
     \mathrm{eq}^{(j)} = \prod_{t=0}^{C_j - 1} \mathrm{eq}^{(j-1)}_t
 \]
-by a masked evaluator over $\Ftwo$ (Lemma~\ref{lem:downclosure} over $\Ftwo$, where $b_k = 1$).
-By Corollary~\ref{cor:eq_blocks}(b), a block that outputs both bits needs exactly $3 \cdot 2^{C_j - 1} - 1$ preshared bits ($\Gamma_W$ and all $m^T$ with $\emptyset \ne T \subseteq \{\mathrm{eq}_0\} \cup E$), and the least significant block, which outputs only $\mathrm{lt}^{(j)}$, needs $2^{C_j} - 1$ (Theorem~\ref{thm:f2_borrow}).
-In Round~$R$, the $C_{R-1}$ top-level blocks open their $2C_{R-1} - 1$ masked bits, and the parties run the $q$-folded ring reconstruction of Protocol~\ref{prot:cmp}.
-
-\emph{Correctness.} The two displayed identities are the chunked borrow~\eqref{eq:disjoint_borrow} and the chunked equality~\eqref{eq:eqz_prod} applied to the bits spanned by the block, so by induction on $j$ each level-$j$ block holds shares of its own less-than and equality bits. At the top level, Lemma~\ref{lem:sign_borrow} and~\eqref{eq:q_fold} give $\ind{x < 0}$.
-
-\emph{Security.} Each opening is padded by a fresh mask that no other opening uses, and the masks are independent of each other and of $r$. In every internal level-$j$ evaluator, the merged bits (including singleton shares $\shareB{m^{\{k\}}}$) are shared independently of the level-$(j-1)$ opening masks $\shareB{m^{(j-1)}}$, just as in \S\ref{sec:f2_3r}, so no later opening expression depends on an earlier opening's mask shares. The tuple of openings is therefore uniform and independent of $x$, which is condition~(i) of Lemma~\ref{lem:masked_open}. Condition~(ii) holds with pad $G_\emptyset$, exactly as for $\Pi_{\mathsf{Cmp}}$.
-
-\emph{Cost.} The leaf step tables take $O((n / w) \cdot 2^w)$ bits, internal level $j$ takes $O((n / (w \prod_{t=1}^{j} C_t)) \cdot 2^{C_j})$ bits, and the top level takes $O(\ell \cdot 2^{C_{R-1}})$ bits. Since $w = C_j = \lceil n^{1/R} \rceil$ and $\ell = \mathrm{poly}(n)$, the total preprocessing is $\mathrm{poly}(n) \cdot 2^{n^{1/R}} = 2^{(1 + o(1)) n^{1/R}}$ bits. Round~2 opens $O(n^{(R-1)/R})$ bits and Round $j + 1$ opens $O(n^{(R-j)/R})$, a geometric series dominated by Round~2, so online communication is $\ell + O(n^{(R-1)/R})$ bits. (Letting $R = \Theta(\log n)$ shrinks $w$ and $C_j$ to constants, smoothly recovering the $\mathrm{poly}(n)$-preprocessing logarithmic-round carry tree.)
+($\mathrm{eq}^{(j)}$ only for blocks other than the least significant one) by a masked evaluator over $\Ftwo$ with $3 \cdot 2^{C_j - 1} - 1$ preshared bits, or $2^{C_j} - 1$ for the least significant block (Corollary~\ref{cor:eq_blocks}(b), Theorem~\ref{thm:f2_borrow}). Round~$R$ opens the $2C_{R-1} - 1$ top-level bits and runs the $q$-folded ring reconstruction of Protocol~\ref{prot:cmp}.
+\emph{Correctness} follows by induction from~\eqref{eq:disjoint_borrow} and~\eqref{eq:eqz_prod} applied to each block, and Lemma~\ref{lem:sign_borrow} at the top. \emph{Security:} every opening has its own fresh mask, and the merged bits of each internal evaluator are shared independently of the earlier masks (as in \S\ref{sec:f2_3r}), so condition~(i) of Lemma~\ref{lem:masked_open} holds; condition~(ii) holds with pad $G_\emptyset$.
+\emph{Cost.} The leaf tables take $O((n / w) 2^w)$ bits, internal level $j$ takes $O((n / (w \prod_{t \le j} C_t)) 2^{C_j})$ bits and the top level $O(\ell \cdot 2^{C_{R-1}})$, in all $\mathrm{poly}(n) \cdot 2^{n^{1/R}} = 2^{(1 + o(1)) n^{1/R}}$. Round~$j + 1$ opens $O(n^{(R-j)/R})$ bits, a geometric series dominated by Round~2. (With $R = \Theta(\log n)$, $w$ and $C_j$ become constants and the construction becomes a logarithmic-round carry tree.)
 \end{proof}
 
 Appendix~\ref{app:n128} works out the case $n = \ell = 128$, $R = 3$ ($912\text{ B}$ of preprocessing and $20.75\text{ B}$ online).
 
-\paragraph{Against $R$-layer OTTT.}
-Composing $R$ layers of one-time truth tables on a $C_j$-ary prefix tree also gives $R$ rounds, but each internal table takes $2C_j$ input bits and stores $2^{2C_j}$ entries; balancing $w \approx 2C_j$ with $w \prod_j C_j = n$ gives exponent $2^{(R-1)/R} n^{1/R}$, against $n^{1/R}$ for the sparse monomials. At $n = 48$ and $R = 2$, two-layer OTTT is best at $C = 4$ with $2{,}832\text{ B}$, $3.4\times$ more than $\Pi_{\mathsf{Cmp}}$. A second OTTT layer is itself a masked evaluator, so by Theorem~\ref{thm:reachable}(b) it cannot store fewer than $2^C$ ring words; encoding each chunk's state in $\mathbb{Z}_3$ would still need $2 \cdot 3^{C-1} = 162$ entries at $C = 5$, against $47$.
-
-\paragraph{Polynomial preprocessing with more online communication.}
-Exponential preprocessing is not necessary in general. Branching-program randomized encodings~\cite{ishai2000randomizing} applied after Round~1 compute the masked borrow with a read-once branching program of size $D_{\mathrm{BP}} = 2n + 2$: the dealer shares $S_1 L_i(b, r_i) S_2$ for random invertible $S_1, S_2$, the parties sum and open the $(D_{\mathrm{BP}} - 1) \times (D_{\mathrm{BP}} - 1)$ matrix, and its rank reveals only the masked output. This takes $2$ rounds with $O(n^3)$ preprocessing but $O(n^2)$ online bits ($\approx 1.2\text{ KB}$ online and $\approx 110\text{ KB}$ offline at $n = 48$). Mixed-field comparison~\cite{damgard2006unconditionally,malten2023comparisons,damgard2026modulus} takes $O(1)$ rounds with polynomial preprocessing but needs a prime-field stack and conversions.
-The open question is therefore whether $2^{\Omega(n^{1/R})}$ preprocessing is necessary for $R$-round comparison \emph{with $\ell + o(n)$ online bits}. Theorems~\ref{thm:f2_borrow} and~\ref{thm:reachable} bound the combining rounds of masked evaluators up to a factor $3/2$, so the main open cost is that of the Round-1 step tables. Beimel et al.~\cite{beimel2014cryptographic} show that $2^{\tilde{O}(\sqrt{n})}$ bits of correlated randomness suffice for \emph{every} two-party function of $n$-bit inputs, the same exponent regime as our $R = 2$ protocol; the question here is what the structure of comparison buys at a fixed small number of rounds, for any $N$, with few online bits.
+\paragraph{Against $R$-layer OTTT and polynomial preprocessing.}
+$R$ layers of one-time truth tables on a $C_j$-ary prefix tree also take $R$ rounds, but each internal table has $2C_j$ input bits and $2^{2C_j}$ entries, giving exponent $2^{(R-1)/R} n^{1/R}$ instead of $n^{1/R}$ ($2{,}832\text{ B}$ at $n = 48$, $R = 2$, $3.4\times$ more than $\Pi_{\mathsf{Cmp}}$). Exponential preprocessing is not necessary in general: branching-program encodings~\cite{ishai2000randomizing} after Round~1 take $2$ rounds with $O(n^3)$ preprocessing but $O(n^2)$ online bits, and mixed-field protocols~\cite{damgard2006unconditionally,malten2023comparisons,damgard2026modulus} take $O(1)$ rounds with polynomial preprocessing over a prime field. The open question is whether $2^{\Omega(n^{1/R})}$ preprocessing is necessary for $R$-round comparison \emph{with $\ell + o(n)$ online bits}. Within masked evaluators our bounds settle the combining rounds up to a factor $3/2$, so what remains is the Round-1 step tables; Beimel et al.~\cite{beimel2014cryptographic} show that $2^{\tilde{O}(\sqrt{n})}$ bits of correlated randomness suffice for every two-party function, the same regime as our $R = 2$ protocol.
 
 \section{Related Work and Concrete Costs}
 \label{sec:comparison}
@@ -1226,30 +992,16 @@ The open question is therefore whether $2^{\Omega(n^{1/R})}$ preprocessing is ne
 \subsection{Related Work}
 \label{sec:related}
 
-\begin{itemize}[leftmargin=1.8em]
-    \item \textbf{FSS~\cite{boyle2015function,boyle2016function,boyle2021fss,gupta2022llama,storrier2023grotto,jawalkar2024orca,gupta2024sigma}.}
-    Two-party DCFs compare in one or two rounds with $688$--$1{,}180\text{ B}$ per party (including mask and daBit) at $n = 48$, and underpin recent two-party private-ML math libraries (LLAMA~\cite{gupta2022llama}, Grotto, Orca and SIGMA). At $N = 2$, $1$-bit DCF+daBit uses slightly less online traffic ($8.13$ vs.\ $9.13\text{ B}$) and storage ($688$ vs.\ $840\text{ B}$) than $\Pi_{\mathsf{Cmp}}$, while our protocols need less dealer egress without CW forwarding ($824$ vs.\ $1{,}320.5\text{ B}$, \S\ref{sec:threat_model}), make no PRG calls online, shrink $3$-round storage to $120\text{ B}$ and $2$-round truncation to $128\text{ B}$ (vs.\ $432\text{ B}$), and work for dishonest-majority $N \ge 3$ where practical tree-based FSS does not exist (dishonest-majority $N$-party FSS has $O(2^{n/2})$ keys, and information-theoretic DPFs need an honest majority~\cite{boyle2022information}).
-
-    \item \textbf{Multi-input gates and truth tables~\cite{patra2021aby2,morita2018constant,ohata2020communication,ishai2013power,damgard2017tinytable,keller2017faster,dessouky2017revisiting,bruggemann2023flute}.}
-    Our Round~2 is the multi-input-gate technique of ABY2.0 and client-aided protocols, and our step tables are per-chunk one-time truth tables, as in TinyTable and FLUTE-style LUT evaluation (where FLUTE~\cite{bruggemann2023flute} compresses general Boolean LUTs via shared masks and Beaver-style online rounds, targeting arbitrary tables rather than the sparse borrow structure). Combining $\nu$-bit chunking with a $2$-level fan-in-$4$ multi-input AND tree over $\Ftwo$ plus a daBit already reaches $4$ rounds ($11.63\text{ B}$ online, $49.3\text{ B}$ offline at $n = 48$; Table~\ref{tab:main_comp}). With per-chunk truth tables, a \emph{single} level of multi-input AND gates of fan-in up to $C$, one per borrow term, XORed together and converted by a daBit, reaches $3$ rounds: sharing the mask products of the terms, it stores the $3 \cdot 2^{C-1} - 2C - 1$ products of two or more masks and reuses the wire masks for the singletons, giving $10.00\text{ B}$ online and $136.1\text{ B}$ offline at $n = 48$ ($C = 8$). $\Pi^{(3)}_{\mathsf{Cmp}}$ improves on this composition only by merging the $\Ftwo$ coefficients into $2^C - 1$ bits ($120.1\text{ B}$, $12\%$ less). What we add beyond it is the ring form: substituting $y_k = e_k + (1 - 2e_k)m_k$ into ring monomials keeps one online bit per chunk bit with $\pm 1$ coefficients, the sign bit folds in at zero cost, so the combining round outputs ring shares with no B2A round, and the Round-1 opening is reused for ReLU, thresholds and truncation; plus the bounds of \S\ref{sec:optimal}.
-
-    \item \textbf{Chunked millionaires' protocols and encodings~\cite{garay2007practical,rathee2020cryptflow2,couteau2018new,ishai2000randomizing}.}
-    These compute the same per-chunk bits by OT and combine them with an AND tree; Couteau's OT-based two-party protocols~\cite{couteau2018new} take $O(\log^* \kappa)$ rounds for equality and $O(\log \log \ell)$ for comparison (2--10 in practice). Branching-program encodings take two rounds with polynomial preprocessing but about $1.2\text{ KB}$ online.
-
-    \item \textbf{Ring and field comparison~\cite{rotaru2019marbled,escudero2020improved,makri2021rabbit,damgard2019new,malten2023comparisons,wang2026efficient,damgard2026modulus,gao2025ufos}.}
-    daBits~\cite{rotaru2019marbled}, edaBits~\cite{escudero2020improved}, Rabbit (which avoids input slack) and Damg{\aa}rd et al.~\cite{damgard2019new} give compact dishonest-majority comparison and truncation over $\mathbb{Z}_{2^k}$ in $8$ rounds at $n = 64$; Malten et al.\ take $5$--$8$ rounds over rings (Appendix~\ref{app:malten}); Wang et al.\ achieve constant rounds over $\mathbb{F}_p$ and $O(\log_d n)$ rounds over $\mathbb{Z}_{2^k}$ with a dealer. Damg{\aa}rd et al.~\cite{damgard2026modulus} construct a one-round comparison in the arithmetic black-box model (for a bitwise-shared secret against a public threshold, with polynomial-size preprocessing for modulus conversion over prime fields); paired with Round~1 and a daBit this gives $3$ rounds over $\Zring + \mathbb{F}_p$, at the cost of a prime-field preprocessing stack and share conversion. UFOs~\cite{gao2025ufos} targets small domains, our $C = 1$ case.
-
-    \item \textbf{Generic two-round protocols~\cite{garg2018two,applebaum2018perfect,ishai2000randomizing,beimel2014cryptographic}.}
-    Garg, Ishai and Srinivasan~\cite{garg2018two} give two-round information-theoretic MPC for $\mathsf{NC}^1$ from OT correlations, and Applebaum, Brakerski and Tsabary~\cite{applebaum2018perfect} give perfectly secure two-round protocols with an honest majority. Comparison is in $\mathsf{NC}^1$, so these give two rounds in principle, but their online communication grows polynomially with a formula or branching-program size for the function, like the branching-program encoding in Table~\ref{tab:main_comp}. Our protocol keeps online communication within $2C - 1$ bits of the opened mask.
-
-    \item \textbf{Garbling and honest majority~\cite{beaver1990round,wang2017global,mohassel2018aby3,koti2021swift,koti2022tetrad,wagh2022pika,zhou2023bicoptor}.}
-    $N$-party garbling takes $O(1)$ rounds with $O(n \lambda N)$ communication; honest-majority 3PC/4PC frameworks (including helper-aided FSS such as Pika~\cite{wagh2022pika} and two-round Bicoptor~\cite{zhou2023bicoptor}) tolerate only one corruption.
-\end{itemize}
+The introduction places our protocols among the four families; here we add what the comparison there leaves out.
+\emph{FSS.} Two-party DCFs~\cite{boyle2015function,boyle2016function,boyle2021fss} underpin LLAMA~\cite{gupta2022llama}, Grotto~\cite{storrier2023grotto}, Orca~\cite{jawalkar2024orca} and SIGMA~\cite{gupta2024sigma}, with $688$--$1{,}180\text{ B}$ per party at $n = 48$. At $N = 2$ the $1$-bit DCF with a daBit uses slightly less online traffic ($8.13$ vs.\ $9.13\text{ B}$) and storage ($688$ vs.\ $840\text{ B}$) than $\Pi_{\mathsf{Cmp}}$; ours makes no online PRG calls, needs less dealer egress unless DCF correction words are forwarded, and gives $120\text{ B}$ in three rounds and $128\text{ B}$ truncation (vs.\ $432\text{ B}$).
+\emph{Multi-input gates and truth tables.} Our Round~2 is the multi-input-gate technique of ABY2.0 and client-aided protocols~\cite{patra2021aby2,morita2018constant,ohata2020communication}, and our step tables are per-chunk one-time truth tables~\cite{ishai2013power}, as in TinyTable~\cite{damgard2017tinytable,keller2017faster}, LUT-based protocols~\cite{dessouky2017revisiting} and FLUTE~\cite{bruggemann2023flute}, which target arbitrary tables. A $2$-level fan-in-$4$ AND tree over $\nu = 4$ chunks plus a daBit reaches $4$ rounds ($11.63\text{ B}$ online, $49.3\text{ B}$ offline), and step tables with a \emph{single} level of AND gates of fan-in up to $C$, one per borrow term, sharing the $3 \cdot 2^{C-1} - 2C - 1$ mask products of two or more masks, reach $3$ rounds ($10.00\text{ B}$, $136.1\text{ B}$ at $C = 8$). $\Pi^{(3)}_{\mathsf{Cmp}}$ improves on the latter only by merging its coefficients into $2^C - 1$ bits ($12\%$ less). What we add is the ring form, in which $y_k = e_k + (1 - 2e_k)m_k$ keeps one online bit per chunk bit, the sign folds in for free and no B2A round is needed; the reuse of the Round-1 opening for ReLU, thresholds and truncation; and the bounds of \S\ref{sec:optimal}.
+\emph{Ring and field comparison.} daBits~\cite{rotaru2019marbled}, edaBits~\cite{escudero2020improved}, Rabbit~\cite{makri2021rabbit} and Damg{\aa}rd et al.~\cite{damgard2019new} take $8$ rounds at $n = 64$; Malten et al.\ take $5$--$8$ over rings (Appendix~\ref{app:malten}); Wang et al.~\cite{wang2026efficient} are constant-round over $\mathbb{F}_p$ and take $O(\log_d n)$ rounds over $\mathbb{Z}_{2^k}$. Damg{\aa}rd et al.~\cite{damgard2026modulus} compare a bitwise-shared secret with a public value in one round in the arithmetic black-box model, which after Round~1 and with a daBit gives $3$ rounds over $\Zring + \mathbb{F}_p$; UFOs~\cite{gao2025ufos} targets small domains, our $C = 1$ case.
+\emph{Generic and honest-majority protocols.} Two-round protocols for $\mathsf{NC}^1$~\cite{garg2018two,applebaum2018perfect} and branching-program encodings~\cite{ishai2000randomizing} send messages polynomial in the formula or program size; $N$-party garbling~\cite{beaver1990round,wang2017global} sends $O(n \lambda N)$ bits; and honest-majority frameworks~\cite{mohassel2018aby3,koti2021swift,koti2022tetrad,wagh2022pika,zhou2023bicoptor} tolerate one corruption.
 
 \begin{table}[t!]
 \centering
 \small
-\caption{Standalone comparison for any $N \ge 2$ parties with a dishonest majority ($N - 1$ corruptions), over $\Zsixtyfour$ unless marked ($^\star$: $\mathbb{F}_p$; $n = 128$: $\mathbb{Z}_{2^{128}}$). Online is exact bytes one party sends to each peer per element; offline is bytes of correlated randomness one party stores (dealerless generation costs are in \S\ref{sec:dealerless}). Derivations are in Appendix~\ref{app:baselines}, and further baselines in Table~\ref{tab:extra_baselines}.}
+\caption{Standalone comparison for any $N \ge 2$ parties with a dishonest majority ($N - 1$ corruptions), over $\Zsixtyfour$ unless marked ($^\star$: $\mathbb{F}_p$; $n = 128$: $\mathbb{Z}_{2^{128}}$). Online is exact bytes one party sends to each peer per element; offline is bytes of correlated randomness one party stores (dealerless generation costs are in \S\ref{sec:dealerless}). Derivations are in Appendix~\ref{app:baselines}.}
 \label{tab:main_comp}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}llcrrrc@{}}
@@ -1309,28 +1061,19 @@ $\Pi_{\mathsf{Cmp}}$ at $N = 2$ (for reference) & $\Zsixtyfour$ & $48$ & $2$ & $
 \end{table}
 
 
-\paragraph{Local computation and memory footprint.}
-Beyond rounds and bytes, local work separates the protocols on LAN and at large batches.
-Per element at $n = 48$ (resp.\ $n = 64$), $\Pi_{\mathsf{Cmp}}$ performs $9$ (resp.\ $11$) bit lookups into $56$ ($144$) table words, builds $47$ ($95$) integer coefficients by~\eqref{eq:coeff_rec}, and takes one $47$- ($95$-)word ring inner product; $\Pi^{(3)}_{\mathsf{Cmp}}$ performs $15$ ($17$) bit lookups into $8$ ($18$) table words and a $255$- ($511$-)bit $\Ftwo$ inner product ($4$ resp.\ $8$ 64-bit words) plus $1$ ring mul-add for the daBit.
-By contrast, the $4$-round $4$-input AND baseline and Malten et al.\ ($\nu = 4$) evaluate $12$ ($16$) $4$-bit M{\"o}bius inner products plus $4$ ($5$) table-driven block evaluations (resp.\ $18$ or $26$ Beaver ANDs), while an edaBit carry tree evaluates $86$ ($118$) Beaver ANDs.
-Thus $\Pi^{(3)}_{\mathsf{Cmp}}$ trades higher $\Ftwo$ coefficient-generation work ($2^C - 1$ merged terms at $C = 8, 9$) for fewer rounds, while $\Pi_{\mathsf{Cmp}}$ has fast local arithmetic at small batches but higher memory-bandwidth demand once its $840\text{ B}$ ($1{,}928\text{ B}$ at $n = 64$) per-element footprint spills CPU cache (quantified in \S\ref{sec:eval}).
+\paragraph{Local work.}
+Per element at $n = 48$, $\Pi_{\mathsf{Cmp}}$ performs $9$ bit lookups into $56$ table words, builds $47$ coefficients by~\eqref{eq:coeff_rec} and takes one $47$-word inner product, whereas $\Pi^{(3)}_{\mathsf{Cmp}}$ performs $15$ lookups and a $255$-bit $\Ftwo$ inner product, and an edaBit carry tree evaluates $86$ Beaver ANDs. So $\Pi^{(3)}_{\mathsf{Cmp}}$ pays for fewer rounds with more coefficient work, and $\Pi_{\mathsf{Cmp}}$ with memory bandwidth once its $840\text{ B}$ per element spill the cache (\S\ref{sec:eval}).
 
 \paragraph{Summary.}
-As shown in Tables~\ref{tab:main_comp} and~\ref{tab:main_comp_2pc} and Figure~\ref{fig:pareto}, among ring-only $N$-party protocols without FSS, $\Pi_{\mathsf{Cmp}}$ reaches $2$ rounds with $9.13\text{ B}$ online and $840\text{ B}$ storage at $n = 48$ ($3.4\times$ less storage than two-layer OTTT, over $100\times$ less of both than branching-program encodings, and $1$--$6$ fewer rounds than multi-input AND constructions, chunked M{\"o}bius protocols and carry trees), while $\Pi^{(3)}_{\mathsf{Cmp}}$ cuts storage $7\times$ to $120.1\text{ B}$ in $3$ rounds, $12\%$ below the $3$-round $1$-level multi-input AND composition. The gap compounds in sequential compositions: a $\operatorname{Softmax}$ max-reduction over $L = 128$ entries ($7$ steps of $\max(x, y) = y + \operatorname{ReLU}(x - y)$) takes $14$ rounds with $\Pi_{\mathsf{ReLU}}$, against $35$ for $4$-input AND, $49$ for $\mathcal{P}^{\mathrm{logR},\nu=4}$ and $63$ for an edaBit carry tree, each followed by a Beaver multiplication. Table~\ref{tab:cmp_rowmax} measures this composite. Appendix~\ref{app:composite} gives the composite primitives.
+Among ring-only $N$-party protocols without FSS (Tables~\ref{tab:main_comp} and~\ref{tab:main_comp_2pc}, Figure~\ref{fig:pareto}), $\Pi_{\mathsf{Cmp}}$ reaches $2$ rounds with $9.13\text{ B}$ online and $840\text{ B}$ storage at $n = 48$: $3.4\times$ less storage than two-layer OTTT and $1$--$6$ fewer rounds than multi-input AND constructions, chunked M{\"o}bius protocols and carry trees. $\Pi^{(3)}_{\mathsf{Cmp}}$ stores $120.1\text{ B}$ in $3$ rounds. The round gap compounds: a $\operatorname{Softmax}$ max-reduction over $L = 128$ entries ($7$ levels of $\max(x, y) = y + \operatorname{ReLU}(x - y)$) takes $14$ rounds with $\Pi_{\mathsf{ReLU}}$, against $35$ for the $4$-input AND tree, $49$ for $\mathcal{P}^{\mathrm{logR},\nu=4}$ and $63$ for edaBits (Table~\ref{tab:cmp_rowmax}).
 
 \section{Implementation and Measurements}
 \label{sec:eval}
 
-We implemented the core ring protocols---$\Pi_{\mathsf{Cmp}}$, $\Pi^{(3)}_{\mathsf{Cmp}}$, $\Pi_{\mathsf{ReLU}}$, $\Pi^{(3)}_{\mathsf{ReLU}}$, $\Pi_{\mathsf{Gate}}$, $\Pi^{(3)}_{\mathsf{Gate}}$, $\Pi_{\mathsf{Trunc}}$ and $\Pi^{(3)}_{\mathsf{Trunc}}$---in PriX, a JAX/XLA framework for MPC over $\Zsixtyfour$ (\texttt{prix/step}), as fused tensor kernels; the same code runs with an online dealer, offline bundles, or the simulated dealer used for cost measurement. (The remaining extensions---$\Pi_{\mathsf{Eq}}$, oblivious selection, cyclic intervals, odd-modulus / pure-$\mathbb{F}_p$ variants and $R = 3$ $128$-bit Horner---are analyzed analytically above and not benchmarked here.)
-Table~\ref{tab:cmp_micro} compares $\Pi_{\mathsf{Cmp}}$, $\Pi^{(3)}_{\mathsf{Cmp}}$, the $4$-round chunked ($\nu = 4$) + fan-in-$4$ multi-input AND baseline ($5$-round ReLU and $3$-way gate, $3$-round truncation), Malten et al.'s $6$-round chunked M{\"o}bius protocol $\mathcal{P}^{\mathrm{logR},\nu=4}$ ($7$-round ReLU and $3$-way gate, $4$-round truncation), an $N$-party edaBit binary carry tree ($8$-round sign, $9$-round ReLU and $3$-way gate, $6$-round truncation; all three $N$-party baselines implemented via PriX's correlation and comparison plugin registries in \texttt{benchmarks/edabit\_baseline.py}, using batched parallel comparisons and~\eqref{eq:abs_lt} for the $3$-way gate), PriX's full-A2B GMW carry-lookahead circuit, and, at $N = 2$, SIGMA-style DCF comparison, on sign, fused ReLU, $3$-way spline gates ($\theta = 8$, outputting $(\ind{x < 0}, \ind{|x| < \theta}, x \cdot \ind{x < 0})$), and faithful truncation by $16$ bits at $n = 48$.
-Table~\ref{tab:cmp_64} further measures full-ring $n = 64$ sign and ReLU, and Tables~\ref{tab:cmp_scale} and~\ref{tab:cmp_parties} measure batch-size scaling up to $65{,}536$ elements (with seed-compressed dealer transfer to empirically test Table~\ref{tab:breakeven}) and party-count scaling up to $N = 8$.
+We implemented $\Pi_{\mathsf{Cmp}}$, $\Pi_{\mathsf{ReLU}}$, $\Pi_{\mathsf{Gate}}$, $\Pi_{\mathsf{Trunc}}$ and their 3-round variants in PriX, a JAX/XLA framework for MPC over $\Zsixtyfour$ (\texttt{prix/step}), as fused tensor kernels that run with an online dealer, offline bundles, or the simulated dealer used for cost measurement; the other extensions are analytical only. We compare them with three $N$-party baselines implemented through PriX's correlation and comparison plugins (\texttt{benchmarks/edabit\_baseline.py}): the $4$-round chunked ($\nu = 4$) + fan-in-$4$ AND tree, Malten et al.'s $6$-round $\mathcal{P}^{\mathrm{logR},\nu=4}$, and an $8$-round edaBit carry tree (ReLU and gates add one Beaver round to each; the $3$-way gate uses~\eqref{eq:abs_lt}); with PriX's full-A2B GMW circuit; and, at $N = 2$, with SIGMA-style DCFs. The operations are sign, ReLU, $3$-way spline gates ($\theta = 8$) and $16$-bit faithful truncation at $n = 48$ (Table~\ref{tab:cmp_micro}), full-ring $n = 64$ (Table~\ref{tab:cmp_64}), the $\operatorname{Softmax}$ row maximum (Table~\ref{tab:cmp_rowmax}), batch size with dealer transfer (Table~\ref{tab:cmp_scale}) and $N \le 8$ (Table~\ref{tab:cmp_parties}).
 
 \paragraph{Setup.}
-All runs execute on a single host with an Apple M2 Pro (12-core ARM64 CPU, $16\text{ GB}$ RAM, macOS 26.5.1), Python 3.13.0, JAX 0.12.1 (CPU backend), and PriX's C AES-128-NI PRG ($8$ pthreads, $128$-bit OS-entropy seeds).
-Each entry in Tables~\ref{tab:cmp_micro} and~\ref{tab:cmp_rowmax} is the median of $10$ timed runs on $4{,}096$ elements ($5$ runs in Tables~\ref{tab:cmp_64},~\ref{tab:cmp_scale} and~\ref{tab:cmp_parties}) after one untimed warm-up, with fresh correlated randomness per run generated and staged beforehand (\texttt{dealer.record}/\texttt{replay}) so local offline generation time and online LAN/WAN latency are timed separately; across all measured ops and scales, maximum MAE against float64 is $2.5 \times 10^{-7}$.
-The ``Local off.\ ms ($N{=}2$)'' column measures \emph{local} CPU correlation generation and bundle staging under \texttt{SimulatedDealer} only, excluding dealer-to-party network transfer (which is why $\Pi_{\mathsf{Cmp}}$ can show lower local CPU time than Malten et al.\ despite $19\times$ larger storage; Table~\ref{tab:cmp_scale} measures WAN dealer transfer directly); across $N = 2, 3, 4$ at $n = 48$, local offline generation stays within $1.2$--$4.2\text{ ms}$ for $\Pi_{\mathsf{Cmp}}$, $1.2$--$6.7\text{ ms}$ for $\Pi^{(3)}_{\mathsf{Cmp}}$, $2.6$--$8.1\text{ ms}$ for $4$-in AND, $2.8$--$8.2\text{ ms}$ for Malten et al.\ ($\nu = 4$), and $1.3$--$2.7\text{ ms}$ for edaBits.
-Parties run as local processes connected through shared memory or TCP with an emulated network: LAN ($0.1\text{ ms}$ one-way, $10\text{ Gbit/s}$) and WAN ($20\text{ ms}$ one-way, $100\text{ Mbit/s}$). Under emulation all parties start each timed run at a common instant on the host's monotonic clock, and the timer starts after the parties check that they replay the same single-use bundle, an input-independent exchange belonging to the offline phase. Online WAN latency tracks rounds times roughly $24$--$26\text{ ms}$ per round (the $20\text{ ms}$ one-way delay plus host-process scheduling and TCP framing overhead) plus transfer time; dispersion across the $10$ runs is tight, with interquartile ranges (IQRs) of $0.0$--$0.9\text{ ms}$ on LAN and $0.5$--$11.2\text{ ms}$ on WAN across all primitives in Table~\ref{tab:cmp_micro}.
-Rounds and bytes are counted by the transport; note that, unlike the analytical per-peer figures in Tables~\ref{tab:roadmap}--\ref{tab:main_comp_2pc}, the measured ``Online B'' columns of Tables~\ref{tab:cmp_micro},~\ref{tab:cmp_64} and~\ref{tab:cmp_parties} report total online bytes sent by one party to \emph{all} $N - 1$ peers (directly testing the $(N - 1)$-scaling of \S\ref{sec:prelim}), and preprocessing bytes are the materialized storage one party holds at $\lambda = 128$ (including the $16\text{ B}$ root seed for DCF keys, matching Tables~\ref{tab:main_comp_2pc} and~\ref{tab:fused_comp}; PriX's 1-bit DCF folds $q$ into the leaf and stores $1$ fewer bit than the unpacked count in Appendix~\ref{app:baselines}). The drivers are \texttt{benchmarks/benchmark\_comparisons.py} and \texttt{benchmarks/benchmark\_comparisons\_scale.py} (stage \texttt{comparisons} of \texttt{benchmarks/run\_studies.sh}); every number in Tables~\ref{tab:cmp_micro}--\ref{tab:cmp_parties} is generated from their committed results with recorded provenance.
+All runs use one Apple M2 Pro host (12 cores, $16\text{ GB}$, macOS 26.5.1) with Python 3.13.0, JAX 0.12.1 (CPU) and PriX's AES-NI PRG. Parties are local processes connected by an emulated LAN ($0.1\text{ ms}$ one-way, $10\text{ Gbit/s}$) or WAN ($20\text{ ms}$, $100\text{ Mbit/s}$). Entries are medians of $10$ runs ($5$ in Tables~\ref{tab:cmp_64}--\ref{tab:cmp_parties}) on $4{,}096$ elements after a warm-up, with fresh correlated randomness generated and staged beforehand, so offline generation and online latency are timed separately; interquartile ranges are at most $0.9\text{ ms}$ on LAN and $11.2\text{ ms}$ on WAN. The ``Local off.'' column is local CPU generation under the simulated dealer and excludes dealer transfer, which Table~\ref{tab:cmp_scale} measures. Online bytes in the measured tables are what one party sends to \emph{all} $N - 1$ peers; rounds and bytes are counted by the transport and match the analytical figures to the bit for every protocol. All outputs match plaintext (maximum error $2.5 \times 10^{-7}$, from fixed-point truncation). Every number is generated from committed results with recorded provenance by \texttt{benchmarks/benchmark\_comparisons.py} and \texttt{benchmark\_comparisons\_scale.py}.
 
 \begin{table}[t!]
 \centering
@@ -1340,23 +1083,11 @@ Rounds and bytes are counted by the transport; note that, unlike the analytical 
 \restable{\textwidth}{cmp_micro}
 \end{table}
 
-Transport counts confirm the analytical figures of Tables~\ref{tab:roadmap},~\ref{tab:main_comp} and~\ref{tab:fused_comp} to the bit across every protocol and operation (including the $4$-in AND baseline's $4\text{ R} / 11.63\text{ B} / 49.3\text{ B}$ for sign, $5\text{ R} / 50.88\text{ B} / 171.8\text{ B}$ for $3$-way gates, and $3\text{ R} / 9.00\text{ B} / 42.4\text{ B}$ for truncation); the LAN and WAN columns show where rounds dominate latency.
+\paragraph{Rounds dominate on the WAN.}
+Each emulated WAN round costs $24$--$26\text{ ms}$ ($20\text{ ms}$ of delay plus emulation and scheduling overhead that LAN runs do not incur), so latency tracks the round count. For sign at $n = 48$, $\Pi_{\mathsf{Cmp}}$ takes $53.0$--$60.7\text{ ms}$ across $N \in \{2, 3, 4\}$: $1.8$--$1.9\times$ faster than the $4$-input AND tree, $2.6$--$2.8\times$ than Malten et al.\ and $3.6$--$4.0\times$ than edaBits. Fusion widens the gap: $\Pi_{\mathsf{ReLU}}$ ($2$ rounds against $5$, $7$ and $9$) is $2.2$--$2.3\times$, $3.0$--$3.2\times$ and $3.9$--$4.3\times$ faster, $\Pi_{\mathsf{Gate}}$ is $2.3$--$4.8\times$ faster with $4.5$--$9.2\times$ less online traffic, and $\Pi_{\mathsf{Trunc}}$ is $1.4$--$3.0\times$ faster. The 3-round variants keep $1.2$--$1.6\times$ over the $4$-input AND tree at $1.3$--$1.7\times$ its storage. Full-A2B GMW needs $15$--$16$ rounds for $N \ge 3$ and is $4.5$--$13.6\times$ slower than $\Pi_{\mathsf{Cmp}}$. At $N = 2$, $\Pi_{\mathsf{Cmp}}$ and the $1$-bit DCF take nearly the same time, and SIGMA's one-round truncation beats $\Pi_{\mathsf{Trunc}}$ by one round. At $n = 64$ (Table~\ref{tab:cmp_64}) the ratios are similar ($1.7$--$1.8\times$ over the $4$-input AND tree for sign).
 
-\paragraph{Results at $n = 48$.}
-On the WAN, latency tracks the round count closely across all $N \in \{2, 3, 4\}$.
-For sign, $\Pi_{\mathsf{Cmp}}$ takes $53.0$--$60.7\text{ ms}$ and $\Pi^{(3)}_{\mathsf{Cmp}}$ $71.2$--$92.0\text{ ms}$, against $98.1$--$107.7\text{ ms}$ for $4$-in AND ($4\text{ R}$), $148.8$--$159.0\text{ ms}$ for Malten et al.\ ($\nu = 4$, $6\text{ R}$) and $211.6$--$220.8\text{ ms}$ for the $8$-round edaBit carry tree: a speedup of $1.8$--$1.9\times$ over $4$-in AND, $2.6$--$2.8\times$ over Malten et al.\ and $3.6$--$4.0\times$ over edaBits for $\Pi_{\mathsf{Cmp}}$ (and $1.2$--$1.4\times$, $1.7$--$2.1\times$ and $2.4$--$3.0\times$ for $\Pi^{(3)}_{\mathsf{Cmp}}$).
-For ReLU, $\Pi_{\mathsf{ReLU}}$ avoids the extra Beaver-multiplication round ($2$ vs.\ $5$ rounds for $4$-in AND, $7$ for Malten et al.\ and $9$ for edaBits), taking $56.1$--$63.7\text{ ms}$ against $125.9$--$139.1\text{ ms}$ ($2.2$--$2.3\times$ faster than $4$-in AND), $177.4$--$188.2\text{ ms}$ ($3.0$--$3.2\times$ faster than Malten et al.) and $242.5$--$248.0\text{ ms}$ ($3.9$--$4.3\times$ faster than edaBits), while $\Pi^{(3)}_{\mathsf{ReLU}}$ takes $84.3$--$89.7\text{ ms}$ ($1.5$--$1.6\times$, $2.1\times$ and $2.8$--$2.9\times$ faster) with $128.1\text{ B}$ storage ($1.7\times$ $4$-in AND's $73.3\text{ B}$, $1.9\times$ Malten et al.'s $68.5\text{ B}$, and $1.6\times$ edaBit's $80.4\text{ B}$).
-For $3$-way spline gates, $\Pi_{\mathsf{Gate}}$ shares one opening and one step table across all three thresholds ($2\text{ R}$, $11.38\text{ B}$/peer), taking $62.4$--$65.3\text{ ms}$ on WAN against $143.7$--$158.9\text{ ms}$ for $4$-in AND ($2.3$--$2.5\times$ faster, $4.5\times$ less online traffic), $194.0$--$213.0\text{ ms}$ for Malten et al.\ ($3.1$--$3.3\times$ faster) and $270.7$--$311.9\text{ ms}$ for edaBits ($4.3$--$4.8\times$ faster, $9.2\times$ less online traffic); $\Pi^{(3)}_{\mathsf{Gate}}$ ($93.6$--$101.8\text{ ms}$, $3\text{ R}$) is $1.5$--$1.6\times$ faster than $4$-in AND, $2.0$--$2.1\times$ faster than Malten et al.\ and $2.9$--$3.1\times$ faster than edaBits while storing $216.3\text{ B}$ ($1.3\times$ $4$-in AND's $171.8\text{ B}$).
-For $16$-bit faithful truncation, $\Pi_{\mathsf{Trunc}}$ ($50.3$--$55.3\text{ ms}$, $2\text{ R}$) is $1.4$--$1.5\times$ faster than $4$-in AND ($3\text{ R}$, $71.9$--$78.3\text{ ms}$), $1.9$--$2.0\times$ faster than Malten et al.\ ($4\text{ R}$, $98.7$--$104.4\text{ ms}$) and $2.9$--$3.0\times$ faster than the $6$-round edaBit carry tree ($148.2$--$159.6\text{ ms}$), while $\Pi^{(3)}_{\mathsf{Trunc}}$ ($74.1$--$81.9\text{ ms}$, $3\text{ R}$) matches $4$-in AND in rounds and latency and beats Malten et al.\ ($1.3\times$) and edaBits ($1.9$--$2.0\times$).
-PriX's full-A2B GMW circuit (without edaBits) takes $236.9\text{ ms}$ for sign at $N = 2$ and rises to $552.4$ and $822.8\text{ ms}$ at $N = 3, 4$ ($381.5$--$1{,}834.3\text{ ms}$ on gates) because adding $N$ binary-shared summands expands it to $15$--$16$ rounds and $656$--$4{,}440\text{ B}$ online; against it $\Pi_{\mathsf{Cmp}}$ is $4.5\times$, $9.7\times$ and $13.6\times$ faster on sign (up to $28.5\times$ on gates).
-At $N = 2$, $\Pi_{\mathsf{Cmp}}$ and the $1$-bit DCF take nearly the same time ($53.0$ vs.\ $55.1\text{ ms}$ for sign, $56.1$ vs.\ $55.9\text{ ms}$ for ReLU, $62.4$ vs.\ $58.3\text{ ms}$ for gates), while SIGMA's one-round truncation ($30.9\text{ ms}$) beats $\Pi_{\mathsf{Trunc}}$ ($50.3\text{ ms}$) by one round.
-On the LAN, where a round costs $0.1\text{ ms}$, local computation dominates: $\Pi_{\mathsf{Cmp}}$ ($1.5$--$2.1\text{ ms}$) beats $4$-in AND ($2.0$--$2.7\text{ ms}$), Malten et al.\ ($2.7$--$3.8\text{ ms}$) and edaBits ($6.1$--$9.6\text{ ms}$). Notably, on LAN both $4$-in AND and Malten et al.\ ($\nu = 4$) outperform $\Pi^{(3)}_{\mathsf{Cmp}}$ ($3.8$--$6.1\text{ ms}$) because evaluating $255$ merged $\Ftwo$ terms at $C = 8$ costs more local CPU time than one to three extra LAN rounds, whereas on WAN $\Pi^{(3)}_{\mathsf{Cmp}}$ wins by $1.2$--$2.1\times$.
-
-\paragraph{Full-ring $n = 64$.}
-Table~\ref{tab:cmp_64} evaluates full $64$-bit sign and ReLU ($4{,}096$ elements, median of $5$ runs), where $\Pi_{\mathsf{Cmp}}$'s storage grows to $1{,}928\text{ B}$ ($2{,}688\text{ B}$ for ReLU) and $95$ monomials ($C = 6$), and $\Pi^{(3)}_{\mathsf{Cmp}}$'s to $232.1\text{ B}$ ($240.1\text{ B}$ for ReLU) and $511$ merged $\Ftwo$ bits ($C = 9$).
-Transport bytes match the analytical counts to the bit.
-On WAN, $\Pi_{\mathsf{Cmp}}$ ($57.0$--$62.8\text{ ms}$ sign, $58.7$--$65.2\text{ ms}$ ReLU) stays $1.7$--$1.8\times$ faster than $4$-in AND on sign ($103.3$--$109.9\text{ ms}$) and $2.2$--$2.3\times$ faster on ReLU ($133.4$--$141.0\text{ ms}$), $2.5$--$3.1\times$ faster than Malten et al., and $3.6$--$4.2\times$ faster than edaBits; $\Pi^{(3)}_{\mathsf{Cmp}}$ ($86.8$--$96.8\text{ ms}$ sign, $91.2$--$96.3\text{ ms}$ ReLU) remains $1.1$--$1.2\times$ faster than $4$-in AND on sign and $1.5\times$ faster on ReLU with $8.3$--$11.2\times$ less storage than $\Pi_{\mathsf{Cmp}}$.
-On LAN, $\Pi_{\mathsf{Cmp}}$ ($1.9$--$3.0\text{ ms}$ sign, $2.5$--$3.9\text{ ms}$ ReLU) tracks $4$-in AND closely ($2.3$--$3.4\text{ ms}$ sign, $2.7$--$3.8\text{ ms}$ ReLU), while $\Pi^{(3)}_{\mathsf{Cmp}}$ rises to $6.0$--$10.9\text{ ms}$ due to its $511$-term $\Ftwo$ evaluation.
+\paragraph{Local work dominates on the LAN.}
+With $0.1\text{ ms}$ rounds, $\Pi_{\mathsf{Cmp}}$ ($1.5$--$2.1\text{ ms}$) still beats the baselines, but $\Pi^{(3)}_{\mathsf{Cmp}}$ ($3.8$--$6.1\text{ ms}$) loses to the $4$-input AND tree and Malten et al., because its $255$-term $\Ftwo$ pass costs more than one to three LAN rounds.
 
 \begin{table}[t!]
 \centering
@@ -1366,9 +1097,8 @@ On LAN, $\Pi_{\mathsf{Cmp}}$ ($1.9$--$3.0\text{ ms}$ sign, $2.5$--$3.9\text{ ms}
 \restable{\textwidth}{cmp_64}
 \end{table}
 
-\paragraph{An end-to-end composite: the $\operatorname{Softmax}$ row maximum.}
-Table~\ref{tab:cmp_rowmax} measures the max-reduction that precedes every $\operatorname{Softmax}$: $32$ rows of $L = 128$ entries, each reduced by a $7$-level tree of pairwise maxima $\max(x, y) = y + \operatorname{ReLU}(x - y)$. Its rounds compound exactly as predicted: $14$ for $\Pi_{\mathsf{ReLU}}$ and DCF, $21$ for $\Pi^{(3)}_{\mathsf{ReLU}}$, $35$ for $4$-in AND, $49$ for Malten et al.\ ($\nu = 4$), $63$ for edaBits, and $70$ ($N = 2$) rising to $119$ ($N \ge 3$) for full-A2B GMW. All outputs equal the plaintext maxima.
-On WAN, $\Pi_{\mathsf{ReLU}}$ takes $330.1$--$365.1\text{ ms}$ across $N \in \{2, 3, 4\}$ (IQRs $2.2$--$9.2\text{ ms}$), achieving $2.4$--$2.5\times$ speedup over $4$-in AND ($835.7$--$880.7\text{ ms}$), $3.3$--$3.5\times$ over Malten et al.\ ($1{,}162.9$--$1{,}221.6\text{ ms}$), $4.4$--$4.5\times$ over edaBits ($1{,}496.6$--$1{,}594.2\text{ ms}$) and $5.0$--$8.8\times$ over full-A2B GMW. $\Pi^{(3)}_{\mathsf{ReLU}}$ takes $506.9$--$544.7\text{ ms}$ (IQRs $2.8$--$10.4\text{ ms}$), $1.6\times$ faster than $4$-in AND, $2.2$--$2.3\times$ faster than Malten et al.\ and $2.9$--$3.0\times$ faster than edaBits while storing $16.3\text{ KB}$ per row ($1.7\times$ $4$-in AND's $9.3\text{ KB}$ and $1.6\times$ edaBit's $10.2\text{ KB}$). On LAN, $\Pi_{\mathsf{ReLU}}$ ($6.6$--$8.2\text{ ms}$) and $\Pi^{(3)}_{\mathsf{ReLU}}$ ($11.8$--$15.9\text{ ms}$) both beat $4$-in AND ($13.3$--$17.3\text{ ms}$), Malten et al.\ ($18.5$--$23.7\text{ ms}$) and edaBits ($24.8$--$34.0\text{ ms}$). At $N = 2$, DCF takes $352.4\text{ ms}$ on WAN, comparable to $\Pi_{\mathsf{ReLU}}$ ($330.1\text{ ms}$).
+\paragraph{The $\operatorname{Softmax}$ row maximum.}
+Over $32$ rows of $L = 128$ entries reduced by a $7$-level tree of pairwise maxima, rounds compound as predicted ($14$ for $\Pi_{\mathsf{ReLU}}$ and DCF, $21$ for $\Pi^{(3)}_{\mathsf{ReLU}}$, $35$, $49$ and $63$ for the baselines). On WAN, $\Pi_{\mathsf{ReLU}}$ takes $330$--$365\text{ ms}$, $2.4$--$2.5\times$ faster than the $4$-input AND tree and $4.4$--$4.5\times$ faster than edaBits, and matches DCF at $N = 2$; $\Pi^{(3)}_{\mathsf{ReLU}}$ is $1.6\times$ faster than the $4$-input AND tree with $1.7\times$ its storage.
 
 \begin{table}[t!]
 \centering
@@ -1378,11 +1108,8 @@ On WAN, $\Pi_{\mathsf{ReLU}}$ takes $330.1$--$365.1\text{ ms}$ across $N \in \{2
 \restable{\textwidth}{cmp_rowmax}
 \end{table}
 
-\paragraph{Batch-size scaling and empirical break-even.}
-Table~\ref{tab:cmp_scale} sweeps the batch size $b \in \{256, 4{,}096, 16{,}384, 65{,}536\}$ at $N = 3$ on sign, measuring both online-only latency (as $\Pi_{\mathsf{Cmp}}$'s preprocessing grows from $0.21\text{ MB}$ to $52.5\text{ MB}$, well outside CPU L2 cache) and the standalone one-way WAN TCP transfer time of the exact seed-compressed corrective-share payload to $P_0$ ($824\text{ B}$/elem for $\Pi_{\mathsf{Cmp}}$, $104\text{ B}$ for $\Pi^{(3)}_{\mathsf{Cmp}}$, $45.63\text{ B}$ for $4$-in AND, $39.88\text{ B}$ for Malten et al.\ $\nu = 4$, and $26.75\text{ B}$ for edaBits). Note that ``WAN dlr.\ ms'' includes one $20\text{ ms}$ one-way link delay per batch in addition to payload transfer time, slightly offsetting the steady-state pipelined bandwidth formula of Table~\ref{tab:breakeven}.
-Two effects appear cleanly:
-(1)~\emph{Cache-to-RAM and local-work scaling (online only):} on WAN, $\Pi_{\mathsf{Cmp}}$ stays fastest across every batch size ($48.7 \to 166.5\text{ ms}$, still $1.4\times$ faster than $4$-in AND's $226.3\text{ ms}$, $1.7\times$ faster than Malten et al.'s $285.3\text{ ms}$ and $3.3\times$ faster than edaBits' $545.4\text{ ms}$ at $b = 65{,}536$). At $b = 65{,}536$, however, $4$-in AND ($226.3\text{ ms}$) edges past $\Pi^{(3)}_{\mathsf{Cmp}}$ ($242.2\text{ ms}$) even online-only because $\Pi^{(3)}_{\mathsf{Cmp}}$'s $255$-term local pass ($67.4\text{ ms}$ on LAN vs.\ $13.2\text{ ms}$ for $4$-in AND) exceeds one $20\text{ ms}$ WAN round. On LAN at $b = 65{,}536$, once $\Pi_{\mathsf{Cmp}}$'s $52.5\text{ MB}$ preprocessing spills out of CPU cache, its memory-bandwidth-bound pass ($21.3\text{ ms}$) is overtaken by $4$-in AND ($13.2\text{ ms}$, $3.08\text{ MB}$) and Malten et al.\ ($15.5\text{ ms}$, $2.78\text{ MB}$).
-(2)~\emph{Empirical validation of Table~\ref{tab:breakeven}:} when WAN dealer transfer shares the bottleneck link (``WAN on.+dlr.''), the crossovers track Table~\ref{tab:breakeven}'s predictions ($b^* = 647$--$1{,}983$ for $\Pi_{\mathsf{Cmp}}$ and $b^* = 4{,}535$ / $12{,}739$ / $32{,}895$ for $\Pi^{(3)}_{\mathsf{Cmp}}$ against $4$-in AND, Malten et al.\ and edaBits): at $b = 256$, $\Pi_{\mathsf{Cmp}}$ wins overall ($88.1\text{ ms}$ vs.\ $92.4$--$214.8\text{ ms}$); at $b = 4{,}096$ (near $b^* = 4{,}535$), $\Pi_{\mathsf{Cmp}}$ crosses $b^*$ ($350.8\text{ ms}$) while $\Pi^{(3)}_{\mathsf{Cmp}}$ ($143.3\text{ ms}$) and $4$-in AND ($141.9\text{ ms}$) tie ahead of Malten et al.\ ($190.2\text{ ms}$) and edaBits ($251.3\text{ ms}$); at $b = 16{,}384$ (above $4{,}535$ and $12{,}739$, below $32{,}895$), $4$-in AND ($214.1\text{ ms}$) and Malten et al.\ ($254.1\text{ ms}$) pull ahead while $\Pi^{(3)}_{\mathsf{Cmp}}$ ($279.2\text{ ms}$) still beats edaBits ($335.8\text{ ms}$); and at $b = 65{,}536$ (above every $b^*$), $4$-in AND ($489.9\text{ ms}$), Malten et al.\ ($517.5\text{ ms}$) and edaBits ($707.7\text{ ms}$) overtake $\Pi^{(3)}_{\mathsf{Cmp}}$ ($812.1\text{ ms}$).
+\paragraph{Batch size and dealer transfer.}
+Table~\ref{tab:cmp_scale} sweeps $b$ from $256$ to $65{,}536$ at $N = 3$ and adds the measured one-way WAN transfer of each protocol's corrective shares to $P_0$. Online only, $\Pi_{\mathsf{Cmp}}$ stays fastest on WAN at every size ($166.5\text{ ms}$ at $b = 65{,}536$ against $226.3\text{ ms}$ for the $4$-input AND tree), but on LAN its $52.5\text{ MB}$ of preprocessing makes it memory-bound and slower than the $4$-input AND tree and Malten et al., and $\Pi^{(3)}_{\mathsf{Cmp}}$'s local pass makes it lose to the $4$-input AND tree even on WAN. With dealer transfer included, the crossovers follow Table~\ref{tab:breakeven}: $\Pi_{\mathsf{Cmp}}$ wins at $b = 256$ but loses to every baseline from $b = 4{,}096$; $\Pi^{(3)}_{\mathsf{Cmp}}$ ties the $4$-input AND tree at $4{,}096$, still beats edaBits at $16{,}384$, and loses to all three at $65{,}536$.
 
 \begin{table}[t!]
 \centering
@@ -1393,7 +1120,7 @@ Two effects appear cleanly:
 \end{table}
 
 \paragraph{Scaling to $N = 8$ parties.}
-Table~\ref{tab:cmp_parties} scales sign and ReLU across $N \in \{2, 3, 4, 8\}$ at $b = 4{,}096$. Online bytes scale by exactly $7\times$ from $N = 2$ to $N = 8$ across all five protocols ($9.13 \to 63.88\text{ B}$ for $\Pi_{\mathsf{Cmp}}$ and $\Pi_{\mathsf{ReLU}}$, vs.\ $193.38\text{ B}$ for $4$-in AND ReLU and $319.38\text{ B}$ for edaBit ReLU), while WAN latency increases modestly ($+14$--$21\%$ for $\Pi_{\mathsf{Cmp}} / \Pi_{\mathsf{ReLU}}$ and $+17$--$20\%$ for $\Pi^{(3)}_{\mathsf{Cmp}} / \Pi^{(3)}_{\mathsf{ReLU}}$). At $N = 8$ on WAN, $\Pi_{\mathsf{ReLU}}$ ($68.9\text{ ms}$) is $2.1\times$ faster than $4$-in AND ($147.7\text{ ms}$), $2.9\times$ faster than Malten et al.\ ($197.3\text{ ms}$) and $4.0\times$ faster than edaBits ($273.2\text{ ms}$), while $\Pi^{(3)}_{\mathsf{ReLU}}$ ($100.7\text{ ms}$) is $1.5\times$, $2.0\times$ and $2.7\times$ faster.
+From $N = 2$ to $N = 8$ online bytes grow exactly $7\times$ for every protocol, while WAN latency grows by only $14$--$21\%$ for the 2-round and $17$--$20\%$ for the 3-round protocols (Table~\ref{tab:cmp_parties}). At $N = 8$, $\Pi_{\mathsf{ReLU}}$ ($68.9\text{ ms}$) is $2.1\times$, $2.9\times$ and $4.0\times$ faster than the three baselines.
 
 \begin{table}[t!]
 \centering
@@ -1403,13 +1130,11 @@ Table~\ref{tab:cmp_parties} scales sign and ReLU across $N \in \{2, 3, 4, 8\}$ a
 \restable{\textwidth}{cmp_parties}
 \end{table}
 
-\paragraph{Scope of the measurements.}
-All parties run on one host with an emulated network, and the $4$-in AND, Malten et al., edaBit, GMW and DCF baselines are PriX's own Python/JAX implementations, run under the same transport and dealer so that rounds and bytes are counted identically.
-Because Python/JAX adds roughly $4$--$6\text{ ms}$ of host scheduling and TCP framing overhead per round, LAN times reflect local dispatch rather than compiled C++/SIMD throughput, and multi-round WAN totals include this per-round host overhead alongside the $20\text{ ms}$ emulated link delay.
-The measurements therefore isolate protocol round, memory-footprint and traffic behavior rather than software stacks; they are not a substitute for runs against compiled external implementations such as MP-SPDZ's edaBit comparison~\cite{keller2020mpspdz} for $N \ge 3$ or SIGMA's DCF code for $N = 2$, or on physically separate hosts.
+\paragraph{Limitations.}
+All parties share one host with an emulated network, and every baseline is PriX's own Python/JAX implementation run under the same transport and dealer, so the measurements isolate rounds, traffic and memory footprint rather than software stacks. They are no substitute for compiled implementations such as MP-SPDZ~\cite{keller2020mpspdz} or SIGMA's code, or for physically separate hosts.
 
 \paragraph{Preprocessing at model scale.}
-For a BERT-base forward pass at $L = 128$ tokens ($4.7$M GeLU inputs, $2.3$M pairwise maxima in the $\operatorname{Softmax}$ max-reductions, and $14.2$M truncations after matrix products), the 2-round protocols need about $14\text{ GB}$ of correlated randomness per party ($9.3\text{ GB}$ for $3$-way spline gates $\Pi_{\mathsf{Gate}}$, $2.8\text{ GB}$ for $\Pi_{\mathsf{ReLU}}$, $1.8\text{ GB}$ for $\Pi_{\mathsf{Trunc}}$), and the 3-round variants about $2.3\text{ GB}$. These are analytical counts from Table~\ref{tab:roadmap}. They make the 3-round variants the default when preprocessing is stored or streamed, and the 2-round protocols the choice when correlations are generated ahead of time and latency dominates.
+For a BERT-base forward pass at $L = 128$ tokens ($4.7$M GeLU inputs, $2.3$M pairwise maxima and $14.2$M truncations), the 2-round protocols need about $14\text{ GB}$ of correlated randomness per party and the 3-round variants about $2.3\text{ GB}$ (analytical, from Table~\ref{tab:roadmap}). The 3-round variants are therefore the default when preprocessing is stored or streamed, and the 2-round protocols the choice when it is generated ahead of time and latency dominates.
 
 \section{Conclusion}
 \label{sec:conclusion}
@@ -1446,34 +1171,10 @@ For the $4$-round chunked + $4$-input AND tree row at $n = 48$, the $12$ chunks 
 For the $3$-round step-table + $1$-level multi-input AND row, Round~1 reads $\mathrm{lt}_i, \mathrm{eq}_i$ from step tables as in $\Pi_{\mathsf{Cmp}}$, Round~2 opens the $2C - 1$ masked chunk bits and evaluates each borrow term $\mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$ as one ABY2.0-style multi-input AND gate over $\Ftwo$, whose output needs the products $m^T$ of its input masks with $|T| \ge 2$. The union of these sets over all terms is $\mathord{\downarrow}\mathrm{supp}(B)$ without $\emptyset$ and the $2C - 1$ singletons, $3 \cdot 2^{C-1} - 2C - 1$ bits; the terms are XORed with $q$ locally and Round~3 converts with a daBit. Storage is $64(2 + \sum_i W_i + \lceil (3 \cdot 2^{C-1} - 2C - 1)/64 \rceil) + 65$ bits, minimized at $C = 8$ with widths $(5, 6^7)$: $8 + 64 + 8 + 48 + 8.125 = 136.125\text{ B}$ ($367$ product bits), $120\text{ B}$ dealer transfer, and $64 + 15 + 1 = 80$ bits $= 10\text{ B}$ online, the same as $\Pi^{(3)}_{\mathsf{Cmp}}$.
 The ring-arithmetic row of $\mathcal{P}^{\mathrm{logR},4}$ replaces every bit by a ring word, as in Malten et al.; the $\mathbb{F}_p$ rows are their element counts ($8\text{ B}$ per element for a $64$-bit prime $p$).
 
-\begin{table}[t!]
-\centering
-\small
-\caption{Further baselines, in the units of Table~\ref{tab:main_comp}.}
-\label{tab:extra_baselines}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}llccrrrc@{}}
-\toprule
-\textbf{Protocol} & \textbf{Domain} & \textbf{Parties} & \textbf{Bits $n$} & \textbf{Rounds} & \textbf{Online / elem} & \textbf{Offline / elem} & \textbf{Online PRGs} \\
-\midrule
-Full A2B GMW Kogge--Stone + B2A~\cite{goldreich1987how} & $\Zsixtyfour$ & $N = 2^\dagger$ & $64$ & $8$ & $168.00\text{ B}$ & $272.1\text{ B}^*$ & $0$ \\
-BMR / WRK garbled comparison~\cite{beaver1990round,wang2017global} & $\Zsixtyfour$ & $N \ge 2$ & $48$ & $O(1)$ & $\approx 3.1\text{ KB}^\ddagger$ & $O(n\lambda N)$ & $O(n N)$ \\
-Malten et al.~\cite{malten2023comparisons} $\mathcal{P}^{\mathrm{logR},\nu=4}$ (arith.\ $\Zsixtyfour$) & $\Zsixtyfour$ & $N \ge 2$ & $48$ & $6$ & $312.00\text{ B}$ & $1{,}848.0\text{ B}$ & $0$ \\
-$\Pi_{\mathsf{Cmp}}$ (uniform $8$-bit chunks, $C = 6$) & $\Zsixtyfour$ & $N \ge 2$ & $48$ & $2$ & $9.38\text{ B}$ & $952.0\text{ B}$ & $0$ \\
-\bottomrule
-\end{tabular}%
-}
-\vspace{2pt}
-{\footnotesize $^*$\,Word-aligned dealer accounting ($168.0\text{ B}$ when packed to active carry-tree masks) for a full A2B adder without edaBits. $^\dagger$\,For $N \ge 3$ a full A2B must add $N$ binary-shared summands, which takes more adder layers (see the $N \ge 3$ GMW rows of Table~\ref{tab:cmp_micro}); the edaBit rows of Table~\ref{tab:main_comp} open $c = x + r$ instead and keep $8$ rounds for any $N$ ($86$ ANDs at $n = 48$, $118$ at $n = 64$). $^\ddagger$\,Concrete lower-bound estimate for a $48$-bit comparator ($48$ AND gates, $4$ ciphertexts of $\lambda = 128$ bits per gate per peer in BMR/WRK garbled tables, excluding input-label and B2A overhead).}
-\end{table}
-
-\paragraph{Full A2B.}
-The GMW Kogge--Stone row is counted from PriX's implementation (\path{prix/circuit.py}) at $N = 2$ and matches the measured $N = 2$ row of Table~\ref{tab:cmp_micro}.
-
 \paragraph{DCF keys and composite FSS baselines.}
 A DCF with $\Zring$ payload over $n - 1$ levels stores $\lambda + (n - 1)(\lambda + \ell + 2) + \ell$ bits, plus shares of $r$ and $q$ ($16\text{ B}$), giving $1{,}179.75\text{ B}$ at $n = 48$.
 For the $1$-bit variants we count $\lambda$ bits per level, with the two control-bit corrections packed into the seed correction word, which is the convention for SIGMA-~\cite{gupta2024sigma} and Orca-style~\cite{jawalkar2024orca} keys: early termination at $\nu$ leaves $L = n - 1 - \nu$ levels and a $2^\nu$-bit leaf (adding one PRG call to expand the final seed into a $128$-bit leaf block, hence $L + 1$ online PRG calls), for a key of $\lambda + L\lambda + 2^\nu + 2$ bits ($672.25\text{ B}$ at $n = 48, \nu = 7$; $768.25\text{ B}$ at full depth $L = 47$ with no leaf; $928.25\text{ B}$ at $n = 64, \nu = 7$). Adding $\share{r}$ ($8\text{ B}$) and the daBit ($8.125\text{ B}$) gives $688.375\text{ B}$, $784.375\text{ B}$ and $944.375\text{ B}$ in Table~\ref{tab:main_comp_2pc} (with $q$ folded into the leaf). Counting the control bits separately adds $2L$ bits ($10\text{ B}$ at $\nu = 7$, $11.75\text{ B}$ at full depth).
-In Table~\ref{tab:fused_comp}: 2PC FSS ReLU adds $\share{r \cdot d}$ ($8\text{ B}$) to the $\nu = 7$ $1$-bit DCF+daBit, for $696.375\text{ B}$; 3-way shared-$r$ FSS evaluates the same DCF key at $c$, $c - \theta$ and $c + \theta - 1$, XORs the last two $1$-bit shares locally over $\Ftwo$ to obtain $\ind{|x| < \theta}$ before B2A, and therefore needs only one extra daBit ($8.125\text{ B}$ offline, $1$ extra online bit), for $704.5\text{ B}$ and $8.25\text{ B}$ online; SIGMA's $\Pi^{\mathsf{ARS}}$ at $s = 16$ stores an $s$-level $\Zsixtyfour$-payload DCF ($\lambda + s(\lambda + \ell) + \ell = 408\text{ B}$ with packed control bits, $+4\text{ B}$ if unpacked) plus shares of $(r, r_{\mathrm{hi}}, r_{\mathrm{msb}})$ ($24\text{ B}$), totaling $432\text{ B}$.
+For the FSS rows of Table~\ref{tab:cmp_micro}, 2PC FSS ReLU adds $\share{r \cdot d}$ ($8\text{ B}$) to the $\nu = 7$ $1$-bit DCF+daBit, for $696.375\text{ B}$; 3-way shared-$r$ FSS evaluates the same DCF key at $c$, $c - \theta$ and $c + \theta - 1$, XORs the last two $1$-bit shares locally over $\Ftwo$ to obtain $\ind{|x| < \theta}$ before B2A, and therefore needs only one extra daBit ($8.125\text{ B}$ offline, $1$ extra online bit), for $704.5\text{ B}$ and $8.25\text{ B}$ online; SIGMA's $\Pi^{\mathsf{ARS}}$ at $s = 16$ stores an $s$-level $\Zsixtyfour$-payload DCF ($\lambda + s(\lambda + \ell) + \ell = 408\text{ B}$ with packed control bits, $+4\text{ B}$ if unpacked) plus shares of $(r, r_{\mathrm{hi}}, r_{\mathrm{msb}})$ ($24\text{ B}$), totaling $432\text{ B}$.
 
 \paragraph{Two-layer OTTT.}
 Layer~1 uses our step tables and layer~2 a table of $2^{2C-1}$ ring words indexed by the opened chunk bits: $8(2 + \sum_i W_i + 2^{2C-1})$ bytes offline and $\ell + 2C - 1$ bits online. At $C = 4$ with widths $(11, 12, 12, 12)$ this is $8(2 + 224 + 128) = 2{,}832\text{ B}$ and $71$ bits.
@@ -1526,6 +1227,11 @@ Since $\mu(\mathcal{S}) \le \mu(L) \le 4$ while $\dim_{\Ftwo} \mathcal{S} / (\ma
 Hence any three rows of $M$ that together with $\mathbf{1}$ are $\Ftwo$-independent form a free $\Zring$-basis of all rows, so every remaining row of $M$ is a unique $\Zring$-linear combination of those four basis rows whose coefficients modulo $2^{t+1}$ must lift its unique coefficients modulo $2^t$ (fixed by any $4 \times 4$ odd-determinant pivot submatrix of the basis).
 This finite Hensel-lifting tree is therefore provably exhaustive over all $3$-value $\mathbb{Z}_{2^t}$ evaluators. By computer-assisted exhaustive search (\path{paper/verify_bounds.py}), lifting the six don't-care entries of the three basis rows from the $4$ $\Ftwo$-completions to $\mathbb{Z}_4$ yields exactly $16$ $\mathbb{Z}_4$-solutions, and lifting them from $\mathbb{Z}_4$ to $\mathbb{Z}_8$ yields $0$ solutions. Thus $k \ge 4$ for $B$ (and hence for $q \oplus B$, matching Part~(c)) whenever $\ell \ge 3$.
 \end{proof}
+
+\begin{remark}[Exact values over $\mathbb{Z}_4$ at $C = 3$]
+\label{rem:z4_c3}
+A SAT search over $\mathbb{Z}_4$ found reachable-correct evaluators at $C = 3$ with $7$ values for $B$ and $8$ for $q \oplus B$, which we checked on all $576$ and $1{,}152$ reachable entries (\path{paper/witnesses/}, \path{paper/verify_bounds.py}). With parts~(a) and~(b), the reachable optimum over $\mathbb{Z}_4$ at $C = 3$ is exactly $7$ for $B$ and $8$ for $q \oplus B$, so the recursion of part~(d) is not optimal (seeding it from the $C = 3$ witness gives $9 \cdot 2^{C-3} - 2$ over $\mathbb{Z}_4$). For $\ell \ge 3$ the optimum at $C = 3$ is only known to lie between $8$ and $10$; lifting $\mathbb{Z}_4$ evaluators and SAT search over $\mathbb{Z}_8$ were inconclusive, and an exhaustive lift is out of reach (more than $10^5$ optimal $\Ftwo$ evaluators at $C = 3$).
+\end{remark}
 
 \section{Proof of Theorem~\ref{thm:ring_borrow}}
 \label{app:ring_borrow_proof}
@@ -1609,49 +1315,5 @@ Storage allocates a full word to $\shareB{m}$; packing it across a batch saves $
 \label{app:n128}
 
 Concretely, at $n = \ell = 128$ ($S = 127$) with $R = 3$ rounds ($C_2 = 4$ top super-chunks, $C_1 = 4$ leaves per block, leaf widths $(7, 8^{15})$ summing to $127$): leaf CDFs take $62$ 64-bit words ($496\text{ B}$), the middle $\Ftwo$ layer uses $15 + 3 \times 23 = 84$ merged bits (Corollary~\ref{cor:eq_blocks}; $2$ words $= 16\text{ B}$), the top $\mathbb{Z}_{2^{128}}$ layer uses $23 \times 16 = 368\text{ B}$, and masks use $32\text{ B}$, totaling $912\text{ B/elem}$ storage and $16 + 31/8 + 7/8 = 20.75\text{ B/elem}$ online in 3 rounds.
-
-\section{Composite Primitives}
-\label{app:composite}
-
-\begin{table}[t!]
-\centering
-\small
-\caption{Analytical complexity of composite primitives at $n = 48$ over $\Zsixtyfour$ (exact bytes per party per element; shift $s = 16$ for faithful truncation and $s = 13$ for exact-floor LUT decomposition).}
-\label{tab:fused_comp}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}llccccc@{}}
-\toprule
-\textbf{Composite Operation} & \textbf{Protocol} & \textbf{Parties} & \textbf{Rounds} & \textbf{Beaver Triples} & \textbf{Online / elem} & \textbf{Storage / elem} \\
-\midrule
-$\ind{x \equiv 0 \pmod{2^{48}}}$ & $\Pi_{\mathsf{Eq}}$ ($C = 6$, widths $(8^6)$) & $N \ge 2$ & $\mathbf{2}$ & $0$ & $\mathbf{8.75\text{ B}}$ & $712.0\text{ B}$ \\
-\midrule
-\multirow{4}{*}{$\operatorname{ReLU}(x)$ \& $\ind{x < 0}$}
- & Black-box: $\Pi_{\mathsf{Cmp}}$ ($C = 5$) + Beaver Mul & $N \ge 2$ & $3$ & $1$ & $25.13\text{ B}$ & $864.0\text{ B}$ \\
- & \textbf{$\Pi^{(3)}_{\mathsf{ReLU}}$ (Fused $\share{r \cdot d}$, $C = 8$)} & $N \ge 2$ & $3$ & $\mathbf{0}$ & $10.00\text{ B}$ & $\mathbf{128.1\text{ B}}$ \\
- & \textbf{$\Pi_{\mathsf{ReLU}}$ (Fused $H_T = r G_T$, $C = 5$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{9.13\text{ B}}$ & $1{,}216.0\text{ B}$ \\
- & 2PC FSS DCF ($\Pi^{\mathsf{LT}}$ + Beaver-free $\operatorname{dReLU}$ mul) & $N = 2$ & $2$ & $0$ & $8.13\text{ B}$ & $696.4\text{ B}$ \\
-\midrule
-\multirow{4}{*}{\shortstack[l]{3-Query Spline Gate:\\$\ind{x < 0}, \ind{|x| < \theta}, x_{\mathrm{neg}}$}}
- & Black-box: $3 \times \Pi_{\mathsf{Cmp}}$ ($C = 5$) + Beaver Mul & $N \ge 2$ & $3$ & $1$ & $43.38\text{ B}$ & $2{,}544.0\text{ B}$ \\
- & \textbf{$\Pi^{(3)}_{\mathsf{Gate}}$ (Shared $r, \mathrm{cdf}$ + $2$ daBits + $\share{r \cdot d^{(1)}}$)} & $N \ge 2$ & $3$ & $\mathbf{0}$ & $13.88\text{ B}$ & $\mathbf{216.3\text{ B}}$ \\
- & \textbf{$\Pi_{\mathsf{Gate}}$ (Shared $r$ \& $\mathrm{cdf}$, $C = 5$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{11.38\text{ B}}$ & $1{,}984.0\text{ B}$ \\
- & 2PC FSS DCF (3-way shared-$r$ $\Pi^{\mathsf{LT}}$ + $2$ daBits) & $N = 2$ & $2$ & $0$ & $8.25\text{ B}$ & $704.5\text{ B}$ \\
-\midrule
-\multirow{4}{*}{\shortstack[l]{Faithful Truncation:\\$\lfloor (x + \delta_{\mathrm{rnd}}) / 2^{16} \rfloor$}}
- & edaBit + binary carry tree~\cite{escudero2020improved} & $N \ge 2$ & $6$ & $0$ & $14.63\text{ B}$ & $43.9\text{ B}$ \\
- & \textbf{$\Pi^{(3)}_{\mathsf{Trunc}}$ ($\Ftwo$+daBit, $C = 3$, $(5, 5, 6)$)} & $N \ge 2$ & $3$ & $\mathbf{0}$ & $8.75\text{ B}$ & $\mathbf{72.1\text{ B}}$ \\
- & \textbf{$\Pi_{\mathsf{Trunc}}$ (Fused 2R, $C = 2$, $(8, 8)$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{8.38\text{ B}}$ & $128.0\text{ B}$ \\
- & 2PC FSS DCF (SIGMA $\Pi^{\mathsf{ARS}}$)~\cite{gupta2024sigma} & $N = 2$ & $1$ & $0$ & $8.00\text{ B}$ & $432.0\text{ B}$ \\
-\midrule
-\multirow{2}{*}{\shortstack[l]{Exact Floor \& Residue:\\$(\lfloor u / 2^{13} \rfloor, u \bmod 2^{13})$}}
- & \textbf{$\Pi_{\mathsf{Trunc}}$ (Fused 2R, $C = 2$, $(6, 7)$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{8.38\text{ B}}$ & $\mathbf{88.0\text{ B}}$ \\
- & \textbf{$\Pi_{\mathsf{Trunc}}$ coalesced w/ $\Pi_{\mathsf{Gate}}$ ($K = 3$)} & $N \ge 2$ & $\mathbf{2}$ & $\mathbf{0}$ & $\mathbf{11.75\text{ B}}$ & $2{,}064.0\text{ B}$ \\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
-
-
-Table~\ref{tab:fused_comp} gives the costs of composite primitives. Fusing ReLU through $H_T = r G_T$ saves one round and $16\text{ B}$ online over black-box composition, and the 3-round fusion through $\share{r \cdot d}$ needs $128.1\text{ B}$ of storage. For 3-query spline gates, $\Pi_{\mathsf{Gate}}$ cuts online traffic $3.8\times$ in two rounds.
 
 \end{document}
