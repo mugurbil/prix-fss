@@ -209,6 +209,55 @@ def _cuda_gpu_env(gpu_id):
     }
 
 
+def _visible_rocm_devices():
+    """Return local AMD ROCm GPU IDs as strings without initializing JAX."""
+    override = os.environ.get("PRIX_ROCM_DEVICES")
+    if override is not None:
+        return [g.strip() for g in override.split(",") if g.strip()]
+    for var in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
+        vis = os.environ.get(var)
+        if vis is not None:
+            items = [g.strip() for g in vis.split(",") if g.strip()]
+            return [
+                g
+                for g in items
+                if g not in ("-1", "NoDevFiles", "none", "None")
+            ]
+    kfd_nodes = sorted(glob.glob("/sys/class/kfd/kfd/topology/nodes/[0-9]*"))
+    if kfd_nodes:
+        count = 0
+        for node in kfd_nodes:
+            try:
+                with open(os.path.join(node, "gpu_id")) as f:
+                    if int(f.read().strip()) > 0:
+                        count += 1
+            except (OSError, ValueError):
+                continue
+        return [str(i) for i in range(count)]
+    if os.path.exists("/dev/kfd"):
+        renders = sorted(glob.glob("/dev/dri/renderD[0-9]*"))
+        return [str(i) for i in range(len(renders))]
+    return []
+
+
+def _rocm_gpu_env(gpu_id):
+    """Return ROCm environment variables giving exclusive use of one GPU."""
+    env = {
+        "JAX_PLATFORMS": "rocm,cpu",
+        "ROCR_VISIBLE_DEVICES": str(gpu_id),
+        # Clear HIP_VISIBLE_DEVICES so HIP does not re-index the already
+        # ROCR-filtered single GPU.
+        "HIP_VISIBLE_DEVICES": None,
+    }
+    if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+        None,
+        "",
+        "cuda_async",
+    ):
+        env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
+    return env
+
+
 _CPU_ENV = {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
 _METAL_ENV = {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": "metal"}
 
@@ -258,12 +307,16 @@ def _plan_devices(device, world_size):
       - "cuda": when at least `world_size` GPUs are visible, pin party r to
         GPU r via CUDA_VISIBLE_DEVICES; otherwise returns None so single-GPU
         hosts keep sharing one GPU.
+      - "rocm": when at least `world_size` AMD GPUs are visible, pin party r to
+        GPU r via ROCR_VISIBLE_DEVICES; otherwise returns None so single-GPU
+        hosts keep sharing one GPU.
       - "cpu": every process runs on CPU (JAX_PLATFORMS=cpu).
       - "metal" (or "mps"): Apple Silicon Metal GPU offload on top of 64-bit
         CPU JAX (sets JAX_PLATFORMS=cpu and PRIX_DEVICE=metal).
       - a list/tuple with one entry per party, each "tpu:<chip>", "tpu" (next
-        free chip), "cuda:<id>", "cuda" (next free GPU), "metal" or "cpu".
-      - any other string (e.g. "cuda:0"): passed through unchanged
+        free chip), "cuda:<id>", "cuda" (next free GPU), "rocm:<id>", "rocm"
+        (next free AMD GPU), "metal" or "cpu".
+      - any other string (e.g. "cuda:0", "rocm:0"): passed through unchanged
         (returns None).
     """
     if isinstance(device, (list, tuple)):
@@ -304,6 +357,11 @@ def _plan_devices(device, world_size):
         if len(gpus) < world_size:
             return None
         specs = [f"cuda:{gpus[r]}" for r in range(world_size)]
+    elif str(device).lower() == "rocm":
+        gpus = _visible_rocm_devices()
+        if len(gpus) < world_size:
+            return None
+        specs = [f"rocm:{gpus[r]}" for r in range(world_size)]
     elif str(device).lower() in ("metal", "metal:0", "mps", "mps:0"):
         if not _metal_host_supported():
             raise RuntimeError(
@@ -318,7 +376,9 @@ def _plan_devices(device, world_size):
 
     used_tpu = {int(s.split(":", 1)[1]) for s in specs if s.startswith("tpu:")}
     used_cuda = {s.split(":", 1)[1] for s in specs if s.startswith("cuda:")}
+    used_rocm = {s.split(":", 1)[1] for s in specs if s.startswith("rocm:")}
     free_cuda = None
+    free_rocm = None
     has_tpu = any(s == "tpu" or s.startswith("tpu:") for s in specs)
     ports = iter(_free_ports(world_size)) if has_tpu else None
     plan = []
@@ -341,6 +401,20 @@ def _plan_devices(device, world_size):
                 ) from None
             used_cuda.add(gpu_id)
             s = f"cuda:{gpu_id}"
+        elif s == "rocm":
+            if free_rocm is None:
+                free_rocm = iter(
+                    g for g in _visible_rocm_devices() if g not in used_rocm
+                )
+            try:
+                gpu_id = next(free_rocm)
+            except StopIteration:
+                raise ValueError(
+                    "not enough visible ROCm GPUs for all parties in "
+                    f"device={specs}"
+                ) from None
+            used_rocm.add(gpu_id)
+            s = f"rocm:{gpu_id}"
         if s.startswith("tpu:"):
             plan.append(
                 ("tpu:0", _tpu_chip_env(int(s.split(":", 1)[1]), next(ports)))
@@ -350,6 +424,11 @@ def _plan_devices(device, world_size):
             if not gpu_id:
                 raise ValueError(f"empty CUDA device id in {s!r}")
             plan.append(("cuda:0", _cuda_gpu_env(gpu_id)))
+        elif s.startswith("rocm:"):
+            gpu_id = s.split(":", 1)[1]
+            if not gpu_id:
+                raise ValueError(f"empty ROCm device id in {s!r}")
+            plan.append(("rocm:0", _rocm_gpu_env(gpu_id)))
         elif s in ("metal", "metal:0", "mps", "mps:0"):
             if not _metal_host_supported():
                 raise RuntimeError(
@@ -362,7 +441,8 @@ def _plan_devices(device, world_size):
         else:
             raise ValueError(
                 "per-party device must be 'tpu', 'tpu:<chip>', 'cuda', "
-                f"'cuda:<id>', 'metal', or 'cpu', got {s!r}"
+                f"'cuda:<id>', 'rocm', 'rocm:<id>', 'metal', or 'cpu', got "
+                f"{s!r}"
             )
     chips = [
         e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e
@@ -379,6 +459,15 @@ def _plan_devices(device, world_size):
     if len(gpus) != len(set(gpus)):
         raise ValueError(
             f"two parties were assigned the same CUDA GPU: {specs}"
+        )
+    rocm_gpus = [
+        e["ROCR_VISIBLE_DEVICES"]
+        for _, e in plan
+        if "ROCR_VISIBLE_DEVICES" in e
+    ]
+    if len(rocm_gpus) != len(set(rocm_gpus)):
+        raise ValueError(
+            f"two parties were assigned the same ROCm GPU: {specs}"
         )
     if chips and _jax_backend_initialized():
         import jax
@@ -397,8 +486,12 @@ def _apply_process_env(env):
     """Apply a child's device environment before JAX backend initialization."""
     if not env:
         return
-    os.environ.update(env)
-    if "JAX_PLATFORMS" in env:
+    for k, v in env.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
+    if env.get("JAX_PLATFORMS") is not None:
         # JAX reads JAX_PLATFORMS at import time, which forked children inherit.
         import jax
 
@@ -645,7 +738,9 @@ class MultiProcessLauncher:
             raise
 
         os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-        os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
+        os.environ.setdefault(
+            "XLA_PYTHON_CLIENT_ALLOCATOR", prix._default_xla_allocator(device)
+        )
         # Per-party (device, env) and helper env; helpers default to CPU so
         # the Dealer process never preallocates GPU VRAM.
         device_plan = _plan_devices(device, world_size)
@@ -778,7 +873,13 @@ class MultiProcessLauncher:
         for rank in range(world_size):
             new_args = copy.deepcopy(fn_args) if fn_args is not None else None
             if new_args is not None and getattr(new_args, "multi_gpu", False):
-                new_args.device = f"cuda:{rank}"
+                gpu_prefix = (
+                    "rocm"
+                    if isinstance(device, str)
+                    and device.lower().startswith("rocm")
+                    else "cuda"
+                )
+                new_args.device = f"{gpu_prefix}:{rank}"
             planned_device, proc_env = party_plan[rank]
             proc_device = (
                 planned_device

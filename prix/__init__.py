@@ -12,18 +12,55 @@ __version__ = "0.4.0"
 import builtins
 import contextlib
 import copy
+import glob
 import logging
 import os
 from types import SimpleNamespace
 
 logging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)
 
+
+def _default_xla_allocator(device=None):
+    """Return a backend-safe default for `XLA_PYTHON_CLIENT_ALLOCATOR`.
+
+    `cuda_async` avoids 75% VRAM preallocation and cross-process OOM on NVIDIA
+    CUDA but is CUDA-only; AMD ROCm uses XLA's `"default"` BFC allocator with
+    `XLA_PYTHON_CLIENT_PREALLOCATE=false` (or `"platform"` if requested).
+    """
+    dev_specs = (
+        [str(d).lower() for d in device]
+        if isinstance(device, (list, tuple))
+        else ([str(device).lower()] if device is not None else [])
+    )
+    if any(s == "rocm" or s.startswith("rocm:") for s in dev_specs):
+        return "default"
+    platforms = [
+        p.strip().lower()
+        for p in os.environ.get("JAX_PLATFORMS", "").split(",")
+        if p.strip()
+    ]
+    if "rocm" in platforms and "cuda" not in platforms:
+        return "default"
+    if os.environ.get("PRIX_ROCM_DEVICES") and not os.environ.get(
+        "PRIX_CUDA_DEVICES"
+    ):
+        return "default"
+    if (
+        os.path.exists("/dev/kfd")
+        and not glob.glob("/dev/nvidia[0-9]*")
+        and not os.environ.get("PRIX_CUDA_DEVICES")
+    ):
+        return "default"
+    return "cuda_async"
+
+
 # Without these, importing JAX/XLA in a GPU parent or notebook preallocates
 # 75% of VRAM before spawned MPC parties ever start, leaving parties OOM.
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
+os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", _default_xla_allocator())
 if os.environ.get("JAX_PLATFORMS") == "cpu":
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    os.environ.setdefault("ROCR_VISIBLE_DEVICES", "")
 
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402

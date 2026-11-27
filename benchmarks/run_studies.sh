@@ -87,11 +87,16 @@ if [[ "$DEVICE" == "cuda" ]]; then
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cuda,cpu}"
   export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
   export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-cuda_async}"
+elif [[ "$DEVICE" == "rocm" ]]; then
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-rocm,cpu}"
+  export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
+  export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-default}"
 elif [[ "$DEVICE" == "tpu" ]]; then
   unset JAX_PLATFORMS
 else
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
   export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-}"
+  export ROCR_VISIBLE_DEVICES="${ROCR_VISIBLE_DEVICES-}"
 fi
 SMOKE="${SMOKE:-0}"
 if [[ "$SMOKE" == "1" ]]; then

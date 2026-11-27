@@ -58,10 +58,10 @@ def resolve_device(device):
             return jax.devices("cpu")[0]
         if ":" in dev_str:
             backend, idx = dev_str.split(":", 1)
-            if backend == "cuda":
+            if backend in ("cuda", "rocm"):
                 backend = "gpu"
             return jax.devices(backend)[int(idx)]
-        if dev_str == "cuda":
+        if dev_str in ("cuda", "rocm"):
             dev_str = "gpu"
         return jax.devices(dev_str)[0]
     return device

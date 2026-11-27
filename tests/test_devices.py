@@ -149,6 +149,143 @@ class TestPlanDevices(unittest.TestCase):
             with self.assertRaises(ValueError):
                 launcher._plan_devices(["cuda:0", "cuda"], 2)
 
+    def test_rocm_auto_and_list_placement(self):
+        import tempfile
+
+        from prix import encoder
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PRIX_TPU_CHIPS": "0",
+                "PRIX_ROCM_DEVICES": "0,1",
+                "XLA_PYTHON_CLIENT_ALLOCATOR": "cuda_async",
+            },
+        ):
+            plan, helper_env = launcher._plan_devices("rocm", 2)
+        self.assertEqual([d for d, _ in plan], ["rocm:0", "rocm:0"])
+        self.assertEqual(
+            [e["ROCR_VISIBLE_DEVICES"] for _, e in plan], ["0", "1"]
+        )
+        self.assertEqual(
+            [e["HIP_VISIBLE_DEVICES"] for _, e in plan], [None, None]
+        )
+        self.assertEqual(
+            [e["JAX_PLATFORMS"] for _, e in plan], ["rocm,cpu", "rocm,cpu"]
+        )
+        self.assertEqual(
+            [e["XLA_PYTHON_CLIENT_ALLOCATOR"] for _, e in plan],
+            ["default", "default"],
+        )
+        self.assertEqual(
+            helper_env, {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""}
+        )
+
+        # Preserve explicit non-CUDA user allocator (e.g. "platform").
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PRIX_TPU_CHIPS": "0",
+                "PRIX_ROCM_DEVICES": "0,1",
+                "XLA_PYTHON_CLIENT_ALLOCATOR": "platform",
+            },
+        ):
+            plan_plat, _ = launcher._plan_devices("rocm", 2)
+        self.assertTrue(
+            all("XLA_PYTHON_CLIENT_ALLOCATOR" not in e for _, e in plan_plat)
+        )
+
+        # Single-GPU and empty hosts fall back to None (shared GPU).
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_ROCM_DEVICES": "0"}
+        ):
+            self.assertIsNone(launcher._plan_devices("rocm", 2))
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_ROCM_DEVICES": ""}
+        ):
+            self.assertIsNone(launcher._plan_devices("rocm", 2))
+
+        with mock.patch.dict(
+            os.environ, {"ROCR_VISIBLE_DEVICES": "-1, 2, 4, NoDevFiles"}
+        ):
+            os.environ.pop("PRIX_ROCM_DEVICES", None)
+            self.assertEqual(launcher._visible_rocm_devices(), ["2", "4"])
+
+        with mock.patch.dict(os.environ, {"HIP_VISIBLE_DEVICES": "1, 3"}):
+            os.environ.pop("PRIX_ROCM_DEVICES", None)
+            os.environ.pop("ROCR_VISIBLE_DEVICES", None)
+            self.assertEqual(launcher._visible_rocm_devices(), ["1", "3"])
+
+        # KFD sysfs topology counts only nodes with gpu_id > 0 (skips CPU).
+        with tempfile.TemporaryDirectory() as tmp:
+            for idx, gpu_id in ((0, "0"), (1, "52011"), (2, "52012")):
+                nd = os.path.join(tmp, str(idx))
+                os.makedirs(nd)
+                with open(os.path.join(nd, "gpu_id"), "w") as f:
+                    f.write(f"{gpu_id}\n")
+            fake_nodes = [os.path.join(tmp, str(i)) for i in range(3)]
+            with (
+                mock.patch.dict(os.environ, {}, clear=False),
+                mock.patch.object(
+                    launcher.glob, "glob", return_value=fake_nodes
+                ),
+            ):
+                os.environ.pop("PRIX_ROCM_DEVICES", None)
+                os.environ.pop("ROCR_VISIBLE_DEVICES", None)
+                os.environ.pop("HIP_VISIBLE_DEVICES", None)
+                self.assertEqual(launcher._visible_rocm_devices(), ["0", "1"])
+
+        plan, _ = launcher._plan_devices(["rocm:2", "rocm:3"], 2)
+        self.assertEqual([d for d, _ in plan], ["rocm:0", "rocm:0"])
+        self.assertEqual(
+            [e["ROCR_VISIBLE_DEVICES"] for _, e in plan], ["2", "3"]
+        )
+
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_ROCM_DEVICES": "0,2,3"}
+        ):
+            plan, _ = launcher._plan_devices(["rocm:2", "rocm"], 2)
+        self.assertEqual(
+            [e["ROCR_VISIBLE_DEVICES"] for _, e in plan], ["2", "0"]
+        )
+
+        plan, _ = launcher._plan_devices(["rocm:0", "cpu"], 2)
+        self.assertEqual([d for d, _ in plan], ["rocm:0", "cpu"])
+        self.assertEqual(
+            plan[1], ("cpu", {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""})
+        )
+
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["rocm:1", "rocm:1"], 2)
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["rocm:", "cpu"], 2)
+        with mock.patch.dict(
+            os.environ, {"PRIX_TPU_CHIPS": "0", "PRIX_ROCM_DEVICES": "0"}
+        ):
+            with self.assertRaises(ValueError):
+                launcher._plan_devices(["rocm:0", "rocm"], 2)
+
+        # `_apply_process_env` drops keys mapped to None (HIP_VISIBLE_DEVICES).
+        with mock.patch.dict(
+            os.environ, {"HIP_VISIBLE_DEVICES": "0,1"}, clear=False
+        ):
+            launcher._apply_process_env(
+                {"ROCR_VISIBLE_DEVICES": "1", "HIP_VISIBLE_DEVICES": None}
+            )
+            self.assertEqual(os.environ.get("ROCR_VISIBLE_DEVICES"), "1")
+            self.assertNotIn("HIP_VISIBLE_DEVICES", os.environ)
+
+        # `resolve_device("rocm")` and `"rocm:<idx>"` route to JAX's "gpu".
+        fake_gpus = [object(), object()]
+        encoder.resolve_device.cache_clear()
+        try:
+            with mock.patch("jax.devices", return_value=fake_gpus) as m_devs:
+                self.assertIs(encoder.resolve_device("rocm"), fake_gpus[0])
+                self.assertIs(encoder.resolve_device("rocm:1"), fake_gpus[1])
+                m_devs.assert_called_with("gpu")
+        finally:
+            encoder.resolve_device.cache_clear()
+
 
 def _backend_and_sum():
     import jax
@@ -226,17 +363,18 @@ class TestHelperPlacement(unittest.TestCase):
 
     def test_cuda_launcher_pins_helpers_to_cpu_without_tpu_plan(self):
         with mock.patch.dict(os.environ, {"PRIX_TPU_CHIPS": "0"}):
-            mpc_launcher = launcher.MultiProcessLauncher(
-                2, _backend_and_sum, device="cuda:0"
-            )
-            try:
-                self.assertIsNone(mpc_launcher.devices)
-                self.assertEqual(
-                    mpc_launcher.helper_env,
-                    {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""},
+            for dev in ("cuda:0", "rocm:0"):
+                mpc_launcher = launcher.MultiProcessLauncher(
+                    2, _backend_and_sum, device=dev
                 )
-            finally:
-                _close_launcher_pipes(mpc_launcher)
+                try:
+                    self.assertIsNone(mpc_launcher.devices)
+                    self.assertEqual(
+                        mpc_launcher.helper_env,
+                        {"JAX_PLATFORMS": "cpu", "PRIX_DEVICE": ""},
+                    )
+                finally:
+                    _close_launcher_pipes(mpc_launcher)
 
 
 if __name__ == "__main__":

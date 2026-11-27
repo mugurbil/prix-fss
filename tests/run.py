@@ -112,6 +112,7 @@ def main(argv=None):
     env.setdefault("JAX_PLATFORMS", "cpu")
     if env.get("JAX_PLATFORMS") == "cpu":
         env.setdefault("CUDA_VISIBLE_DEVICES", "")
+        env.setdefault("ROCR_VISIBLE_DEVICES", "")
 
     print(f"tests/run.py: {len(names)} files, {args.jobs} at a time")
     start, failed = time.time(), []

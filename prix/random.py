@@ -759,7 +759,10 @@ def _get_default_generator(generator=None, device=None):
         return local_gen
     dev_key = (
         "cuda"
-        if (device is not None and "cuda" in str(device).lower())
+        if (
+            device is not None
+            and any(k in str(device).lower() for k in ("cuda", "rocm", "gpu"))
+        )
         else "cpu"
     )
     if isinstance(local_gen, dict) and dev_key in local_gen:

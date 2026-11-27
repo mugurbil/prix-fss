@@ -6,7 +6,7 @@
 [![Contributing](https://img.shields.io/badge/contributing-guide-brightgreen.svg)](https://github.com/mugurbil/prix/blob/main/CONTRIBUTING.md)
 --------------------------------------------------------------------------------
 
-**Fast private Transformer inference in JAX: every major MPC method, one API — CPU, NVIDIA GPU, Google TPU, or Apple Silicon.**
+**Fast private Transformer inference in JAX: every major MPC method, one API — CPU, NVIDIA/AMD GPU, Google TPU, or Apple Silicon.**
 
 PriX lets a model owner and a data owner run modern Transformers such as Gemma 3, Qwen3, ModernBERT and sparse mixture-of-experts models (Kimi K2 / Moonlight, Inkling-2-Mini) together without either side seeing the other's weights or inputs, using secure multi-party computation (MPC).
 
@@ -44,7 +44,7 @@ if __name__ == "__main__":  # prix.run spawns processes that re-import this file
 ```bash
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
-Python 3.10–3.13; runs on CPU, NVIDIA GPU (`pip install "jax[cuda12]"`), Google TPU (bit-exact int8 ring kernels, one chip per party), and Apple Silicon (`device="metal"`, native Metal/Accelerate kernels compiled on first use with Apple Clang); see [Supported hardware](docs/hardware.md). Optional extras: `pip install -e ".[torch,test,lint]"` for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc` / `clang`) builds the native AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
+Python 3.10–3.13; runs on CPU, NVIDIA GPU (`pip install "jax[cuda12]"`), AMD GPU (`pip install "jax[rocm]"`), Google TPU (bit-exact int8 ring kernels, one chip per party), and Apple Silicon (`device="metal"`, native Metal/Accelerate kernels compiled on first use with Apple Clang); see [Supported hardware](docs/hardware.md). Optional extras: `pip install -e ".[torch,test,lint]"` for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc` / `clang`) builds the native AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
 
 ## Quickstart
 
@@ -142,7 +142,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 | [Transports & multi-host](docs/transports.md) | Peer-to-peer TCP with session authentication and rank-bound mTLS, shared memory, LAN/WAN emulation, communication counters, core pinning. |
 | [Multi-device & GCP](docs/gcp_multidevice.md) | Intra-party multi-GPU/TPU sharding (`prix.distributed.sharding`, `prix.nn.sharded`) and multi-instance GCP deployments. |
 | [Dealers (online, offline, files)](docs/dealer.md) | Online dealer vs. offline dealer vs. bundle files vs. simulated dealer; public traces, single-use bundles shipped as files or over TCP, masked static weights, offline costs. |
-| [Supported hardware](docs/hardware.md) | CPU, NVIDIA GPU (CUDA), Google TPU, and Apple Silicon (Metal / Accelerate): bit-exact ring kernels, per-party placement, mixed-backend runs, and `prix.diagnostics.profiling`. |
+| [Supported hardware](docs/hardware.md) | CPU, NVIDIA GPU (CUDA), AMD GPU (ROCm), Google TPU, and Apple Silicon (Metal / Accelerate): bit-exact ring kernels, per-party placement, mixed-backend runs, and `prix.diagnostics.profiling`. |
 | [Security](docs/security.md) | Threat model, dealer sources, PRGs, `prix.security_profile()`, transport, HE and input-range caveats. |
 | [API reference](docs/api_reference.md) | `prix.*`, `prix.Array`, `prix.nn`, `prix.distributed.pipeline`. |
 | [Tutorials](examples/README.md) *(local CPU or Colab)* | [01 MPC basics](examples/01_quickstart_mpc_basics.ipynb) · [02 Nonlinearity ablations](examples/02_approximations_and_ablations.ipynb) · [03 Transformers & LLMs](examples/03_private_transformers_and_llms.ipynb) · [04 Real Hugging Face model](examples/04_real_model_accuracy.ipynb) · [05 Private training](examples/05_private_training.ipynb) · [09 Research workbench](examples/09_research_workbench.ipynb) |

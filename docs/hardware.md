@@ -1,11 +1,12 @@
 # Supported Hardware
 
-PriX runs bit-exact $\mathbb{Z}_{2^{64}}$ secure multi-party computation across **CPU**, **NVIDIA GPU (CUDA)**, **Google TPU**, and **Apple Silicon (Metal & Accelerate)**. Because every backend computes identical mod-$2^{64}$ ring arithmetic and interoperable PRNG streams, parties on different hardware backends can participate in the same MPC session (for example, `device=["tpu:0", "cpu"]` or `device=["metal", "cpu"]`).
+PriX runs bit-exact $\mathbb{Z}_{2^{64}}$ secure multi-party computation across **CPU**, **NVIDIA GPU (CUDA)**, **AMD GPU (ROCm)**, **Google TPU**, and **Apple Silicon (Metal & Accelerate)**. Because every backend computes identical mod-$2^{64}$ ring arithmetic and interoperable PRNG streams, parties on different hardware backends can participate in the same MPC session (for example, `device=["tpu:0", "cpu"]` or `device=["metal", "cpu"]`).
 
 | Platform | `device=` | Ring matmul (`PRIX_MATMUL_IMPL=auto`) | Default PRG (`"auto"`) | Multi-party placement |
 |---|---|---|---|---|
 | **CPU** (x86-64 / ARM64) | `"cpu"` | Float64 limbs (`_int64_matmul_exact`) | `aes128-ni` (when hardware AES is available, else `chacha12`) | Shared host CPU; optional disjoint core sets via `pin_cores=True` |
 | **NVIDIA GPU (CUDA)** | `"cuda"` / `"cuda:<id>"` | Float64 limbs (V100/A100/H100/H200/B100/B200/GH200, T4) or int8 TensorCore GEMMs (Ampere+ throttled-FP64, e.g. L4/L40/A10/RTX) | `chacha12` | Pins 1 GPU per party via `CUDA_VISIBLE_DEVICES` when enough GPUs exist; shares a single GPU otherwise |
+| **AMD GPU (ROCm)** | `"rocm"` / `"rocm:<id>"` | Float64 limbs (unthrottled on Instinct MI50/MI60/MI100/MI200/MI300/MI350; override with `PRIX_MATMUL_IMPL=int8` on RDNA 3/4) | `chacha12` | Pins 1 GPU per party via `ROCR_VISIBLE_DEVICES` when enough GPUs exist; shares a single GPU otherwise |
 | **Google TPU** | `"tpu"` / `"tpu:<chip>"` | Balanced int8-digit MXU GEMMs (`_int64_matmul_int8`) | `chacha12` | Auto-pins party *r* → chip *r* via `TPU_VISIBLE_CHIPS`; overflow parties run on CPU |
 | **Apple Silicon** (macOS ARM64) | `"metal"` (or `"mps"`) | Native tiled `uint64` MSL GEMM on Metal GPU ($M > 1$), optional `mps_f32` or Accelerate AMX (`accelerate`) | `chacha12` on Metal (`aes128-ni` on CPU) | Keeps 64-bit JAX on CPU; offloads ring matmul/conv, PRNG & FSS to Metal GPU (`spawn` start method) |
 
@@ -39,6 +40,21 @@ Try it in Colab: [06 Protocols on GPU](../examples/06_colab_protocols_gpu.ipynb)
 
 ---
 
+## AMD GPU (ROCm)
+
+Install JAX with AMD ROCm support on Linux (matching your installed ROCm runtime; see [ROCm JAX](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/install/3rd-party/jax-install.html)):
+
+```bash
+pip install -U "jax[rocm]"
+```
+
+- **Ring kernels:** `PRIX_MATMUL_IMPL=auto` selects **float64 limbs (`f64`)** on AMD GPUs—optimal on datacenter Instinct GPUs with unthrottled FP64 (MI50/MI60, MI100/`gfx908`, MI210/MI250/`gfx90a`, MI300/MI325/`gfx942`, MI350/`gfx950`), and safe on consumer RDNA GPUs. On RDNA 3/4 GPUs (`gfx11*`/`gfx12*`) with throttled FP64, you can opt in to balanced int8 GEMMs via `PRIX_MATMUL_IMPL=int8`.
+- **Fused correlated randomness & PRGs:** Correlated randomness and Beaver preprocessing run as fused on-device XLA kernels by default (`PRIX_FUSED_KERNELS=0` forces the host NumPy path). `"auto"` PRGs resolve to `chacha12` on GPU.
+- **Allocator & per-party placement:** PriX avoids the CUDA-only `cuda_async` allocator on ROCm hosts (defaulting to `XLA_PYTHON_CLIENT_PREALLOCATE=false` and `XLA_PYTHON_CLIENT_ALLOCATOR=default`; set `XLA_PYTHON_CLIENT_ALLOCATOR=platform` if multiple local parties sharing a single small-VRAM GPU hit OOM). `device="rocm"` pins party *r* to GPU *r* via `ROCR_VISIBLE_DEVICES` (clearing `HIP_VISIBLE_DEVICES` to prevent double-indexing) when at least `world_size` GPUs are visible from KFD topology (`/sys/class/kfd/kfd/topology/nodes`), `ROCR_VISIBLE_DEVICES`, or `PRIX_ROCM_DEVICES`; on a single-GPU host all local parties share the GPU. Intra-party multi-GPU sharding works via `prix.distributed.sharding`.
+- **Note:** AMD ROCm support uses pure XLA/JAX kernels and has not yet been benchmarked in CI.
+
+---
+
 ## Google TPU
 
 PriX runs on Cloud TPUs (and Colab TPU runtimes) with bit-exact $\mathbb{Z}_{2^{64}}$ arithmetic. Try it: [`examples/08_colab_tpu.ipynb`](../examples/08_colab_tpu.ipynb).
@@ -65,7 +81,7 @@ Single-chip runtimes (v5e-1, v6e-1) host one TPU party; the other runs on the ho
 
 ### TPU notes & limitations
 
-- Correlated randomness and Beaver preprocessing run as fused on-device kernels on TPU (as on NVIDIA GPU; `PRIX_FUSED_KERNELS=0` forces the host NumPy path). Both paths draw identical PRNG streams, so TPU and CPU parties interoperate (`tests/test_fused.py`). Their 64-bit PRNG arithmetic is emulated on 32-bit TPU lanes.
+- Correlated randomness and Beaver preprocessing run as fused on-device kernels on TPU (as on NVIDIA/AMD GPU; `PRIX_FUSED_KERNELS=0` forces the host NumPy path). Both paths draw identical PRNG streams, so TPU and CPU parties interoperate (`tests/test_fused.py`). Their 64-bit PRNG arithmetic is emulated on 32-bit TPU lanes.
 - `mpc.prng` / `mpc.fss_prg: "auto"` resolve to `chacha12` on TPU. An explicit `aes128-ni` setting on a TPU party runs the C kernels through host callbacks.
 - Grouped convolutions are unrolled per group, so very large group counts (e.g., depthwise convolutions over hundreds of channels) compile slowly.
 
@@ -76,7 +92,7 @@ Single-chip runtimes (v5e-1, v6e-1) host one TPU party; the other runs on the ho
 On macOS ARM64 (Apple Silicon), PriX keeps JAX on CPU (`jax_enable_x64=True`) so every share, ring operation, and fixed-point decode retains full 64-bit semantics (Apple Silicon GPUs lack FP64 hardware, the official `jax-metal` PJRT plugin is stalled at JAX 0.4.x, and the Apple Neural Engine does not expose exact 64-bit integer accumulators or bitwise PRG ops). Heavy compute kernels are compiled on demand into `~/.cache/prix` with Apple Clang (`prix/csrc/metal_backend.mm`, `prix/csrc/metal_kernels.metal`) with **no extra Python dependencies**:
 
 - **CPU + AMX (macOS ARM64):** `prix/csrc/aes_prng.c` automatically parallelizes ARMv8 Crypto hardware AES across P-cores via ephemeral `pthreads`, and Apple Accelerate (`cblas_dgemm` on AMX) is available via `PRIX_MATMUL_IMPL=accelerate`.
-- **Metal GPU (`device="metal"` or `PRIX_DEVICE=metal`; `"mps"` is accepted as an alias):** Offloads bit-exact mod-$2^{64}$ ring matmuls ($M > 1$; single-row decode stays on XLA CPU `_dot_i64_vec`) and convolutions (native tiled `uint64` MSL GEMM by default, with 36-pair batched balanced-int8 FP32 `MPSMatrixMultiplication` exact for $K \le 512$ chunks selectable via `PRIX_METAL_MATMUL_IMPL=mps_f32`), ChaCha12 stream PRNG, and ChaCha12/20 FSS tree generation and evaluation (DPF, DCF, vDCF, fused spline gates, Grotto parities, one-hot DPF). Under `device="metal"`, `"auto"` PRGs resolve to `"chacha12"` (matching CUDA/TPU), parties launch with `"spawn"` for ObjC/Metal fork safety, and Metal parties interoperate bit-for-bit with CPU/CUDA/TPU parties (e.g., `device=["metal", "cpu"]`).
+- **Metal GPU (`device="metal"` or `PRIX_DEVICE=metal`; `"mps"` is accepted as an alias):** Offloads bit-exact mod-$2^{64}$ ring matmuls ($M > 1$; single-row decode stays on XLA CPU `_dot_i64_vec`) and convolutions (native tiled `uint64` MSL GEMM by default, with 36-pair batched balanced-int8 FP32 `MPSMatrixMultiplication` exact for $K \le 512$ chunks selectable via `PRIX_METAL_MATMUL_IMPL=mps_f32`), ChaCha12 stream PRNG, and ChaCha12/20 FSS tree generation and evaluation (DPF, DCF, vDCF, fused spline gates, Grotto parities, one-hot DPF). Under `device="metal"`, `"auto"` PRGs resolve to `"chacha12"` (matching CUDA/ROCm/TPU), parties launch with `"spawn"` for ObjC/Metal fork safety, and Metal parties interoperate bit-for-bit with CPU/CUDA/ROCm/TPU parties (e.g., `device=["metal", "cpu"]`).
 
 | Environment Variable | Options / Default | Description |
 |---|---|---|
@@ -98,12 +114,13 @@ Pass `device=` to `prix.run` or `@prix.mpc.run_multiprocess` to place local part
 | `None` (default) | On a TPU host: party *r* → chip *r*, overflow parties → CPU; elsewhere uses `PRIX_DEVICE` if set (e.g. `"metal"`), else default JAX backend |
 | `"cpu"` | Every process on CPU (`JAX_PLATFORMS=cpu`) |
 | `"cuda"` | Pins party *r* → GPU *r* via `CUDA_VISIBLE_DEVICES` when at least `world_size` GPUs are visible; shares GPU on single-GPU hosts |
+| `"rocm"` | Pins party *r* → AMD GPU *r* via `ROCR_VISIBLE_DEVICES` when at least `world_size` GPUs are visible; shares GPU on single-GPU hosts |
 | `"tpu"` | Party *r* → chip *r*, overflow parties → CPU; raises if no TPU chips are found |
 | `"metal"` (or `"mps"`) | Every party uses Apple Silicon Metal GPU offload on top of 64-bit CPU JAX; raises outside macOS ARM64 |
-| `["tpu:0", "cpu", ...]` / `["metal", "cpu"]` / `["cuda:0", "cuda:1"]` | Explicit per-party placement (`"tpu"` / `"cuda"` pick the next free local chip/GPU) |
+| `["tpu:0", "cpu", ...]` / `["metal", "cpu"]` / `["cuda:0", "cuda:1"]` / `["rocm:0", "rocm:1"]` | Explicit per-party placement (`"tpu"` / `"cuda"` / `"rocm"` pick the next free local chip/GPU) |
 
 - **Dealer placement:** Online and offline dealer processes (`OnlineDealerServer` / `OfflineDealerServer`) run on CPU by default (`PRIX_HELPER_PLATFORMS` overrides JAX platforms; `PRIX_HELPER_METAL=1` enables Metal for the dealer on Apple Silicon).
-- **Mixed-backend PRG negotiation:** Parties exchange their resolved PRG tags at `prix.init`. When every party asked for `"auto"` but they resolved differently (for example, a CPU party with AES-NI and a CUDA, TPU, or Metal party), all parties automatically negotiate `chacha12` so their streams match bit-for-bit.
+- **Mixed-backend PRG negotiation:** Parties exchange their resolved PRG tags at `prix.init`. When every party asked for `"auto"` but they resolved differently (for example, a CPU party with AES-NI and a CUDA, ROCm, TPU, or Metal party), all parties automatically negotiate `chacha12` so their streams match bit-for-bit.
 - **Profiling:** `prix.diagnostics.profiling` splits each party's wall-clock time into communication wait, correlated-randomness generation, and local compute (plus rounds and bytes), which shows whether an accelerator party is on the critical path:
 
 ```python

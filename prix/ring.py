@@ -372,18 +372,21 @@ def _int64_matmul_exact(a, b):
 def _gpu_has_fast_fp64() -> bool:
     """Return True if the primary GPU has unthrottled datacenter FP64 cores.
 
-    Datacenter GPUs have a 1:2 FP64:FP32 throughput ratio (e.g., NVIDIA V100,
-    A100, H100, H200, B100, B200, GH200). Returns False on inference/consumer
-    GPUs (e.g., Tesla T4, L4, L40, A10, RTX, GTX) where FP64 is throttled to
-    1:32 or 1:64 of FP32 throughput and INT8 Tensor Cores are >10x faster.
+    Datacenter GPUs have a 1:2 or 1:1 FP64:FP32 throughput ratio (e.g., NVIDIA
+    V100, A100, H100, H200, B100, B200, GH200; AMD Instinct MI50/MI60, MI100,
+    MI210/MI250, MI300/MI325/MI350). Returns False on inference/consumer GPUs
+    (e.g., Tesla T4, L4, L40, A10, RTX, GTX, Radeon RX) where FP64 is
+    throttled to 1:16–1:64 of FP32 throughput.
     """
     try:
         devs = jax.devices("gpu")
         if not devs:
             return False
         kind = str(getattr(devs[0], "device_kind", "")).upper()
+        cc = str(getattr(devs[0], "compute_capability", "")).upper()
+        info = f"{kind} {cc}"
         return any(
-            tag in kind
+            tag in info
             for tag in (
                 "V100",
                 "A100",
@@ -394,8 +397,16 @@ def _gpu_has_fast_fp64() -> bool:
                 "GH200",
                 "B100",
                 "B200",
+                "MI50",
+                "MI60",
+                "MI100",
                 "MI2",
                 "MI3",
+                "GFX906",
+                "GFX908",
+                "GFX90A",
+                "GFX942",
+                "GFX950",
             )
         )
     except Exception:
@@ -405,11 +416,13 @@ def _gpu_has_fast_fp64() -> bool:
 def _gpu_int8_gemm_supported() -> bool:
     """Return True if XLA can lower the batched int8 GEMMs on the primary GPU.
 
-    XLA lowers int8 x int8 -> int32 dots to cuBLASLt, which finds no algorithm
-    for the batched, strided layouts of `_int64_matmul_int8` before Ampere
-    (compute capability 8.0): on a Tesla T4 (7.5) compilation fails with
+    XLA lowers int8 x int8 -> int32 dots to cuBLASLt on CUDA, which finds no
+    algorithm for the batched, strided layouts of `_int64_matmul_int8` before
+    Ampere (compute capability 8.0): on a Tesla T4 (7.5) compilation fails with
     "cublasLtMatmulAlgoGetHeuristic ... the requested functionality is not
-    supported".
+    supported". On AMD ROCm (`compute_capability` like `"gfx1100"`), returns
+    False so `auto` defaults to the portable float64-limb path (override with
+    `PRIX_MATMUL_IMPL=int8` to opt in on RDNA 3/4 GPUs).
     """
     try:
         cc = str(getattr(jax.devices("gpu")[0], "compute_capability", ""))

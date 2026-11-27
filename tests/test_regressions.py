@@ -1995,18 +1995,35 @@ class TestOptimizations(unittest.TestCase):
 
         cases = [
             # Throttled FP64, int8 GEMMs lower: int8 limbs.
-            (fake("NVIDIA L4", "8.9"), True),
-            (fake("NVIDIA GeForce RTX 5070 Ti", "12.0"), True),
+            (fake("NVIDIA L4", "8.9"), False, True),
+            (fake("NVIDIA GeForce RTX 5070 Ti", "12.0"), False, True),
             # Turing: cuBLASLt has no batched int8 GEMM, so float64 limbs.
-            (fake("Tesla T4", "7.5"), False),
-            # Fast FP64: float64 limbs.
-            (fake("NVIDIA A100-SXM4-40GB", "8.0"), False),
+            (fake("Tesla T4", "7.5"), False, False),
+            # Fast FP64 (NVIDIA & AMD CDNA Instinct): float64 limbs.
+            (fake("NVIDIA A100-SXM4-40GB", "8.0"), True, False),
+            (fake("AMD Instinct MI100", "gfx908"), True, False),
+            (fake("AMD Instinct MI250X", "gfx90a"), True, False),
+            (
+                fake("AMD Instinct MI300X", "gfx942:sramecc+:xnack-"),
+                True,
+                False,
+            ),
+            (fake("AMD GPU", "gfx942"), True, False),
+            # AMD RDNA (throttled FP64): safe float64 default under auto.
+            (fake("AMD Radeon RX 7900 XTX", "gfx1100"), False, False),
         ]
         with mock.patch("jax.default_backend", return_value="gpu"):
-            for dev, want in cases:
+            for dev, fast_fp64, want_int8 in cases:
                 with mock.patch("jax.devices", return_value=[dev]):
                     self.assertEqual(
-                        ring_mod._use_int8_matmul(), want, dev.device_kind
+                        ring_mod._gpu_has_fast_fp64(),
+                        fast_fp64,
+                        dev.device_kind,
+                    )
+                    self.assertEqual(
+                        ring_mod._use_int8_matmul(),
+                        want_int8,
+                        dev.device_kind,
                     )
 
 

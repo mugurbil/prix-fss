@@ -9,3 +9,4 @@ import os
 
 if os.environ.get("JAX_PLATFORMS") == "cpu":
     os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
+    os.environ.setdefault("ROCR_VISIBLE_DEVICES", "")

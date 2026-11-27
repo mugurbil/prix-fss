@@ -13,12 +13,13 @@ Already have code? See the migration guides for [PyTorch](migrate_pytorch.md), [
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
 
-For NVIDIA GPU (CUDA 12) acceleration on Linux / Google Colab:
+For NVIDIA GPU (CUDA 12) or AMD GPU (ROCm) acceleration on Linux:
 ```bash
-pip install -U "jax[cuda12]"
+pip install -U "jax[cuda12]"  # NVIDIA GPU (Linux / Google Colab)
+pip install -U "jax[rocm]"    # AMD GPU (Linux ROCm)
 ```
 
-On Apple Silicon (macOS ARM64), no extra Python package is needed: pass `device="metal"` (or set `PRIX_DEVICE=metal`) to compile and use PriX's native Metal GPU kernels alongside 64-bit CPU JAX. For CPU, NVIDIA GPU, Google TPU, and Apple Silicon setup, see [Supported hardware](hardware.md).
+On Apple Silicon (macOS ARM64), no extra Python package is needed: pass `device="metal"` (or set `PRIX_DEVICE=metal`) to compile and use PriX's native Metal GPU kernels alongside 64-bit CPU JAX. For CPU, NVIDIA GPU, AMD GPU, Google TPU, and Apple Silicon setup, see [Supported hardware](hardware.md).
 
 Compiled kernels are cached in `~/.cache/prix/jax` (`$PRIX_CACHE_DIR/jax` if set, or `JAX_COMPILATION_CACHE_DIR`), so the first run of a mode compiles and later runs start in seconds. `PRIX_COMPILATION_CACHE=0` turns the cache off.
 

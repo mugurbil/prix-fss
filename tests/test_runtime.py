@@ -1143,6 +1143,50 @@ class TestImportHygiene(unittest.TestCase):
             check=True,
         )
 
+    def test_import_uses_default_allocator_for_rocm_and_hides_rocm_on_cpu(self):
+        base = {
+            k: v
+            for k, v in os.environ.items()
+            if k
+            not in (
+                "XLA_PYTHON_CLIENT_PREALLOCATE",
+                "XLA_PYTHON_CLIENT_ALLOCATOR",
+                "CUDA_VISIBLE_DEVICES",
+                "ROCR_VISIBLE_DEVICES",
+                "PRIX_CUDA_DEVICES",
+                "PRIX_ROCM_DEVICES",
+            )
+        }
+        rocm_code = (
+            "import os, prix; "
+            "assert os.environ['XLA_PYTHON_CLIENT_PREALLOCATE'] == 'false'; "
+            "assert os.environ['XLA_PYTHON_CLIENT_ALLOCATOR'] == 'default'"
+        )
+        for extra in (
+            {"JAX_PLATFORMS": "rocm,cpu"},
+            {"JAX_PLATFORMS": "cpu", "PRIX_ROCM_DEVICES": "0,1"},
+        ):
+            subprocess.run(
+                [sys.executable, "-c", rocm_code],
+                env={**base, **extra},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+
+        cpu_code = (
+            "import os, prix; "
+            "assert os.environ['CUDA_VISIBLE_DEVICES'] == ''; "
+            "assert os.environ['ROCR_VISIBLE_DEVICES'] == ''"
+        )
+        subprocess.run(
+            [sys.executable, "-c", cpu_code],
+            env={**base, "JAX_PLATFORMS": "cpu"},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
