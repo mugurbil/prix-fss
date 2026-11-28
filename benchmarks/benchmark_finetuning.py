@@ -15,7 +15,7 @@ Transformer sequence-classification fine-tuning across three axes:
        projections) + secret-shared `(lora_A, lora_B)` adapters (`inject_lora`)
        and secret-shared classification head.
      - `full`: all Transformer block weights, norms, and head secret-shared.
-  2. Protocol presets (`--modes spline,sigma,curl,poly,crypten`):
+  2. Protocol presets (`--modes spline,sigma,step,curl,poly,crypten`):
      Forward + reverse-mode backward (`loss.backward()`) + `SGD(momentum=0.9)`
      under each preset's nonlinearity approximations, matched against float32
      plaintext JAX from identical initial weights (`init_sha`) and batch
@@ -33,7 +33,7 @@ Usage:
 
   # Full study:
   python benchmarks/benchmark_finetuning.py --models tiny_bert,bert_small \
-      --modes spline,sigma,curl,poly,crypten --regimes lora,full --epochs 2
+      --modes spline,sigma,step,curl,poly,crypten --regimes lora,full --epochs 2
 """
 
 import argparse
@@ -788,7 +788,7 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--modes",
-        default="spline,sigma,curl,poly,crypten",
+        default="spline,sigma,step,curl,poly,crypten",
         help="comma-separated PriX presets",
     )
     p.add_argument(

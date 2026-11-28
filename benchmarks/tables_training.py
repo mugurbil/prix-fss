@@ -588,7 +588,7 @@ def finetune_macros(results):
             or "wan"
         )
         out["FtNet"] = net_names.get(net_key, str(net_key))
-    for mode in ("spline", "sigma", "crypten"):
+    for mode in ("spline", "sigma", "step", "crypten"):
         m_cap = mode.capitalize()
         for regime in ("lora", "full"):
             r = by_key.get((pref_model, regime, mode))
@@ -620,26 +620,28 @@ def finetune_macros(results):
         out["FtLoraVsFullOnlineX"] = (
             f"{r_full['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
         )
-    r_cr = by_key.get((pref_model, "lora", "crypten"))
-    if (
-        r_lora
-        and r_cr
-        and r_lora.get("online_bytes_1p")
-        and r_cr.get("online_bytes_1p")
-    ):
-        out["FtCryptenVsSplineOnlineX"] = (
-            f"{r_cr['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
-        )
-    if (
-        r_lora
-        and r_cr
-        and r_lora.get("key_bytes_1p_l128")
-        and r_cr.get("key_bytes_1p_l128")
-    ):
-        out["FtSplineVsCryptenKeyX"] = (
-            f"{r_lora['key_bytes_1p_l128'] / r_cr['key_bytes_1p_l128']:.1f}"
-        )
-    for mode in ("sigma", "crypten"):
+    for mode in ("step", "crypten"):
+        r_m = by_key.get((pref_model, "lora", mode))
+        m_cap = mode.capitalize()
+        if (
+            r_lora
+            and r_m
+            and r_lora.get("online_bytes_1p")
+            and r_m.get("online_bytes_1p")
+        ):
+            out[f"Ft{m_cap}VsSplineOnlineX"] = (
+                f"{r_m['online_bytes_1p'] / r_lora['online_bytes_1p']:.1f}"
+            )
+        if (
+            r_lora
+            and r_m
+            and r_lora.get("key_bytes_1p_l128")
+            and r_m.get("key_bytes_1p_l128")
+        ):
+            out[f"FtSplineVs{m_cap}KeyX"] = (
+                f"{r_lora['key_bytes_1p_l128'] / r_m['key_bytes_1p_l128']:.1f}"
+            )
+    for mode in ("sigma", "step", "crypten"):
         rl = by_key.get((pref_model, "lora", mode))
         rf = by_key.get((pref_model, "full", mode))
         if (

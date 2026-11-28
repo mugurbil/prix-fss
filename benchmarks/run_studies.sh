@@ -35,7 +35,7 @@
 #                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
 #   training_finetune Private Transformer fine-tuning on bert_small: LoRA vs Full x {spline,
-#                    sigma, crypten}, 3 iters                                                   (~15 min)
+#                    sigma, step}, 3 iters                                                      (~12 h)
 #   trunc_failure    empirical truncation-failure rates on real checkpoints (probe mode:
 #                    extra openings, never use its timings), 2 trials, Clopper-Pearson CIs      (~3 h)
 #   real_weights     real-checkpoint layer 6 (warm-up + repeats, separate calibration data) and
@@ -49,7 +49,8 @@
 #                    spline on the same GLUE subsets (head-128, seq 64)                         (~1 d)
 #   fss_baselines    official SIGMA, FuseFSS, Curl & SHAFT baselines vs PriX on CPU or DEVICE=cuda
 #                    GPU (implementation vs protocol decomposition; tcp loopback + float64 MAE)  (~25 min)
-#   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / wan on bert_base     (~3 h)
+#   network          run_network.sh: local / lan (0.2 ms RTT, 10 Gbit/s) / wan on bert_base,
+#                    --online-only pre-recorded replay                                         (~1 h)
 #   multidevice      multi-TPU / multi-GPU tensor-parallel inference + data-parallel training   (~30 min)
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables (~10 s)
 #   Optional manual stages outside `all`: glue_subset1000, modern, multihost, moe,
@@ -67,6 +68,7 @@
 #                 aborting (FULL default: 900)
 #   IGNORE_LOAD=1 pass --ignore-load to drivers (SMOKE default: 1, since smoke timings are not reported)
 #   INCLUDE_CHACHA20=1  also run chacha20 in stage_prg (opt-in; takes many hours)
+#   FORCE_EXTERNAL=1    rerun official SHAFT/PUMA GLUE artifacts in stage_baselines even when already present
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -256,12 +258,12 @@ stage_training_mnist() {
 
 stage_training_finetune() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_finetuning.py --models tiny_bert --modes spline,sigma,crypten --regimes lora,full \
+    "$PY" benchmarks/benchmark_finetuning.py --models tiny_bert --modes spline,sigma,step --regimes lora,full \
       --net lan --train-n 16 --test-n 16 --batch-size 4 --microbatches 1,2 --epochs 1 --iters 2 \
       $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_finetuning.py --models bert_small --modes spline,sigma,crypten \
+  "$PY" benchmarks/benchmark_finetuning.py --models bert_small --modes spline,sigma,step \
     --regimes lora,full --net wan --batch-size 16 --microbatches 1,2 --epochs 2 --iters 3 \
     $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
 }
@@ -526,18 +528,41 @@ stage_llm_fidelity() {  # whole decoder LMs: per-layer error, next-token agreeme
     --out "$OUT/llm_fidelity_cpu_${CPU}.json"
 }
 
+_has_baseline_run() {  # $1 = json path, $2 = run key in "runs"
+  [[ -s "$1" ]] && "$PY" - "$1" "$2" <<'EOF'
+import json, sys
+try:
+    with open(sys.argv[1]) as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(1)
+runs = d.get("runs") or {}
+sys.exit(0 if isinstance(runs, dict) and sys.argv[2] in runs else 1)
+EOF
+}
+
 stage_baselines() {  # official SHAFT / PUMA artifacts and PriX's presets on the same GLUE subsets
   local SV="$ROOT/baselines/third_party/venvs/shaft/bin/python" PV="$ROOT/baselines/third_party/venvs/spu/bin/python"
-  [[ -x "$SV" ]] || bash baselines/shaft/setup.sh || return 1
-  [[ -x "$PV" ]] || bash baselines/spu/setup.sh || return 1
   local subsets="sst2_head_n128 mrpc_head_n128 mnli_head_n128"
   [[ "$SMOKE" == "1" ]] && subsets="sst2_head_n4"
   for sub in $subsets; do
     local task="${sub%%_*}"
-    "$SV" baselines/shaft/run_shaft_glue.py --subset "$sub" --seq-len 64 --mode acc \
-      --out "$OUT/shaft_glue_cpu.json" || return 1
-    "$PV" baselines/spu/run_puma_glue.py --subset "$sub" --seq-len 64 --mode sim --approx puma \
-      --out "$OUT/puma_glue_cpu.json" || return 1
+    local n="${sub##*_n}"
+    local rkey="bert_base_${task}_n${n}_s64"
+    if [[ "$SMOKE" == "1" || "${FORCE_EXTERNAL:-0}" == "1" ]] || ! _has_baseline_run "$OUT/shaft_glue_cpu.json" "$rkey"; then
+      [[ -x "$SV" ]] || bash baselines/shaft/setup.sh || return 1
+      "$SV" baselines/shaft/run_shaft_glue.py --subset "$sub" --seq-len 64 --mode acc \
+        --out "$OUT/shaft_glue_cpu.json" || return 1
+    else
+      echo "stage_baselines: reusing existing SHAFT $rkey in $OUT/shaft_glue_cpu.json (set FORCE_EXTERNAL=1 to rerun)"
+    fi
+    if [[ "$SMOKE" == "1" || "${FORCE_EXTERNAL:-0}" == "1" ]] || ! _has_baseline_run "$OUT/puma_glue_cpu.json" "$rkey"; then
+      [[ -x "$PV" ]] || bash baselines/spu/setup.sh || return 1
+      "$PV" baselines/spu/run_puma_glue.py --subset "$sub" --seq-len 64 --mode sim --approx puma \
+        --out "$OUT/puma_glue_cpu.json" || return 1
+    else
+      echo "stage_baselines: reusing existing PUMA $rkey in $OUT/puma_glue_cpu.json (set FORCE_EXTERNAL=1 to rerun)"
+    fi
     "$PY" benchmarks/benchmark_glue.py --models "bert_base_${task}" --variants shaft,puma,spline \
       --subset-file "baselines/subsets/${sub}.json" --seq-len 64 $PRG_FLAGS --out-dir "$OUT/glue_baselines" || return 1
   done

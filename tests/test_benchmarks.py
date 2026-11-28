@@ -928,26 +928,56 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
                     }
                 },
             },
+            "step": {
+                "_env": env_sig,
+                "models": {
+                    "tiny_bert": {
+                        "lora": {
+                            "test_acc": 0.84,
+                            "rounds": 1_800,
+                            "online_bytes_1p": 5_000_000.0,
+                            "key_bytes_1p_l128": 6_250_000_000.0,
+                            "time_s": 0.40,
+                            "peak_tokens_per_min": 24_000.0,
+                            "pipeline_speedup": 1.20,
+                            "_env": env_sig,
+                        }
+                    }
+                },
+            },
         },
     }
     tex = tt.render_finetune(d)
-    assert "PriX spline" in tex and "SIGMA" in tex and "LoRA" in tex
+    assert (
+        "PriX spline" in tex
+        and "SIGMA" in tex
+        and "PriX step" in tex
+        and "LoRA" in tex
+    )
     assert "48,000" in tex and "980" in tex and "12.5" in tex
     assert "1.45$\\times$" in tex
     md = tt.render_finetune_md(d)
     assert "| `tiny_bert` | LoRA | PriX spline |" in md
+    assert "| `tiny_bert` | LoRA | PriX step |" in md
     mac = tt.finetune_macros(d)
     assert mac["FtTinyBertLoraSplineAcc"] == "84.00"
     assert mac["FtTinyBertLoraSplineRounds"] == "980"
     assert mac["FtTinyBertLoraSplineKeyGB"] == "12.5"
     assert mac["FtTinyBertLoraSplineTokMin"] == "48,000"
+    assert mac["FtStepLoraAcc"] == "84.00"
+    assert mac["FtStepVsSplineOnlineX"] == "2.0"
+    assert mac["FtSplineVsStepKeyX"] == "2.0"
     assert "FtNet" in mac
 
     p, td = _run_make_tables(tmp_path, {"training_finetune_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
     assert (td / "training_finetune.tex").exists()
     sys_ft = (td / "sys_training_finetune.tex").read_text()
-    assert "SIGMA" in sys_ft and "spline" not in sys_ft.lower()
+    assert (
+        "SIGMA" in sys_ft
+        and "PriX step" in sys_ft
+        and "spline" not in sys_ft.lower()
+    )
 
     bad = {
         **d,
@@ -4362,7 +4392,7 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
         r"^stage_training_finetune\(\) \{.*?^\}", src, re.M | re.S
     )
     assert ft_fn is not None
-    assert "--models bert_small --modes spline,sigma,crypten" in ft_fn.group(0)
+    assert "--models bert_small --modes spline,sigma,step" in ft_fn.group(0)
     assert "--net wan" in ft_fn.group(0)
     assert "--iters 3" in ft_fn.group(0)
 
@@ -4386,6 +4416,7 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     net_src = open(os.path.join(BENCH, "run_network.sh")).read()
     assert "PROFILES=${PROFILES:-local lan wan}" in net_src
     assert "MODELS=${MODELS:-bert_base}" in net_src
+    assert "--online-only" in net_src
 
     glue_src = open(os.path.join(BENCH, "run_glue_full.sh")).read()
     assert "PER_LAYER_ALL=${PER_LAYER_ALL:-1}" in glue_src
@@ -5069,7 +5100,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         text=True,
     )
     variants = out.strip().splitlines()[-1].split(",")
-    assert len(variants) == 35
+    assert len(variants) == 36
 
     monkeypatch.setattr(mt, "TABLES", str(tmp_path))
     monkeypatch.setattr(mt, "MACROS", {})
@@ -5104,7 +5135,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         if ln.endswith(r"\\")
         and not ln.startswith((r"\multicolumn", r"\textbf"))
     ]
-    assert len(data_rows) == 35
+    assert len(data_rows) == 36
 
 
 def _timed_skew_party():

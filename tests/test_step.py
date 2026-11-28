@@ -875,8 +875,8 @@ class TestStepPresetGates(unittest.TestCase):
             )
             self._assert_gates(narrow)
             self._assert_gates(wide)
-            self.assertEqual(narrow["gate_stats"][0], 3)
-            self.assertEqual(wide["gate_stats"][0], 3)
+            self.assertEqual(narrow["gate_stats"][0], 2)
+            self.assertEqual(wide["gate_stats"][0], 2)
             self.assertLess(narrow["gate_stats"][1], wide["gate_stats"][1])
             self.assertLess(
                 narrow["gate_pre"]["bytes"], wide["gate_pre"]["bytes"]
@@ -929,10 +929,10 @@ class TestLockstep(unittest.TestCase):
             )
             self._check(sim)
             self.assertEqual(on["fused_stats"], sim["fused_stats"])
-        two = _run_step(
-            _party_lockstep_lut_and_cmp, overrides={"mpc.cmp": "step_2r"}
+        other = _run_step(
+            _party_lockstep_lut_and_cmp, overrides={"mpc.cmp": "step_3r"}
         )
-        self._check(two)
+        self._check(other)
 
     def test_gelu_file_bundles_match_live(self):
         live, live_stats = _run_step(_party_lockstep_gelu_live)

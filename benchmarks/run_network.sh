@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Plan WP-F: price the round counts. Runs the main FSS-mode variants (one BERT-base block,
-# L = 128 [bert_base], 2 parties, simulated dealer) under emulated
-# network profiles using the TCP transport's built-in receive-side emulation
-# (PRIX_NET_LATENCY_MS one-way delay, PRIX_NET_BANDWIDTH_MBPS per direction; per frame, no TCP
-# slow start or loss -- validate once against `tc netem` on two hosts, see run_studies.sh multihost).
+# L = 128 [bert_base], 2 parties, simulated dealer) with `--online-only` (pre-recorded
+# correlated-randomness replay) under emulated network profiles using the TCP transport's
+# built-in receive-side emulation (PRIX_NET_LATENCY_MS one-way delay, PRIX_NET_BANDWIDTH_MBPS
+# per direction; per frame, no TCP slow start or loss -- validate once against `tc netem` on
+# two hosts, see run_studies.sh multihost).
 #
 # Profiles (one-way latency / bandwidth):
 #   local    loopback, no emulation
 #   lan      0.1 ms / 10 Gbit/s   (0.2 ms RTT; prix.communicator "lan" profile, the paper's LAN)
 #   lan1g    0.5 ms / 1 Gbit/s    (1 ms RTT; a slower LAN for comparison)
 #   wan      20 ms / 100 Mbit/s   (40 ms RTT)
-# The simulated dealer never ships keys: the result's key_transfer_s* fields give the time a real
-# dealer would need per link speed; they are NOT part of time_s.
+# `--online-only` isolates online compute + link transfer from inline PRG generation jitter;
+# `key_transfer_s*` reports the time a real dealer needs to ship one party's keys (NOT in time_s).
 #
 #   bash benchmarks/run_network.sh                    # paper profiles (local, lan, wan)
 #   PROFILES="wan" bash benchmarks/run_network.sh
@@ -56,7 +57,7 @@ for p in $PROFILES; do
   echo "=== profile $p: latency=${lat:-0} ms, bandwidth=${bw:-inf} Mbps (load $(_loadavg))"
   PRIX_NET_LATENCY_MS="$lat" PRIX_NET_BANDWIDTH_MBPS="$bw" JAX_PLATFORMS=cpu PYTHONPATH=. \
     $PY benchmarks/benchmark_fss_modes.py --modes "$VARIANTS" --models "$MODELS" \
-      --skip-primitives --skip-sublayers --repeats "$REPEATS" $PRG $EXTRA --out "$f"
+      --skip-primitives --skip-sublayers --repeats "$REPEATS" --online-only $PRG $EXTRA --out "$f"
   $PY - "$f" "$p" "${lat:-0}" "${bw:-0}" <<'EOF'
 import json, sys
 path, prof, lat, bw = sys.argv[1:]

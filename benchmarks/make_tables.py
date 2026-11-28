@@ -1423,6 +1423,11 @@ def fss_ablation_table(d):
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("step", r'PriX step (\texttt{mode="step"})'),
         (
+            "step_3r",
+            r"\texttt{step} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ "
+            r"(\texttt{step\_3r})",
+        ),
+        (
             "step_prob",
             r"\texttt{step} with $\mathsf{TruncPr}$ (\texttt{step\_prob})",
         ),
@@ -1542,6 +1547,8 @@ def fss_ablation_table(d):
                 "sigma",
                 "sigma_mid",
                 "sigma_big",
+                "step",
+                "step_3r",
                 "curl_gmw",
                 "curl_prob",
                 "curl",
@@ -1592,6 +1599,7 @@ def fss_ablation_table(d):
             r"vs.\ $\Pi_{\mathsf{Trunc}}$",
             [
                 "step",
+                "step_3r",
                 "step_prob",
                 "curl_gmw",
                 "curl_prob",

@@ -1,5 +1,6 @@
 # Preset step: PriX's N-party non-FSS preset (any N >= 2), built from the Step
-# protocols (prix/step/): 3-round Step comparisons, deterministic Step-ARS
+# protocols (prix/step/): 2-round Step comparisons (Pi_Cmp; variant step_3r
+# selects compact-key 3-round Pi_Cmp^(3)), deterministic Step-ARS
 # truncation (the standard functionality) and exact Step-ARS LUT indexing, with
 # continuous first-order PyWavelets bior(5,3) tables (bior: knot values are
 # local weighted averages, so the error is unbiased, unlike the per-bin
@@ -72,5 +73,6 @@ functions:
     method: "composite"
 mpc:
   protocol: "beaver"
+  cmp: "step_2r"
   masked_weights: True
   gate_input_bits: 12  # activation inputs of released checkpoints reach |x| = 277

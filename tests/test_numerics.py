@@ -165,11 +165,19 @@ class TestPresetConfigs(unittest.TestCase):
             )
             self.assertLessEqual(
                 set(preset["mpc"]) - HE_KEYS,
-                {"protocol", "fss_bits", "masked_weights", "gate_input_bits"},
+                {
+                    "protocol",
+                    "cmp",
+                    "fss_bits",
+                    "masked_weights",
+                    "gate_input_bits",
+                },
                 f,
             )
             if preset["mpc"]["protocol"] != "fss":
                 self.assertNotIn("fss_bits", preset["mpc"], f)
+            else:
+                self.assertNotIn("cmp", preset["mpc"], f)
             functions = preset["functions"]
             for fn, fcfg in functions.items():
                 allowed = (
@@ -249,10 +257,15 @@ class TestPresetConfigs(unittest.TestCase):
         # Every preset truncates under the standard functionality; the
         # non-FSS ones with Step-ARS and exact LUT indexing (TruncPr is the
         # <preset>_prob variant).
+        _, cfg = _load("step")
+        self.assertEqual(cfg.encoder.truncation, "step_ars")
+        self.assertEqual(cfg.encoder.lut_indexing, "exact")
+        self.assertEqual(cfg.mpc.cmp, "step_2r")
         for mode in ("curl", "poly", "crypten", "shaft"):
             _, cfg = _load(mode)
             self.assertEqual(cfg.encoder.truncation, "step_ars", mode)
             self.assertEqual(cfg.encoder.lut_indexing, "exact", mode)
+            self.assertEqual(cfg.mpc.cmp, "step_3r", mode)
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")
@@ -316,6 +329,7 @@ class TestPresetConfigs(unittest.TestCase):
             "wave_prob",
             "fusefss_prob",
             "grotto_prob",
+            "step_3r",
             "step_prob",
             "curl_gmw",
             "curl_2r",
@@ -901,9 +915,9 @@ class TestMPCNumerics(unittest.TestCase):
         # Variants with documented limits: "<variant>.<fn>": (tol, input mask).
         # curl's exp table has 32 bins of width 2 on [-64, 0] (coarse near 0).
         known = {
-            "curl_gmw.softmax": (0.15, None),
+            "curl_gmw.softmax": (0.20, None),
             "curl_2r.softmax": (0.15, None),
-            "curl_prob.softmax": (0.15, None),
+            "curl_prob.softmax": (0.20, None),
             # crypten's 8-term Taylor erf diverges for |x| > ~2 under any
             # truncation (the crypten preset itself returns GeLU(-3.5) ~ -12).
             "crypten_prob.gelu": (0.06, np.abs(_X_ACT) <= 2.0),

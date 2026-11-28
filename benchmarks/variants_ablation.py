@@ -44,9 +44,10 @@ Groups:
         their LUTs with TruncPr, as Curl, PUMA, SHAFT and CrypTen do (the
         configurations the upstream baselines are compared against);
         step_prob keeps exact LUT indexing;
-  * comparison axis (non-FSS): `curl_gmw` is curl_prob with 8-round GMW
-    carry-lookahead comparisons in place of 3-round Pi_Cmp^(3) (matching
-    upstream jimouris/curl for pure compiler-isolation decomposition:
+  * comparison axis (non-FSS): `step_3r` selects compact-key 3-round
+    F_2+daBit Pi_Cmp^(3) comparisons on `step`; `curl_gmw` is curl_prob with
+    8-round GMW carry-lookahead comparisons in place of 3-round Pi_Cmp^(3)
+    (matching upstream jimouris/curl for pure compiler-isolation decomposition:
     curl_gmw -> curl_prob -> curl -> curl_2r changes one component per
     step), and `curl_2r` selects the 2-round ring-monomial Pi_Cmp variant;
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
@@ -379,6 +380,12 @@ ABLATION_VARIANTS = {
         for _p in ("curl", "poly", "shaft", "crypten")
     },
     # ---------------- non-FSS comparison axis ----------------
+    "step_3r": (
+        "step",
+        {"mpc.cmp": "step_3r"},
+        "step with 3-round F_2+daBit Pi_Cmp^(3) comparisons instead of "
+        "2-round ring-monomial Pi_Cmp (compact keys, +1 round per comparison)",
+    ),
     "curl_gmw": (
         "curl",
         {**_PROB, "mpc.cmp": "gmw"},

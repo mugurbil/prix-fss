@@ -871,23 +871,23 @@ def plot_fig_depth():
             [seen_preset[lab] for lab in ord_labs],
             ord_labs,
             loc="upper center",
-            bbox_to_anchor=(0.35, 0.995),
+            bbox_to_anchor=(0.31, 0.995),
             ncol=5,
             frameon=False,
-            fontsize=7.1,
-            columnspacing=0.85,
-            handletextpad=0.35,
+            fontsize=7.0,
+            columnspacing=0.75,
+            handletextpad=0.3,
         )
         fig.legend(
             ctrl_handles,
             ctrl_labels,
             loc="upper center",
-            bbox_to_anchor=(0.84, 0.995),
+            bbox_to_anchor=(0.795, 0.995),
             ncol=2,
             frameon=False,
-            fontsize=6.9,
-            columnspacing=0.7,
-            handletextpad=0.35,
+            fontsize=6.8,
+            columnspacing=0.55,
+            handletextpad=0.3,
         )
         fig.tight_layout(rect=[0, 0, 1, 0.80], w_pad=0.8)
     else:
@@ -959,16 +959,16 @@ def _plot_tradeoff_presets(presets, filename):
         ax_net = None
 
     label_offsets = {
-        "spline": (-6, -12),
-        "grotto": (6, 4),
-        "fusefss": (9, 3),
-        "wave": (6, -3),
+        "spline": (-12, 13),
+        "grotto": (7, -3),
+        "fusefss": (11, 2),
+        "wave": (7, -3),
         "sigma": (5, 4),
-        "step": (6, 4),
+        "step": (7, -3),
         "curl": (6, -3),
-        "shaft": (-16, -12),
-        "poly": (6, 4),
-        "crypten": (-42, -10),
+        "shaft": (-16, -13),
+        "poly": (-26, 4),
+        "crypten": (-18, 8),
     }
     for (k, lab, col, mk, m), a in zip(pts, area, strict=True):
         rx = m["block_rounds"]
@@ -980,7 +980,7 @@ def _plot_tradeoff_presets(presets, filename):
             color=col,
             marker=mk,
             edgecolor="white",
-            linewidth=1.0,
+            linewidth=0.3 if mk == "*" else 1.0,
             zorder=4 if k == "spline" else 3,
         )
         dx, dy = label_offsets.get(k, (5, 3))
@@ -1107,7 +1107,7 @@ def _plot_tradeoff_presets(presets, filename):
             loc="upper right",
         )
         ax_net.set_title(
-            "(b) Link latency (BERT-base, 1 block)",
+            "(b) Online link latency (BERT-base, 1 block)",
             fontsize=8.8,
             fontweight="bold",
         )
