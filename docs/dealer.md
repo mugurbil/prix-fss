@@ -169,11 +169,13 @@ Bundles are single use:
 shipped per party, the seed-compressed size a dealer could send instead, the one-time setup,
 transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 
-> [!NOTE]
-> These numbers have not yet been regenerated with the current code.
-
 <!-- generated:dealer:begin -->
-_Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
+| Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| spline · bert_base | 2.12 s | 1625 MB | 1581 MB | 57 MB | 4.07 s | 0.00 s | 0.88 s | 47.0 |
+| sigma · bert_base | 2.67 s | 2067 MB | 1983 MB | 57 MB | 5.25 s | 0.00 s | 1.85 s | 68.0 |
+
+2 parties, one block per inference, CPU (`linux-workstation`), cryptographic PRNGs (AES-128-NI), medians of 3 inferences, commit `13ef060`. Receive and online times are on loopback.
 <!-- generated:dealer:end -->
 
 Bundles currently carry each party's **expanded** material. A dealer can instead send some of it

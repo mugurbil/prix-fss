@@ -1,0 +1,45 @@
+\begin{tabular}{@{}llccccccccc@{}}
+\toprule
+\textbf{Benchmark} & \textbf{Metric} & \textbf{FuseFSS} & \textbf{Wave} & \textbf{Grotto} & \textbf{SIGMA} & \textbf{PriX step} & \textbf{Curl} & \textbf{SHAFT} & \textbf{Poly} & \textbf{CrypTen} \\
+ & & (\texttt{mode="fusefss"}) & (\texttt{mode="wave"}) & (\texttt{mode="grotto"}) & (\texttt{mode="sigma"}) & (\texttt{mode="step"}) & (\texttt{mode="curl"}) & (\texttt{mode="shaft"}) & (\texttt{mode="poly"}) & (\texttt{mode="crypten"}) \\
+\midrule
+\multirow{3}{*}{$\operatorname{GeLU}$ $(1,128,3072)$}
+ & Rounds / Online (MB) & \textbf{2 / 6.3} & \textbf{2 / 18.9} & 3 / 18.9 & 6 / 22.1 & 7 / 32.4 & 6 / 16.0 & 7 / 18.2 & 12 / 37.5 & 127 / 305.5 \\
+ & Key (GB, $\lambda{=}128$) & 7.141 & 0.566 & 0.528 & 0.548 & 0.488 & \textbf{0.189} & 0.198 & 0.318 & 2.548 \\
+ & Time / MAE & $4.89\,\text{s}$ / $9.93\text{e}-5$ & $1.60\,\text{s}$ / $4.38\text{e}-5$ & $0.88\,\text{s}$ / $6.25\text{e}-5$ & $0.82\,\text{s}$ / $7.55\text{e}-4$ & $0.67\,\text{s}$ / $1.09\text{e}-4$ & $0.24\,\text{s}$ / $4.44\text{e}-4$ & $2.33\,\text{s}$ / $9.80\text{e}-4$ & $2.45\,\text{s}$ / $9.15\text{e}-4$ & $4.14\,\text{s}$ / $6.81\text{e}-1$ \\
+\midrule
+\multirow{3}{*}{$\operatorname{Softmax}$ $(1,12,128,128)$}
+ & Rounds / Online (MB) & \textbf{20 / 7.9} & 24 / 17.4 & 22 / 14.3 & 28 / 26.8 & 32 / 18.0 & 43 / 20.9 & 101 / 158.9 & 125 / 26.5 & 139 / 35.8 \\
+ & Key (GB, $\lambda{=}128$) & 4.676 & 0.683 & 0.652 & 0.671 & 0.628 & \textbf{0.211} & 1.016 & 0.212 & 0.313 \\
+ & Time / MAE & $3.21\,\text{s}$ / $1.04\text{e}-5$ & $0.60\,\text{s}$ / $7.54\text{e}-5$ & $0.82\,\text{s}$ / $4.05\text{e}-6$ & $0.90\,\text{s}$ / $1.63\text{e}-5$ & $0.95\,\text{s}$ / $6.57\text{e}-6$ & $1.37\,\text{s}$ / $1.35\text{e}-3$ & $2.11\,\text{s}$ / $3.02\text{e}-4$ & $1.52\,\text{s}$ / $1.68\text{e}-4$ & $1.31\,\text{s}$ / $3.58\text{e}-5$ \\
+\midrule
+\multirow{3}{*}{$\operatorname{LayerNorm}$ $(1,128,768)$}
+ & Rounds / Online (MB) & \textbf{7 / 3.9} & 9 / 4.8 & 8 / 3.9 & 11 / 3.9 & 15 / 4.1 & 14 / 4.1 & 95 / 4.1 & 73 / 4.1 & 73 / 4.1 \\
+ & Key (GB, $\lambda{=}128$) & 0.132 & 0.166 & 0.087 & 0.120 & 0.065 & 0.048 & 0.048 & \textbf{0.048} & \textbf{0.048} \\
+ & Time / MAE & $0.11\,\text{s}$ / $1.96\text{e}-4$ & $0.14\,\text{s}$ / $2.38\text{e}-5$ & $0.08\,\text{s}$ / $9.75\text{e}-6$ & $0.10\,\text{s}$ / $5.10\text{e}-4$ & $0.12\,\text{s}$ / $9.31\text{e}-6$ & $0.10\,\text{s}$ / $9.30\text{e}-6$ & $0.26\,\text{s}$ / $1.11\text{e}-5$ & $0.21\,\text{s}$ / $2.01\text{e}-4$ & $0.21\,\text{s}$ / $2.01\text{e}-4$ \\
+\midrule
+\multirow{4}{*}{\texttt{BERT-base} (12L, $L{=}128$)}
+ & Rounds / Online 1P (GB) & \textbf{576 / 0.491} & 672 / 0.776 & 636 / 0.719 & 816 / 0.909 & 1,044 / 0.936 & 1,140 / 0.773 & 3,792 / 2.456 & 3,612 / 1.099 & 5,160 / 4.427 \\
+ & Key 1P (GB, $\lambda{=}128$) & 151.26 & 25.49 & 22.53 & 23.79 & 17.01 & \textbf{8.03} & 17.80 & 9.58 & 37.55 \\
+ & Time & $100.0\,\text{s}$ & $36.0\,\text{s}$ & $28.8\,\text{s}$ & $29.7\,\text{s}$ & $27.5\,\text{s}$ & \textbf{$27.2\,\text{s}$} & $64.7\,\text{s}$ & $57.9\,\text{s}$ & $75.4\,\text{s}$ \\
+ & Block MAE & $0.0003$ & $0.0002$ & \textbf{$0.0001$} & $0.0012$ & $0.0002$ & $0.0012$ & $0.0011$ & $0.0016$ & $0.0014$ \\
+\midrule
+\multirow{4}{*}{\texttt{BERT-large} (24L)}
+ & Rounds / Online 1P (GB) & \textbf{1,152 / 1.310} & 1,296 / 2.019 & 1,272 / 1.916 & 1,632 / 2.423 & 2,088 / 2.493 & 2,280 / 2.059 & 7,584 / 6.546 & 7,224 / 2.926 & 10,320 / 11.803 \\
+ & Key 1P (GB, $\lambda{=}128$) & 401.04 & 65.33 & 60.08 & 61.32 & 43.97 & \textbf{20.30} & 46.34 & 24.44 & 99.03 \\
+ & Time & $279.6\,\text{s}$ & $93.9\,\text{s}$ & $78.3\,\text{s}$ & $79.2\,\text{s}$ & $71.3\,\text{s}$ & \textbf{$71.2\,\text{s}$} & $163.7\,\text{s}$ & $149.7\,\text{s}$ & $182.2\,\text{s}$ \\
+ & Block MAE & $0.0002$ & $0.0002$ & \textbf{$0.0001$} & $0.0014$ & $0.0002$ & $0.0012$ & $0.0011$ & $0.0017$ & $0.0017$ \\
+\midrule
+\multirow{4}{*}{\texttt{GPT-2} (12L, $L{=}64$)}
+ & Rounds / Online 1P (GB) & \textbf{552 / 0.206} & 648 / 0.306 & 612 / 0.291 & 792 / 0.330 & 1,020 / 0.383 & 1,128 / 0.289 & 3,792 / 0.742 & 3,600 / 0.431 & 5,148 / 2.053 \\
+ & Key 1P (GB, $\lambda{=}128$) & 55.17 & 9.66 & 8.33 & 8.87 & 6.02 & \textbf{3.03} & 5.75 & 3.81 & 17.35 \\
+ & Time & $38.0\,\text{s}$ & $16.7\,\text{s}$ & $12.1\,\text{s}$ & $12.5\,\text{s}$ & $11.9\,\text{s}$ & \textbf{$10.9\,\text{s}$} & $31.0\,\text{s}$ & $29.3\,\text{s}$ & $35.1\,\text{s}$ \\
+ & Block MAE & $0.0002$ & $0.0007$ & \textbf{$0.0001$} & $0.0013$ & $0.0002$ & $0.0076$ & $0.0012$ & $0.0008$ & $0.0002$ \\
+\midrule
+\multirow{4}{*}{\texttt{GPT-2} (12L, $L{=}128$)}
+ & Rounds / Online 1P (GB) & \textbf{576 / 0.463} & 672 / 0.692 & 636 / 0.653 & 816 / 0.768 & 1,044 / 0.849 & 1,140 / 0.685 & 3,792 / 2.456 & 3,612 / 0.982 & 5,160 / 4.255 \\
+ & Key 1P (GB, $\lambda{=}128$) & 125.18 & 22.53 & 19.77 & 20.90 & 14.99 & \textbf{7.05} & 17.80 & 8.59 & 35.96 \\
+ & Time & $77.4\,\text{s}$ & $33.2\,\text{s}$ & $24.8\,\text{s}$ & $25.5\,\text{s}$ & $25.5\,\text{s}$ & \textbf{$23.7\,\text{s}$} & $64.2\,\text{s}$ & $54.7\,\text{s}$ & $73.4\,\text{s}$ \\
+ & Block MAE & $0.0002$ & $0.0005$ & \textbf{$0.0001$} & $0.0012$ & $0.0002$ & $0.0055$ & $0.0011$ & $0.0008$ & $0.0003$ \\
+\bottomrule
+\end{tabular}

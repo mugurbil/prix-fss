@@ -1,0 +1,10 @@
+\begin{tabular}{lllrrrrrr}
+\toprule
+Model & Preset & Link & $B{=}1$ s/tok & $B{=}1$ tok/min & Peak $(B, M)$ & Decode tok/min & Prefill tok/min & Batch $\times$ \\
+\midrule
+\texttt{smollm2\_block} & PriX spline & LAN (10G) & 0.371 & 161.8 & $(16, 1)$ & 1,603.8 & 8,474.4 & 9.91$\times$ \\
+\texttt{gpt2\_block} & PriX spline & LAN (10G) & 0.479 & 125.3 & $(16, 1)$ & 1,274.4 & 4,372.6 & 10.17$\times$ \\
+\texttt{smollm2\_block} & PriX spline & WAN (100M) & 2.407 & 24.9 & $(16, 2)$ & 226.3 & 2,427.4 & 9.08$\times$ \\
+\texttt{gpt2\_block} & PriX spline & WAN (100M) & 2.497 & 24.0 & $(16, 1)$ & 198.8 & 1,439.8 & 8.28$\times$ \\
+\bottomrule
+\end{tabular}
