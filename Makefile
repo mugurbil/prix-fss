@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: lint format test paper-figures accuracy-sweep paper tables studies-smoke studies
+.PHONY: lint format test paper-figures accuracy-sweep paper paper-prix paper-spline paper-comparison tables studies-smoke studies
 
 # style checks, writing nothing (pip install -e ".[lint]")
 lint:
@@ -34,5 +34,13 @@ studies-smoke:
 studies:
 	PY=$(PYTHON) bash benchmarks/run_studies.sh $(STAGES)
 
-paper:
+paper-prix:
 	cd paper && pdflatex -interaction=nonstopmode prix.tex && bibtex prix && pdflatex -interaction=nonstopmode prix.tex && pdflatex -interaction=nonstopmode prix.tex && rm -f prix.aux prix.blg prix.out prix.log comment.cut
+
+paper-spline:
+	cd paper && pdflatex -interaction=nonstopmode spline.tex && bibtex spline && pdflatex -interaction=nonstopmode spline.tex && pdflatex -interaction=nonstopmode spline.tex && rm -f spline.aux spline.blg spline.out spline.log comment.cut
+
+paper-comparison:
+	cd paper && pdflatex -interaction=nonstopmode comparison.tex && bibtex comparison && pdflatex -interaction=nonstopmode comparison.tex && pdflatex -interaction=nonstopmode comparison.tex && rm -f comparison.aux comparison.blg comparison.out comparison.log comment.cut
+
+paper: paper-prix paper-spline paper-comparison
