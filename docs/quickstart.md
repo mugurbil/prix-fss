@@ -10,6 +10,8 @@ Already have code? See the migration guides for [PyTorch](migrate_pytorch.md), [
 ## 1. Installation
 
 ```bash
+pip install prix-jax
+# or from source:
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
 

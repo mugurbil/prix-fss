@@ -42,9 +42,11 @@ if __name__ == "__main__":  # prix.run spawns processes that re-import this file
 ## Installation
 
 ```bash
+pip install prix-jax
+# or from source:
 git clone https://github.com/mugurbil/prix.git && cd prix && pip install -e .
 ```
-Python 3.10–3.13; runs on CPU, NVIDIA GPU (`pip install "jax[cuda12]"`), AMD GPU (`pip install "jax[rocm]"`), Google TPU (bit-exact int8 ring kernels, one chip per party), and Apple Silicon (`device="metal"`, native Metal/Accelerate kernels compiled on first use with Apple Clang); see [Supported hardware](docs/hardware.md). Optional extras: `pip install -e ".[torch,test,lint]"` for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc` / `clang`) builds the native AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
+Python 3.10–3.13 (imported as `import prix`); runs on CPU, NVIDIA GPU (`pip install "jax[cuda12]"`), AMD GPU (`pip install "jax[rocm]"`), Google TPU (bit-exact int8 ring kernels, one chip per party), and Apple Silicon (`device="metal"`, native Metal/Accelerate kernels compiled on first use with Apple Clang); see [Supported hardware](docs/hardware.md). Optional extras: `pip install "prix-jax[torch]"` (or `pip install -e ".[torch,test,lint]"` from source) for `prix.nn.from_pytorch`, pytest/Hypothesis, and Ruff. A C compiler (`gcc` / `clang`) builds the native AES PRG library into `~/.cache/prix` on first use (otherwise ChaCha12 is used).
 
 ## Quickstart
 
@@ -133,7 +135,9 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 
 | | |
 |---|---|
-| [Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Accurate Private Transformers with Piece-Independent Spline Gates* |
+| [Framework Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Secure Multi-Party Computation for Modern Machine Learning in JAX/XLA* |
+| [Spline Protocol Paper (PDF)](paper/spline.pdf) · [LaTeX](paper/spline.tex) | *PriX: Accurate Private Transformers with Piece-Independent Spline Gates* |
+| [Comparison Paper (PDF)](paper/comparison.pdf) · [LaTeX](paper/comparison.tex) | *Two-Round Secure Comparison over $\mathbb{Z}_{2^\ell}$ from Correlated Randomness* |
 | [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
 | Migrating from [PyTorch](docs/migrate_pytorch.md) · [JAX](docs/migrate_jax.md) · [CrypTen](docs/migrate_crypten.md) | Converting models, API equivalents, and what changes under MPC. |
 | [Modes & configuration](docs/modes_and_configuration.md) | Every preset, every `prix.cfg` knob, valid input ranges per function. |
@@ -155,14 +159,14 @@ Tests & lint: `make test`, `make lint` / `make format`; see [CONTRIBUTING.md](CO
 ```bibtex
 @misc{ugurbil2026prix,
   author       = {Mehmet Ugurbil},
-  title        = {{PriX}: Accurate Private Transformers with Piece-Independent Spline Gates},
-  howpublished = {Cryptology ePrint Archive},
+  title        = {{PriX}: Secure Multi-Party Computation for Modern Machine Learning in {JAX/XLA}},
+  howpublished = {arXiv},
   year         = {2026},
   url          = {https://github.com/mugurbil/prix}
 }
 ```
 
-PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), Grotto (Storrier et al., CCS 2023), SIGMA (Gupta et al., PoPETs 2024), Curl (Santos et al., CAMLIS 2024), Wave (Reis et al., PoPETs 2025), SHAFT (Kei & Chow, NDSS 2025), FuseFSS (Ma et al., ICML 2026), PUMA (Dong et al., 2023) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [paper](paper/prix.pdf).
+PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), Grotto (Storrier et al., CCS 2023), SIGMA (Gupta et al., PoPETs 2024), Curl (Santos et al., CAMLIS 2024), Wave (Reis et al., PoPETs 2025), SHAFT (Kei & Chow, NDSS 2025), FuseFSS (Ma et al., ICML 2026), PUMA (Dong et al., 2023) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [framework paper](paper/prix.pdf) and the [spline protocol paper](paper/spline.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
 

@@ -14,7 +14,7 @@ PriX runs bit-exact $\mathbb{Z}_{2^{64}}$ secure multi-party computation across 
 
 ## CPU (x86-64 & ARM64)
 
-CPU works out of the box with `pip install -e .` and requires no extra JAX plugin.
+CPU works out of the box with `pip install prix-jax` (or `pip install -e .` from source) and requires no extra JAX plugin.
 
 - **Ring kernels:** Exact mod-$2^{64}$ matrix multiplications use limb pruning in float64 (`_int64_matmul_exact`: 6 GEMMs for $K \le 512$, 10 for $K > 512$); convolutions use native int64 XLA kernels.
 - **Cryptographic PRGs & FSS:** `prix/csrc/aes_prng.c` compiles on first use into `~/.cache/prix` (requires `gcc` or `clang`, otherwise falls back to ChaCha12). It uses x86-64 AES-NI / AVX-512 VAES (parallelized with OpenMP on Linux/x86) and ARM64 NEON Crypto (parallelized with ephemeral `pthreads` on macOS Apple Silicon and OpenMP on Linux ARM64). Tune thread count with `PRIX_AES_THREADS` (default `min(8, cores)`).
