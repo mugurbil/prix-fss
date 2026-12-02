@@ -11,15 +11,15 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics.breakdown import cost_scope
 
-CMP_MODES = ("step_3r", "step_2r", "gmw")
+CMP_MODES = ("step_2r", "step_3r", "gmw")
 
 
 def cmp_method() -> str:
-    """Return `mpc.cmp`: 'step_3r' (default), 'step_2r', 'gmw', or custom."""
+    """Return `mpc.cmp`: 'step_2r' (default), 'step_3r', 'gmw', or custom."""
     from prix.protocol_registry import get_comparison
     from prix.protocol_registry import list_comparisons
 
-    m = str(getattr(cfg.mpc, "cmp", "step_3r") or "step_3r").strip().lower()
+    m = str(getattr(cfg.mpc, "cmp", "step_2r") or "step_2r").strip().lower()
     if m not in CMP_MODES and get_comparison(m) is None:
         valid = (*CMP_MODES, *list_comparisons())
         raise ValueError(f"mpc.cmp must be one of {valid}, got {m!r}")

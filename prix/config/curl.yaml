@@ -1,5 +1,5 @@
 # Preset curl: reproduces jimouris/curl's published wavelet approximations
-# (configs/default.yaml: bior2.2 wavelet one-hot LUTs) with 3-round Step
+# (configs/default.yaml: bior2.2 wavelet one-hot LUTs) with 2-round Step
 # comparisons (set mpc.cmp: "gmw" for 8-round GMW) on PriX's masked-weight
 # linear layers, under the standard truncation functionality (Step-ARS and
 # exact LUT indexing). Curl's own [EGK+20] TruncPr is the curl_prob variant

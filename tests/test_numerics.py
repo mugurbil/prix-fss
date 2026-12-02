@@ -255,17 +255,13 @@ class TestPresetConfigs(unittest.TestCase):
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
         # Every preset truncates under the standard functionality; the
-        # non-FSS ones with Step-ARS and exact LUT indexing (TruncPr is the
-        # <preset>_prob variant).
-        _, cfg = _load("step")
-        self.assertEqual(cfg.encoder.truncation, "step_ars")
-        self.assertEqual(cfg.encoder.lut_indexing, "exact")
-        self.assertEqual(cfg.mpc.cmp, "step_2r")
-        for mode in ("curl", "poly", "crypten", "shaft"):
+        # non-FSS ones with Step-ARS, exact LUT indexing, and 2-round Step
+        # comparisons (TruncPr is the <preset>_prob variant).
+        for mode in ("step", "curl", "poly", "crypten", "shaft"):
             _, cfg = _load(mode)
             self.assertEqual(cfg.encoder.truncation, "step_ars", mode)
             self.assertEqual(cfg.encoder.lut_indexing, "exact", mode)
-            self.assertEqual(cfg.mpc.cmp, "step_3r", mode)
+            self.assertEqual(cfg.mpc.cmp, "step_2r", mode)
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")
@@ -332,7 +328,7 @@ class TestPresetConfigs(unittest.TestCase):
             "step_3r",
             "step_prob",
             "curl_gmw",
-            "curl_2r",
+            "curl_3r",
             "curl_prob",
             "poly_prob",
             "shaft_prob",
@@ -886,8 +882,8 @@ class TestMPCNumerics(unittest.TestCase):
             },
         )
         self.assertLess(np.abs(got / v**-0.5 - 1).max(), 0.02)
-        # 4 rounds of LUT + batched 3-round Pi_Cmp^(3) comparison + 1 mux round
-        self.assertLessEqual(rounds, 9, rounds)
+        # 4 rounds of LUT + batched 2-round Pi_Cmp comparison + 1 mux round
+        self.assertLessEqual(rounds, 8, rounds)
 
     def test_puma_variant(self):
         r = _run(_party_puma, "poly", overrides=_puma_overrides())
@@ -916,7 +912,7 @@ class TestMPCNumerics(unittest.TestCase):
         # curl's exp table has 32 bins of width 2 on [-64, 0] (coarse near 0).
         known = {
             "curl_gmw.softmax": (0.20, None),
-            "curl_2r.softmax": (0.15, None),
+            "curl_3r.softmax": (0.15, None),
             "curl_prob.softmax": (0.20, None),
             # crypten's 8-term Taylor erf diverges for |x| > ~2 under any
             # truncation (the crypten preset itself returns GeLU(-3.5) ~ -12).

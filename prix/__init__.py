@@ -497,20 +497,20 @@ def set_mode(mode, device=None, overrides=None):
         selects the piece over 64-bit inputs, then a sign-corrected product
         (3 rounds per activation, SIGMA's ARS truncation)
       - 'step': PriX's N-party non-FSS preset: continuous bior(5,3) one-hot
-        LUTs with exact tails, 3-round Step comparisons,
+        LUTs with exact tails, 2-round Step comparisons,
         Step-ARS truncation and exact LUT indexing
-      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), 3-round
+      - 'curl': Curl Wavelet Look-Up Tables (pre-expanded one-hot), 2-round
         Step comparisons (or GMW via `mpc.cmp="gmw"`), Step-ARS truncation
         and exact LUT indexing (variant 'curl_prob': TruncPr)
       - 'poly': PUMA / BOLT / Nimbus-style piecewise low-degree polynomials
-        (no LUTs) with 3-round Step comparisons and Step-ARS truncation
+        (no LUTs) with 2-round Step comparisons and Step-ARS truncation
         (variant 'poly_prob': TruncPr; PUMA's own approximations are the
         'puma' variant in benchmarks/variants_ablation.py)
       - 'shaft': SHAFT 1-round Fourier activations + constant-round ODE Softmax
-        with 3-round Step comparisons and Step-ARS truncation (variant
+        with 2-round Step comparisons and Step-ARS truncation (variant
         'shaft_prob': TruncPr)
       - 'crypten': CrypTen polynomial / Newton-Raphson / limit approximations
-        with 3-round Step comparisons, Step-ARS truncation and PriX's softmax
+        with 2-round Step comparisons, Step-ARS truncation and PriX's softmax
         (variant 'crypten_prob': TruncPr)
 
     HE linear layers are not a mode: set `mpc.he_linear: True` (through

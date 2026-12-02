@@ -246,7 +246,7 @@ def test_fss_variant_registry_and_apply_variant():
         "wave",
         "crypten",
         "curl_gmw",
-        "curl_2r",
+        "curl_3r",
     } <= set(keys)
     try:
         b.apply_variant(

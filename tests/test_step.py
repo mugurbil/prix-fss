@@ -593,35 +593,35 @@ class TestStepComparison(unittest.TestCase):
             self.assertEqual(res["gate_stats"][0], expected_rounds)
             self.assertEqual(res["multi_rounds"], expected_rounds)
 
-    def test_3round_default_online_2pc(self):
+    def test_2round_default_online_2pc(self):
         res = _run_crypten(_party_cmp_and_ops, world_size=2)
-        self._assert_ops(res, expected_rounds=3)
+        self._assert_ops(res, expected_rounds=2)
 
-    def test_2round_online_2pc(self):
+    def test_3round_online_2pc(self):
         res = _run_crypten(
             _party_cmp_and_ops,
             world_size=2,
-            overrides={"mpc.cmp": "step_2r"},
+            overrides={"mpc.cmp": "step_3r"},
         )
-        self._assert_ops(res, expected_rounds=2)
+        self._assert_ops(res, expected_rounds=3)
 
-    def test_3round_3pc_online_and_simulated(self):
+    def test_2round_3pc_online_and_simulated(self):
         res_on = _run_crypten(_party_cmp_and_ops, world_size=3)
-        self._assert_ops(res_on, expected_rounds=3)
+        self._assert_ops(res_on, expected_rounds=2)
         res_sim = _run_crypten(
             _party_cmp_and_ops,
             world_size=3,
             overrides={"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
         )
-        self._assert_ops(res_sim, expected_rounds=3)
+        self._assert_ops(res_sim, expected_rounds=2)
 
-    def test_2round_3pc_online(self):
+    def test_3round_3pc_online(self):
         res = _run_crypten(
             _party_cmp_and_ops,
             world_size=3,
-            overrides={"mpc.cmp": "step_2r"},
+            overrides={"mpc.cmp": "step_3r"},
         )
-        self._assert_ops(res, expected_rounds=2)
+        self._assert_ops(res, expected_rounds=3)
 
     def test_gmw_optional_fallback(self):
         res = _run_crypten(
@@ -829,7 +829,7 @@ class TestStepComparison(unittest.TestCase):
             np.testing.assert_allclose(
                 got, np.asarray([0.0, 0.0, 2.25, 9.5]), atol=1e-3
             )
-            self.assertEqual(rds, 3)
+            self.assertEqual(rds, 2)
 
     def test_layout_validation_guards(self):
         # Must reject tiny chunk sizes before allocating exponential monomials.

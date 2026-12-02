@@ -73,6 +73,5 @@ functions:
     method: "composite"
 mpc:
   protocol: "beaver"
-  cmp: "step_2r"
   masked_weights: True
   gate_input_bits: 12  # activation inputs of released checkpoints reach |x| = 277

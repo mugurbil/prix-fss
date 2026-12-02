@@ -8,20 +8,24 @@
 """Head-to-head benchmark: PyTorch CrypTen/Curl/SHAFT vs PriX non-FSS presets.
 
 Compares all four non-FSS protocol families (`curl`, `shaft`, `poly`,
-`crypten`) in PriX (3-round Pi_Cmp^(3) comparisons by default) against their
+`crypten`) in PriX (2-round Pi_Cmp comparisons by default) against their
 PyTorch CrypTen counterparts (8-round GMW comparisons). Each key names the
 compared pair; PriX runs that preset's `<key>_prob` variant
-(`benchmarks/variants_ablation.py`: probabilistic TruncPr products and LUT
-indices, as upstream) so both sides compute the same truncation functionality,
-and records the variant in each result's `_env`:
+(`benchmarks/variants_ablation.py`: interactive 1-round [EGK+20] TruncPr
+products and LUT indices — matching PyTorch `curl`/`poly` and replacing the
+0-round local CrypTen truncation used by PyTorch `shaft`/`crypten`, which
+PriX refuses unconditionally), and records the variant in each result's
+`_env`:
   - `curl`: official jimouris/curl (`configs/default.yaml`: bior2.2 wavelet
     one-hot LUTs + [EGK+20] TruncPr)
   - `shaft`: official andeskyl/SHAFT (`shaft.yaml`: Fourier activations + ODE
-    softmax, 0-round local truncation)
+    softmax, 0-round local CrypTen truncation)
   - `poly`: PUMA/Nimbus piecewise polynomials installed via an in-memory shim
-    on jimouris/curl (`_install_poly_into_curl`)
+    on jimouris/curl (`_install_poly_into_curl`, inheriting `default.yaml`'s
+    [EGK+20] TruncPr)
   - `crypten`: jimouris/curl's shipped `configs/approximations.yaml`
-    (CrypTen polynomial/NR/limit approximations + [EGK+20] TruncPr)
+    (CrypTen polynomial/NR/limit approximations, 0-round local CrypTen
+    truncation: `trunc_method.prod: "crypten"`)
 
 For pure compiler/implementation isolation at identical protocol math against
 official Curl, PriX also exposes `curl_gmw` (`curl_prob` with

@@ -7,12 +7,12 @@
 
 """Dealer-assisted 2- and 3-round N-party Step kernels over Z_{2^64}.
 
-Implements Pi_Cmp^(3) (3-round F_2+daBit, small key default:
-`mpc.cmp: "step_3r"`) and Pi_Cmp (2-round Z_{2^64} monomials:
-`mpc.cmp: "step_2r"`) from "Two-Round Dishonest-Majority Comparisons over
-Z_{2^l} in the Preprocessing Model" (Ugurbil, 2026), together with Beaver-free
-fused ReLU, shared-r multi-threshold gating, and fused faithful deterministic
-truncation (Pi_Trunc / Pi_Trunc^(3)) for any N >= 2 computing parties.
+Implements Pi_Cmp (2-round Z_{2^64} monomials, default: `mpc.cmp: "step_2r"`)
+and Pi_Cmp^(3) (compact-key 3-round F_2+daBit: `mpc.cmp: "step_3r"`) from
+"Two-Round Dishonest-Majority Comparisons over Z_{2^l} in the Preprocessing
+Model" (Ugurbil, 2026), together with Beaver-free fused ReLU, shared-r
+multi-threshold gating, and fused faithful deterministic truncation
+(Pi_Trunc / Pi_Trunc^(3)) for any N >= 2 computing parties.
 
 Packed dealer block layout (`blk`, shape `(n, width)`):
   - 2-round (`f2_monos=False`):
@@ -641,7 +641,7 @@ def _coeffs_arith(e, lay: Layout):
 
 
 # ------------------------------------------------------------------------------
-# 3-round F_2 + daBit local evaluation (Pi_Cmp^(3), default)
+# 3-round F_2 + daBit local evaluation (Pi_Cmp^(3))
 # ------------------------------------------------------------------------------
 
 
@@ -827,7 +827,7 @@ def ars_finish(
 
 
 # ------------------------------------------------------------------------------
-# 2-round Z_{2^64} monomial local evaluation (Pi_Cmp)
+# 2-round Z_{2^64} monomial local evaluation (Pi_Cmp, default)
 # ------------------------------------------------------------------------------
 
 

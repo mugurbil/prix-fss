@@ -117,7 +117,7 @@ _PROB = {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"}
         ("poly", 2, {}),
         ("shaft", 2, {}),
         ("crypten", 2, {}),
-        ("curl", 2, {"mpc.cmp": "step_2r"}),
+        ("curl", 2, {"mpc.cmp": "step_3r"}),
         ("curl", 2, {"mpc.cmp": "gmw"}),
         ("curl", 3, {}),
         ("crypten", 3, {}),

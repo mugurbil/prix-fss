@@ -44,12 +44,13 @@ Groups:
         their LUTs with TruncPr, as Curl, PUMA, SHAFT and CrypTen do (the
         configurations the upstream baselines are compared against);
         step_prob keeps exact LUT indexing;
-  * comparison axis (non-FSS): `step_3r` selects compact-key 3-round
-    F_2+daBit Pi_Cmp^(3) comparisons on `step`; `curl_gmw` is curl_prob with
-    8-round GMW carry-lookahead comparisons in place of 3-round Pi_Cmp^(3)
-    (matching upstream jimouris/curl for pure compiler-isolation decomposition:
-    curl_gmw -> curl_prob -> curl -> curl_2r changes one component per
-    step), and `curl_2r` selects the 2-round ring-monomial Pi_Cmp variant;
+  * comparison axis (non-FSS): `step_3r` and `curl_3r` select compact-key
+    3-round F_2+daBit Pi_Cmp^(3) comparisons in place of the 2-round
+    ring-monomial Pi_Cmp default; `curl_gmw` is curl_prob with 8-round GMW
+    carry-lookahead comparisons in place of 2-round Pi_Cmp (matching
+    upstream jimouris/curl for pure compiler-isolation decomposition:
+    curl_gmw -> curl_prob -> curl -> curl_3r changes one component per
+    step);
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations and probabilistic truncation on top
     of `poly`).
@@ -390,15 +391,15 @@ ABLATION_VARIANTS = {
         "curl",
         {**_PROB, "mpc.cmp": "gmw"},
         "curl_prob with 8-round GMW carry-lookahead comparisons instead of "
-        "3-round Pi_Cmp^(3) (same nonlinearities, GMW comparisons, and "
+        "2-round Pi_Cmp (same nonlinearities, GMW comparisons, and "
         "TruncPr as upstream jimouris/curl; keeps PriX masked-weight linear "
         "layers)",
     ),
-    "curl_2r": (
+    "curl_3r": (
         "curl",
-        {"mpc.cmp": "step_2r"},
-        "curl with 2-round ring-monomial Pi_Cmp comparisons instead of "
-        "3-round F_2+daBit Pi_Cmp^(3)",
+        {"mpc.cmp": "step_3r"},
+        "curl with 3-round F_2+daBit Pi_Cmp^(3) comparisons instead of "
+        "2-round ring-monomial Pi_Cmp (compact keys, +1 round per comparison)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (
@@ -416,8 +417,8 @@ ABLATION_VARIANTS = {
     # (Lu et al., NDSS 2025 / OpenBumbleBee, dealer-free 2PC HE+OT on SPU)
     # share these exact approximations (4-segment GeLU on [-4, -1.95, 3],
     # -14-clipped limit exp, and SPU MSB-normalized Newton rsqrt/reciprocal).
-    # Here they run in PriX's 2PC + dealer setting (Beaver triples, 3-round
-    # Pi_Cmp^(3) comparisons, probabilistic TruncPr), so costs are not PUMA's
+    # Here they run in PriX's 2PC + dealer setting (Beaver triples, 2-round
+    # Pi_Cmp comparisons, probabilistic TruncPr), so costs are not PUMA's
     # or BumbleBee's.
     "puma": (
         "poly",
