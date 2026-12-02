@@ -8,7 +8,6 @@
 """Base `Module`, containers, `Parameter`, and `Identity` for PriX."""
 
 from collections import OrderedDict
-import threading
 
 import jax
 import jax.numpy as jnp
@@ -16,9 +15,10 @@ import numpy as np
 
 import prix
 from prix.encoder import resolve_device
+from prix.runtime.tls import PartyLocal
 
 _PARAM_KEY = None
-_MODULE_HOOKS = threading.local()
+_MODULE_HOOKS = PartyLocal()
 
 
 def push_module_hook(hook):
@@ -98,6 +98,24 @@ class Module:
         mode_ov = getattr(self, "_mode_override", None)
 
         def _run():
+            if (
+                not kwargs
+                and len(args) == 1
+                and isinstance(args[0], prix.Array)
+            ):
+                from prix.autograd import engine as autograd
+                from prix.distributed.pipeline import get_active_pipeline
+
+                pipe = get_active_pipeline()
+                if (
+                    pipe is not None
+                    and (
+                        not autograd.is_grad_enabled()
+                        or not autograd._ANY_REQUIRES_GRAD
+                    )
+                    and pipe._can_stagger(args[0], pipe.active_dim)
+                ):
+                    return pipe.run(self, args[0], dim=pipe.active_dim)
             stack = getattr(_MODULE_HOOKS, "stack", None)
             if not stack:
                 return self.forward(*args, **kwargs)

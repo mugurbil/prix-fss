@@ -154,8 +154,10 @@ class LoRALinear(Module):
         if hasattr(x, "matmul"):
             from prix.distributed.pipeline import execute_with_pipeline
             from prix.distributed.pipeline import get_active_pipeline
+            from prix.distributed.pipeline import in_staggered_lane
 
-            pipe = get_active_pipeline()
+            in_lane = in_staggered_lane()
+            pipe = None if in_lane else get_active_pipeline()
             if (
                 pipe is not None
                 and pipe.num_microbatches > 1
@@ -171,6 +173,11 @@ class LoRALinear(Module):
                     * self.scaling
                 )
             else:
+                if in_lane:
+                    if isinstance(a_t, prix.Array):
+                        a_t._shared_weight_id = id(self.lora_A)
+                    if isinstance(b_t, prix.Array):
+                        b_t._shared_weight_id = id(self.lora_B)
                 low_rank = x.matmul(a_t).matmul(b_t) * self.scaling
         else:
             low_rank = jnp.matmul(jnp.matmul(x, a_t), b_t) * self.scaling

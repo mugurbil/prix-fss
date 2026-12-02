@@ -8,7 +8,8 @@
 """Communication backends and transport initialization for PriX."""
 
 import logging
-import threading
+
+from prix.runtime.tls import PartyLocal
 
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
@@ -51,7 +52,7 @@ _TRANSPORTS = {
     "inproc": ThreadCommunicator,
 }
 _transport = "shm"
-_TRANSPORT_TLS = threading.local()
+_TRANSPORT_TLS = PartyLocal()
 
 
 def _get_cls():

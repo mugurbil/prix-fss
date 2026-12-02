@@ -7,8 +7,6 @@
 
 """Online dealer client (`OnlineDealer`, `OnlineDealerClient`)."""
 
-import threading
-
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -34,6 +32,7 @@ from prix.random import generate_kbit_random_tensor
 from prix.random import generate_random_ring_element
 from prix.random import seed_to_key
 from prix.ring import _eval_ring_op
+from prix.runtime.tls import PartyLocal
 
 
 class OnlineDealer(Dealer):
@@ -386,7 +385,10 @@ class OnlineDealer(Dealer):
                 OnlineDealerClient.get().request(
                     "weight_mask", None, wid, tuple(base.share.shape)
                 )
-            ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
+            from prix.distributed.pipeline import no_pipeline_yield
+
+            with no_pipeline_yield():
+                ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
             ent["share"] = base.share
         return ent["delta"]
 
@@ -1342,7 +1344,7 @@ class OnlineDealerClient:
                 )
             return result
 
-    _tls = threading.local()
+    _tls = PartyLocal()
 
     @staticmethod
     def _get_inst():

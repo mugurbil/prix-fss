@@ -11,10 +11,11 @@ from contextlib import contextmanager
 import copy
 import functools
 import os
-import threading
 import warnings
 
 import yaml
+
+from prix.runtime.tls import PartyLocal
 
 _HAAR = ("haar_size_bits", "lut_max_bits")
 _BIOR = ("bior_size_bits", "lut_max_bits")
@@ -534,7 +535,7 @@ class PrixConfig:
             )
 
     def __init__(self, config_file=None):
-        object.__setattr__(self, "_tls", threading.local())
+        object.__setattr__(self, "_tls", PartyLocal())
         object.__setattr__(self, "_base_config", ConfigNode())
         self.load_config(config_file)
 

@@ -41,7 +41,7 @@ __all__ = [
     "unregister_rule",
 ]
 
-_MODE = threading.local()  # per party (parties may be threads)
+_MODE = threading.local()  # per lane / thread (copied on staggered lane start)
 
 # Set once any Array is marked `requires_grad`; until then (e.g. pure inference)
 # the wrappers skip every per-call check.
@@ -357,7 +357,22 @@ def _backward(self, grad=None):
             node = arr._node
             if node is None:
                 if arr.requires_grad:
-                    arr.grad = g if arr.grad is None else arr.grad + g
+                    if arr.grad is None:
+                        arr.grad = g
+                    else:
+                        if arr.grad.precision != g.precision:
+                            from prix.config import cfg
+
+                            f_cfg = int(cfg.encoder.precision_bits)
+                            if arr.grad.precision > f_cfg:
+                                arr.grad = arr.grad.trunc_pr(
+                                    62, arr.grad.precision - f_cfg
+                                )
+                                arr.grad.precision = f_cfg
+                            if g.precision > f_cfg:
+                                g = g.trunc_pr(62, g.precision - f_cfg)
+                                g.precision = f_cfg
+                        arr.grad = arr.grad + g
                 continue
             for inp, gi in node.backward(node.ctx, g):
                 if gi is None or not getattr(inp, "requires_grad", False):

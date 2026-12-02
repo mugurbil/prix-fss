@@ -373,6 +373,204 @@ def _worker_pipelined_cached_decode():
     return log_full, log_last, toks_std, toks_pipe
 
 
+def _worker_shared_weight_delta_bytes():
+    rng = np.random.default_rng(41)
+    x_np = rng.normal(0.0, 0.5, (8, 4, 16)).astype(np.float32)
+    w_np = rng.normal(0.0, 0.25, (32, 16)).astype(np.float32)
+    b_np = rng.normal(0.0, 0.1, (32,)).astype(np.float32)
+
+    x = prix.array(x_np, src=1)
+    # Dynamic weight (not a static masked parameter, as after an SGD step)
+    w = prix.array(w_np, src=0)
+    b = prix.array(b_np, src=0)
+    c = prix.comm.get()
+    c.set_verbosity(True)
+
+    c.reset_communication_stats()
+    y_sync = x.matmul(w.t()) + b
+    bytes_sync = int(c.comm_bytes)
+
+    pipe2 = MicroBatchPipeline(num_microbatches=2, dim=0)
+    c.reset_communication_stats()
+    y_m2 = pipe2.merge_batch(
+        pipelined_linear(pipe2.split_batch(x, dim=0), w, b, dim=0), dim=0
+    )
+    bytes_m2 = int(c.comm_bytes)
+
+    pipe4 = MicroBatchPipeline(num_microbatches=4, dim=0)
+    c.reset_communication_stats()
+    y_m4 = pipe4.merge_batch(
+        pipelined_linear(pipe4.split_batch(x, dim=0), w, b, dim=0), dim=0
+    )
+    bytes_m4 = int(c.comm_bytes)
+
+    return (
+        np.asarray(y_sync.reconstruct()),
+        np.asarray(y_m2.reconstruct()),
+        np.asarray(y_m4.reconstruct()),
+        bytes_sync,
+        bytes_m2,
+        bytes_m4,
+    )
+
+
+def _worker_step_ars_pipelined():
+    rng = np.random.default_rng(53)
+    x_np = rng.normal(0.0, 0.6, (8, 12)).astype(np.float32)
+    mlp = nn.Sequential(
+        nn.Linear(12, 24), nn.GELU(), nn.Linear(24, 6)
+    ).make_private(src=0)
+    mlp.eval()
+    x = prix.array(x_np, src=1)
+
+    with prix.no_grad():
+        y_std = mlp(x)
+        # Direct PipelinedLinearExecutor under step_ars
+        pipe = MicroBatchPipeline(num_microbatches=4, dim=0)
+        y_lin = pipe.merge_batch(
+            pipelined_linear(
+                pipe.split_batch(x, dim=0), mlp[0].weight, mlp[0].bias, dim=0
+            ),
+            dim=0,
+        )
+        y_lin_ref = mlp[0](x)
+        # Whole-model staggered run + record/replay
+        y_pipe = pipe.run(mlp, x, dim=0)
+        pre = prix.dealer.record(lambda z: pipe.run(mlp, z, dim=0), x)
+        with prix.dealer.replay(pre):
+            y_replay = pipe.run(mlp, x, dim=0)
+
+    return (
+        np.asarray(y_std.reconstruct()),
+        np.asarray(y_pipe.reconstruct()),
+        np.asarray(y_replay.reconstruct()),
+        np.asarray(y_lin_ref.reconstruct()),
+        np.asarray(y_lin.reconstruct()),
+    )
+
+
+def _worker_staggered_training_step(regime: str):
+    rng = np.random.default_rng(67)
+    x_np = rng.normal(0.0, 0.4, (8, 4, 16)).astype(np.float32)
+    y_np = np.eye(4, dtype=np.float32)[[0, 1, 2, 3, 2, 0, 3, 1]]
+
+    class TinySeqNet(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc1 = nn.Linear(16, 32)
+            self.act = nn.GELU()
+            self.fc2 = nn.Linear(32, 16)
+            self.ln = nn.LayerNorm(16)
+            self.head = nn.Linear(16, 4)
+
+        def forward(self, z):
+            h = self.ln(z + self.fc2(self.act(self.fc1(z))))
+            return self.head(h.mean(dim=1))
+
+    def _build():
+        m = TinySeqNet()
+        return m
+
+    m_sync = _build()
+    m_pipe = _build()
+    for (k, p_src), (_, _p_dst) in zip(
+        m_sync.named_parameters(), m_pipe.named_parameters(), strict=True
+    ):
+        mod_name, p_name = k.rsplit(".", 1)
+        dict(m_pipe.named_modules())[mod_name].set_parameter(p_name, p_src)
+
+    if regime == "lora":
+        nn.experimental.inject_lora(
+            m_sync, rank=4, alpha=8.0, target_names=("fc1", "fc2")
+        )
+        nn.experimental.inject_lora(
+            m_pipe, rank=4, alpha=8.0, target_names=("fc1", "fc2")
+        )
+        b_init = rng.normal(0.0, 0.2, m_sync.fc1.lora_B.shape).astype(
+            np.float32
+        )
+        b_init2 = rng.normal(0.0, 0.2, m_sync.fc2.lora_B.shape).astype(
+            np.float32
+        )
+        m_sync.fc1.set_parameter("lora_B", b_init)
+        m_pipe.fc1.set_parameter("lora_B", b_init)
+        m_sync.fc1.set_parameter("lora_A", m_sync.fc1.lora_A)
+        m_pipe.fc1.set_parameter("lora_A", m_sync.fc1.lora_A)
+        m_sync.fc2.set_parameter("lora_B", b_init2)
+        m_pipe.fc2.set_parameter("lora_B", b_init2)
+        m_pipe.fc2.set_parameter("lora_A", m_sync.fc2.lora_A)
+        m_sync.make_private(src=0).eval()
+        m_pipe.make_private(src=0).eval()
+        for p in m_sync.parameters():
+            p.requires_grad = False
+        for p in m_pipe.parameters():
+            p.requires_grad = False
+        p_sync = nn.experimental.lora_parameters(
+            m_sync, requires_grad=True
+        ) + list(m_sync.head.parameters())
+        p_pipe = nn.experimental.lora_parameters(
+            m_pipe, requires_grad=True
+        ) + list(m_pipe.head.parameters())
+        for p in p_sync + p_pipe:
+            p.requires_grad = True
+    else:
+        m_sync.make_private(src=0).train()
+        m_pipe.make_private(src=0).train()
+        p_sync = list(m_sync.parameters())
+        p_pipe = list(m_pipe.parameters())
+
+    opt_sync = prix.optim.SGD(p_sync, lr=0.05, momentum=0.9)
+    opt_pipe = prix.optim.SGD(p_pipe, lr=0.05, momentum=0.9)
+    loss_fn = nn.CrossEntropyLoss()
+    x_enc = prix.array(x_np, src=1)
+    y_enc = prix.array(y_np, src=1)
+    pipe1 = MicroBatchPipeline(num_microbatches=1, dim=0)
+    pipe2 = MicroBatchPipeline(num_microbatches=2, dim=0)
+
+    # Step 1 updates weights so `_is_parameter` becomes False on step 2.
+    pipe1.run_training_step(m_sync, loss_fn, x_enc, y_enc, opt_sync, dim=0)
+    pipe2.run_training_step(m_pipe, loss_fn, x_enc, y_enc, opt_pipe, dim=0)
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+
+    c.reset_communication_stats()
+    loss_sync = pipe1.run_training_step(
+        m_sync, loss_fn, x_enc, y_enc, opt_sync, dim=0
+    )
+    bytes_sync = int(c.comm_bytes)
+
+    c.reset_communication_stats()
+    loss_pipe = pipe2.run_training_step(
+        m_pipe, loss_fn, x_enc, y_enc, opt_pipe, dim=0
+    )
+    bytes_pipe = int(c.comm_bytes)
+
+    return {
+        "loss_sync": float(np.asarray(loss_sync.reconstruct()).reshape(-1)[0]),
+        "loss_pipe": float(np.asarray(loss_pipe.reconstruct()).reshape(-1)[0]),
+        "params_sync": [np.asarray(p.reconstruct()) for p in p_sync],
+        "params_pipe": [np.asarray(p.reconstruct()) for p in p_pipe],
+        "bytes_sync": bytes_sync,
+        "bytes_pipe": bytes_pipe,
+    }
+
+
+def _worker_tcp_background_io_large():
+    c = prix.comm.get()
+    rank = c.get_rank()
+    # Two >10 MiB tensors (each larger than 8 MiB SO_SNDBUF) dispatched
+    # asynchronously back-to-back before waiting.
+    n = 1_500_000  # 12 MB of int64
+    a = np.full((n,), rank + 1, dtype=np.int64)
+    b = np.full((n,), (rank + 1) * 10, dtype=np.int64)
+    h1 = c.all_reduce(a, op="sum", async_op=True)
+    h2 = c.all_reduce(b, op="sum", async_op=True)
+    r1 = np.asarray(h1.wait())
+    r2 = np.asarray(h2.wait())
+    return int(r1[0]), int(r1[-1]), int(r2[0]), int(r2[-1])
+
+
 class TestPipeline(unittest.TestCase):
     def test_pipelined_linear(self):
         launcher = MultiProcessLauncher(
@@ -527,6 +725,82 @@ class TestPipeline(unittest.TestCase):
             log_last[:, 0, :], log_full[:, -1, :], atol=5e-3
         )
         np.testing.assert_array_equal(toks_pipe, toks_std)
+
+    def test_shared_weight_delta_zero_overhead(self):
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("spline")
+                prix.cfg.mpc.dealer = dlr
+                if dlr == "simulated":
+                    prix.cfg.mpc.simulated_dealer = True
+                y_s, y_2, y_4, b_s, b_2, b_4 = prix.run(
+                    _worker_shared_weight_delta_bytes,
+                    world_size=2,
+                    transport="tcp",
+                    timeout=300,
+                )
+            np.testing.assert_allclose(y_2, y_s, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(y_4, y_s, atol=5e-3, err_msg=dlr)
+            self.assertEqual(b_2, b_s, msg=f"{dlr}: M=2 re-opened weights")
+            self.assertEqual(b_4, b_s, msg=f"{dlr}: M=4 re-opened weights")
+
+    def test_step_ars_pipelined(self):
+        for dlr in ("online", "simulated"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("step")
+                prix.cfg.mpc.dealer = dlr
+                if dlr == "simulated":
+                    prix.cfg.mpc.simulated_dealer = True
+                y_std, y_pipe, y_rep, y_lref, y_lin = prix.run(
+                    _worker_step_ars_pipelined,
+                    world_size=2,
+                    transport="tcp",
+                    timeout=600,
+                )
+            np.testing.assert_allclose(y_lin, y_lref, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(y_pipe, y_std, atol=5e-3, err_msg=dlr)
+            np.testing.assert_allclose(y_rep, y_std, atol=5e-3, err_msg=dlr)
+
+    def test_staggered_training_step_full_and_lora(self):
+        for mode in ("spline", "step"):
+            for regime in ("full", "lora"):
+                out = prix.run(
+                    _worker_staggered_training_step,
+                    regime,
+                    world_size=2,
+                    mode=mode,
+                    transport="tcp",
+                    timeout=600,
+                )
+                np.testing.assert_allclose(
+                    out["loss_pipe"],
+                    out["loss_sync"],
+                    atol=2e-2,
+                    err_msg=f"{mode}/{regime}",
+                )
+                for p_p, p_s in zip(
+                    out["params_pipe"], out["params_sync"], strict=True
+                ):
+                    np.testing.assert_allclose(
+                        p_p, p_s, atol=2e-2, err_msg=f"{mode}/{regime}"
+                    )
+                # Shared dynamic weight delta + deferred dW truncation keep
+                # M=2 traffic essentially equal to M=1 (only scalar loss div).
+                self.assertLessEqual(
+                    out["bytes_pipe"],
+                    out["bytes_sync"] + 512,
+                    msg=f"{mode}/{regime}: redundant traffic in M=2",
+                )
+
+    def test_tcp_background_io_large_async(self):
+        r1a, r1b, r2a, r2b = prix.run(
+            _worker_tcp_background_io_large,
+            world_size=2,
+            mode="spline",
+            transport="tcp",
+            timeout=300,
+        )
+        self.assertEqual((r1a, r1b, r2a, r2b), (3, 3, 30, 30))
 
 
 if __name__ == "__main__":

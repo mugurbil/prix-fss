@@ -264,11 +264,37 @@ def _matmul_override(fn, x, y, scale=None):
 @rule("matmul", "__matmul__")
 def _matmul_bwd(ctx, g):
     x, y = ctx.args[0], ctx.args[1]
+    shared_wid = getattr(y, "_shared_weight_id", None)
     out = []
     if x.requires_grad:
-        out.append((x, _unbroadcast(g.matmul(_swap_last(y)), _shape(x))))
+        yt = _swap_last(y)
+        if shared_wid is not None and _is_array(yt):
+            yt._shared_weight_id = shared_wid
+        out.append((x, _unbroadcast(g.matmul(yt), _shape(x))))
     if _is_array(y) and y.requires_grad:
-        out.append((y, _unbroadcast(_swap_last(x).matmul(g), _shape(y))))
+        y_sh = _shape(y)
+        x_sh = _shape(x)
+        g_sh = _shape(g)
+        if (
+            len(y_sh) == 2
+            and len(x_sh) > 2
+            and len(g_sh) == len(x_sh)
+            and x_sh[:-2] == g_sh[:-2]
+        ):
+            n_rows = int(np.prod(x_sh[:-1]))
+            lhs = _swap_last(x.reshape(n_rows, x_sh[-1]))
+            rhs = g.reshape(n_rows, g_sh[-1])
+        else:
+            lhs = _swap_last(x)
+            rhs = g
+        dw = None
+        if shared_wid is not None:
+            from prix.distributed.pipeline import staggered_dw_matmul
+
+            dw = staggered_dw_matmul(lhs, rhs)
+        if dw is None:
+            dw = lhs.matmul(rhs)
+        out.append((y, _unbroadcast(dw, y_sh)))
     return out
 
 

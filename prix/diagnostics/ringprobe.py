@@ -47,10 +47,11 @@ range (= ``pred_fail_bound``). Per k: l_k = l - (64 - k).
 
 import math
 import os
-import threading
 import warnings
 
 import numpy as np
+
+from prix.runtime.tls import PartyLocal
 
 
 def _parse_range_env(spec):
@@ -113,7 +114,7 @@ TAG_SUFFIX = ""
 
 # Optional thread-local override installed by `audit_ranges()` so concurrent
 # `prix.simulate()` party threads stay isolated from module globals.
-_TLS = threading.local()
+_TLS = PartyLocal()
 
 
 def _tls_ctx():

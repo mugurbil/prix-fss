@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import secrets
-import threading
 import time
 
 import jax
@@ -37,6 +36,7 @@ from prix.dealer.staging import _ram_nbytes
 from prix.dealer.staging import _restage_to_device
 from prix.dealer.staging import _stage_host
 from prix.ring import _eval_ring_op
+from prix.runtime.tls import PartyLocal
 
 FORMAT_VERSION = 1
 
@@ -294,7 +294,7 @@ def _fused_replay(name, args, kwargs, payload):
 # Interceptors: record and replay
 # ----------------------------------------------------------------------------
 
-_STATE = threading.local()
+_STATE = PartyLocal()
 
 
 def active():

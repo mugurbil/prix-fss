@@ -15,6 +15,32 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from prix.runtime.tls import PartyLocal
+
+# Per-thread active staggered micro-batch lane `(scheduler, lane_id)`.
+# Intentionally a raw `threading.local()` (not `PartyLocal`) so each worker
+# lane thread has its own lane_id while sharing party state via `PartyLocal`.
+_PIPELINE_LANE = threading.local()
+
+_ASYNC_ARG_POS = {
+    "all_reduce": 3,
+    "reduce": 4,
+    "all_gather": 1,
+    "broadcast": 3,
+}
+
+
+def set_pipeline_lane(lane_state):
+    """Set this thread's active staggered pipeline lane `(sched, lane_id)`."""
+    prev = getattr(_PIPELINE_LANE, "state", None)
+    _PIPELINE_LANE.state = lane_state
+    return prev
+
+
+def get_pipeline_lane():
+    """Return `(sched, lane_id)` if this thread is a staggered pipeline lane."""
+    return getattr(_PIPELINE_LANE, "state", None)
+
 
 class AsyncCommHandle:
     """Handle for an asynchronous collective communication operation in PriX.
@@ -34,6 +60,11 @@ class AsyncCommHandle:
         Safe to call multiple times (cached).
         """
         if not self._completed:
+            lane = getattr(_PIPELINE_LANE, "state", None)
+            if lane is not None:
+                sched, lane_id = lane
+                if sched.can_yield():
+                    sched.yield_before_wait(lane_id)
             self._result = self._wait_fn()
             self._completed = True
         return self._result
@@ -52,7 +83,7 @@ class Communicator:
     """Abstract base class defining the Communicator interface."""
 
     BYTES_PER_ELEMENT = 8
-    _verbosity_tls = threading.local()
+    _verbosity_tls = PartyLocal()
     # When True (set by prix.diagnostics.profiling), verbose logging first waits
     # device work producing a call's arguments, so comm_time measures only
     # waiting + transfer.
@@ -367,9 +398,34 @@ def _block_until_ready(tree):
 
 def _logging(func):
     """Decorator that performs logging of communication statistics."""
+    async_pos = _ASYNC_ARG_POS.get(func.__name__)
 
     @functools.wraps(func)
     def logging_wrapper(self, *args, **kwargs):
+        lane = (
+            getattr(_PIPELINE_LANE, "state", None)
+            if async_pos is not None
+            else None
+        )
+        force_async = False
+        if lane is not None:
+            sched, lane_id = lane
+            if sched.can_yield():
+                if len(args) > async_pos:
+                    is_async = bool(args[async_pos])
+                else:
+                    is_async = bool(kwargs.get("async_op", False))
+                if not is_async:
+                    force_async = True
+                    if len(args) > async_pos:
+                        args = (
+                            args[:async_pos] + (True,) + args[async_pos + 1 :]
+                        )
+                    else:
+                        kwargs = {**kwargs, "async_op": True}
+        else:
+            sched = lane_id = None
+
         if self.is_verbose():
             # Bytes and rounds are counted by the transports
             # (_account_send / _account_wait); this wrapper only measures time.
@@ -377,6 +433,8 @@ def _logging(func):
                 _block_until_ready((args, kwargs))
             tic = timeit.default_timer()
             result = func(self, *args, **kwargs)
+            if lane is not None and sched.can_yield():
+                sched.mark_sent(lane_id)
 
             if isinstance(result, AsyncCommHandle):
                 dispatch_time = timeit.default_timer() - tic
@@ -394,7 +452,7 @@ def _logging(func):
                     return res
 
                 result._wait_fn = _timed_wait
-                return result
+                return result.wait() if force_async else result
 
             toc = timeit.default_timer()
 
@@ -404,6 +462,11 @@ def _logging(func):
                 self._log_communication_time(toc - tic)
             return result
 
-        return func(self, *args, **kwargs)
+        result = func(self, *args, **kwargs)
+        if lane is not None and sched.can_yield():
+            sched.mark_sent(lane_id)
+        if force_async and isinstance(result, AsyncCommHandle):
+            return result.wait()
+        return result
 
     return logging_wrapper

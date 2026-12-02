@@ -22,8 +22,10 @@ PriX parties exchange messages through a **transport**. Pick one based on what y
 - **No pickle.** Messages use a small binary format that only carries plain data (numbers,
   strings, lists, dicts, and numeric arrays), so a malicious peer cannot make the receiver run
   code.
-- **No deadlocks on large messages.** Sockets are non-blocking, and every wait keeps flushing
-  queued outgoing data, so two parties can send each other large tensors at the same time.
+- **Non-blocking background I/O.** Sockets are non-blocking and pumped by a dedicated background
+  selector thread, so queued large tensors (>8 MiB) drain and incoming frames arrive while
+  XLA/PRG compute runs on the main thread, preventing send-buffer deadlocks and enabling true
+  communication–computation overlap.
 - **Session authentication.** Every connection runs a mutual HMAC-SHA256 challenge-response
   keyed with `SHA256(session | peer list | network-emulation settings)`, so processes outside the
   run (or with a different peer list) cannot join it. `prix.run` draws a random session for its
@@ -397,18 +399,20 @@ revealed_tensor = handle.wait()
 
 ### Micro-Batch Pipelining (`prix.distributed.pipeline`)
 
-For multi-layer networks and Transformer blocks, `prix.distributed.pipeline.MicroBatchPipeline` and `prix.distributed.pipeline.pipelined_linear` double-buffer intermediate activations across micro-batches:
+For multi-layer networks, Transformer blocks, and private fine-tuning, `prix.distributed.pipeline.MicroBatchPipeline` staggers micro-batches across whole-model lanes so every layer (linear projections, attention, LayerNorm, Softmax, activations, and backward passes) overlaps WAN/LAN transfers with local compute:
 
 ```python
 from prix.distributed.pipeline import MicroBatchPipeline, pipelined_linear
 
-# 1. Automatic micro-batch scheduling across modules:
+# 1. Whole-model staggered inference across M micro-batch lanes:
 pipeline = MicroBatchPipeline(num_microbatches=4)
 y = pipeline.run(model, x, dim=0)
 
-# 2. Pipelined linear layer with Beaver difference double-buffering:
-# Micro-batch k Beaver difference is exchanged over the network while
-# micro-batch k-1 GEMM combination runs on the TPU/GPU.
+# 2. Whole-step staggered training (forward + backward, shared weight openings,
+#    single deferred dW truncation across all micro-batches):
+loss = pipeline.run_training_step(model, loss_fn, x, y, optimizer=opt, dim=0)
+
+# 3. Standalone pipelined linear layer with Beaver + ARS double-buffering:
 outputs = pipelined_linear(x_microbatches, weight, bias)
 ```
 

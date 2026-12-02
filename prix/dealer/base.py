@@ -21,6 +21,7 @@ from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
 from prix.encoder import resolve_device
 from prix.encoder import to_jax
+from prix.runtime.tls import PartyLocal
 from prix.runtime.tls import ThreadLocalDict
 
 # ==============================================================================
@@ -288,7 +289,8 @@ BUILTIN_RANDOMNESS_METHODS = frozenset(
 )
 RANDOMNESS_METHODS = set(BUILTIN_RANDOMNESS_METHODS)
 
-_ICPT = threading.local()
+_ICPT = PartyLocal()
+_ICPT_DEPTH = threading.local()
 
 
 def _interceptors():
@@ -324,9 +326,9 @@ def pop_interceptor(icpt):
 
 
 def _dispatch(dealer, name, bound, *args, **kwargs):
-    if getattr(_ICPT, "depth", 0):  # a request made from inside another one
+    if getattr(_ICPT_DEPTH, "depth", 0):  # a request made from inside another
         return bound(*args, **kwargs)
-    _ICPT.depth = 1
+    _ICPT_DEPTH.depth = 1
     try:
         call = bound
         for icpt in reversed(
@@ -335,7 +337,7 @@ def _dispatch(dealer, name, bound, *args, **kwargs):
             call = functools.partial(icpt.call, dealer, name, call)
         return call(*args, **kwargs)
     finally:
-        _ICPT.depth = 0
+        _ICPT_DEPTH.depth = 0
 
 
 # ------------------------------------------------------------------------------
@@ -353,7 +355,7 @@ def _dispatch(dealer, name, bound, *args, **kwargs):
 # dealer can apply the same view to b.
 
 _WREG = (
-    threading.local()
+    PartyLocal()
 )  # per party: weight id -> [base Array, delta cache, share identity]
 
 

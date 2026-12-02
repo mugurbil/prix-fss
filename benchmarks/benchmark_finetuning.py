@@ -546,12 +546,9 @@ def _prix_finetune_party(mode_key: str, args, phase: str = "both") -> dict:
                         yt=yt,
                         pipe=pipe,
                     ):
-                        with pipe:
-                            t_opt.zero_grad()
-                            loss = loss_fn(t_mod(xt), yt)
-                            loss.backward()
-                            t_opt.step()
-                            return loss
+                        return pipe.run_training_step(
+                            t_mod, loss_fn, xt, yt, t_opt, dim=0
+                        )
 
                     # Warm up (including momentum buffer setup on step 1)
                     jax.block_until_ready(_tstep().share)
@@ -708,11 +705,9 @@ def _prix_finetune_party(mode_key: str, args, phase: str = "both") -> dict:
                     for b_idx in ep_batches:
                         xb = prix.array(ds["train"][0][b_idx], src=1)
                         yb = prix.array(ds["train"][1][b_idx], src=1)
-                        with train_pipe:
-                            opt.zero_grad()
-                            loss = loss_fn(model(xb), yb)
-                            loss.backward()
-                            opt.step()
+                        loss = train_pipe.run_training_step(
+                            model, loss_fn, xb, yb, opt, dim=0
+                        )
                         jax.block_until_ready(loss.share)
                         with prix.no_grad():
                             loss_acc = (
@@ -800,7 +795,7 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument(
         "--microbatches",
-        default="1,2",
+        default="1,2,4",
         help="comma-separated MicroBatchPipeline depths M for step throughput",
     )
     p.add_argument("--lr", type=float, default=0.025)

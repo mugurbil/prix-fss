@@ -17,6 +17,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from prix.runtime.tls import PartyLocal
+
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
 from .communicator import _logging
@@ -262,7 +264,7 @@ class ThreadCommunicator(Communicator):
     """In-process multi-thread communicator used by `prix.simulate()`."""
 
     BYTES_PER_ELEMENT = 8
-    _tls = threading.local()
+    _tls = PartyLocal()
 
     @classmethod
     def initialize(

@@ -11,7 +11,6 @@ import contextlib
 import dataclasses
 import functools
 import json
-import threading
 import time
 
 import prix.communicator as comm
@@ -20,8 +19,9 @@ from prix.dealer.base import pop_interceptor
 from prix.dealer.base import push_interceptor
 from prix.nn.base import pop_module_hook
 from prix.nn.base import push_module_hook
+from prix.runtime.tls import PartyLocal
 
-_STATE = threading.local()
+_STATE = PartyLocal()
 
 
 class _NoopContext:

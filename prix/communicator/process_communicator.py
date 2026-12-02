@@ -14,6 +14,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from prix.runtime.tls import PartyLocal
+
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
 from .communicator import _logging
@@ -133,7 +135,7 @@ class InProcessCommunicator(Communicator):
 
     BYTES_PER_ELEMENT = 8
     SHM_SLOT_ELEMS = 2 * 1024 * 1024
-    tls = threading.local()
+    tls = PartyLocal()
     mailbox = None
     barrier_obj = None
     shm_buffers = None

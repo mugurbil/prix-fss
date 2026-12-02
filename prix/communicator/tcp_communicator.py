@@ -28,6 +28,7 @@ import selectors
 import socket
 import ssl
 import struct
+import threading
 import time
 
 import jax
@@ -612,6 +613,22 @@ class TCPCommunicator(PeerCommunicator):
         self._seq_id = 0
         self._group_seq_ids = {}
         self._connect_all(total)
+        self._io_lock = threading.Lock()
+        self._io_cv = threading.Condition(self._io_lock)
+        self._io_stop = False
+        self._io_shutdown_wr = False
+        self._io_error = None
+        self._wake_pending = False
+        self._wake_r, self._wake_w = socket.socketpair()
+        self._wake_r.setblocking(False)
+        self._wake_w.setblocking(False)
+        self._selector.register(self._wake_r, selectors.EVENT_READ, None)
+        self._io_thread = threading.Thread(
+            target=self._io_loop,
+            name=f"prix-tcp-io-{rank}",
+            daemon=True,
+        )
+        self._io_thread.start()
 
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
@@ -811,125 +828,184 @@ class TCPCommunicator(PeerCommunicator):
                 self._selector.modify(peer.sock, events, peer)
             peer._registered_events = events
 
-    def _select_wait(self, timeout):
-        if self._selector.get_map():
-            self._selector.select(timeout)
-        elif timeout > 0:
-            time.sleep(timeout)
+    def _wake_io(self):
+        """Wake the background I/O thread (caller holds `self._io_lock`)."""
+        if not self._wake_pending:
+            self._wake_pending = True
+            try:
+                self._wake_w.send(b"\x01")
+            except (BlockingIOError, OSError):
+                pass
 
-    def _progress(self, until, timeout):
-        """Moves data in both directions until `until()` is true."""
-        deadline = time.monotonic() + timeout
+    def _drain_wake(self):
+        """Drain pending wakeup bytes (caller holds `self._io_lock`)."""
         while True:
-            for peer in self._peers.values():
-                peer.flush_some()
-                peer.read_some()
-            if until():
-                return
-            self._sync_selector(allow_write=True)
-            if any(p.pending_tls() for p in self._peers.values()):
-                continue
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError(
-                    f"PriX TCP: rank {self.rank} timed out waiting for peers"
-                )
-            self._select_wait(min(remaining, 1.0))
+            try:
+                if not self._wake_r.recv(4096):
+                    break
+            except (BlockingIOError, OSError):
+                break
+        self._wake_pending = False
+
+    def _io_loop(self):
+        """Background socket pump overlapping TCP I/O with local compute."""
+        try:
+            while True:
+                with self._io_lock:
+                    self._drain_wake()
+                    if self._io_stop:
+                        return
+                    changed = False
+                    for peer in self._peers.values():
+                        had_out = bool(peer.out)
+                        n_t = len(peer.tagged)
+                        n_u = len(peer.untagged)
+                        was_eof = peer.eof
+                        peer.flush_some()
+                        if self._io_shutdown_wr:
+                            try:
+                                peer.read_some()
+                            except (
+                                OSError,
+                                ConnectionError,
+                                ssl.SSLError,
+                                ValueError,
+                                TypeError,
+                            ):
+                                peer.eof = True
+                        else:
+                            peer.read_some()
+                        if (
+                            self._io_shutdown_wr
+                            and not peer.out
+                            and not getattr(peer, "_wr_closed", False)
+                        ):
+                            peer._wr_closed = True
+                            try:
+                                peer.sock.shutdown(socket.SHUT_WR)
+                            except (OSError, ssl.SSLError, ValueError):
+                                pass
+                        if (
+                            (had_out and not peer.out)
+                            or len(peer.tagged) != n_t
+                            or len(peer.untagged) != n_u
+                            or peer.eof != was_eof
+                        ):
+                            changed = True
+                    if changed:
+                        self._io_cv.notify_all()
+                    self._sync_selector(allow_write=True)
+                    pending_tls = any(
+                        p.pending_tls() for p in self._peers.values()
+                    )
+                    has_map = bool(self._selector.get_map())
+                if pending_tls:
+                    continue
+                if has_map:
+                    self._selector.select(0.2)
+                else:
+                    time.sleep(0.01)
+        except Exception as err:  # noqa: BLE001
+            with self._io_lock:
+                if not self._io_stop and self._io_error is None:
+                    self._io_error = err
+                self._io_cv.notify_all()
 
     def _pump_once(self):
-        for peer in self._peers.values():
-            peer.flush_some()
-            peer.read_some()
+        with self._io_lock:
+            self._wake_io()
 
     def _send_msg(self, src, dst, payload, tag=None):
         wrapped = (_TAG_MAGIC, tag, payload) if tag is not None else payload
         parts = wire.encode(wrapped)
         body_len = sum(len(p) for p in parts)
         peer = self._peer(dst)
-        if self._net is not None:
-            # Every frame carries its departure time; this process's uplink is
-            # shared by all destinations, so back-to-back frames (e.g. a dealer
-            # broadcast) queue behind each other.
-            latency, rate = self._net
-            t_depart = max(time.monotonic(), self._uplink_free)
-            self._uplink_free = t_depart + (body_len + _NET_HDR.size) / rate
-            hdr_bytes = _NET_HDR.pack(body_len, t_depart)
+        hdr = _NET_HDR.size if self._net is not None else _LEN.size
+        # Prepare immutable outgoing chunks outside `_io_lock` so encoding and
+        # buffer copies never stall the background I/O thread.
+        small = body_len + hdr <= 65536
+        if small:
+            body_bytes = b"".join(bytes(p) for p in parts)
+            body_chunks = None
         else:
-            hdr_bytes = _LEN.pack(body_len)
-        hdr = len(hdr_bytes)
-        # Coalesce small frames (and small header prefixes) so TCP_NODELAY /
-        # TLS doesn't split one logical message into 7 tiny packets/records.
-        if body_len + hdr <= 65536:
-            frame = bytearray(body_len + hdr)
-            frame[:hdr] = hdr_bytes
-            pos = hdr
-            for p in parts:
-                n = len(p)
-                frame[pos : pos + n] = p
-                pos += n
-            peer.out.append(memoryview(bytes(frame)))
-        else:
-            # Coalesce small metadata chunks before large array payloads.
-            meta = bytearray(hdr_bytes)
+            body_bytes = None
+            body_chunks = []
+            meta = bytearray()
             for p in parts:
                 if len(p) <= 4096:
                     meta += p
                 else:
                     if meta:
-                        peer.out.append(memoryview(bytes(meta)))
+                        body_chunks.append(memoryview(bytes(meta)))
                         meta = bytearray()
-                    peer.out.append(
-                        p if isinstance(p, memoryview) else memoryview(p)
-                    )
+                    mv = p if isinstance(p, memoryview) else memoryview(p)
+                    if not mv.readonly:
+                        mv = memoryview(bytes(mv))
+                    body_chunks.append(mv)
             if meta:
-                peer.out.append(memoryview(bytes(meta)))
-        self._account_send(dst, payload, wire_bytes=body_len + hdr)
-        self._pump_once()
-        # Whatever is still queued must not alias buffers the caller may
-        # modify later.
-        if peer.out:
-            for i in range(len(peer.out)):
-                buf = peer.out[i]
-                if isinstance(buf, memoryview) and not buf.readonly:
-                    peer.out[i] = memoryview(bytes(buf))
+                body_chunks.append(memoryview(bytes(meta)))
+
+        with self._io_lock:
+            if self._io_error is not None:
+                raise self._io_error
+            if self._net is not None:
+                # Every frame carries its departure time; this process's uplink
+                # is shared by all destinations, so back-to-back frames queue
+                # behind each other.
+                _latency, rate = self._net
+                t_depart = max(time.monotonic(), self._uplink_free)
+                self._uplink_free = t_depart + (body_len + _NET_HDR.size) / rate
+                hdr_bytes = _NET_HDR.pack(body_len, t_depart)
+            else:
+                hdr_bytes = _LEN.pack(body_len)
+            if small:
+                peer.out.append(memoryview(hdr_bytes + body_bytes))
+            elif body_chunks and len(body_chunks[0]) <= 4096:
+                peer.out.append(memoryview(hdr_bytes + bytes(body_chunks[0])))
+                peer.out.extend(body_chunks[1:])
+            else:
+                peer.out.append(memoryview(hdr_bytes))
+                peer.out.extend(body_chunks)
+            self._account_send(dst, payload, wire_bytes=body_len + hdr)
+            self._wake_io()
 
     def _recv_msg(self, src, dst, tag=None):
         peer = self._peer(src)
-
-        def ready():
-            if tag is not None:
-                if tag in peer.tagged:
-                    return True
-            else:
-                if peer.untagged:
-                    return True
-            if peer.eof:
-                raise ConnectionError(
-                    f"PriX TCP: rank {src} closed the connection"
-                )
-            return False
-
-        self._progress(ready, self._TIMEOUT_S)
-        if tag is not None:
-            payload, t_deliver, frame_len = peer.tagged.pop(tag)
-        else:
-            payload, t_deliver, frame_len = peer.untagged.popleft()
-        peer.consumed(frame_len)
+        deadline = time.monotonic() + self._TIMEOUT_S
+        with self._io_lock:
+            while True:
+                if self._io_error is not None:
+                    raise self._io_error
+                if tag is not None:
+                    if tag in peer.tagged:
+                        payload, t_deliver, frame_len = peer.tagged.pop(tag)
+                        break
+                elif peer.untagged:
+                    payload, t_deliver, frame_len = peer.untagged.popleft()
+                    break
+                if peer.eof:
+                    raise ConnectionError(
+                        f"PriX TCP: rank {src} closed the connection"
+                    )
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"PriX TCP: rank {self.rank} timed out waiting for "
+                        "peers"
+                    )
+                self._io_cv.wait(timeout=min(remaining, 1.0))
+            peer.consumed(frame_len)
 
         if self._net is not None:
             # t_deliver was fixed when the frame arrived: departure time
             # (sender clock; all peers are on this host), queued behind earlier
             # frames on the link, plus serialization and propagation delay.
-            while True:  # keep our own outgoing data moving while we wait
-                for p in self._peers.values():
-                    p.flush_some()
-                    p.read_some()
-                rem = t_deliver - time.monotonic()
-                if rem <= 0:
-                    break
-                self._sync_selector(allow_write=True)
-                self._select_wait(min(rem, 0.05))
-        self._account_wait(src)
+            # The background I/O thread keeps all peers moving while we sleep.
+            rem = t_deliver - time.monotonic()
+            if rem > 0:
+                time.sleep(rem)
+        with self._io_lock:
+            self._account_wait(src)
         return payload
 
     def _peer(self, rank):
@@ -950,10 +1026,19 @@ class TCPCommunicator(PeerCommunicator):
 
     def flush(self):
         """Block until all queued outgoing data has been handed to kernel."""
-        self._progress(
-            lambda: not any(p.out for p in self._peers.values()),
-            self._TIMEOUT_S,
-        )
+        deadline = time.monotonic() + self._TIMEOUT_S
+        with self._io_lock:
+            self._wake_io()
+            while any(p.out and not p.eof for p in self._peers.values()):
+                if self._io_error is not None:
+                    raise self._io_error
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"PriX TCP: rank {self.rank} timed out waiting for "
+                        "peers"
+                    )
+                self._io_cv.wait(timeout=min(remaining, 1.0))
 
     @staticmethod
     def _np_reduce(arrays, op):
@@ -1056,11 +1141,11 @@ class TCPCommunicator(PeerCommunicator):
             return self._device_put(self._np_reduce(received, op), devices)
 
         def _is_ready():
-            self._pump_once()
-            return all(
-                r == self.rank or self._peer(r).has_tag(seq_id)
-                for r in range(self.world_size)
-            )
+            with self._io_lock:
+                return all(
+                    r == self.rank or self._peer(r).has_tag(seq_id)
+                    for r in range(self.world_size)
+                )
 
         if async_op:
             return AsyncCommHandle(_do_wait, _is_ready)
@@ -1115,11 +1200,11 @@ class TCPCommunicator(PeerCommunicator):
             return self._device_put(self._np_reduce(received, op), devices)
 
         def _is_ready():
-            self._pump_once()
-            return all(
-                r == self.rank or self._peer(r).has_tag(seq_id)
-                for r in range(self.world_size)
-            )
+            with self._io_lock:
+                return all(
+                    r == self.rank or self._peer(r).has_tag(seq_id)
+                    for r in range(self.world_size)
+                )
 
         if async_op:
             return AsyncCommHandle(_do_wait, _is_ready)
@@ -1170,8 +1255,8 @@ class TCPCommunicator(PeerCommunicator):
                 return self._device_put(recv_payload, device)
 
             def _is_ready():
-                self._pump_once()
-                return self._peer(src).has_tag(tag)
+                with self._io_lock:
+                    return self._peer(src).has_tag(tag)
 
             if async_op:
                 return AsyncCommHandle(_do_wait, _is_ready)
@@ -1211,11 +1296,11 @@ class TCPCommunicator(PeerCommunicator):
             return result
 
         def _is_ready():
-            self._pump_once()
-            return all(
-                r == self.rank or self._peer(r).has_tag(seq_id)
-                for r in range(self.world_size)
-            )
+            with self._io_lock:
+                return all(
+                    r == self.rank or self._peer(r).has_tag(seq_id)
+                    for r in range(self.world_size)
+                )
 
         if async_op:
             return AsyncCommHandle(_do_wait, _is_ready)
@@ -1249,34 +1334,29 @@ class TCPCommunicator(PeerCommunicator):
             logging.warning(
                 f"PriX TCP: rank {self.rank} could not flush on shutdown: {e}"
             )
-        for peer in self._peers.values():
-            try:
-                peer.sock.shutdown(socket.SHUT_WR)
-            except (OSError, ssl.SSLError, ValueError):
-                pass
-        # Wait (briefly) for peers to finish too, so unread data never
-        # triggers a reset that could discard an unread message.
         deadline = time.monotonic() + linger
-        while time.monotonic() < deadline and not all(
-            p.eof for p in self._peers.values()
-        ):
-            for peer in self._peers.values():
-                if peer.eof:
-                    continue
-                try:
-                    peer.read_some()
-                except (
-                    OSError,
-                    ConnectionError,
-                    ssl.SSLError,
-                    ValueError,
-                    TypeError,
-                ):
-                    peer.eof = True
-            if all(p.eof for p in self._peers.values()):
-                break
-            self._sync_selector(allow_write=False)
-            self._select_wait(0.05)
+        with self._io_lock:
+            self._io_shutdown_wr = True
+            self._wake_io()
+            while self._io_error is None and not all(
+                p.eof for p in self._peers.values()
+            ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                self._io_cv.wait(timeout=min(remaining, 0.05))
+            self._io_stop = True
+            self._wake_io()
+        self._io_thread.join(timeout=5.0)
+        try:
+            self._selector.unregister(self._wake_r)
+        except (KeyError, ValueError):
+            pass
+        for s in (self._wake_r, self._wake_w):
+            try:
+                s.close()
+            except OSError:
+                pass
         for peer in self._peers.values():
             try:
                 self._selector.unregister(peer.sock)

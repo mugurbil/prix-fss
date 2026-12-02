@@ -84,17 +84,28 @@ class Linear(Module):
         if isinstance(x, Array) and isinstance(self.weight, Array):
             from prix.distributed.pipeline import execute_with_pipeline
             from prix.distributed.pipeline import get_active_pipeline
+            from prix.distributed.pipeline import in_staggered_lane
 
-            pipe = get_active_pipeline()
-            if pipe is not None and pipe.num_microbatches > 1 and x.ndim > 0:
-                d = pipe.active_dim % x.ndim
-                if x.shape[d] >= pipe.num_microbatches:
-                    return execute_with_pipeline(pipe, x, self.weight, bias)
+            if not in_staggered_lane():
+                pipe = get_active_pipeline()
+                if (
+                    pipe is not None
+                    and pipe.num_microbatches > 1
+                    and x.ndim > 0
+                ):
+                    d = pipe.active_dim % x.ndim
+                    if x.shape[d] >= pipe.num_microbatches:
+                        return execute_with_pipeline(pipe, x, self.weight, bias)
         w_t = (
             self.weight.t()
             if hasattr(self.weight, "t")
             else jnp.swapaxes(self.weight, -1, -2)
         )
+        if isinstance(w_t, Array):
+            from prix.distributed.pipeline import in_staggered_lane
+
+            if in_staggered_lane():
+                w_t._shared_weight_id = id(self.weight)
         output = x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
         if bias is not None:
             output = (
@@ -253,9 +264,12 @@ def coalesced_linear(x, layers):
                     w_cat._plain_encoded = jnp.concatenate(
                         [w._plain_encoded for w in weights], axis=0
                     )
+        from prix.distributed.pipeline import in_staggered_lane
+
         if (
             pipe is not None
             and pipe.num_microbatches > 1
+            and not in_staggered_lane()
             and _is_private(x)
             and x.ndim > 0
             and x.shape[pipe.active_dim % x.ndim] >= pipe.num_microbatches
@@ -265,6 +279,8 @@ def coalesced_linear(x, layers):
             y_all = execute_with_pipeline(pipe, x, w_cat, None)
         else:
             w_t = w_cat.t()
+            if in_staggered_lane():
+                w_t._shared_weight_id = tuple(id(w) for w in weights)
             y_all = (
                 x.matmul(w_t) if hasattr(x, "matmul") else jnp.matmul(x, w_t)
             )

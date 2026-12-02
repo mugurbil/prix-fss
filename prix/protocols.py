@@ -321,6 +321,13 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
             if isinstance(dev_c, jax.sharding.NamedSharding):
                 c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
             return c
+    if op == "matmul" and getattr(y, "_shared_weight_id", None) is not None:
+        from prix.distributed.pipeline import staggered_shared_weight_beaver
+
+        shared_out = staggered_shared_weight_beaver(x, y)
+        if shared_out is not None:
+            return shared_out
+
     if (
         op == "mul"
         and x.size() == y.size()

@@ -19,7 +19,6 @@ import copy
 import dataclasses
 import json
 import math
-import threading
 import time
 
 import jax
@@ -38,8 +37,9 @@ from prix.dealer.base import reset_weight_registry
 from prix.diagnostics.breakdown import CostBreakdown
 from prix.diagnostics.breakdown import _fmt_bytes
 from prix.diagnostics.breakdown import breakdown
+from prix.runtime.tls import PartyLocal
 
-_SYM_TLS = threading.local()
+_SYM_TLS = PartyLocal()
 
 
 def _reset_compute_stats():
