@@ -103,7 +103,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_bert_base:begin -->
 | `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
 |---|---|---:|---:|---:|---:|---:|
-| `spline` | PriX Spline (single-DCF spline gates + Wave-indexed spline LUTs) | **564** | **0.43 GB** | 19.0 GB | **20.1 s** | 0.0003 |
+| `spline` | SplineX (single-DCF spline gates + Wave-indexed spline LUTs) | **564** | **0.43 GB** | 19.0 GB | **20.1 s** | 0.0003 |
 | `fusefss` | FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026) | 576 | 0.49 GB | 151.3 GB | 100.0 s | 0.0003 |
 | `wave` | 2-round Wave (Grotto DPF + DCF) | 672 | 0.78 GB | 25.5 GB | 36.0 s | 0.0002 |
 | `grotto` | Grotto one-DPF prefix-parity spline gates | 636 | 0.72 GB | 22.5 GB | 28.8 s | **0.0001** |
@@ -115,12 +115,12 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:fss_claim:begin -->
-- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, the `spline` preset needs **31% fewer rounds, 52% less online traffic, 20% smaller keys and 1.5× less CPU time** (block MAE 0.00027 vs. 0.0012).
+- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, SplineX (`spline`) needs **31% fewer rounds, 52% less online traffic, 20% smaller keys and 1.5× less CPU time** (block MAE 0.00027 vs. 0.0012).
 <!-- generated:fss_claim:end -->
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-| Benchmark | Metric | **PriX Spline** | **FuseFSS** | **Wave** | **Grotto** | **SIGMA** | **PriX Step** | **Curl** | **SHAFT** | **Poly** | **CrypTen** |
+| Benchmark | Metric | **SplineX** | **FuseFSS** | **Wave** | **Grotto** | **SIGMA** | **PriX Step** | **Curl** | **SHAFT** | **Poly** | **CrypTen** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **GeLU `(1,128,3072)`** | rounds / online 1P | 1 / 3.1 MB | 2 / 6.3 MB | 2 / 18.9 MB | 3 / 18.9 MB | 6 / 22.1 MB | 7 / 32.4 MB | 6 / 16.0 MB | 7 / 18.2 MB | 12 / 37.5 MB | 127 / 305.5 MB |
 | | key 1P (λ=128) / time / MAE | 374 MB / 0.45 s / 5.0e-04 | 7141 MB / 4.89 s / 9.9e-05 | 566 MB / 1.60 s / 4.4e-05 | 528 MB / 0.88 s / 6.2e-05 | 548 MB / 0.82 s / 7.6e-04 | 488 MB / 0.67 s / 1.1e-04 | 189 MB / 0.24 s / 4.4e-04 | 198 MB / 2.33 s / 9.8e-04 | 318 MB / 2.45 s / 9.1e-04 | 2548 MB / 4.14 s / 6.8e-01 |
@@ -168,7 +168,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 <!-- generated:fss_net:begin -->
 | Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| PriX Spline | 47 | 36 | 1.58 | 0.69 | 0.68 | 4.47 | 0.00027 |
+| SplineX | 47 | 36 | 1.58 | 0.69 | 0.68 | 4.47 | 0.00027 |
 | FuseFSS | 48 | 41 | 12.60 | 1.45 | 1.50 | 5.68 | 0.00027 |
 | Wave | 56 | 65 | 2.12 | 1.55 | 1.54 | 7.79 | 0.00017 |
 | Grotto | 53 | 60 | 1.88 | 1.12 | 1.15 | 6.94 | 8.6e-05 |
@@ -193,7 +193,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`prix/models/hf.py` and `benchmarks/model_registry.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | PriX Spline | FuseFSS | Wave | Grotto | SIGMA | PriX Step | Curl | SHAFT | Poly | CrypTen |
+| Model (layer 6) | max \|x\| | SplineX | FuseFSS | Wave | Grotto | SIGMA | PriX Step | Curl | SHAFT | Poly | CrypTen |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen3 0.6B | 6616 | 0.0004 | 0.00056 | 0.0016 | 0.00014 | 0.0041 | 0.0005 | **0.17** | **0.21** | **0.23** | **0.23** |
 | SmolLM2 135M | 747 | 0.0017 | 0.0037 | 0.0043 | 0.0005 | 0.0087 | 0.0016 | 0.083 | 0.041 | 0.034 | 0.0037 |
@@ -232,20 +232,20 @@ Single-request latency (`batch_size = 1`) leaves both XLA GEMM units and link ba
 <!-- generated:throughput_prefill:begin -->
 | Model | Preset | Link | B=1 ms/tok | B=1 tok/min | Peak (B, M) | Peak tok/min | Batch speedup | Pipe speedup | BW (Mbps / util) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `bert_base` | PriX Spline | LAN (10G) | 14.12 | 4,250.6 | (16, 1) | **5,097.8** | 1.20x | 1.00x | 192.5 (2%) |
-| `smollm2_135m` | PriX Spline | LAN (10G) | 8.60 | 6,978.5 | (4, 2) | **7,609.2** | 1.09x | 1.03x | 237.4 (2%) |
-| `bert_base` | PriX Spline | WAN (100M) | 42.65 | 1,406.8 | (16, 4) | **1,896.8** | 1.35x | 1.07x | 71.6 (72%) |
-| `smollm2_135m` | PriX Spline | WAN (100M) | 34.08 | 1,760.4 | (16, 4) | **2,393.6** | 1.36x | 1.06x | 74.7 (75%) |
+| `bert_base` | SplineX | LAN (10G) | 14.12 | 4,250.6 | (16, 1) | **5,097.8** | 1.20x | 1.00x | 192.5 (2%) |
+| `smollm2_135m` | SplineX | LAN (10G) | 8.60 | 6,978.5 | (4, 2) | **7,609.2** | 1.09x | 1.03x | 237.4 (2%) |
+| `bert_base` | SplineX | WAN (100M) | 42.65 | 1,406.8 | (16, 4) | **1,896.8** | 1.35x | 1.07x | 71.6 (72%) |
+| `smollm2_135m` | SplineX | WAN (100M) | 34.08 | 1,760.4 | (16, 4) | **2,393.6** | 1.36x | 1.06x | 74.7 (75%) |
 <!-- generated:throughput_prefill:end -->
 
 #### KV-cached autoregressive decode throughput (`tokens/min`)
 <!-- generated:throughput_decode:begin -->
 | Model | Preset | Link | B=1 s/tok | B=1 decode tok/min | Peak (B, M) | Peak decode tok/min | Prefill tok/min | Batch speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| `smollm2_block` | PriX Spline | LAN (10G) | 0.371 | 161.8 | (16, 1) | **1,603.8** | 8,474.4 | 9.91x |
-| `gpt2_block` | PriX Spline | LAN (10G) | 0.479 | 125.3 | (16, 1) | **1,274.4** | 4,372.6 | 10.17x |
-| `smollm2_block` | PriX Spline | WAN (100M) | 2.407 | 24.9 | (16, 2) | **226.3** | 2,427.4 | 9.08x |
-| `gpt2_block` | PriX Spline | WAN (100M) | 2.497 | 24.0 | (16, 1) | **198.8** | 1,439.8 | 8.28x |
+| `smollm2_block` | SplineX | LAN (10G) | 0.371 | 161.8 | (16, 1) | **1,603.8** | 8,474.4 | 9.91x |
+| `gpt2_block` | SplineX | LAN (10G) | 0.479 | 125.3 | (16, 1) | **1,274.4** | 4,372.6 | 10.17x |
+| `smollm2_block` | SplineX | WAN (100M) | 2.407 | 24.9 | (16, 2) | **226.3** | 2,427.4 | 9.08x |
+| `gpt2_block` | SplineX | WAN (100M) | 2.497 | 24.0 | (16, 1) | **198.8** | 1,439.8 | 8.28x |
 <!-- generated:throughput_decode:end -->
 
 ## 3. Private Training & Fine-Tuning
@@ -265,10 +265,10 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 <!-- generated:training_finetune:begin -->
 | Model | Regime | Preset | MPC acc (%) | Plain acc (%) | Rounds | Online MB (1P) | Key GB (1P) | s/step | Peak tok/min | Pipe speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bert_small` | LoRA | PriX Spline | 92.97 | 92.97 | 964 | 1811.9 | 66.3 | 217.544 | **286.6** | 1.01x |
+| `bert_small` | LoRA | SplineX | 92.97 | 92.97 | 964 | 1811.9 | 66.3 | 217.544 | **286.6** | 1.01x |
 | `bert_small` | LoRA | SIGMA | 92.97 | 92.97 | 1,118 | 2830.2 | 72.7 | 319.249 | **194.6** | 1.01x |
 | `bert_small` | LoRA | PriX Step | 92.97 | 92.97 | 1,742 | 2789.9 | 45.3 | 311.745 | **197.1** | 1.00x |
-| `bert_small` | Full | PriX Spline | 91.41 | 91.41 | 791 | 2070.5 | 82.0 | 245.199 | **255.9** | 1.02x |
+| `bert_small` | Full | SplineX | 91.41 | 91.41 | 791 | 2070.5 | 82.0 | 245.199 | **255.9** | 1.02x |
 | `bert_small` | Full | SIGMA | 82.81 | 91.41 | 945 | 3088.8 | 82.9 | 340.518 | **180.8** | 1.00x |
 | `bert_small` | Full | PriX Step | 91.41 | 91.41 | 1,460 | 3057.3 | 48.7 | 332.721 | **184.7** | 1.00x |
 <!-- generated:training_finetune:end -->

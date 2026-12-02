@@ -20,10 +20,15 @@ Figures produced (paper/figures/):
   (llm_fidelity)
 - fig_tradeoff.pdf: block error vs rounds and online link latency on
   BERT-base (benchmark_fss_modes)
+- fig_prix_tradeoff.pdf: 9-preset counterpart (without SplineX) for PriX
 - fig_tradeoff_prob.pdf: block error vs rounds, key size, and online link
   latency under cutoff-revealing TruncPr (*_prob) on BERT-base
+- fig_prix_tradeoff_prob.pdf: 9-preset counterpart (without SplineX) for PriX
+- fig_pareto.pdf: Block MAE vs compute time along 2^r resolution sweeps
+- fig_prix_pareto.pdf: 9-preset counterpart (without SplineX) for PriX
 - fig_trunc_prob.pdf: standard vs cutoff-revealing TruncPr (*_prob) dumbbell
   comparison (key size, rounds, online LAN/WAN latency) on BERT-base
+- fig_prix_trunc_prob.pdf: 9-preset counterpart (without SplineX) for PriX
 - fig3_crypten_speedup.pdf: PriX vs CrypTen per-block speedup (appendix)
 - fig6_real_weights.pdf: real-checkpoint layer error heatmap (real_weights)
 """
@@ -74,7 +79,7 @@ plt.rcParams.update(
 # Categorical hues in fixed order (validated reference palette), one per
 # preset; markers and line styles give a second, print-safe encoding.
 PRESETS = [
-    ("spline", "PriX Spline", "#2a78d6", "o", "-"),
+    ("spline", "SplineX", "#2a78d6", "o", "-"),
     ("fusefss", "FuseFSS", "#eb6834", "s", "--"),
     ("sigma", "SIGMA", "#1baf7a", "^", "-."),
     ("wave", "Wave", "#eda100", "v", ":"),
@@ -87,22 +92,24 @@ PRESETS = [
     ("poly", "Poly", "#6250d6", "X", ":"),
     ("crypten", "CrypTen", "#e34948", "*", "--"),
 ]
+PRESETS_NO_SPLINE = [p for p in PRESETS if p[0] != "spline"]
 PROB_PRESETS = [
     (f"{k}_prob", lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS
 ]
+PROB_PRESETS_NO_SPLINE = [p for p in PROB_PRESETS if p[0] != "spline_prob"]
 # Controls drawn in the depth figure only, in their base preset's colour.
 DEPTH_CONTROLS = [
     ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
     ("sigma_big", r"SIGMA, $8\times$ tables", "#1baf7a", "^", "--"),
-    ("spline_prob", r"PriX Spline, $\mathsf{TruncPr}$", "#2a78d6", "o", ":"),
+    ("spline_prob", r"SplineX, $\mathsf{TruncPr}$", "#2a78d6", "o", ":"),
 ]
 # High-contrast styling for the zoomed bias/resolution control panel (Fig. 3c).
 DEPTH_ABLATION_SPECS = [
     ("sigma", "SIGMA (left, 1x)", "#d95f02", "^", "-"),
     ("sigma_mid", "SIGMA (midpoint)", "#7570b3", "s", "--"),
     ("sigma_big", r"SIGMA ($8\times$ tables)", "#1b9e77", "D", "-."),
-    ("spline_prob", r"PriX Spline ($\mathsf{TruncPr}$)", "#e69f00", "v", ":"),
-    ("spline", "PriX Spline (ours)", "#2a78d6", "o", "-"),
+    ("spline_prob", r"SplineX ($\mathsf{TruncPr}$)", "#e69f00", "v", ":"),
+    ("spline", "SplineX (ours)", "#2a78d6", "o", "-"),
 ]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}
 PALETTE["baseline"] = "#444444"
@@ -293,7 +300,7 @@ def plot_fig6_real_weights():
     ]
 
     presets = [
-        ("spline", "PriX Spline"),
+        ("spline", "SplineX"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("grotto", "Grotto"),
@@ -676,7 +683,7 @@ def plot_fig_sweep():
     )
     rows = (
         ("FSS presets", fss_specs, ("(a)", "(b)")),
-        ("Non-FSS (+ PriX Spline)", nonfss_specs, ("(c)", "(d)")),
+        ("Non-FSS (+ SplineX)", nonfss_specs, ("(c)", "(d)")),
     )
     seen_handles = {}
     for r_idx, (row_tag, specs, panel_tags) in enumerate(rows):
@@ -1069,7 +1076,12 @@ def _plot_tradeoff_presets(
         return False
 
     if include_net is None:
-        include_net = filename in ("fig_tradeoff.pdf", "fig_tradeoff_prob.pdf")
+        include_net = filename in (
+            "fig_tradeoff.pdf",
+            "fig_tradeoff_prob.pdf",
+            "fig_prix_tradeoff.pdf",
+            "fig_prix_tradeoff_prob.pdf",
+        )
 
     net_backends = []
     if include_net:
@@ -1199,44 +1211,64 @@ def _plot_tradeoff_presets(
 
 
 def plot_fig_tradeoff():
-    """Block MAE vs rounds on BERT-base across all presets."""
+    """Block MAE vs rounds on BERT-base across all presets (incl. SplineX)."""
     return _plot_tradeoff_presets(PRESETS, "fig_tradeoff.pdf")
+
+
+def plot_fig_prix_tradeoff():
+    """Block MAE vs rounds on BERT-base across PriX's 9 built-in presets."""
+    return _plot_tradeoff_presets(PRESETS_NO_SPLINE, "fig_prix_tradeoff.pdf")
+
+
+_PROB_ROUNDS_OFFSETS = {
+    "spline_prob": (-10, 9),
+    "fusefss_prob": (-20, -13),
+    "grotto_prob": (7, -3),
+    "wave_prob": (-6, 8),
+    "step_prob": (7, -3),
+    "sigma_prob": (-26, -12),
+    "curl_prob": (7, -3),
+    "poly_prob": (-18, 7),
+    "shaft_prob": (-18, -12),
+    "crypten_prob": (-26, 7),
+}
+_PROB_KEY_OFFSETS = {
+    "spline_prob": (-28, -13),
+    "grotto_prob": (7, -3),
+    "fusefss_prob": (-42, -2),
+    "step_prob": (7, 4),
+    "wave_prob": (7, -10),
+    "sigma_prob": (7, -3),
+    "curl_prob": (7, -3),
+    "poly_prob": (-6, 7),
+    "shaft_prob": (-34, -3),
+    "crypten_prob": (-14, 7),
+}
 
 
 def plot_fig_tradeoff_prob():
     """Block MAE vs rounds, key size, and online LAN/WAN for *_prob."""
-    rounds_offsets = {
-        "spline_prob": (-10, 9),
-        "fusefss_prob": (-20, -13),
-        "grotto_prob": (7, -3),
-        "wave_prob": (-6, 8),
-        "step_prob": (7, -3),
-        "sigma_prob": (-26, -12),
-        "curl_prob": (7, -3),
-        "poly_prob": (-18, 7),
-        "shaft_prob": (-18, -12),
-        "crypten_prob": (-26, 7),
-    }
-    key_offsets = {
-        "spline_prob": (-28, -13),
-        "grotto_prob": (7, -3),
-        "fusefss_prob": (-42, -2),
-        "step_prob": (7, 4),
-        "wave_prob": (7, -10),
-        "sigma_prob": (7, -3),
-        "curl_prob": (7, -3),
-        "poly_prob": (-6, 7),
-        "shaft_prob": (-34, -3),
-        "crypten_prob": (-14, 7),
-    }
     return _plot_tradeoff_presets(
         PROB_PRESETS,
         "fig_tradeoff_prob.pdf",
         source_json="fss_ablation_cpu.json",
         include_net=True,
         require_net=True,
-        rounds_offsets=rounds_offsets,
-        key_offsets=key_offsets,
+        rounds_offsets=_PROB_ROUNDS_OFFSETS,
+        key_offsets=_PROB_KEY_OFFSETS,
+    )
+
+
+def plot_fig_prix_tradeoff_prob():
+    """Block MAE vs rounds, key size, and LAN/WAN for PriX 9 *_prob presets."""
+    return _plot_tradeoff_presets(
+        PROB_PRESETS_NO_SPLINE,
+        "fig_prix_tradeoff_prob.pdf",
+        source_json="fss_ablation_cpu.json",
+        include_net=True,
+        require_net=True,
+        rounds_offsets=_PROB_ROUNDS_OFFSETS,
+        key_offsets=_PROB_KEY_OFFSETS,
     )
 
 
@@ -1364,15 +1396,16 @@ def _draw_pareto_panel(ax, keys, curves, style):
     ax.tick_params(labelsize=7)
 
 
-def plot_fig_pareto():
+def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
     """Block MAE vs block time along each preset's resolution sweep (BERT-base).
 
     Rows (or side-by-side panels when only one hardware backend is available):
-    all five FSS presets and all five non-FSS presets. Table/piece-based
-    presets trace their 2^r resolution sweeps (`benchmarks/variants_sweep.py`)
-    with large filled markers at defaults; fixed-polynomial and iterative
-    non-FSS presets (`shaft`, `poly`, `crypten`) appear as single filled
-    markers at their defaults. Columns compare CPU and GPU time per block.
+    FSS presets (optionally including SplineX) and all five non-FSS presets.
+    Table/piece-based presets trace their 2^r resolution sweeps
+    (`benchmarks/variants_sweep.py`) with large filled markers at defaults;
+    fixed-polynomial and iterative non-FSS presets (`shaft`, `poly`,
+    `crypten`) appear as single filled markers at their defaults. Columns
+    compare CPU and GPU time per block.
     """
     cpu = _load_pareto_backend(
         "fss_pareto_cpu.json", "fss_modes_cpu.json", "CPU"
@@ -1386,8 +1419,13 @@ def plot_fig_pareto():
     if not backends:
         return False
     style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
+    fss_keys = (
+        PARETO_FSS
+        if include_spline
+        else tuple(k for k in PARETO_FSS if k != "spline")
+    )
     groups = (
-        ("FSS presets", PARETO_FSS),
+        ("FSS presets", fss_keys),
         ("Non-FSS presets", PARETO_NONFSS),
     )
     if len(backends) == 2:
@@ -1450,8 +1488,18 @@ def plot_fig_pareto():
                     loc="lower right" if c == 1 else "upper right",
                 )
     fig.tight_layout()
-    _save(fig, "fig_pareto.pdf")
+    _save(fig, filename)
     return True
+
+
+def plot_fig_pareto():
+    """Block MAE vs block time along 2^r sweeps (10 presets incl. SplineX)."""
+    return _plot_pareto(include_spline=True, filename="fig_pareto.pdf")
+
+
+def plot_fig_prix_pareto():
+    """Block MAE vs block time along 2^r sweeps (PriX 9 presets, no SplineX)."""
+    return _plot_pareto(include_spline=False, filename="fig_prix_pareto.pdf")
 
 
 TRUNC_PROB_FSS = ("spline", "fusefss", "wave", "grotto", "sigma")
@@ -1594,7 +1642,7 @@ def _dumbbell_log_axis(rows, getter, candidates, left_pad=0.72, right_pad=2.0):
     return tuple(ticks), (lo, hi)
 
 
-def plot_fig_trunc_prob():
+def _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf"):
     """Standard vs cutoff-revealing TruncPr (*_prob) dumbbell on BERT-base."""
     d = load_json("fss_ablation_cpu.json")
     lan = load_json("fss_net_lan_cpu.json")
@@ -1603,7 +1651,12 @@ def plot_fig_trunc_prob():
         return False
 
     meta = {k: (lab, col) for k, lab, col, _, _ in PRESETS}
-    ordered = list(TRUNC_PROB_FSS) + list(TRUNC_PROB_NONFSS)
+    fss_keys = (
+        TRUNC_PROB_FSS
+        if include_spline
+        else tuple(k for k in TRUNC_PROB_FSS if k != "spline")
+    )
+    ordered = list(fss_keys) + list(TRUNC_PROB_NONFSS)
     pairs = []
     for k in ordered:
         kp = f"{k}_prob"
@@ -1818,8 +1871,20 @@ def plot_fig_trunc_prob():
         columnspacing=1.4,
     )
     fig.tight_layout(rect=[0, 0, 1, 0.945], w_pad=0.9, h_pad=1.0)
-    _save(fig, "fig_trunc_prob.pdf")
+    _save(fig, filename)
     return True
+
+
+def plot_fig_trunc_prob():
+    """Standard vs TruncPr (*_prob) dumbbell (10 presets incl. SplineX)."""
+    return _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf")
+
+
+def plot_fig_prix_trunc_prob():
+    """Standard vs TruncPr (*_prob) dumbbell (PriX 9 presets, no SplineX)."""
+    return _plot_trunc_prob(
+        include_spline=False, filename="fig_prix_trunc_prob.pdf"
+    )
 
 
 FIGURES = {
@@ -1827,9 +1892,13 @@ FIGURES = {
     "fig_sweep.pdf": plot_fig_sweep,
     "fig_depth.pdf": plot_fig_depth,
     "fig_tradeoff.pdf": plot_fig_tradeoff,
+    "fig_prix_tradeoff.pdf": plot_fig_prix_tradeoff,
     "fig_tradeoff_prob.pdf": plot_fig_tradeoff_prob,
+    "fig_prix_tradeoff_prob.pdf": plot_fig_prix_tradeoff_prob,
     "fig_pareto.pdf": plot_fig_pareto,
+    "fig_prix_pareto.pdf": plot_fig_prix_pareto,
     "fig_trunc_prob.pdf": plot_fig_trunc_prob,
+    "fig_prix_trunc_prob.pdf": plot_fig_prix_trunc_prob,
     "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),
     "fig6_real_weights.pdf": lambda: (
         load_json("real_weights_cpu.json") is not None

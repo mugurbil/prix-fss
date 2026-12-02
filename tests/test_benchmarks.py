@@ -1062,6 +1062,7 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
                         "lora": {
                             "test_acc": 0.83,
                             "online_bytes_1p": 4_100_000.0,
+                            "key_bytes_1p_l128": 12_500_000_000.0,
                             "time_s": 0.35,
                             "peak_tokens_per_min": 28_000.0,
                             "pipeline_speedup": 1.25,
@@ -1091,7 +1092,7 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     }
     tex = tt.render_finetune(d)
     assert (
-        "PriX Spline" in tex
+        "SplineX" in tex
         and "SIGMA" in tex
         and "PriX Step" in tex
         and "LoRA" in tex
@@ -1099,7 +1100,7 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     assert "48,000" in tex and "980" in tex and "12.5" in tex
     assert "1.45$\\times$" in tex
     md = tt.render_finetune_md(d)
-    assert "| `tiny_bert` | LoRA | PriX Spline |" in md
+    assert "| `tiny_bert` | LoRA | SplineX |" in md
     assert "| `tiny_bert` | LoRA | PriX Step |" in md
     mac = tt.finetune_macros(d)
     assert mac["FtTinyBertLoraSplineAcc"] == "84.00"
@@ -1109,11 +1110,19 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     assert mac["FtStepLoraAcc"] == "84.00"
     assert mac["FtStepVsSplineOnlineX"] == "2.0"
     assert mac["FtSplineVsStepKeyX"] == "2.0"
+    assert mac["FtSigmaVsStepKeyX"] == "2.0"
+    assert mac["FtStepVsSigmaOnlineX"] == "1.2"
     assert "FtNet" in mac
 
     p, td = _run_make_tables(tmp_path, {"training_finetune_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
     assert (td / "training_finetune.tex").exists()
+    prix_ft_tex = (td / "prix_training_finetune.tex").read_text()
+    assert (
+        "SIGMA" in prix_ft_tex
+        and "PriX Step" in prix_ft_tex
+        and "SplineX" not in prix_ft_tex
+    )
 
     bad = {
         **d,
@@ -1276,6 +1285,18 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
     assert p.returncode == 0, p.stderr
     assert (td / "throughput_prefill.tex").exists()
     assert (td / "throughput_decode.tex").exists()
+    assert not (td / "prix_throughput_prefill.tex").exists()
+    assert not (td / "prix_throughput_decode.tex").exists()
+
+    d_both = {**d, "step": d["spline"]}
+    with_step = tmp_path / "with_step"
+    with_step.mkdir()
+    p2, td2 = _run_make_tables(with_step, {"throughput_cpu_test.json": d_both})
+    assert p2.returncode == 0, p2.stderr
+    prix_pre = (td2 / "prix_throughput_prefill.tex").read_text()
+    prix_dec = (td2 / "prix_throughput_decode.tex").read_text()
+    assert "PriX Step" in prix_pre and "SplineX" not in prix_pre
+    assert "PriX Step" in prix_dec and "SplineX" not in prix_dec
 
     with pytest.raises(provenance.ProvenanceError, match="_env"):
         ttp.render_prefill({"spline": {"nets": {}}})
@@ -1998,7 +2019,7 @@ def test_glue_merge_shards_and_tables(tmp_path):
         0.5,
     ]
     body = tables_glue.render(doc)
-    assert "MRPC" in body and "PriX Spline" in body and "\\\\" in body
+    assert "MRPC" in body and "SplineX" in body and "\\\\" in body
     assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["spline"][
         "layer_nmae_all"
     ] == [0.1, 0.2]
@@ -3967,13 +3988,24 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     tex = (td / "decomp_external.tex").read_text()
     for token in ("SIGMA", "FuseFSS", "Curl", "SHAFT", "Impl."):
         assert token in tex
-    assert r"PriX \texttt{spline}" in tex
+    assert "SplineX" in tex
+    prix_tex = (td / "prix_decomp_external.tex").read_text()
+    for token in ("SIGMA", "FuseFSS", "Curl", "SHAFT", "Impl."):
+        assert token in prix_tex
+    assert "SplineX" not in prix_tex and "deferred shift" not in prix_tex
+    assert all(
+        r"Official FuseFSS (\texttt{spline}" in line
+        for line in prix_tex.splitlines()
+        if "spline" in line.lower()
+    )
     nums_txt = (td / "numbers.tex").read_text()
     macros = {}
     for line in nums_txt.splitlines():
         if line.startswith(r"\resdef{"):
             k, v = line[len(r"\resdef{") : -1].split("}{", 1)
             macros[k] = v
+    assert macros["SysDecompSigmaImplRoundsX"] == "7.8"
+    assert macros["SysDecompCurlImplCpuX"] == "4.0"
     assert (
         r"7.8$\times$ / 1.0$\times$ / 1.7$\times$ (\textbf{13.1$\times$})"
         in tex
@@ -4272,7 +4304,7 @@ def test_paper_api_listings_run(tmp_path):
     err = json.loads(out.read_text())
     # Fixed-point tolerances per preset on a 2-layer MLP with a LayerNorm.
     tol = {
-        "spline": 5e-3,
+        "step": 1e-2,
         "sigma": 5e-2,
         "curl": 0.1,
         "shaft": 5e-2,
@@ -4580,7 +4612,17 @@ def test_hardware_and_compile_tables(tmp_path):
                 "cache_speedup_x": 8.0,
                 "cache_mb": 42.5,
                 "_env": env_cpu,
-            }
+            },
+            "step/bert_base": {
+                "mode": "step",
+                "model": "bert_base",
+                "cold_s": 16.0,
+                "warm_cache_s": 2.0,
+                "steady_s": 0.88,
+                "cache_speedup_x": 8.0,
+                "cache_mb": 38.0,
+                "_env": env_cpu,
+            },
         },
         "_env": env_cpu,
     }
@@ -4598,6 +4640,9 @@ def test_hardware_and_compile_tables(tmp_path):
     assert r"\texttt{int8}" in hw_tex and r"\texttt{f64}" in hw_tex
     comp_tex = (td / "compile.tex").read_text()
     assert r"\texttt{spline}" in comp_tex and r"\texttt{bert\_base}" in comp_tex
+    prix_comp_tex = (td / "prix_compile.tex").read_text()
+    assert r"\texttt{step}" in prix_comp_tex
+    assert r"\texttt{spline}" not in prix_comp_tex
     nums = (td / "numbers.tex").read_text()
     assert r"\resdef{HwTpuBlockS}{0.14}" in nums
     assert r"\resdef{HwTpuHeteroBlockS}{0.45}" in nums
@@ -5310,16 +5355,16 @@ def test_plot_tradeoff_aliases_extrapolated_and_tput_macros(
     # 2. prix.tex throughput decode macros match tables_throughput.macros()
     prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
     for key in (
-        "TputDecSmollmTwoBlockSplineLanPeakTokMin",
-        "TputDecSmollmTwoBlockSplineWanPeakTokMin",
-        "TputDecSmollmTwoBlockSplineWanBatchX",
+        "TputDecSmollmTwoBlockStepLanPeakTokMin",
+        "TputDecSmollmTwoBlockStepWanPeakTokMin",
+        "TputDecSmollmTwoBlockStepWanBatchX",
     ):
         assert f"\\res{{{key}}}" in prix_tex
     assert ttp._camel("smollm2_block") == "SmollmTwoBlock"
     # The registered name (after make_tables.macro) is the one prix.tex uses.
     monkeypatch.setattr(mt, "MACROS", {})
-    mt.macro(f"TputDec{ttp._camel('smollm2_block')}SplineLanPeakTokMin", "1")
-    assert "TputDecSmollmTwoBlockSplineLanPeakTokMin" in mt.MACROS
+    mt.macro(f"TputDec{ttp._camel('smollm2_block')}StepLanPeakTokMin", "1")
+    assert "TputDecSmollmTwoBlockStepLanPeakTokMin" in mt.MACROS
 
     # 3. run_studies.sh passes --skip-micro
     rs_src = open(os.path.join(BENCH, "run_studies.sh")).read()
@@ -5619,10 +5664,18 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     assert not any(ax.texts for ax in fig.axes)
     fss_labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
     nonfss_labels = [t.get_text() for t in fig.axes[1].get_legend().get_texts()]
-    assert fss_labels == ["PriX Spline", "Grotto", "FuseFSS", "SIGMA", "Wave"]
+    assert fss_labels == ["SplineX", "Grotto", "FuseFSS", "SIGMA", "Wave"]
     assert nonfss_labels == ["PriX Step", "Curl", "SHAFT", "Poly", "CrypTen"]
-    assert "PriX Spline" not in nonfss_labels
+    assert "SplineX" not in nonfss_labels
     plt.close(fig)
+
+    assert plot_paper.plot_fig_prix_pareto() is True
+    pname, pfig = saved[-1]
+    assert pname == "fig_prix_pareto.pdf"
+    pfss_labels = [t.get_text() for t in pfig.axes[0].get_legend().get_texts()]
+    assert pfss_labels == ["Grotto", "FuseFSS", "SIGMA", "Wave"]
+    assert "SplineX" not in pfss_labels
+    plt.close(pfig)
 
     # 2) CPU + GPU -> 2x2 layout (CPU left, GPU online right).
     files_both = dict(files_cpu, **{"fss_pareto_gpu_online.json": gpu_pareto})
@@ -5734,6 +5787,15 @@ def test_plot_fig_tradeoff_cpu_and_gpu_layouts(tmp_path, monkeypatch):
         "(d) Online WAN (CPU)",
     ]
     plt.close(fig)
+
+    assert plot_paper.plot_fig_prix_tradeoff() is True
+    pname, pfig = saved[-1]
+    assert pname == "fig_prix_tradeoff.pdf"
+    assert len(pfig.axes) == 4
+    assert all(
+        "SplineX" not in t.get_text() for ax in pfig.axes for t in ax.texts
+    )
+    plt.close(pfig)
 
     # 2) CPU + GPU -> 2x3: CPU LAN/WAN top row, key-size + GPU LAN/WAN bottom.
     files_both = dict(
@@ -5881,6 +5943,15 @@ def test_plot_fig_tradeoff_prob_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     ]
     plt.close(fig)
 
+    assert plot_paper.plot_fig_prix_tradeoff_prob() is True
+    pname, pfig = saved[-1]
+    assert pname == "fig_prix_tradeoff_prob.pdf"
+    assert len(pfig.axes) == 4
+    assert all(
+        "SplineX" not in t.get_text() for ax in pfig.axes for t in ax.texts
+    )
+    plt.close(pfig)
+
     # 2) CPU + GPU -> 2x3: CPU LAN/WAN top row, key-size + GPU LAN/WAN bottom.
     files_both = dict(
         files_cpu,
@@ -6001,3 +6072,22 @@ def test_plot_fig_trunc_prob_renders_and_skips(monkeypatch):
     ]
     assert len(fig.axes[0].get_yticks()) == 4
     plt.close(fig)
+
+    assert plot_paper.plot_fig_prix_trunc_prob() is True
+    pname, pfig = saved[-1]
+    assert pname == "fig_prix_trunc_prob.pdf"
+    assert len(pfig.axes) == 4
+    yt_labs = [t.get_text() for t in pfig.axes[0].get_yticklabels()]
+    assert "SplineX" not in " ".join(yt_labs)
+    assert len(pfig.axes[0].get_yticks()) == 3
+    plt.close(pfig)
+
+
+def test_paper_manuscript_untangling():
+    """PriX and SplineX form a strict DAG without spline/citation leakage."""
+    prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    spline_tex = open(os.path.join(ROOT, "paper", "spline.tex")).read()
+    assert "spline" not in prix_tex.lower()
+    assert "ugurbil2026spline" not in prix_tex
+    assert "ugurbil2026prix" in spline_tex
+    assert "SplineX" in spline_tex

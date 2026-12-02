@@ -88,7 +88,7 @@ OP_ROWS = [
     ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)"),
 ]
 FSS_COLS = [
-    ("spline", "PriX Spline", r'\texttt{mode="spline"}'),
+    ("spline", "SplineX", r'\texttt{mode="spline"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("grotto", "Grotto", r'\texttt{mode="grotto"}'),
@@ -144,7 +144,7 @@ def md_fss_claims():
         f"{tx:.1f}× less CPU time"
     )
     readme = (
-        f"- **Accurate and cheap.** On a BERT-base block the `spline` preset "
+        f"- **Accurate and cheap.** On a BERT-base block SplineX (`spline`) "
         f"needs {parts} than SIGMA, with lower block error (MAE "
         f"{mae_f:.2g} vs. {mae_s:.2g}) "
         f"([details](docs/benchmarks.md))."
@@ -153,7 +153,7 @@ def md_fss_claims():
     docs = (
         f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
-        f"paper). Against `sigma`, the `spline` preset needs **{parts}** "
+        f"paper). Against `sigma`, SplineX (`spline`) needs **{parts}** "
         f"(block MAE {mae_f:.2g} vs. {mae_s:.2g})."
     )
     return readme, docs
@@ -1182,7 +1182,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         # f=12: 1,072 B), so `sigma` is the preset compared here.
         macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
-        ("spline", "PriX Spline"),
+        ("spline", "SplineX"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("grotto", "Grotto"),
@@ -1194,6 +1194,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         ("crypten", "CrypTen"),
     ]
     tex_rows = []
+    prix_tex_rows = []
     gpu_on = _load_matching_online(
         d, "fss_modes_gpu_online.json", same_cpu=False
     )
@@ -1264,6 +1265,8 @@ def fss_tables(d, d_online=None, net_runs=None):
             f"{net_cols}{gpu_t_str} & {mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
+        if k != "spline":
+            prix_tex_rows.append(row_s)
     if "spline" in off_times and "sigma" in off_times:
         macro(
             "SplineVsSigmaOfflineTimeX",
@@ -1300,10 +1303,15 @@ def fss_tables(d, d_online=None, net_runs=None):
         os.path.join(TABLES, "fss_bert_base.tex"),
         tabular(fss_colspec, fss_header + "\n".join(tex_rows) + "\n"),
     )
+    if prix_tex_rows:
+        write(
+            os.path.join(TABLES, "prix_bert_base.tex"),
+            tabular(fss_colspec, fss_header + "\n".join(prix_tex_rows) + "\n"),
+        )
     # docs/benchmarks.md block
     desc = {
         "spline": (
-            "PriX Spline (single-DCF spline gates + Wave-indexed spline LUTs)"
+            "SplineX (single-DCF spline gates + Wave-indexed spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
         "grotto": "Grotto one-DPF prefix-parity spline gates",
@@ -1378,7 +1386,7 @@ def fss_ablation_table(d):
     if entries and not guard("tab:ablation", entries):
         return
     keys = [
-        ("spline", r"PriX Spline (\texttt{spline})"),
+        ("spline", r"SplineX (\texttt{spline})"),
         (
             "spline_narrow",
             r"activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow})",
@@ -1821,6 +1829,7 @@ def dealer_tables(d):
             f"{r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |"
         )
     tex_rows = []
+    prix_tex_rows = []
     for key, v in d.items():
         if key.startswith("_") or "secure" not in v:
             continue
@@ -1841,6 +1850,8 @@ def dealer_tables(d):
             f"{int(r['rounds'])} \\\\"
         )
         tex_rows.append(row_s)
+        if mode_label != "spline":
+            prix_tex_rows.append(row_s)
     dealer_hdr = (
         "\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & "
         "\\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & "
@@ -1851,6 +1862,11 @@ def dealer_tables(d):
         os.path.join(TABLES, "dealer.tex"),
         tabular("llrrrrrr", dealer_hdr + "\n".join(tex_rows)),
     )
+    if prix_tex_rows:
+        write(
+            os.path.join(TABLES, "prix_dealer.tex"),
+            tabular("llrrrrrr", dealer_hdr + "\n".join(prix_tex_rows)),
+        )
     host_display = env.get("host", "linux-workstation")
     if any(
         sub in host_display.lower() for sub in ("google", "corp", "internal")
@@ -2123,7 +2139,7 @@ def write_provenance():
 
 
 RING_MODES = [
-    ("spline", "PriX Spline"),
+    ("spline", "SplineX"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
@@ -2229,7 +2245,7 @@ def ring_sweep_tables(d):
 
 
 NET_VARIANTS = [
-    ("spline", "PriX Spline"),
+    ("spline", "SplineX"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
@@ -2351,7 +2367,7 @@ MODERN_ROWS = [
     ("smollm2_135m_full", "SmolLM2 135M, 30 layers"),
 ]
 MODERN_COLS = [
-    ("spline", "PriX Spline"),
+    ("spline", "SplineX"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
@@ -2425,7 +2441,7 @@ RW_MODELS = [
     ("vit_b16", "ViT-B/16"),
 ]
 RW_VARIANTS = [
-    ("spline", "PriX Spline"),
+    ("spline", "SplineX"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
@@ -2527,7 +2543,7 @@ PRG_CONFIGS = [
     ("chacha20", "ChaCha20"),
 ]
 PRG_VARIANTS = [
-    ("spline", "PriX Spline"),
+    ("spline", "SplineX"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
@@ -2829,7 +2845,7 @@ def moe_tables():
         )
         e = rw["moonlight_16b"]["1"]
         vcols = [
-            ("spline", "PriX Spline"),
+            ("spline", "SplineX"),
             ("fusefss", "FuseFSS"),
             ("grotto", "Grotto"),
             ("sigma", "SIGMA"),
@@ -2950,6 +2966,12 @@ def finetuning_tables(d, name="training_finetune_cpu.json"):
         os.path.join(TABLES, "training_finetune.tex"),
         tabular(tables_training.FINETUNE_COLSPEC, rows),
     )
+    prix_rows = tables_training.render_finetune(d, exclude_modes=("spline",))
+    if prix_rows:
+        write(
+            os.path.join(TABLES, "prix_training_finetune.tex"),
+            tabular(tables_training.FINETUNE_COLSPEC, prix_rows),
+        )
     return md
 
 
@@ -2989,6 +3011,18 @@ def throughput_tables(d, name="throughput_cpu.json"):
         write(
             os.path.join(TABLES, "throughput_decode.tex"),
             tabular(tables_throughput.DECODE_COLSPEC, dec_rows),
+        )
+    prix_pre = tables_throughput.render_prefill(d, exclude_modes=("spline",))
+    if prix_pre:
+        write(
+            os.path.join(TABLES, "prix_throughput_prefill.tex"),
+            tabular(tables_throughput.PREFILL_COLSPEC, prix_pre),
+        )
+    prix_dec = tables_throughput.render_decode(d, exclude_modes=("spline",))
+    if prix_dec:
+        write(
+            os.path.join(TABLES, "prix_throughput_decode.tex"),
+            tabular(tables_throughput.DECODE_COLSPEC, prix_dec),
         )
     return pre_md or None, dec_md or None
 
@@ -3160,6 +3194,28 @@ def multidevice_tables(d=None):
         os.path.join(TABLES, "multidevice.tex"),
         tabular("llrrrrr", header + "\n".join(body_rows) + "\n"),
     )
+    prix_mode_key = next(
+        (k for k in ("sigma", "step") if isinstance(d.get(k), dict)),
+        None,
+    ) or next(
+        (
+            k
+            for k, v in d.items()
+            if not k.startswith("_") and k != "spline" and isinstance(v, dict)
+        ),
+        None,
+    )
+    if prix_mode_key:
+        prix_entries = _collect_multidevice_entries(d, prix_mode_key)
+        if guard("tab:prix_multidevice", prix_entries):
+            prix_rows = _render_multidevice_mode(
+                d[prix_mode_key], prefix="Prix"
+            )
+            if prix_rows:
+                write(
+                    os.path.join(TABLES, "prix_multidevice.tex"),
+                    tabular("llrrrrr", header + "\n".join(prix_rows) + "\n"),
+                )
     return True
 
 
@@ -3333,6 +3389,7 @@ def compile_tables(docs=None):
         0,
     )
     rows = []
+    prix_rows = []
     for idx, ((fn, d), (_, dev_tag)) in enumerate(
         zip(items, item_ids, strict=True)
     ):
@@ -3354,11 +3411,14 @@ def compile_tables(docs=None):
             )
             cmb = float(r.get("cache_mb", 0.0))
             prefix = f"{backend_lbl} & " if multi else ""
-            rows.append(
+            row_s = (
                 f"{prefix}\\texttt{{{mode}}} & \\texttt{{{model}}} & "
                 f"{cold:.2f} & {warm:.2f} & {steady:.2f} & "
                 f"{sp:.1f}$\\times$ & {cmb:.1f} \\\\"
             )
+            rows.append(row_s)
+            if r.get("mode") != "spline":
+                prix_rows.append(row_s)
             tag = _dw(
                 "".join(
                     p.title()
@@ -3403,6 +3463,11 @@ def compile_tables(docs=None):
         os.path.join(TABLES, "compile.tex"),
         tabular(colspec, hdr + "\n".join(rows) + "\n"),
     )
+    if prix_rows:
+        write(
+            os.path.join(TABLES, "prix_compile.tex"),
+            tabular(colspec, hdr + "\n".join(prix_rows) + "\n"),
+        )
     return True
 
 
@@ -3762,6 +3827,20 @@ def decomp_external_table():
     for k, v in macros.items():
         macro(k, v)
     write(os.path.join(TABLES, "decomp_external.tex"), tex)
+    prix_tex, prix_macros = tf.decomp_external_rows(
+        prix_cpu,
+        sigma_cpu,
+        fusefss_cpu,
+        pytorch_cpu=pytorch_cpu,
+        prix_gpu=prix_gpu,
+        sigma_gpu=official_gpu.get("sigma"),
+        fusefss_gpu=official_gpu.get("fusefss"),
+        pytorch_gpu=pytorch_gpu,
+        include_spline=False,
+    )
+    for k, v in prix_macros.items():
+        macro(k, v)
+    write(os.path.join(TABLES, "prix_decomp_external.tex"), prix_tex)
     prov_row(
         table,
         "run_studies.sh fss_baselines / compare_fss_baselines.py",

@@ -34,7 +34,7 @@ MODE_ORDER = (
     "crypten",
 )
 MODE_NAMES = {
-    "spline": "PriX Spline",
+    "spline": "SplineX",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "grotto": "Grotto",

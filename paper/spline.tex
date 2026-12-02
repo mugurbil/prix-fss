@@ -25,7 +25,7 @@
     linkcolor=blue!70!black,
     citecolor=blue!70!black,
     urlcolor=blue!70!black,
-    pdftitle={PriX: Accurate Private Transformers with Piece-Independent Spline Gates},
+    pdftitle={SplineX: Accurate Private Transformers with Piece-Independent Spline Gates},
     pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi}
 }
 
@@ -91,7 +91,7 @@
   \end{figure}
 }
 
-\title{\textbf{PriX: Accurate Private Transformers with Piece-Independent Spline Gates}}
+\title{\textbf{SplineX: Accurate Private Transformers with Piece-Independent Spline Gates}}
 
 \ifanon
 \author{Anonymous Submission}
@@ -128,12 +128,12 @@
 Protocols for the nonlinear layers of transformers under secure (2+1)-party computation, two computing parties aided by a dealer, are validated on single operators or shallow models, each in its own codebase with its own fixed-point conventions.
 On whole released checkpoints they meet inputs they were not designed for: the arguments of the normalization layers alone span \res{RangeNormOrders} orders of magnitude, outside most prior tables, and where inputs are in range, piecewise-constant tables are too coarse to preserve a deep model's predictions; part of their error is a bias with the sign of the function's slope.
 
-We present \texttt{spline}, a (2+1)-party protocol suite that evaluates activations and $\exp$ with spline gates that open the masked input once and whose key size is independent of the number of pieces, and $x^{-1/2}$ and $1/x$ with two-round exact-grid power gates up to $2^{16}$, with simulation-based security proofs.
-On a BERT-base block under the same standard $\Pi^{\text{ARS}}$ truncation, \texttt{spline} needs \res{SplineVsSigmaRoundsPct}\% fewer rounds, \res{SplineVsSigmaOnlinePct}\% less online traffic and \res{SplineVsSigmaKeyCmp} keys than SIGMA at \res{SplineVsSigmaMaeX}$\times$ lower error, with outputs that do not depend on the masks (under Curl's cutoff-revealing functionality in \texttt{spline\_prob}, \res{SplineProbVsSigmaRoundsPct}\% fewer rounds and \res{SplineProbVsSigmaKeyCmp} keys), and against SIGMA with $8\times$ tables matching \texttt{spline}'s resolution (\texttt{sigma\_big}), \texttt{spline} needs \res{SplineVsSigmaBigRoundsPct}\% fewer rounds, \res{SplineVsSigmaBigOnlinePct}\% less online traffic, \res{SplineVsSigmaBigKeyCmp} keys, and \res{SplineVsSigmaBigTimeX}$\times$ less block time.
-On SmolLM2-135M end to end, \texttt{spline} agrees with plaintext on \res{LlmSmolSplineAgree}\% of next-token predictions.
+We present \textbf{SplineX} (implemented as the \texttt{spline} preset in PriX), a (2+1)-party protocol suite that evaluates activations and $\exp$ with spline gates that open the masked input once and whose key size is independent of the number of pieces, and $x^{-1/2}$ and $1/x$ with two-round exact-grid power gates up to $2^{16}$, with simulation-based security proofs.
+On a BERT-base block under the same standard $\Pi^{\text{ARS}}$ truncation, SplineX needs \res{SplineVsSigmaRoundsPct}\% fewer rounds, \res{SplineVsSigmaOnlinePct}\% less online traffic and \res{SplineVsSigmaKeyCmp} keys than SIGMA at \res{SplineVsSigmaMaeX}$\times$ lower error, with outputs that do not depend on the masks (under Curl's cutoff-revealing functionality in \texttt{spline\_prob}, \res{SplineProbVsSigmaRoundsPct}\% fewer rounds and \res{SplineProbVsSigmaKeyCmp} keys), and against SIGMA with $8\times$ tables matching SplineX's resolution (\texttt{sigma\_big}), SplineX needs \res{SplineVsSigmaBigRoundsPct}\% fewer rounds, \res{SplineVsSigmaBigOnlinePct}\% less online traffic, \res{SplineVsSigmaBigKeyCmp} keys, and \res{SplineVsSigmaBigTimeX}$\times$ less block time.
+On SmolLM2-135M end to end, SplineX agrees with plaintext on \res{LlmSmolSplineAgree}\% of next-token predictions.
 
-To compare on equal terms, we implement \texttt{spline} and eight prior protocol families in PriX, one JAX/XLA framework, check each reimplementation against its unmodified official artifact (SIGMA, FuseFSS, Curl, and SHAFT, plus 3PC PUMA on GLUE), and factor each end-to-end difference into an implementation factor (the artifact against PriX's preset for the same protocol) and a protocol factor (that preset against \texttt{spline}): against official SIGMA CPU (\texttt{sytorch}) on BERT-base, rounds change by \res{DecompSigmaTotRoundsX} (\res{DecompSigmaImplRoundsX} from batching \texttt{sytorch}'s sequential attention heads, which SIGMA's CUDA \texttt{gpuMHA} already batches, and \res{DecompSigmaProtRoundsX} from the \texttt{spline} gates) and key size by \res{DecompSigmaTotKeyX} (\res{DecompSigmaProtKeyX} from the protocol), with factors above one favoring PriX.
-The comparison also uncovers input-recovery flaws in the released FuseFSS and SHAFT artifacts, for which PriX provides repaired versions.
+To compare on equal terms, we implement SplineX as a plugin inside PriX~\cite{ugurbil2026prix}, an open-source JAX/XLA MPC framework hosting nine existing protocol families, check each baseline against its unmodified official artifact (SIGMA, FuseFSS, Curl, and SHAFT, plus 3PC PUMA on GLUE), and extend PriX's implementation-factor chains into an implementation factor (the artifact against PriX's preset for the same protocol) times a protocol factor (that preset against SplineX): against official SIGMA CPU (\texttt{sytorch}) on BERT-base, rounds change by \res{DecompSigmaTotRoundsX} (\res{DecompSigmaImplRoundsX} from PriX's batching of \texttt{sytorch}'s sequential attention heads, which SIGMA's CUDA \texttt{gpuMHA} already batches, and \res{DecompSigmaProtRoundsX} from SplineX's gates) and key size by \res{DecompSigmaTotKeyX} (\res{DecompSigmaProtKeyX} from the protocol), with factors above one favoring the right.
+The comparison also uncovers input-recovery flaws in the released FuseFSS and SHAFT artifacts, which we disclose and patch.
 \end{abstract}
 
 %======================================================================
@@ -151,30 +151,30 @@ The papers validate them on single operators, on random inputs, or on shallow mo
 Two questions are therefore open: do the approximations stay accurate inside whole models with released weights, and when one system beats another, how much comes from the cryptographic protocol and how much from runtime engineering?
 
 \paragraph{What we find on accuracy.}
-We evaluate ten protocol families on one fixed-point substrate (\S\ref{sec:substrate}), verify them against released artifacts (\S\ref{sec:eval_fidelity}), and measure the inputs checkpoints feed to each nonlinearity (\S\ref{sec:diagnosis}):
+We evaluate SplineX alongside PriX's nine existing protocol families~\cite{ugurbil2026prix} on one fixed-point substrate (\S\ref{sec:substrate}), verify baselines against released artifacts (\S\ref{sec:eval_fidelity}), and measure the inputs checkpoints feed to each nonlinearity (\S\ref{sec:diagnosis}):
 \begin{itemize}
     \item \textbf{Range.} Normalization row variances span \res{RangeNormOrders} orders of magnitude (up to $\res{RangeNormGemmaThreeMax}$ in Gemma~3), and activations and attention logits leave intervals assumed by bounded tables and Newton iterations, causing divergence; SIGMA's floating-point $x^{-1/2}$ table covers all positive inputs.
     \item \textbf{Resolution.} Left-sampled piecewise-constant tables suffer a first-order bias with the sign of $g'$ that accumulates across layers (Proposition~\ref{prop:spline}). Midpoint sampling removes bias but leaves first-order worst-case error; finer tables (\texttt{sigma\_big}) or higher-order spline pieces remove both (\S\ref{sec:eval_depth}).
 \end{itemize}
 
 \paragraph{What we build.}
-PriX's \texttt{spline} preset eliminates both failure modes with fewer rounds and less traffic than SIGMA under standard $\Pi^{\text{ARS}}$ truncation (\S\ref{sec:eval_ablation}):
+\textbf{SplineX} (registered as the \texttt{spline} preset in PriX~\cite{ugurbil2026prix}) eliminates both failure modes with fewer rounds and less traffic than SIGMA under standard $\Pi^{\text{ARS}}$ truncation (\S\ref{sec:eval_ablation}):
 \begin{itemize}
     \item GeLU, SiLU, and $\exp$ use degree-1 spline gates (\S\ref{sec:spline_gate}) with one opening at full precision and one shared vector DCF, yielding mask-independent outputs and piece-count-independent keys.
     \item $x^{-1/2}$ and $1/x$ use two-round exact-grid spline gates accurate to $10^{-5}$ relative error up to $2^{16}$ (\S\ref{sec:power_gates}), paired with a public per-layer prescale calibrated on disjoint data.
     \item Lookup tables (e.g., \texttt{log}, \texttt{sqrt}, \texttt{table} ablation) store independent Chebyshev-node line fits (\texttt{spline\_lut}) rather than $\text{bior}(5,3)$ filter banks, avoiding cross-bin ringing.
 \end{itemize}
-All presets run under PriX's PyTorch/JAX-compatible Python API~\cite{ugurbil2026prix}.
+SplineX builds as a modular plugin inside PriX's PyTorch/JAX framework~\cite{ugurbil2026prix}.
 
 \paragraph{Implementation vs.\ protocol gains.}
-To separate system engineering from cryptography (\S\ref{sec:eval_decomp}, Table~\ref{tab:decomp}), we factor end-to-end differences against unmodified 2PC artifacts into $\text{Artifact } X \xrightarrow{\text{Impl.\ }\Delta} \text{PriX }\texttt{mode=}x \xrightarrow{\text{Prot.\ }\Delta} \text{PriX }\texttt{spline}$ (factors $>1\times$ favor the right), explicitly flagging where upstream and PriX presets differ on truncation or masking.
+To separate system engineering from cryptography (\S\ref{sec:eval_decomp}, Table~\ref{tab:decomp}), we extend PriX's implementation-factor chains~\cite{ugurbil2026prix} into $\text{Artifact } X \xrightarrow{\text{Impl.\ }\Delta} \text{PriX (\texttt{mode=}x)} \xrightarrow{\text{Prot.\ }\Delta} \text{SplineX}$ (factors $>1\times$ favor the right), explicitly flagging where upstream and PriX presets differ on truncation or masking.
 
 \paragraph{Contributions.}
 \begin{enumerate}
-    \item Two FSS protocols forming \texttt{spline} with simulation proofs: a 1-round vector-DCF spline gate whose key is independent of piece count and function, and 2-round exact-grid power gates ($x^{-1/2}$, $1/x$). We evaluate \texttt{spline} against SIGMA at published, common, $\mathsf{TruncPr}$, and equal-resolution settings.
+    \item Two FSS protocols forming \textbf{SplineX} with simulation proofs: a 1-round vector-DCF spline gate whose key is independent of piece count and function, and 2-round exact-grid power gates ($x^{-1/2}$, $1/x$). We evaluate SplineX against SIGMA at published, common, $\mathsf{TruncPr}$, and equal-resolution settings.
     \item Whole-model diagnosis across six checkpoints, BERT-base on GLUE, SmolLM2-135M, and Qwen3-0.6B: real-input ranges, bias vs.\ resolution decomposition, and single-change attribution.
-    \item Equal-substrate evaluation of ten protocol families, decomposing CPU/GPU implementation vs.\ protocol factors against official SIGMA, FuseFSS, Curl, and SHAFT artifacts (plus 3PC PUMA on GLUE).
-    \item Artifact security audit uncovering (and repairing in PriX) key-based input recovery in FuseFSS ($>16$ bits) and unmasked-period leaks in SHAFT.
+    \item Equal-substrate evaluation of ten protocol families (SplineX added to PriX's nine existing presets), extending PriX's CPU/GPU implementation vs.\ protocol decomposition against official SIGMA, FuseFSS, Curl, and SHAFT artifacts (plus 3PC PUMA on GLUE).
+    \item Artifact security audit uncovering (and repairing) key-based input recovery in FuseFSS ($>16$ bits) and unmasked-period leaks in SHAFT.
 \end{enumerate}
 
 %======================================================================
@@ -217,13 +217,13 @@ Table~\ref{tab:range_stats} and Figure~\ref{fig:range} (top) show the result.
 The argument of the inverse square root, the row variance (LayerNorm) or mean square (RMSNorm), spans \res{RangeNormOrders} orders of magnitude, from $\res{RangeNormGemmaThreeMin}$ to $\res{RangeNormGemmaThreeMax}$ in Gemma~3 alone.
 The large values come from \emph{massive activations}, a handful of residual-stream channels with values in the thousands, which every released decoder we examined carries.
 
-Figure~\ref{fig:range} (bottom) and Table~\ref{tab:range_domains} (Appendix~\ref{app:extra}) report each preset's $<1\%$ accurate $x^{-1/2}$ interval under MPC. Outside it, tables saturate/wrap and Newton diverges (Figure~\ref{fig:sweep}); note Grotto/Wave support wider domains via extra key bits~\cite[\S 8]{storrier2023grotto}\cite[\S 6.2]{reis2025wave}. Unscaled, the smallest checkpoint coverage is \res{RangeCoverShaft}\% for SHAFT and \res{RangeCoverSpline}\% for \texttt{spline}, motivating the public prescale (\S\ref{sec:power_gates}).
+Figure~\ref{fig:range} (bottom) and Table~\ref{tab:range_domains} (Appendix~\ref{app:extra}) report each preset's $<1\%$ accurate $x^{-1/2}$ interval under MPC. Outside it, tables saturate/wrap and Newton diverges (Figure~\ref{fig:sweep}); note Grotto/Wave support wider domains via extra key bits~\cite[\S 8]{storrier2023grotto}\cite[\S 6.2]{reis2025wave}. Unscaled, the smallest checkpoint coverage is \res{RangeCoverShaft}\% for SHAFT and \res{RangeCoverSpline}\% for SplineX, motivating the public prescale (\S\ref{sec:power_gates}).
 
-\paragraph{The same test for \texttt{spline}.}
-The \texttt{spline} gates have bounded domains too: $|x| < 2^{12}$ for activations and $2^{16}$ for the power gates (\texttt{prix.nn.calibrate\_activation\_range} checks plaintext calibration inputs against the activation bound with a safety margin).
+\paragraph{The same test for SplineX.}
+SplineX's gates have bounded domains too: $|x| < 2^{12}$ for activations and $2^{16}$ for the power gates (\texttt{prix.nn.calibrate\_activation\_range} checks plaintext calibration inputs against the activation bound with a safety margin).
 The last three columns of Table~\ref{tab:range_stats} give the fraction of real inputs outside them: activation inputs with $|x| \ge 2^{12}$, normalization inputs of at least $2^{16}$, and the latter after a prescale calibrated on \emph{other} data (disjoint GLUE sentences, a second image, and for the decoders a passage from a different source than the evaluated WikiText-2 windows).
 Across the six checkpoints, activation inputs stay within $|x| < 2^{12}$ (\res{RangeActBertOverPct}\% outside on BERT-base and \res{RangeActQwenOverPct}\% on Qwen3), whereas up to \res{RangeNormGemmaThreeOverPct}\% of unscaled normalization inputs in Gemma~3 reach $2^{16}$ or higher and the disjoint prescale keeps post-prescale overflows rare (\res{RangeNormGemmaThreeOverPrescaledPct}\% on Gemma~3, Table~\ref{tab:range_stats}).
-In the accuracy experiments every preset, not only \texttt{spline}, runs with a prescale calibrated for its own inverse square root's domain, so a preset that fails there fails for a reason the prescale cannot repair.
+In the accuracy experiments every preset, not only SplineX, runs with a prescale calibrated for its own inverse square root's domain, so a preset that fails there fails for a reason the prescale cannot repair.
 
 \begin{figure}[t]
 \centering
@@ -234,7 +234,7 @@ In the accuracy experiments every preset, not only \texttt{spline}, runs with a 
 
 \begin{table*}[t]
 \centering
-\caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of the \texttt{spline} gates: activation inputs with $|x| \ge 2^{12}$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
+\caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of SplineX's gates: activation inputs with $|x| \ge 2^{12}$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
 \label{tab:range_stats}
 \restable{\textwidth}{range_stats}
 \end{table*}
@@ -280,7 +280,7 @@ ViT-B/16's GeLU inputs reach $\res{RangeActVitMax}$ (Table~\ref{tab:range_stats}
 PriX adds exact tail gating $\operatorname{ReLU}(x) - (\operatorname{ReLU}(x) - g(x))\cdot\mathbf{1}\{|x| < B\}$ to LUTs, while \texttt{spline}'s polynomial gates include exact constant/linear tail pieces up to the masked comparison bound ($|x| < 2^{12}$ for activations, giving $>14\times$ headroom over Qwen3's $\res{RangeActQwenMax}$; full-ring $k=64$ DCFs as in Grotto/Wave~\cite{storrier2023grotto,reis2025wave} would increase gate DCF keys to 2.1~KB).
 
 %======================================================================
-\section{The \texttt{spline} Protocols}
+\section{The SplineX Protocols}
 \label{sec:protocols}
 %======================================================================
 
@@ -362,26 +362,26 @@ We implement each family from its paper and released code and use the family's o
 
 \paragraph{Common settings and truncation axes.}
 Common $f{=}16$ on $\Zring$ increases SIGMA's bit width vs.\ its published $f{=}12$, 50-bit setup, so we report both (\texttt{sigma} and \texttt{sigma\_paper}).
-To decouple protocol families from truncation functionality, every preset defaults to the standard truncation functionality and shifts no opened value locally: the five FSS presets use deterministic $\Pi^{\text{ARS}}$, and the five non-FSS presets (including our $N$-party \texttt{step}) use 2-round $\Pi_{\mathsf{Trunc}}$~\cite{ugurbil2026comparison} with exact indexing. Each preset's \texttt{\_prob} variant adopts cutoff-revealing $\mathsf{TruncPr}$ (with local gate/product shifts for \texttt{spline\_prob} and \texttt{fusefss\_prob}, and $\mathsf{TruncPr}$ LUT indexing for the non-FSS baselines, as published; \texttt{step\_prob} keeps exact indexing); \texttt{wave\_prob}, \texttt{curl\_prob}, \texttt{poly\_prob}, \texttt{shaft\_prob} and \texttt{crypten\_prob} are the published truncation choices, and comparisons against upstream artifacts run them. Section~\ref{sec:eval_cost} isolates protocol costs on one runtime, while \S\ref{sec:eval_decomp} compares against unmodified C++/CUDA/PyTorch artifacts.
+To decouple protocol families from truncation functionality, every preset defaults to the standard truncation functionality and shifts no opened value locally: the five FSS presets use deterministic $\Pi^{\text{ARS}}$, and the five non-FSS presets (including PriX's $N$-party \texttt{step}~\cite{ugurbil2026comparison}) use 2-round $\Pi_{\mathsf{Trunc}}$~\cite{ugurbil2026comparison} with exact indexing. Each preset's \texttt{\_prob} variant adopts cutoff-revealing $\mathsf{TruncPr}$ (with local gate/product shifts for \texttt{spline\_prob} and \texttt{fusefss\_prob}, and $\mathsf{TruncPr}$ LUT indexing for the non-FSS baselines, as published; \texttt{step\_prob} keeps exact indexing); \texttt{wave\_prob}, \texttt{curl\_prob}, \texttt{poly\_prob}, \texttt{shaft\_prob} and \texttt{crypten\_prob} are the published truncation choices, and comparisons against upstream artifacts run them. Section~\ref{sec:eval_cost} isolates protocol costs on one runtime, while \S\ref{sec:eval_decomp} compares against unmodified C++/CUDA/PyTorch artifacts.
 
 \paragraph{Execution, dealer, and API.}
-PriX compiles each local XLA span between rounds and computes bit-exact $\Zring$ matrix products via limb pruning (\texttt{prix/ring.py}): 6 \texttt{float64} GEMMs ($K \le 512$), 10 ($K > 512$, vs.\ 16 in CryptGPU~\cite{tan2021cryptgpu}), and 8 balanced-digit $\text{int8}$ MXU/Tensor Core GEMMs on TPU/FP64-throttled GPU. Trees expand with AES-128 MMO (OpenMP AES-NI/VAES; software ChaCha12 fallback) on CPU and ChaCha12 on GPU using 128-bit OS-entropy seeds. The dealer runs online, offline (single-use bundles), or simulated (cost-only opt-in), with mTLS over TCP and masked-weight correlations hiding weights from the dealer; PyTorch/JAX models run via one \texttt{mode=} switch~\cite{ugurbil2026prix}.
+PriX~\cite{ugurbil2026prix} compiles each local XLA span between rounds and computes bit-exact $\Zring$ matrix products via limb pruning: 6 \texttt{float64} GEMMs ($K \le 512$), 10 ($K > 512$, vs.\ 16 in CryptGPU~\cite{tan2021cryptgpu}), and 8 balanced-digit $\text{int8}$ MXU/Tensor Core GEMMs on TPU/FP64-throttled GPU. Trees expand with AES-128 MMO (OpenMP AES-NI/VAES; software ChaCha12 fallback) on CPU and ChaCha12 on GPU using 128-bit OS-entropy seeds. The dealer runs online, offline (single-use bundles), or simulated (cost-only opt-in), with mTLS over TCP and masked-weight correlations hiding weights from the dealer; PyTorch/JAX models run via one \texttt{mode=} switch~\cite{ugurbil2026prix}.
 
 \begin{table*}[t]
 \centering
-\caption{Protocol presets. All share $\Zring$, $f = 16$, the dealer and the model code; costs are measured in \S\ref{sec:eval_cost}.}
+\caption{Protocol presets evaluated on PriX's common substrate ($\Zring$, $f = 16$, shared dealer and model code; costs measured in \S\ref{sec:eval_cost}).}
 \label{tab:presets}
 {\footnotesize
-\begin{tabular}{@{}p{0.19\textwidth}p{0.53\textwidth}p{0.23\textwidth}@{}}
+\begin{tabular}{@{}p{0.20\textwidth}p{0.52\textwidth}p{0.23\textwidth}@{}}
 \toprule
 \textbf{Preset} & \textbf{Nonlinearities} & \textbf{Truncation / comparison} \\
 \midrule
-\texttt{spline} (ours, default) & 1-round full-precision single-DCF degree-1 spline gates (GeLU, SiLU, $\exp$), 2-round power gates ($x^{-1/2}$, $1/x$), \texttt{spline\_lut} & $\Pi^{\text{ARS}}$ / DCF \\
+\textbf{SplineX} (ours, \texttt{spline}) & 1-round full-precision single-DCF degree-1 spline gates (GeLU, SiLU, $\exp$), 2-round power gates ($x^{-1/2}$, $1/x$), \texttt{spline\_lut} & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{fusefss}~\cite{fusefss2026} & $m$-cutpoint DMPF piecewise-polynomial gates (GeLU, SiLU, $\exp$, $x^{-1/2}$, $1/x$) on top of \texttt{sigma} & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{sigma}~\cite{gupta2024sigma} & point-sampled DPF tables, 13-bit floating-point $x^{-1/2}$ table & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing, full-domain activations with exact tails (Wave \S 6.2) & $\Pi^{\text{ARS}}$ / DCF \\
-\texttt{grotto}~\cite{storrier2023grotto} & one-DPF prefix-parity piece selection with sign-corrected product over 64-bit inputs (degree-2 PriX pieces; Grotto uses degree 3) & $\Pi^{\text{ARS}}$ / DCF \\
-\texttt{step} (ours, $N$-party) & continuous biorthogonal wavelet tables (one-hot) with exact tails behind one narrowed two-threshold comparison, four-window $x^{-1/2}$ up to $2^{16}$, exact indexing & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
+\texttt{grotto}~\cite{storrier2023grotto} & one-DPF prefix-parity piece selection with sign-corrected product over 64-bit inputs (degree-2 SplineX pieces; Grotto uses degree 3) & $\Pi^{\text{ARS}}$ / DCF \\
+\texttt{step}~\cite{ugurbil2026comparison} ($N$-party) & continuous biorthogonal wavelet tables (one-hot) with exact tails behind one narrowed two-threshold comparison, four-window $x^{-1/2}$ up to $2^{16}$, exact indexing & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
@@ -431,7 +431,7 @@ Figure~\ref{fig:sweep} and Table~\ref{tab:range_domains} (Appendix~\ref{app:extr
 We run SmolLM2-135M (\res{LlmSmolLayers} layers) and Qwen3-0.6B (\res{LlmQwenLayers} layers) end to end, including the final norm and the LM head, on \res{LlmSmolWindows} disjoint 128-token windows of WikiText-2 under every preset, and open the hidden state after each layer for measurement.
 Figure~\ref{fig:depth} shows the per-layer NMAE and Table~\ref{tab:llm} the next-token metrics: top-1 agreement with the plaintext model, mean KL divergence from the plaintext next-token distribution, and perplexity, together with the growth exponent $\gamma$ and the systematic share of the last layer's error (\S\ref{sec:bias}).
 The controls \texttt{sigma\_mid}, \texttt{sigma\_big} and \texttt{spline\_prob} run alongside the presets.
-With \texttt{spline}, SmolLM2's predictions agree with plaintext on \res{LlmSmolSplineAgree}\% of positions (perplexity \res{LlmSmolSplinePpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%, and with $8\times$ tables (\texttt{sigma\_big}, \res{SigmaBigBlockKeyGB}~GB vs.\ \res{BertBaseSplineBlockKeyGB}~GB key per BERT-base block), on \res{LlmSmolSigmaBigAgree}\%.
+With SplineX, SmolLM2's predictions agree with plaintext on \res{LlmSmolSplineAgree}\% of positions (perplexity \res{LlmSmolSplinePpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%, and with $8\times$ tables (\texttt{sigma\_big}, \res{SigmaBigBlockKeyGB}~GB vs.\ \res{BertBaseSplineBlockKeyGB}~GB key per BERT-base block), on \res{LlmSmolSigmaBigAgree}\%.
 The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowth}$ and a systematic share of \res{LlmSmolSigmaBiasShare}\%; that of \texttt{sigma\_mid} with $\gamma = \res{LlmSmolSigmaMidGrowth}$ and \res{LlmSmolSigmaMidBiasShare}\%; that of \texttt{spline} with $\gamma = \res{LlmSmolSplineGrowth}$ and \res{LlmSmolSplineBiasShare}\%, while non-FSS presets with bounded approximations diverge at depth (Table~\ref{tab:llm}).
 
 \begin{figure*}[t]
@@ -449,8 +449,8 @@ The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowt
 \end{table*}
 
 \paragraph{GLUE.}
-Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base under \texttt{spline} and \texttt{step} on the full RTE, MRPC, SST-2, and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
-Across all four tasks, \texttt{spline} matches the plaintext model's predictions (\res{GlueRteSplineAgree}\% agreement on RTE, \res{GlueMrpcSplineAgree}\% on MRPC, \res{GlueSsttwoSplineAgree}\% on SST-2, and \res{GlueMnliSplineAgree}\% on MNLI-m, all with McNemar $p = 1$), and \texttt{step} reaches \res{GlueRteStepAgree}\%, \res{GlueMrpcStepAgree}\%, \res{GlueSsttwoStepAgree}\%, and \res{GlueMnliStepAgree}\% agreement, respectively.
+Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base under SplineX (\texttt{spline}) and \texttt{step} on the full RTE, MRPC, SST-2, and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
+Across all four tasks, SplineX matches the plaintext model's predictions (\res{GlueRteSplineAgree}\% agreement on RTE, \res{GlueMrpcSplineAgree}\% on MRPC, \res{GlueSsttwoSplineAgree}\% on SST-2, and \res{GlueMnliSplineAgree}\% on MNLI-m, all with McNemar $p = 1$), and \texttt{step} reaches \res{GlueRteStepAgree}\%, \res{GlueMrpcStepAgree}\%, \res{GlueSsttwoStepAgree}\%, and \res{GlueMnliStepAgree}\% agreement, respectively.
 
 \begin{table*}[t]
 \centering
@@ -487,32 +487,30 @@ Changing one config group at a time repairs every checkpoint failure (Table~\ref
 
 \subsection{Cost}
 \label{sec:eval_cost}
-Table~\ref{tab:cost} and Figure~\ref{fig:tradeoff} compare all presets on one BERT-base block across CPU, LAN, WAN, and GPU (Figure~\ref{fig:tradeoff_prob} in Appendix~\ref{app:extra} gives the matching view under cutoff-revealing $\mathsf{TruncPr}$).
-Against SIGMA, \texttt{spline} cuts rounds by \res{SplineVsSigmaRoundsPct}\%, online traffic by \res{SplineVsSigmaOnlinePct}\%, and keys (\res{SplineVsSigmaKeyCmp}), runs \res{SplineVsSigmaOfflineTimeX}$\times$ faster offline and \res{SplineVsSigmaLanTimeX}$\times$/\res{SplineVsSigmaWanTimeX}$\times$ faster online on CPU LAN/WAN, and achieves \res{SplineVsSigmaMaeX}$\times$ lower block error under identical $\Pi^{\text{ARS}}$ truncation (\texttt{spline\_prob} vs.\ \texttt{sigma\_prob} compares under $\mathsf{TruncPr}$, Table~\ref{tab:ablation}).
-Although FuseFSS~\cite{fusefss2026} reports smaller Table~1 GPU keys at $f{=}12$ by lowering operators to 8--10-bit point-sampled LUTs without $\Pi^{\text{ARS}}$, instantiating its degree-2 $M$-cutpoint DMPF spline gate at $f{=}16$ on $\Zring$ takes \res{PrimGeluFusefssKeyB}~B/elem on GeLU (\res{BertBaseFusefssBlockKeyGB}~GB/block) vs.\ \res{PrimGeluSplineKeyB}~B/elem in \texttt{spline} (\res{BertBaseSplineBlockKeyGB}~GB/block; Appendix~\ref{app:fss_artifacts}).
+Adding \textbf{SplineX} to PriX's nine existing presets~\cite{ugurbil2026prix}, Table~\ref{tab:cost} and Figure~\ref{fig:tradeoff} compare all ten presets on one BERT-base block across CPU, LAN, WAN, and GPU (Figures~\ref{fig:trunc_prob} and~\ref{fig:tradeoff_prob} in Appendix~\ref{app:extra} show the matching standard-vs.-$\mathsf{TruncPr}$ truncation shifts and \texttt{\_prob} Pareto frontier).
+Against SIGMA, SplineX cuts rounds by \res{SplineVsSigmaRoundsPct}\%, online traffic by \res{SplineVsSigmaOnlinePct}\%, and keys (\res{SplineVsSigmaKeyCmp}), runs \res{SplineVsSigmaOfflineTimeX}$\times$ faster offline and \res{SplineVsSigmaLanTimeX}$\times$/\res{SplineVsSigmaWanTimeX}$\times$ faster online on CPU LAN/WAN, and achieves \res{SplineVsSigmaMaeX}$\times$ lower block error under identical $\Pi^{\text{ARS}}$ truncation (\texttt{spline\_prob} vs.\ \texttt{sigma\_prob} compares under $\mathsf{TruncPr}$, Table~\ref{tab:ablation}).
+Although FuseFSS~\cite{fusefss2026} reports smaller Table~1 GPU keys at $f{=}12$ by lowering operators to 8--10-bit point-sampled LUTs without $\Pi^{\text{ARS}}$, instantiating its degree-2 $M$-cutpoint DMPF spline gate at $f{=}16$ on $\Zring$ takes \res{PrimGeluFusefssKeyB}~B/elem on GeLU (\res{BertBaseFusefssBlockKeyGB}~GB/block) vs.\ \res{PrimGeluSplineKeyB}~B/elem in SplineX (\res{BertBaseSplineBlockKeyGB}~GB/block; Appendix~\ref{app:fss_artifacts}).
 
-\paragraph{Whole-model cost, pipelining, fine-tuning, and sharding.}
-Across 12 BERT-base blocks ($L{=}128$), \texttt{spline} transfers \res{BertBaseSplineOnlineGB}~GB online and \res{BertBaseSplineKeyGB}~GB of single-use keys per party in \res{BertBaseSplineRounds} rounds (\texttt{sigma}: \res{BertBaseSigmaRounds} rds, \res{BertBaseSigmaOnlineGB}~GB, \res{BertBaseSigmaKeyGB}~GB); dealer generation takes \res{BertBaseSplineBlockOfflineS}~s/blk (\texttt{sigma}: \res{BertBaseSigmaBlockOfflineS}~s) and key shipment takes \res{BertBaseSplineKeyShipLanS}~s over 10~GbE or \res{BertBaseSplineKeyShipWanMin}~min over 100~Mbps (\texttt{sigma}: \res{BertBaseSigmaKeyShipLanS}~s, \res{BertBaseSigmaKeyShipWanMin}~min), making WAN key delivery and online round trips the main bottlenecks \texttt{spline} reduces.
-With inline dealer generation included, batching ($B{>}1$ vs.\ $B{=}1$) amortizes WAN RTT (\res{TputPreBertBaseSplineWanBatchX}$\times$ prefill tok/min), while micro-batch pipelining ($M{>}1$) overlaps XLA compute and async $\Pi^{\text{ARS}}$ once link bandwidth saturates (reaching \res{TputPreBertBaseSplineLanPeakTokMin} / \res{TputPreBertBaseSplineWanPeakTokMin}~tok/min prefill on LAN / WAN, and \res{TputDecSmollmTwoBlockSplineLanPeakTokMin} / \res{TputDecSmollmTwoBlockSplineWanPeakTokMin}~tok/min decode, \res{TputDecSmollmTwoBlockSplineWanBatchX}$\times$ over $B{=}1$).
-On \res{FtModel} private fine-tuning over \res{FtNet} with inline dealer generation, \texttt{spline} reaches \res{FtSplineLoraAcc}\% (LoRA; \texttt{sigma}: \res{FtSigmaLoraAcc}\%, \texttt{step}: \res{FtStepLoraAcc}\%) and \res{FtSplineFullAcc}\% (full; \texttt{sigma}: \res{FtSigmaFullAcc}\%, \texttt{step}: \res{FtStepFullAcc}\%), with LoRA cutting online bytes \res{FtLoraVsFullOnlineX}$\times$ at \res{FtSplineLoraTokMin}~tok/min (\res{FtSplineLoraPipeX}$\times$ pipelined); \texttt{step}'s non-FSS $N$-party correlations trade fewer key bytes (\res{FtStepLoraKeyGB} vs.\ \res{FtSplineLoraKeyGB}~GB/step) for \res{FtStepLoraRounds} vs.\ \res{FtSplineLoraRounds} rounds and \res{FtStepVsSplineOnlineX}$\times$ more online traffic.
-Full throughput, fine-tuning, and intra-party GSPMD sharding tables appear in the companion PriX framework paper~\cite{ugurbil2026prix}.
+\paragraph{Whole-model key delivery and online scaling.}
+Across 12 BERT-base blocks ($L{=}128$), SplineX transfers \res{BertBaseSplineOnlineGB}~GB online and \res{BertBaseSplineKeyGB}~GB of single-use keys per party in \res{BertBaseSplineRounds} rounds (\texttt{sigma}: \res{BertBaseSigmaRounds} rds, \res{BertBaseSigmaOnlineGB}~GB, \res{BertBaseSigmaKeyGB}~GB); dealer generation takes \res{BertBaseSplineBlockOfflineS}~s/blk (\texttt{sigma}: \res{BertBaseSigmaBlockOfflineS}~s) and key shipment takes \res{BertBaseSplineKeyShipLanS}~s over 10~GbE or \res{BertBaseSplineKeyShipWanMin}~min over 100~Mbps (\texttt{sigma}: \res{BertBaseSigmaKeyShipLanS}~s, \res{BertBaseSigmaKeyShipWanMin}~min), making WAN key delivery and online round trips the main bottlenecks SplineX reduces.
+Sustained prefill throughput, KV-cached autoregressive decoding, private LoRA/full fine-tuning, and intra-party GSPMD sharding across hardware backends are evaluated in the PriX framework paper~\cite{ugurbil2026prix}.
 
 \paragraph{Resolution sweeps.}
 Table sizes and piece counts set each preset's error, so one configuration per preset can misplace it on the cost--accuracy trade-off.
-Figure~\ref{fig:pareto} sweeps every table- or piece-based preset over $2^r\times$ its own table bins or pieces across all five FSS presets and all five non-FSS presets, keeping domains, degrees, truncation and comparisons fixed (\texttt{benchmarks/variants\_sweep.py}); the fixed-polynomial and iterative non-FSS baselines (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) appear as single markers at their defaults because they have no constant-round resolution knob.
-Rounds and online bytes stay fixed along each sweep, so the curves trade block error against per-block compute time (and key size: a \texttt{spline} or \texttt{grotto} gate's key does not depend on the number of pieces, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with their table size; defaults in Table~\ref{tab:cost}).
-The non-FSS panel shows the same design rules on $N$-party one-hot lookups: \texttt{step} (exact tails, range-extended $x^{-1/2}$, exact indexing, continuous unbiased tables) reaches \res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} with \res{StepVsCurlRoundsX}$\times$ its rounds and \res{StepVsCurlTimeX}$\times$ its CPU time, dominating \texttt{shaft}, \texttt{poly}, and \texttt{crypten} on both error and latency.
+Figure~\ref{fig:pareto} extends PriX's 9-preset resolution sweep~\cite{ugurbil2026prix} across $2^r\times$ each preset's bins or pieces by adding SplineX, keeping domains, degrees, truncation and comparisons fixed (\texttt{benchmarks/variants\_sweep.py}); the fixed-polynomial and iterative non-FSS baselines (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) appear as single markers at their defaults because they have no constant-round resolution knob.
+Rounds and online bytes stay fixed along each sweep, so the curves trade block error against per-block compute time (and key size: a SplineX or \texttt{grotto} gate's key does not depend on the number of pieces, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with their table size; defaults in Table~\ref{tab:cost}).
+SplineX shifts the entire FSS Pareto curve down and to the left, while the non-FSS panel recalls how PriX's \texttt{step}~\cite{ugurbil2026comparison} applies the same accuracy rules to one-hot lookups (\res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} in \res{StepVsCurlRoundsX}$\times$ its rounds).
 
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig_pareto}
-\caption{Resolution sweeps on a BERT-base block ($L = 128$): block error against per-block compute time for $2^r\times$ each table- or piece-based preset's bins or pieces across all five FSS presets and all five non-FSS presets; large filled markers show each preset's default, and isolated markers (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) are fixed-polynomial or iterative baselines without a constant-round resolution knob. Rounds and online bytes are constant along each sweep (Table~\ref{tab:cost}).}
+\caption{Resolution sweeps on a BERT-base block ($L = 128$), extending PriX's nine presets~\cite{ugurbil2026prix} with \textbf{SplineX}: block error against per-block compute time for $2^r\times$ each table- or piece-based preset's bins or pieces across all five FSS presets and all five non-FSS presets; large filled markers show defaults, and isolated markers (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) have no constant-round resolution knob. Rounds and online bytes are constant along each sweep (Table~\ref{tab:cost}).}
 \label{fig:pareto}
 \end{figure*}
 
 \begin{table*}[t]
 \centering
-\caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties): offline key size ($\lambda = 128$, per party) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, and loopback GPU latency.}
+\caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties), adding \textbf{SplineX} to PriX's nine presets~\cite{ugurbil2026prix}: offline key size ($\lambda = 128$, per party) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, and loopback GPU latency.}
 \label{tab:cost}
 \restable{\textwidth}{fss_bert_base}
 \end{table*}
@@ -520,14 +518,14 @@ The non-FSS panel shows the same design rules on $N$-party one-hot lookups: \tex
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig_tradeoff}
-\caption{BERT-base block ($L = 128$): block error against rounds (top left) and key size per party at $\lambda = 128$ (bottom left), alongside pre-recorded online latency over LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s), ordered fastest-first per link.}
+\caption{BERT-base block ($L = 128$), showing how \textbf{SplineX} advances the Pareto frontier over PriX's nine existing presets~\cite{ugurbil2026prix}: block error against rounds (top left) and key size per party at $\lambda = 128$ (bottom left), alongside pre-recorded online latency over LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s), ordered fastest-first per link.}
 \label{fig:tradeoff}
 \end{figure*}
 
 \subsection{External Implementations: Implementation vs.\ Protocol Gains}
 \label{sec:eval_decomp}
-To separate runtime engineering from protocol improvements, Table~\ref{tab:decomp} benchmarks four unmodified external 2PC artifacts directly against PriX on identical shapes: SIGMA~\cite{gupta2024sigma} (\texttt{mpc-msri/EzPC} @ \texttt{f24bf3e}, C++/CUDA), FuseFSS~\cite{fusefss2026} (\texttt{ponyyuhan/FuseFSS} @ \texttt{6f8dbbe}, C++ scalar gates and CUDA bridge), Curl~\cite{santos2024curl} (\texttt{jimouris/curl} @ \texttt{b114749}, PyTorch), and SHAFT~\cite{kei2025shaft} (\texttt{andeskyl/SHAFT} @ \texttt{e7536c9}, PyTorch). (Honest-majority 3PC SPU/PUMA uses a distinct threat model and stays scoped to GLUE accuracy in Table~\ref{tab:baselines}.)
-For each baseline $X$, the last row of its block factors every metric into $\text{Impl.\ }\Delta = \text{Artifact}(X)/\text{PriX}(\texttt{mode=}x)$ (holding the protocol family fixed while moving to PriX) times $\text{Prot.\ }\Delta = \text{PriX}(\texttt{mode=}x)/\text{PriX}(\texttt{spline})$ (holding XLA, $\Zring$, and the PRG fixed while changing the protocol).
+To separate runtime engineering from protocol improvements, Table~\ref{tab:decomp} extends PriX's implementation-factor ($\text{Impl.\ }\Delta$) benchmark chains~\cite{ugurbil2026prix} against four unmodified external 2PC artifacts---C++ SIGMA~\cite{gupta2024sigma} (\texttt{mpc-msri/EzPC} @ \texttt{f24bf3e}), C++ FuseFSS~\cite{fusefss2026} (\texttt{ponyyuhan/FuseFSS} @ \texttt{6f8dbbe}), PyTorch Curl~\cite{santos2024curl} (\texttt{jimouris/curl} @ \texttt{b114749}), and PyTorch SHAFT~\cite{kei2025shaft} (\texttt{andeskyl/SHAFT} @ \texttt{e7536c9})---by one protocol step to \textbf{SplineX}. (Honest-majority 3PC SPU/PUMA uses a distinct threat model and stays scoped to GLUE accuracy in Table~\ref{tab:baselines}.)
+For each baseline $X$, the last row of its block factors every metric into $\text{Impl.\ }\Delta = \text{Artifact}(X)/\text{PriX}(\texttt{mode=}x)$ (holding the protocol family fixed while moving to PriX) times $\text{Prot.\ }\Delta = \text{PriX}(\texttt{mode=}x)/\text{SplineX}$ (holding XLA, $\Zring$, and the PRG fixed while changing the protocol to SplineX).
 A factor above $1\times$ favors the system on the right, one below $1\times$ the system on the left, and the printed factors multiply to the total up to rounding.
 The official SIGMA artifact runs at its published settings, so its implementation factor is taken against \texttt{sigma\_paper}, and a separate \emph{Ring} factor $\text{PriX}(\texttt{sigma\_paper})/\text{PriX}(\texttt{sigma})$ carries the move to 64 bits and $f{=}16$.
 Times are of whole runs, printed as total (offline $+$ online), and the time factors are of the totals.
@@ -538,7 +536,7 @@ Where a system of a block has no offline time, the column gives the online phase
 
 \begin{table*}[t]
 \centering
-\caption{Implementation $\Delta$ ($\text{Artifact}(X)/\text{PriX}(x)$) vs.\ Protocol $\Delta$ ($\text{PriX}(x)/\text{PriX}(\texttt{spline})$) against unmodified external 2PC artifacts ($>1\times$ favors PriX; totals = offline + online). $^\dagger$Direct 65{,}536-entry LUT with 1-mask reuse; $^\ddagger$32-bit DMPF without $\Pi^{\text{ARS}}$; $^\S$unreused gate keys (\res{DecompFuseUnreusedKeyKB}\,KB); $^\P$includes protocol differences (per-element masks, interactive truncation, masked weights); $^*$interior MAE; $^\parallel$0-round local truncation.}
+\caption{Implementation $\Delta$ ($\text{Artifact}(X)/\text{PriX}(x)$) vs.\ Protocol $\Delta$ ($\text{PriX}(x)/\text{SplineX}$) against unmodified external 2PC artifacts ($>1\times$ favors the right; totals = offline + online). $^\dagger$Direct 65{,}536-entry LUT with 1-mask reuse; $^\ddagger$32-bit DMPF without $\Pi^{\text{ARS}}$; $^\S$unreused gate keys (\res{DecompFuseUnreusedKeyKB}\,KB); $^\P$includes protocol differences (per-element masks, interactive truncation, masked weights); $^*$interior MAE; $^\parallel$0-round local truncation.}
 \label{tab:decomp}
 \restable{\textwidth}{decomp_external}
 \end{table*}
@@ -576,7 +574,7 @@ Both bugs and patches were disclosed privately prior to submission (\texttt{base
 \label{sec:limitations}
 %======================================================================
 \begin{itemize}
-    \item \textbf{Semi-honest (2+1)-PC.} Protocols require a non-colluding dealer and semi-honest parties; active security~\cite{shark2025,lightshark2026} and dealer-free HE linear/nonlinear stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} are left outside \texttt{spline} (\texttt{mpc.he\_linear} covers linear layers only).
+    \item \textbf{Semi-honest (2+1)-PC.} Protocols require a non-colluding dealer and semi-honest parties; active security~\cite{shark2025,lightshark2026} and dealer-free HE linear/nonlinear stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} are left outside SplineX (\texttt{mpc.he\_linear} covers linear layers only).
     \item \textbf{Calibrated input bounds.} Activation gates fail above $2^{12}$ ($14\times$ above Qwen3's $\res{RangeActQwenMax}$, checked on calibration data by \texttt{calibrate\_activation\_range}) and power gates saturate above $2^{16}$; outlier inputs outside the calibrated prescale bound degrade accuracy without leaking private inputs, and each prescale reveals one integer bound per layer.
     \item \textbf{Cutoff-revealing shifts.} The \texttt{\_prob} variants use $\mathsf{TruncPr}$ (and local $\hat{x}$ shifts in \texttt{spline\_prob}/\texttt{fusefss\_prob}), revealing a random carry cutoff~\cite{santos2024curl,li2023efficient}; every preset avoids all local shifts via $\Pi^{\text{ARS}}$ (FSS) or $\Pi_{\mathsf{Trunc}}$ (non-FSS).
     \item \textbf{Evaluation scope.} End-to-end decoder runs stop at 0.6B parameters with teacher-forced next-token metrics; multi-preset ablations and LAN/WAN links use single-host loopback emulation, and 3PC PUMA is evaluated on GLUE fidelity only.
@@ -603,7 +601,7 @@ Systematizations note how hard these systems are to compare~\cite{sok2026private
 \label{sec:conclusion}
 %======================================================================
 Approximations for private transformers are accurate on the intervals their designers chose; released models leave those intervals, and tables sized on single operators are too coarse at depth.
-Measured on whole models with released weights, the remedy is not more rounds: covering the inputs real models produce, fitting polynomial pieces instead of steps, and evaluating splines with one vector DCF give an accurate two-party preset that is also cheaper than SIGMA.
+Measured on whole models with released weights, the remedy is not more rounds: covering the inputs real models produce, fitting polynomial pieces instead of steps, and evaluating splines with one vector DCF in \textbf{SplineX} give an accurate two-party protocol suite that is also cheaper than SIGMA.
 
 % End of the main body (<= 13-page USENIX Security '27 limit).
 % References and Appendices (starting with the mandatory Open Science Appendix
@@ -621,7 +619,7 @@ Measured on whole models with released weights, the remedy is not more rounds: c
 \section{Open Science}
 \label{app:openscience}
 %======================================================================
-PriX, all ten protocol presets, the PyTorch and JAX model converters, the multi-device GSPMD sharding modules, the benchmark drivers, the external baseline harnesses and artifact-audit reproducers, and the provenance-verified result files that generate every table, figure and number in this paper will be released as open source under the MIT license upon publication, and are provided in an anonymized repository for artifact evaluation upon submission.
+SplineX's protocol plugin and presets, the whole-checkpoint range, depth, GLUE, and ablation drivers, the external baseline harnesses and FuseFSS/SHAFT audit reproducers and patches, and the provenance-verified result files that generate every table, figure and number in this paper build on the open-source PriX framework~\cite{ugurbil2026prix} and will be released under the MIT license upon publication, and are provided in an anonymized repository for artifact evaluation upon submission.
 % TODO(author): add the anonymized artifact link (e.g. anonymous.4open.science) before submission.
 
 %======================================================================
@@ -629,8 +627,8 @@ PriX, all ten protocol presets, the PyTorch and JAX model converters, the multi-
 \label{app:ethics}
 %======================================================================
 This work studies cryptographic protocols and systems for computing on private data; it involves no human subjects, user studies, or personal data, using only publicly released checkpoints and public datasets (GLUE, WikiText-2, MNIST, and a COCO validation image).
-The external artifacts we benchmark and audit are public research prototypes, run unmodified at the commits we cite; we reported the FuseFSS and SHAFT vulnerabilities privately to the respective authors with proof-of-concept scripts and patches before publication, and PriX includes only the repaired constructions.
-PriX provides semi-honest security with a non-colluding dealer; we state this threat model and its limits explicitly (\S\ref{sec:limitations}) so that practitioners do not deploy it against malicious adversaries.
+The external artifacts we benchmark and audit are public research prototypes, run unmodified at the commits we cite; we reported the FuseFSS and SHAFT vulnerabilities privately to the respective authors with proof-of-concept scripts and patches before publication, and PriX includes only the repaired constructions~\cite{ugurbil2026prix}.
+SplineX provides semi-honest (2+1)-party security with a non-colluding dealer; we state this threat model and its limits explicitly (\S\ref{sec:limitations}) so that practitioners do not deploy it against malicious adversaries.
 % Note on AI assistance (confirm before submission): AI-based tools were used in artifact development, drafting/editing, related-work search, and review; no figures were AI-generated, and the authors verified and take full responsibility for all content.
 
 %======================================================================

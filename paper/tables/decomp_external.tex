@@ -5,24 +5,24 @@
 \multirow{5}{*}{\shortstack[l]{\textbf{SIGMA}\\12L BERT ($L=128$)}} & Official SIGMA (EzPC, 50b, $f{=}12$) & 7,056 & 825.0\,MB & 23.30\,GB & 174.17\,s (149.64\,s + 24.53\,s) & -- & $2.2\times10^{-3}$ \\
  & PriX \texttt{sigma\_paper} (50b, $f{=}12$) & 804 & 889.7\,MB & 18.56\,GB & 33.56\,s (19.87\,s + 13.69\,s) & -- & $2.0\times10^{-3}$ \\
  & PriX \texttt{sigma} (64b, $f{=}16$) & 816 & 908.6\,MB & 23.79\,GB & 42.30\,s (28.36\,s + 13.94\,s) & -- & $1.3\times10^{-3}$ \\
- & PriX \texttt{spline} (64b, $f{=}16$) & 564 & 435.0\,MB & 18.97\,GB & 34.56\,s (26.43\,s + 8.13\,s) & -- & $2.7\times10^{-4}$ \\
+ & SplineX (64b, $f{=}16$) & 564 & 435.0\,MB & 18.97\,GB & 34.56\,s (26.43\,s + 8.13\,s) & -- & $2.7\times10^{-4}$ \\
  & \emph{Impl.\ / Ring\ / Prot.\ (Total)} & 8.8$\times$ / 0.99$\times$ / 1.4$\times$ (\textbf{12.5$\times$}) & 0.93$\times$ / 0.98$\times$ / 2.1$\times$ (\textbf{1.9$\times$}) & 1.3$\times$ / 0.78$\times$ / 1.3$\times$ (\textbf{1.2$\times$}) & 5.2$\times$ / 0.79$\times$ / 1.2$\times$ (\textbf{5.0$\times$}) & -- & 1.1$\times$ / 1.6$\times$ / 4.6$\times$ (\textbf{8.1$\times$}) \\
 \midrule
 \multirow{5}{*}{\shortstack[l]{\textbf{FuseFSS}\\GeLU gate (per elem.)}} & Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$) & 1 & 2.0\,B & 128.0 (524k)\,B & 72.4\,ms (71.6\,ms + 0.8\,ms) & -- & $7.2\times10^{-5}$ \\
  & Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$) & 1 & 4.0\,B & 3.8 (15.6k)\,B & 122.9\,ms (4.3\,ms + 118.5\,ms) & -- & $1406$ ($1.1\times10^{-4}$$^*$) \\
  & PriX \texttt{fusefss} (fresh, ARS) & 2 & 16.0\,B & 18.2\,KB & 47.2\,ms (33.1\,ms + 14.1\,ms) & -- & $9.2\times10^{-5}$ \\
- & PriX \texttt{spline} (deferred shift) & 1 & 8.0\,B & 952\,B & 13.4\,ms (8.3\,ms + 5.2\,ms) & -- & $4.9\times10^{-4}$ \\
+ & SplineX (deferred shift) & 1 & 8.0\,B & 952\,B & 13.4\,ms (8.3\,ms + 5.2\,ms) & -- & $4.9\times10^{-4}$ \\
  & \emph{Impl.$^{\S\P}$\ / Prot.\ (Total)} & 0.50$\times$ / 2.0$\times$ (\textbf{1.0$\times$}) & 0.25$\times$ / 2.0$\times$ (\textbf{0.50$\times$}) & 0.86$\times$ / 19.1$\times$ (\textbf{16.4$\times$}) & 2.6$\times$ / 3.5$\times$ (\textbf{9.1$\times$}) & -- & 1.2$\times$ / 0.19$\times$ (\textbf{0.23$\times$}) \\
 \midrule
 \multirow{5}{*}{\shortstack[l]{\textbf{Curl}\\1-Blk ($L{=}16$)}} & Official Curl (PyTorch, TFP, GMW) & 116 & 65.0\,MB & -- & 1.73\,s & -- & $0.0189$ \\
  & PriX \texttt{curl\_gmw} (same protocol) & 98 & 7.0\,MB & 23.7\,MB & 294.4\,ms (152.0\,ms + 142.4\,ms) & -- & $0.0197$ \\
  & PriX \texttt{curl\_prob} ($\Pi_{\mathsf{Cmp}}$) & 69 & 5.5\,MB & 22.4\,MB & 270.0\,ms (119.6\,ms + 150.4\,ms) & -- & $0.0191$ \\
- & PriX \texttt{spline} (ours) & 45 & 3.7\,MB & 135.4\,MB & 373.4\,ms (175.3\,ms + 198.0\,ms) & -- & $2.7\times10^{-4}$ \\
+ & SplineX (ours) & 45 & 3.7\,MB & 135.4\,MB & 373.4\,ms (175.3\,ms + 198.0\,ms) & -- & $2.7\times10^{-4}$ \\
  & \emph{Impl.\ / Cmp.\ / Prot.\ (Total)} & 1.2$\times$ / 1.4$\times$ / 1.5$\times$ (\textbf{2.6$\times$}) & 9.4$\times$ / 1.3$\times$ / 1.5$\times$ (\textbf{17.6$\times$}) & -- / 1.1$\times$ / 0.17$\times$ (--) & 5.9$\times$ / 1.1$\times$ / 0.72$\times$ (\textbf{4.6$\times$}) & -- & 0.96$\times$ / 1.0$\times$ / 70.3$\times$ (\textbf{69.8$\times$}) \\
 \midrule
 \multirow{4}{*}{\shortstack[l]{\textbf{SHAFT}\\1-Blk ($L{=}16$)}} & Official SHAFT (PyTorch, local trunc.$^\parallel$) & 120 & 169.3\,MB & -- & 1.98\,s & -- & $1.1\times10^{-3}$ \\
  & PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, $\Pi_{\mathsf{Cmp}}$, $\bmod P$) & 210 & 7.9\,MB & 27.6\,MB & 742.6\,ms (293.4\,ms + 449.3\,ms) & -- & $1.1\times10^{-3}$ \\
- & PriX \texttt{spline} (ours) & 45 & 3.7\,MB & 135.4\,MB & 373.4\,ms (175.3\,ms + 198.0\,ms) & -- & $2.7\times10^{-4}$ \\
+ & SplineX (ours) & 45 & 3.7\,MB & 135.4\,MB & 373.4\,ms (175.3\,ms + 198.0\,ms) & -- & $2.7\times10^{-4}$ \\
  & \emph{Impl.$^\P$\ / Prot.\ (Total)} & 0.57$\times$ / 4.7$\times$ (\textbf{2.7$\times$}) & 21.4$\times$ / 2.1$\times$ (\textbf{45.8$\times$}) & -- / 0.20$\times$ (--) & 2.7$\times$ / 2.0$\times$ (\textbf{5.3$\times$}) & -- & 1.0$\times$ / 4.1$\times$ (\textbf{4.1$\times$}) \\
 \bottomrule
 \end{tabular}

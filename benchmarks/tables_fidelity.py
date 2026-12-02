@@ -14,7 +14,7 @@ import math
 import numpy as np
 
 PRESET_LABELS = {
-    "spline": "PriX Spline",
+    "spline": "SplineX",
     "fusefss": "FuseFSS",
     "sigma": "SIGMA",
     "wave": "Wave",
@@ -28,10 +28,10 @@ PRESET_LABELS = {
     "sigma_mid": "SIGMA, midpoint tables",
     "sigma_prob": "SIGMA, TruncPr",
     "sigma_big": r"SIGMA, $8\times$ tables",
-    "spline_prob": r"PriX Spline, $\mathsf{TruncPr}$",
-    "spline_narrow": r"PriX Spline, gates to $2^7$",
-    "spline_deg2": "PriX Spline, degree-2 gates",
-    "spline_grotto": "PriX Spline, Grotto selection",
+    "spline_prob": r"SplineX, $\mathsf{TruncPr}$",
+    "spline_narrow": r"SplineX, gates to $2^7$",
+    "spline_deg2": "SplineX, degree-2 gates",
+    "spline_grotto": "SplineX, Grotto selection",
     "wave_prob": r"Wave, $\mathsf{TruncPr}$",
     "fusefss_prob": r"FuseFSS, $\mathsf{TruncPr}$",
     "grotto_prob": r"Grotto, $\mathsf{TruncPr}$",
@@ -418,7 +418,7 @@ BASELINE_SYSTEMS = (
     ("shaft", r"SHAFT in PriX (\texttt{shaft})"),
     ("puma_puma_sim", "PUMA artifact (official, 3PC)"),
     ("puma", r"PUMA in PriX (\texttt{puma})"),
-    ("spline", r"PriX Spline (\texttt{spline})"),
+    ("spline", r"SplineX (\texttt{spline})"),
 )
 
 
@@ -1000,7 +1000,7 @@ def decomp_blocks(
         r"Official SIGMA (EzPC, 50b, $f{=}12$)",
         r"PriX \texttt{sigma\_paper} (50b, $f{=}12$)",
         r"PriX \texttt{sigma} (64b, $f{=}16$)",
-        *((r"PriX \texttt{spline} (64b, $f{=}16$)",) if include_spline else ()),
+        *((r"SplineX (64b, $f{=}16$)",) if include_spline else ()),
     )
     sigma_factors = (
         (("Impl", "Impl."), ("Ring", "Ring"), ("Prot", "Prot."))
@@ -1039,11 +1039,7 @@ def decomp_blocks(
         fuse_names = (
             r"Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$)",
             r"PriX \texttt{fusefss} (fresh, ARS)",
-            *(
-                (r"PriX \texttt{spline} (deferred shift)",)
-                if include_spline
-                else ()
-            ),
+            *((r"SplineX (deferred shift)",) if include_spline else ()),
         )
         fuse_chain = [
             _official_gate_rec(fsp),
@@ -1089,11 +1085,7 @@ def decomp_blocks(
                 (
                     r"Official FuseFSS (GPU bridge)",
                     r"PriX \texttt{fusefss} (GPU)",
-                    *(
-                        (r"PriX \texttt{spline} (GPU)",)
-                        if include_spline
-                        else ()
-                    ),
+                    *((r"SplineX (GPU)",) if include_spline else ()),
                 ),
                 [
                     _row({"online": m["online"], "key": m["key"]}, gpu=m)
@@ -1141,11 +1133,7 @@ def decomp_blocks(
                     r"Official Curl (PyTorch, TFP, GMW)",
                     r"PriX \texttt{curl\_gmw} (same protocol)",
                     r"PriX \texttt{curl\_prob} ($\Pi_{\mathsf{Cmp}}$)",
-                    *(
-                        (r"PriX \texttt{spline} (ours)",)
-                        if include_spline
-                        else ()
-                    ),
+                    *((r"SplineX (ours)",) if include_spline else ()),
                 ),
                 curl_chain,
                 (
@@ -1182,11 +1170,7 @@ def decomp_blocks(
                     r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
                     r"PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, "
                     r"$\Pi_{\mathsf{Cmp}}$, $\bmod P$)",
-                    *(
-                        (r"PriX \texttt{spline} (ours)",)
-                        if include_spline
-                        else ()
-                    ),
+                    *((r"SplineX (ours)",) if include_spline else ()),
                 ),
                 shaft_chain,
                 (

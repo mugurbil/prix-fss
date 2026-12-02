@@ -12,7 +12,7 @@ Two sub-benchmarks share this driver (selectable via `--bench`):
 1. `hardware` (default): measures bit-exactness and latency of PriX's mod-2^64
    ring matmuls (`prix.ring._int64_matmul`) against float32 plaintext on the
    active backend (`cpu`, `cuda`, `rocm`, `tpu`, `metal`), followed by a 2PC
-   Transformer block under `mode=spline` (plus an optional heterogeneous
+   Transformer block under `mode=sigma` (plus an optional heterogeneous
    `[device, "cpu"]` parity/latency check when `--hetero-cpu` is passed).
    Drop one JSON per hardware target (`hardware_<dev>_<slug>.json`) into
    `benchmarks/results/` and `make_tables.py` merges them into `hardware.tex`.
@@ -406,7 +406,7 @@ def run_compile(args):
         else [m.strip() for m in args.compile_models.split(",") if m.strip()]
     )
     modes = (
-        ["spline"]
+        ["sigma"]
         if args.smoke
         else [m.strip() for m in args.compile_modes.split(",") if m.strip()]
     )
@@ -482,10 +482,10 @@ def main():
     )
     p.add_argument("--device", default="cpu")
     p.add_argument("--label", default="")
-    p.add_argument("--mode", default="spline")
+    p.add_argument("--mode", default="sigma")
     p.add_argument("--model", default="bert_base")
     p.add_argument("--compile-models", default="bert_base_16,bert_base")
-    p.add_argument("--compile-modes", default="spline,step")
+    p.add_argument("--compile-modes", default="sigma,step")
     p.add_argument("--repeats", type=int, default=5)
     p.add_argument("--matmul-repeats", type=int, default=10)
     p.add_argument("--online-only", action="store_true")

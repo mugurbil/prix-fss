@@ -330,7 +330,7 @@ FINETUNE_MODE_ORDER = (
     "crypten",
 )
 FINETUNE_MODE_NAMES = {
-    "spline": "PriX Spline",
+    "spline": "SplineX",
     "fusefss": "FuseFSS",
     "wave": "Wave",
     "grotto": "Grotto",
@@ -641,6 +641,28 @@ def finetune_macros(results):
             out[f"FtSplineVs{m_cap}KeyX"] = (
                 f"{r_lora['key_bytes_1p_l128'] / r_m['key_bytes_1p_l128']:.1f}"
             )
+    r_sig_lora = by_key.get((pref_model, "lora", "sigma"))
+    r_step_lora = by_key.get((pref_model, "lora", "step"))
+    if (
+        r_sig_lora
+        and r_step_lora
+        and r_sig_lora.get("key_bytes_1p_l128")
+        and r_step_lora.get("key_bytes_1p_l128")
+    ):
+        r_key = (
+            r_sig_lora["key_bytes_1p_l128"] / r_step_lora["key_bytes_1p_l128"]
+        )
+        out["FtSigmaVsStepKeyX"] = f"{r_key:.1f}"
+    if (
+        r_sig_lora
+        and r_step_lora
+        and r_sig_lora.get("online_bytes_1p")
+        and r_step_lora.get("online_bytes_1p")
+    ):
+        r_on = r_step_lora["online_bytes_1p"] / r_sig_lora["online_bytes_1p"]
+        out["FtStepVsSigmaOnlineX"] = (
+            f"{r_on:.2f}" if r_on < 1.05 else f"{r_on:.1f}"
+        )
     for mode in ("sigma", "step", "crypten"):
         rl = by_key.get((pref_model, "lora", mode))
         rf = by_key.get((pref_model, "full", mode))
