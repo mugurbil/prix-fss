@@ -254,6 +254,20 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(
             list(cfg.functions.inv_sqrt.range_scales), [20, 12, 6, 0]
         )
+        self.assertEqual(
+            (
+                cfg.functions.gelu.bior_size_bits,
+                cfg.functions.gelu.lut_max_bits,
+                cfg.functions.silu.bior_size_bits,
+                cfg.functions.silu.lut_max_bits,
+                cfg.functions.erf.bior_size_bits,
+                cfg.functions.erf.lut_max_bits,
+                cfg.functions.sigmoid_tanh.bior_size_bits,
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits,
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits,
+            ),
+            (6, 2, 7, 4, 6, 2, 6, 4, 3),
+        )
         # Every preset truncates under the standard functionality; the
         # non-FSS ones with Step-ARS, exact LUT indexing, and 2-round Step
         # comparisons (TruncPr is the <preset>_prob variant).

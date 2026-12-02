@@ -2455,5 +2455,168 @@ class TestEmbeddingProtocols(unittest.TestCase):
         self.assertTrue(fss_rejected)
 
 
+def _window_parities_worker():
+    """Verify grotto_window_parities_jit across J, j_depth, and PRGs."""
+    import jax.numpy as jnp
+
+    from prix.fss.comparisons import dpf_gen_jit
+    from prix.fss.primitives import seed_from_raw
+    from prix.fss.wave_full import grotto_window_parities_jit
+    from prix.runtime.csrc_loader import aes_available
+
+    prgs = ["chacha12"] + (["aes128-ni"] if aes_available() else [])
+    cases = [
+        (16, 0, 4),
+        (16, 4, 0),
+        (24, 4, 8),
+        (64, 7, 12),
+        (64, 8, 13),
+    ]
+    rng = np.random.default_rng(101)
+    for prg in prgs:
+        with prix.cfg.temp_override({"mpc.fss_prg": prg}):
+            for nbits, J, j_depth in cases:
+                n = 64
+                mask = (1 << nbits) - 1
+                two_J = 1 << J
+                step = 1 << j_depth
+                e_vals = [
+                    int(v) & mask
+                    for v in rng.integers(
+                        -(2**63), 2**63, size=n, dtype=np.int64, endpoint=False
+                    ).view(np.uint64)
+                ]
+                # Cover off=0, off=2^J-1, and e_lo extremes explicitly.
+                e_vals[0] = (e_vals[0] & ~((two_J << j_depth) - 1)) & mask
+                e_vals[1] = (
+                    e_vals[1] | ((two_J - 1) << j_depth) | (step - 1)
+                ) & mask
+                e_vals[2] = (
+                    (e_vals[2] & ~((two_J << j_depth) - 1)) | (step - 1)
+                ) & mask
+                e_vals[3] = (e_vals[3] & ~(step - 1)) & mask
+                alphas = [
+                    int(v) & mask
+                    for v in rng.integers(
+                        -(2**63), 2**63, size=n, dtype=np.int64, endpoint=False
+                    ).view(np.uint64)
+                ]
+                # Place most alphas inside the window across edge and mid bins.
+                for idx in range(0, 48):
+                    seg_i = idx % two_J
+                    lo_off = (
+                        0
+                        if idx % 3 == 0
+                        else (step - 1 if idx % 3 == 1 else step // 2)
+                    )
+                    alphas[idx] = (e_vals[idx] + seg_i * step + lo_off) & mask
+                # Boundary just past the window: must produce all zeros.
+                alphas[48] = (e_vals[48] + two_J * step) & mask
+
+                e_arr = np.array(e_vals, dtype=np.uint64)
+                a_arr = np.array(alphas, dtype=np.uint64)
+                k0 = seed_from_raw(
+                    jnp.asarray(rng.integers(0, 2**63, n, dtype=np.int64)),
+                    jnp.asarray(rng.integers(0, 2**63, n, dtype=np.int64)),
+                )
+                k1 = seed_from_raw(
+                    jnp.asarray(rng.integers(0, 2**63, n, dtype=np.int64)),
+                    jnp.asarray(rng.integers(0, 2**63, n, dtype=np.int64)),
+                )
+                cw = dpf_gen_jit(jnp.asarray(a_arr), k0, k1, nbits)
+                e_j = jnp.asarray(e_arr).view(jnp.int64)
+                p0 = grotto_window_parities_jit(
+                    e_j, k0, cw, 0, nbits, J, j_depth
+                )
+                p1 = grotto_window_parities_jit(
+                    e_j, k1, cw, 1, nbits, J, j_depth
+                )
+                want_dtype = jnp.bool_ if J > 5 else jnp.uint64
+                assert p0.dtype == want_dtype, (prg, J, p0.dtype)
+                assert p1.dtype == want_dtype, (prg, J, p1.dtype)
+                got = np.asarray(p0, dtype=np.uint8) ^ np.asarray(
+                    p1, dtype=np.uint8
+                )
+                exp = np.zeros((two_J, n), dtype=np.uint8)
+                for idx in range(n):
+                    delta = (alphas[idx] - e_vals[idx]) & mask
+                    seg_i = delta >> j_depth
+                    if seg_i < two_J:
+                        exp[seg_i, idx] = 1
+                np.testing.assert_array_equal(
+                    got,
+                    exp,
+                    err_msg=f"prg={prg} nbits={nbits} J={J} j={j_depth}",
+                )
+    return prgs
+
+
+def _wave_full_activations_worker():
+    """Evaluate all five tight-window bior-wave activations with far tails."""
+    c = prix.comm.get()
+    c.set_verbosity(True)
+    xs = np.concatenate(
+        [
+            np.linspace(-18.0, 18.0, 129),
+            np.array([-500.0, -50.0, 50.0, 500.0]),
+        ]
+    ).astype(np.float32)
+    x = prix.array(xs, src=0)
+    out = {"xs": xs}
+    for name in ("gelu", "silu", "sigmoid", "tanh", "erf"):
+        c.reset_communication_stats()
+        y = getattr(x, name)()
+        out[name] = (
+            int(c.comm_rounds),
+            int(c.comm_bytes),
+            np.asarray(y.reconstruct(), dtype=np.float64),
+        )
+    return out
+
+
+class TestWaveFullWindowParities(unittest.TestCase):
+    def test_window_parities_exact_aes_and_chacha(self):
+        prgs = prix.run(_window_parities_worker, world_size=1, timeout=300)
+        self.assertIn("chacha12", prgs)
+
+    def test_wave_tight_window_activations_accuracy_and_cost(self):
+        from scipy.special import erf
+
+        for dlr in ("online", "simulated"):
+            res = _run_preset(
+                _wave_full_activations_worker,
+                "wave",
+                {"mpc.dealer": dlr},
+                timeout=300,
+            )
+            x64 = res["xs"].astype(np.float64)
+            n = x64.size
+            refs = {
+                "gelu": (
+                    0.5 * x64 * (1.0 + erf(x64 / np.sqrt(2.0))),
+                    48 * n,
+                    1e-3,
+                ),
+                "silu": (
+                    x64 / (1.0 + np.exp(-np.clip(x64, -60.0, 60.0))),
+                    48 * n,
+                    2e-3,
+                ),
+                "sigmoid": (
+                    1.0 / (1.0 + np.exp(-np.clip(x64, -60.0, 60.0))),
+                    40 * n,
+                    1.5e-3,
+                ),
+                "tanh": (np.tanh(x64), 40 * n, 2e-3),
+                "erf": (erf(x64), 40 * n, 1e-3),
+            }
+            for name, (ref, exp_bytes, tol) in refs.items():
+                rounds, nbytes, got = res[name]
+                self.assertEqual(rounds, 2, f"{dlr}:{name}:rounds")
+                self.assertEqual(nbytes, exp_bytes, f"{dlr}:{name}:bytes")
+                err = float(np.abs(got - ref).max())
+                self.assertLess(err, tol, f"{dlr}:{name}:max_err={err:.3e}")
+
+
 if __name__ == "__main__":
     unittest.main()

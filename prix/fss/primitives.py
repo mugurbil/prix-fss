@@ -1013,6 +1013,8 @@ def _aes128_grotto_window_parities_jax(
 ):
     n = int(e_val.shape[0])
     two_J = 1 << J
+    use_bool = J > 5
+    out_dtype = jnp.bool_ if use_bool else jnp.uint64
 
     def _cb(e_np, s_np, cw_np, pid_np):
         lib = _require_aes()
@@ -1020,19 +1022,20 @@ def _aes128_grotto_window_parities_jax(
         ec = _c_u64(e_np, (n,))
         sc = _c_u64(s_np, (2, n))
         cwc = _c_u64(cw_np, (nbits, 2, n))
-        out = np.empty((two_J, n), dtype=np.uint64)
+        out = np.empty((two_J, n), dtype=(np.bool_ if use_bool else np.uint64))
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         check_aes_rc(
             lib.prix_aes128_grotto_window_parities(
                 ec.ctypes.data_as(u64_p),
                 sc.ctypes.data_as(u64_p),
                 cwc.ctypes.data_as(u64_p),
-                out.ctypes.data_as(u64_p),
+                ctypes.c_void_p(out.ctypes.data),
                 ctypes.c_size_t(n),
                 ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
                 ctypes.c_int(J),
                 ctypes.c_int(j_depth),
+                ctypes.c_int(1 if use_bool else 0),
             ),
             "prix_aes128_grotto_window_parities",
         )
@@ -1043,7 +1046,7 @@ def _aes128_grotto_window_parities_jax(
         for v in (e_val, s_init, cw_all, party_id)
     ):
         return _aes_out(_cb(e_val, s_init, cw_all, party_id), e_val)
-    sh_out = jax.ShapeDtypeStruct((two_J, n), jnp.uint64)
+    sh_out = jax.ShapeDtypeStruct((two_J, n), out_dtype)
     return jax.pure_callback(
         _cb,
         sh_out,

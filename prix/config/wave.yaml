@@ -8,10 +8,12 @@
 # bits so no shift is needed; here the tables keep s = 8 extra output bits
 # (more accurate) and the >> 8 is deferred into the next product's
 # truncation, so the LUT keeps Wave's 2 rounds (a non-product consumer pays
-# one truncation). Each activation table is the smallest whose worst-case and
-# mean errors are at most the spline preset's at f = 16 (2^7 bins for GeLU and
-# SiLU, 2^8 for sigmoid and tanh, 2^9 for erf); Wave's Table 1 uses 2^11 to
-# 2^13 bins at f = 24, below what f = 16 represents.
+# one truncation). Each activation table covers the tight window outside which
+# the exact tails hold and is the smallest whose worst-case and mean errors are
+# at most the spline preset's at f = 16 (2^7 total bins across [-2^m, 2^m) for
+# GeLU, sigmoid, tanh, and erf, 2^8 for SiLU; bior_size_bits is the per-sign
+# half-table bit count); Wave's Table 1 uses 2^11 to 2^13 bins at f = 24, below
+# what f = 16 represents.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
@@ -50,20 +52,20 @@ functions:
     lut_max_bits: 16
   sigmoid_tanh:
     method: "bior-wave"
-    bior_size_bits: 8
-    sigmoid_lut_max_bits: 6
-    tanh_lut_max_bits: 5
+    bior_size_bits: 6
+    sigmoid_lut_max_bits: 4
+    tanh_lut_max_bits: 3
   trigonometry:
     method: "bior"
     bior_size_bits: 8
   erf:
     method: "bior-wave"
-    bior_size_bits: 9
-    lut_max_bits: 5
+    bior_size_bits: 6
+    lut_max_bits: 2
   gelu:
     method: "bior-wave"
-    bior_size_bits: 7
-    lut_max_bits: 3
+    bior_size_bits: 6
+    lut_max_bits: 2
   silu:
     method: "bior-wave"
     bior_size_bits: 7

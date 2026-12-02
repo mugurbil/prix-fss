@@ -122,11 +122,12 @@ def _grotto_window_parities_xla_jit(
         s, t, beta = jax.lax.fori_loop(0, j_depth, low, (s, t, beta))
     B = beta ^ t
     idx = off[None, :] + jnp.arange(1 << J, dtype=jnp.int32)[:, None]
-    return (
+    out = (
         jnp.take_along_axis(B, idx, axis=0)
         ^ jnp.take_along_axis(P, idx + 1, axis=0)
         ^ jnp.take_along_axis(B, idx + 1, axis=0)
     )
+    return out.astype(jnp.bool_) if J > 5 else out
 
 
 def grotto_window_parities_jit(
@@ -144,7 +145,7 @@ def grotto_window_parities_jit(
     path, expands `J` levels, and walks the low `j` levels along `E mod 2^j`,
     adding the right sibling's control bit whenever the path goes left.
 
-    Returns `(2^J, N)` uint64 bits.
+    Returns `(2^J, N)` bits (`bool` for `J > 5`, `uint64` otherwise).
     """
     if _use_aes_fss():
         return _grotto_window_parities_aes_jit(
@@ -257,15 +258,23 @@ def _wave_full_r1_tail_jit(
     q_e = jnp.where(e == jnp.uint64(0), first, lts[2])
     right = q_win ^ q_half ^ jnp.where(v_win > v_half, first, jnp.uint64(0))
     left = q_half ^ q_e ^ jnp.where(v_half > e, first, jnp.uint64(0))
-    p = jnp.concatenate([seg, right[None], left[None]], axis=0)
     pid = jnp.asarray(party_id, dtype=jnp.int32)
     if J <= 5:
+        p = jnp.concatenate([seg, right[None], left[None]], axis=0)
         v = p.astype(DATATYPE) * jnp.int64(1 - 2 * int(party_id))
         u_sh = v.sum(axis=0)
         a_sh = (v * c1_aug[:, None]).sum(axis=0)
         b_sh = (v * c0_aug[:, None]).sum(axis=0)
         d_sh = (v * d_aug[:, None]).sum(axis=0) if linear else None
     else:
+        p = jnp.concatenate(
+            [
+                seg.astype(jnp.bool_),
+                right[None].astype(jnp.bool_),
+                left[None].astype(jnp.bool_),
+            ],
+            axis=0,
+        )
         w_rows = [jnp.ones_like(c1_aug), c1_aug, c0_aug]
         if linear:
             w_rows.append(d_aug)
