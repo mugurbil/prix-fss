@@ -37,7 +37,7 @@
     linkcolor=linkblue,
     citecolor=linkblue,
     urlcolor=linkblue,
-    pdftitle={Two-Round Secure Comparison over Z\_2\textasciicircum\textbackslash ell from Correlated Randomness},
+    pdftitle={Two-Round Secure Comparison over Z\_\{2\textasciicircum l\} from Correlated Randomness},
     pdfauthor={Mehmet Ugurbil},
     pdfkeywords={Secure multi-party computation (MPC), integer comparison, ring arithmetic, preprocessing model, ReLU, spline lookup tables, private machine learning}
 }
@@ -88,8 +88,7 @@
   \small Google\\
   \small \texttt{mugurbil@gmail.com}
 }
-
-\date{\small November 2026}
+\date{}
 
 \begin{document}
 \emergencystretch=2em
@@ -856,7 +855,7 @@ For $\Pi^{(3)}_{\mathsf{Cmp}}$, the masks are needed only over $\Ftwo$: the $2^{
     \Gamma^{(i)}_W = \ind{W = \emptyset}\, m_{\mathrm{lt}_i} \oplus m_{\mathrm{eq}_i} \cdot \Gamma^{(i-1)}_W,
 \]
 which takes $\sum_{i=1}^{C-1} 2^{i-1} = 2^{C-1} - 1$ ANDs in $C - 1$ rounds (checked by \texttt{verify\_bounds.py}), for $2^C - C - 1$ ANDs in all (with $q$ XORed locally into $\Gamma_\emptyset$).
-Security follows by UC composition of semi-honest multiplications and local operations.
+Security follows by UC composition of semi-honest multiplications and local operations (shares derived locally from the same daBits or masks, namely $\share{q}$, $\share{r_{\mathrm{hi}}}$, $\share{r_{\mathrm{msb}}}$ and the singletons $\shareB{m_{\mathrm{eq}_i}}$, can be re-randomized with local zero-sharings from pairwise PRF seeds so that every output of $\Fdealer$ is shared independently).
 \end{proof}
 
 At $n = 48$ this is $57$ daBits, $3{,}532$ AND triples and $46$ bit-by-ring triples in $5$ offline rounds for $\Pi_{\mathsf{Cmp}}$, and $672$ AND triples ($425$ for the step tables, $247$ for the $\Gamma_W$) and no ring triples for $\Pi^{(3)}_{\mathsf{Cmp}}$: $41\times$ and $7.8\times$ the $86$ ANDs of an edaBit carry tree, so $\Pi^{(3)}_{\mathsf{Cmp}}$ is the natural dealerless choice. Silent OT and pseudorandom correlation generators~\cite{boyle2019efficient,boyle2019secure,boyle2020pcg,yang2020ferret} make triples cheap in communication but not in local computation. For $N = 2$, distributed DPF key generation~\cite{doerner2017scaling} would produce step tables with $O(w)$ OTs instead of $2^w$ ANDs; we know of no dishonest-majority $N$-party analogue.
@@ -925,6 +924,9 @@ The introduction places our protocols among the four families; here we add what 
 \emph{Multi-input gates and truth tables.} Our Round~2 is the multi-input-gate technique of ABY2.0 and client-aided protocols~\cite{patra2021aby2,morita2018constant,ohata2020communication}, and our step tables are per-chunk one-time truth tables~\cite{ishai2013power}, as in TinyTable~\cite{damgard2017tinytable,keller2017faster}, LUT-based protocols~\cite{dessouky2017revisiting} and FLUTE~\cite{bruggemann2023flute}, which target arbitrary tables. A $2$-level fan-in-$4$ AND tree over $\nu = 4$ chunks plus a daBit reaches $4$ rounds ($11.63\text{ B}$ online, $49.3\text{ B}$ offline), and step tables with a \emph{single} level of AND gates of fan-in up to $C$, one per borrow term, sharing the $3 \cdot 2^{C-1} - 2C - 1$ mask products of two or more masks, reach $3$ rounds ($10.00\text{ B}$, $136.1\text{ B}$ at $C = 8$). $\Pi^{(3)}_{\mathsf{Cmp}}$ improves on the latter only by merging its coefficients into $2^C - 1$ bits ($12\%$ less). What we add is the ring form, in which $y_k = e_k + (1 - 2e_k)m_k$ keeps one online bit per chunk bit, the sign folds in for free and no B2A round is needed; the reuse of the Round-1 opening for ReLU, thresholds and truncation; and the bounds of \S\ref{sec:optimal}.
 \emph{Ring and field comparison.} daBits~\cite{rotaru2019marbled}, edaBits~\cite{escudero2020improved}, Rabbit~\cite{makri2021rabbit} and Damg{\aa}rd et al.~\cite{damgard2019new} take $8$ rounds at $n = 64$; Malten et al.\ take $5$--$8$ over rings: like us they open $c$ and chunk it, but each chunk stores all $2^\nu - 1$ products of its mask bits, which over $\Ftwo$ has the size of our step table but costs $\Theta(2^\nu)$ operations to evaluate instead of two reads (this is what lets us use $9$--$10$-bit chunks), and their chunks are then combined by a carry tree and a daBit; Wang et al.~\cite{wang2026efficient} are constant-round over $\mathbb{F}_p$ and take $O(\log_d n)$ rounds over $\mathbb{Z}_{2^k}$. Damg{\aa}rd et al.~\cite{damgard2026modulus} compare a bitwise-shared secret with a public value in one round in the arithmetic black-box model, which after Round~1 and with a daBit gives $3$ rounds over $\Zring + \mathbb{F}_p$; UFOs~\cite{gao2025ufos} targets small domains, our $C = 1$ case.
 \emph{Generic and honest-majority protocols.} Two-round protocols for $\mathsf{NC}^1$~\cite{garg2018two,applebaum2018perfect} and branching-program encodings~\cite{ishai2000randomizing} send messages polynomial in the formula or program size; $N$-party garbling~\cite{beaver1990round,wang2017global} sends $O(n \lambda N)$ bits; and honest-majority frameworks~\cite{mohassel2018aby3,koti2021swift,koti2022tetrad,wagh2022pika,zhou2023bicoptor} tolerate one corruption.
+
+\subsection{Concrete Costs}
+\label{sec:concrete_costs}
 
 \begin{table}[t!]
 \centering
@@ -1004,7 +1006,7 @@ For the combining round we showed that, on the chunk patterns that occur, the si
 Two questions remain: where the reachable optimum over $\Zring$ lies between $2^C$ and $3 \cdot 2^{C-1} - 2$ for $\ell \ge 3$ (over $\mathbb{Z}_4$ the lower bound is attained for $C \le 3$); and whether $2^{\Omega(n^{1/R})}$ preprocessing is necessary for $R$-round comparison \emph{with $\ell + o(n)$ online bits}, which comes down to the Round-1 step tables. Active security is out of scope: the online phase uses only openings and public linear combinations, so it should lift to authenticated preprocessing, but we neither prove this nor know how to generate authenticated step tables without a trusted dealer.
 
 \paragraph{Supplementary material.}
-The computer-assisted steps (Theorem~\ref{thm:reachable}(c) for $C \le 4$, the nonexistence part of Theorem~\ref{thm:reachable}(d), Remark~\ref{rem:z4_c3}, the Smith normal forms of Theorem~\ref{thm:ring_borrow} for $C \le 4$, and the counts of Proposition~\ref{prop:dealerless} and Table~\ref{tab:breakeven}) are checked by a standalone Python script, \texttt{verify\_bounds.py}, which accompanies this paper together with its witness files.
+The computer-assisted steps (Theorem~\ref{thm:reachable}(c) for $C \le 4$, the nonexistence part of Theorem~\ref{thm:reachable}(d), Remark~\ref{rem:z4_c3}, the Smith normal forms of Theorem~\ref{thm:ring_borrow} for $C \le 4$, and the counts of Proposition~\ref{prop:dealerless} and Table~\ref{tab:breakeven}) are checked by a standalone Python script, \texttt{verify\_bounds.py}, available together with its witness files at \url{https://github.com/mugurbil/two-round-comparison-bounds}.
 
 {\small
 \bibliographystyle{alpha}
@@ -1030,7 +1032,7 @@ For the edaBit carry tree, $A = 2(n - 1) - \lceil \log_2(n - 1) \rceil - 2$: at 
 For $\mathcal{P}^{\mathrm{logR},\nu}$ with $C_\nu = \lceil (n-1)/\nu \rceil$ chunks of widths $\nu_i$, the prefix tree has $A = 2C_\nu - \lceil \log_2 C_\nu \rceil - 2$ ANDs, $\rho = \ell$, and the chunk material is $\sum_i (2^{\nu_i} - 1)$ M{\"o}bius bits plus the bit $q$. At $n = 48$ this gives $(C_\nu, A) = (47, 86), (24, 41), (12, 18), (6, 7)$ for $\nu = 1, 2, 4, 8$, and the online and offline entries of Table~\ref{tab:main_comp}.
 For the $4$-round chunked + $4$-input AND tree row at $n = 48$, the $12$ chunks of widths $(3, 4^{11})$ ($172$ M{\"o}bius bits) are combined in $2$ tree levels of fan-in $4$ and $3$ (opening $23$ and $5$ masked bits with shared per-level masks, plus $64$ bits for $c$ and $1$ for the daBit: $93\text{ bits} = 11.63\text{ B}$ online) using distinct degree-$\ge 2$ multi-input AND mask products ($15$ for the LSB $4$-chunk block, $22$ for each of the two upper $4$-chunk blocks, and $5$ at the $3$-chunk root: $64$ product bits), totaling $64 + 172 + 1 + 23 + 5 + 64 + 65 = 394\text{ bits} = 49.25\text{ B}$ offline ($365\text{ bits} = 45.63\text{ B}$ dealer transfer to $P_0$; at $n = 64$ with $16$ chunks $(3, 4^{15})$, four $4$-chunk blocks and a $4$-chunk root take $4$ rounds, $103\text{ bits} = 12.88\text{ B}$ online and $496\text{ bits} = 62.0\text{ B}$ offline).
 For the $3$-round step-table + $1$-level multi-input AND row, Round~1 reads $\mathrm{lt}_i, \mathrm{eq}_i$ from step tables as in $\Pi_{\mathsf{Cmp}}$, Round~2 opens the $2C - 1$ masked chunk bits and evaluates each borrow term $\mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$ as one ABY2.0-style multi-input AND gate over $\Ftwo$, whose output needs the products $m^T$ of its input masks with $|T| \ge 2$. The union of these sets over all terms is $\mathord{\downarrow}\mathrm{supp}(B)$ without $\emptyset$ and the $2C - 1$ singletons, $3 \cdot 2^{C-1} - 2C - 1$ bits; the terms are XORed with $q$ locally and Round~3 converts with a daBit. Storage is $64(2 + \sum_i W_i + \lceil (3 \cdot 2^{C-1} - 2C - 1)/64 \rceil) + 65$ bits, minimized at $C = 8$ with widths $(5, 6^7)$: $8 + 64 + 8 + 48 + 8.125 = 136.125\text{ B}$ ($367$ product bits), $120\text{ B}$ dealer transfer, and $64 + 15 + 1 = 80$ bits $= 10\text{ B}$ online, the same as $\Pi^{(3)}_{\mathsf{Cmp}}$.
-The ring-arithmetic row of $\mathcal{P}^{\mathrm{logR},4}$ replaces every bit by a ring word, as in Malten et al.; the $\mathbb{F}_p$ rows are their element counts ($8\text{ B}$ per element for a $64$-bit prime $p$).
+The $\mathbb{F}_p$ rows of $\mathcal{P}^{3\mathrm{R},4}$ are the element counts of Malten et al.~\cite{malten2023comparisons} ($8\text{ B}$ per element for a $64$-bit prime $p$).
 
 \paragraph{DCF keys and composite FSS baselines.}
 A DCF with $\Zring$ payload over $n - 1$ levels stores $\lambda + (n - 1)(\lambda + \ell + 2) + \ell$ bits, plus shares of $r$ and $q$ ($16\text{ B}$), giving $1{,}179.75\text{ B}$ at $n = 48$.
@@ -1041,7 +1043,7 @@ SIGMA's $\Pi^{\mathsf{ARS}}$ at $s = 16$ stores an $s$-level $\Zsixtyfour$-paylo
 Layer~1 uses our step tables and layer~2 a table of $2^{2C-1}$ ring words indexed by the opened chunk bits: $8(2 + \sum_i W_i + 2^{2C-1})$ bytes offline and $\ell + 2C - 1$ bits online. At $C = 4$ with widths $(11, 12, 12, 12)$ this is $8(2 + 224 + 128) = 2{,}832\text{ B}$ and $71$ bits.
 
 \paragraph{Branching-program encoding.}
-With a read-once branching program of size $D_{\mathrm{BP}} = 2n + 2$, Round~2 opens an $(D_{\mathrm{BP}} - 1) \times (D_{\mathrm{BP}} - 1)$ matrix over $\Ftwo$, $(D_{\mathrm{BP}} - 1)^2$ bits ($1{,}176\text{ B}$ at $n = 48$), and the dealer stores two such matrices per bit position, $2(n - 1)(D_{\mathrm{BP}} - 1)^2$ bits ($\approx 110\text{ KB}$).
+With a read-once branching program of size $D_{\mathrm{BP}} = 2n + 2$, Round~2 opens a $(D_{\mathrm{BP}} - 1) \times (D_{\mathrm{BP}} - 1)$ matrix over $\Ftwo$, $(D_{\mathrm{BP}} - 1)^2$ bits ($1{,}176\text{ B}$ at $n = 48$), and the dealer stores two such matrices per bit position, $2(n - 1)(D_{\mathrm{BP}} - 1)^2$ bits ($\approx 110\text{ KB}$).
 
 \section{Proofs of Theorem~\ref{thm:reachable}(b) and~(d)}
 \label{app:proofs}
@@ -1133,7 +1135,7 @@ The two arguments above then give $\mu(L_{q \oplus B}) = |\mathcal{C}_q| = 3 \cd
 \section{Chunk Layouts}
 \label{app:layouts}
 
-\begin{table}[t!]
+\begin{table}[ht!]
 \centering
 \small
 \caption{Optimal balanced layouts of $\Pi_{\mathsf{Cmp}}$ ($\ell = 64$, Proposition~\ref{prop:balanced}). Online is $8 + V/8\text{ B}$ to each peer; storage is $8(2 + W_{\mathrm{cdf}} + |\mathcal{M}|)\text{ B}$ per party; the last column is the dealer transfer to $P_0$.}

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Verify the computer-checked bounds in paper/comparison.tex.
+"""Verify computer-checked bounds for Two-Round Secure Comparison over Z_{2^l}.
+
+Accompanies "Two-Round Secure Comparison over Z_{2^l} from Correlated
+Randomness" by Mehmet Ugurbil.
 
 Verifies:
   1. Theorem 5.3(c): multiplexer upper bound (3 * 2^(C-1) - 2 values) for C <= 4
@@ -11,21 +14,21 @@ Verifies:
        reachable pairs.
      - Exhaustive nonexistence of any 3-value Z_{2^ell} evaluator at C = 2 for
        ell >= 3 (4 rank-4 F_2 completions -> 16 Z_4 lifts -> 0 Z_8 lifts).
-  3. Theorem 5.6: exact 2-adic invariant factors (Smith normal form) of A^o_B
+  3. Theorem 5.5: exact 2-adic invariant factors (Smith normal form) of A^o_B
      and A^o_{q xor B} over Z for C <= 4, confirming
      L_B ~= Z_{2^ell}^{2^C - 1} + Z_{2^{ell-1}}^{2^{C-1} - 1} and
      L_{q xor B} ~= Z_{2^ell}^{2^C - 1} + Z_{2^{ell-1}}^{2^{C-1}} (C >= 2).
-  4. Proposition 7.4 dealerless improvements and Section 7.4 evaluation cost:
+  4. Proposition 7.3 dealerless recurrences and offline AND-evaluation count:
      - Direct recursive construction of merged F_2 values Gamma_W and m^U in
        2^C - C - 1 ANDs (247 at C = 8).
      - Recursive outer-product one-hot step table in ceil(log2(w)) rounds and
        2^w - w - 1 ANDs.
-     - Exact offline Beaver AND evaluation communication for Pi^(3)_Cmp
-       (C = 8, widths (5, 6^7)): 1,344 bits/peer (336 B across 2 peers) naive,
-       and 391 bits/peer (97.75 B across 2 peers) with wire-mask reuse.
+     - Offline Beaver AND evaluation communication for Pi^(3)_Cmp
+       (C = 8, widths (5, 6^7)): 1,344 bits/peer (336 B across 2 peers) naive
+       (used in Section 7.4), or 391 bits/peer (97.75 B) with wire-mask reuse.
   5. The 3-round step-table + 1-level multi-input AND baseline (n = 48):
      optimal at C = 8 with 136.125 B, against 120.125 B for Pi^(3)_Cmp.
-  6. The break-even batch sizes b* of the break-even table.
+  6. The break-even batch sizes b* of Table 3.
 """
 
 import itertools
@@ -394,10 +397,10 @@ def _snf_2adic_valuations(mat, max_v=4):
 
 
 def verify_theorem_ring_borrow(max_c=4):
-    """Verify Theorem 5.6 (2-adic SNF of A^o_B and A^o_{q xor B})."""
+    """Verify Theorem 5.5 (2-adic SNF of A^o_B and A^o_{q xor B})."""
     for c_chunks in range(1, max_c + 1):
         n_vars = 2 * c_chunks - 1
-        # Build A^o_B rows using the Horner coefficient recurrence (eq. 10).
+        # Build A^o_B rows using the Horner coefficient recurrence (eq. 11).
         rows_b = []
         rows_qb = []
         for e_bits in range(1 << n_vars):
@@ -423,11 +426,11 @@ def verify_theorem_ring_borrow(max_c=4):
         else:
             exp_qb = [0] * ((1 << c_chunks) - 1) + [1] * (1 << (c_chunks - 1))
         assert vals_qb == exp_qb, f"C={c_chunks} q^B: {vals_qb} != {exp_qb}"
-    print(f"[OK] Theorem 5.6 SNF invariant factors verified for C = 1..{max_c}")
+    print(f"[OK] Theorem 5.5 SNF invariant factors verified for C = 1..{max_c}")
 
 
 def verify_z4_witnesses():
-    """Check the SAT-found Z_4 evaluators at C = 3 (paper/witnesses/*.json).
+    """Check the SAT-found Z_4 evaluators at C = 3 (witnesses/*.json).
 
     Each file gives k functions G_j of (m[, q]), coefficients alpha_j(e) and
     beta(e) over Z_4. We recompute the borrow and the reachable set here and
@@ -471,7 +474,7 @@ def verify_z4_witnesses():
 
 
 def verify_dealerless_improvements():
-    """Verify Proposition 7.4 dealerless recurrences (Gamma_W and one-hot)."""
+    """Verify Proposition 7.3 dealerless recurrences (Gamma_W and one-hot)."""
     # 1. Direct recursive Gamma_W uses 2^(C-1) - 1 ANDs (total 2^C - C - 1).
     for c_chunks in range(1, 7):
         n_vars = 2 * c_chunks - 1
@@ -581,8 +584,8 @@ def verify_dealerless_improvements():
     assert oh_naive + mono_naive == 1344
     assert oh_reuse + mono_reuse == 391
     print(
-        "[OK] Proposition 7.4 dealerless recurrences & Section 7.4 offline "
-        "eval verified (Gamma_W in 2^(C-1)-1 ANDs; one-hot in ceil(log2(w)) "
+        "[OK] Proposition 7.3 dealerless recurrences & offline AND eval "
+        "verified (Gamma_W in 2^(C-1)-1 ANDs; one-hot in ceil(log2(w)) "
         "rounds; 672 ANDs -> 1344 naive / 391 mask-reuse bits/peer)"
     )
 
@@ -619,7 +622,7 @@ def verify_multi_and_baseline():
 
 
 def verify_breakeven_table():
-    """Verify Table 4 break-even batch sizes b* at n = 48, N = 3."""
+    """Verify Table 3 break-even batch sizes b* at n = 48, N = 3."""
     lan_bw_d = 0.1e-3 * (10e9 / 8.0)  # 125,000 B
     wan_bw_d = 20e-3 * (100e6 / 8.0)  # 250,000 B
     # (proto_r, proto_on, proto_dlr, base_r, base_on, base_dlr, lan_b, wan_b)
@@ -638,7 +641,7 @@ def verify_breakeven_table():
         assert round(dr * lan_bw_d / dbytes) == exp_lan
         assert round(dr * wan_bw_d / dbytes) == exp_wan
     print(
-        "[OK] Table 4 break-even batch sizes verified against all 4 baselines"
+        "[OK] Table 3 break-even batch sizes verified against all 4 baselines"
     )
 
 
