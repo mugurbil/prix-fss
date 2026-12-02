@@ -97,10 +97,10 @@
 
 \begin{abstract}
 Without function secret sharing, which is practical only for two parties, dishonest-majority comparison over $\Zring$ either takes at least three online rounds ($5$--$8$ for published ring protocols), sends large messages, or moves to a prime field.
-We give a semi-honest comparison protocol for any number of parties $N \ge 2$ in the preprocessing model. It stays over $\Zring$ and $\Ftwo$ and takes two online rounds: the parties open a masked input, read per-chunk less-than and equality bits from preshared step tables, open these bits under one-time masks, and finish with one local linear combination.
+We give a semi-honest comparison protocol for any number of parties $N \ge 2$ in the preprocessing model. It stays over $\Zring$ and $\Ftwo$ and takes two online rounds: the parties open a masked input, split its low bits into $C$ chunks, read per-chunk less-than and equality bits from preshared step tables, open these bits under one-time masks, and finish with one local linear combination.
 The key observation is that the masked borrow polynomial is supported on only $3 \cdot 2^{C-1} - 1$ monomials of the masks, not $2^{2C-1}$, and that the sign bit folds into them at no cost.
 For $48$-bit inputs the protocol sends $9.1$ bytes to each peer (amortized over a batch) and stores $840$ bytes per party; a 3-round variant stores $120$ bytes. The round savings assume that this preprocessing is delivered ahead of time: when the dealer's $824$ bytes per element share the link with the online phase, the 3-round variant or a protocol with more rounds is faster beyond about $350$--$2{,}000$ elements on a WAN.
-The same template gives equality, Beaver-free ReLU, multi-threshold gates and faithful truncation in two rounds, and scales to $R$ rounds with $2^{(1 + o(1)) n^{1/R}}$ preprocessing.
+The same template gives equality, Beaver-free ReLU, multi-threshold gates and faithful truncation in two rounds, and scales to $R$ rounds for $n$-bit inputs with $2^{(1 + o(1)) n^{1/R}}$ preprocessing.
 We also bound the preprocessing of the combining round, in a model that covers Beaver multiplication, multi-input gates and one-time truth tables: exactly $2^C - 1$ bits over $\Ftwo$, an exact module invariant over $\Zring$ for correctness on all bit patterns, and between $2^C$ and $3 \cdot 2^{C-1} - 2$ ring values on the patterns that can occur.
 \end{abstract}
 
@@ -181,7 +181,7 @@ Between the two, a batch of $b$ comparisons is faster with our protocols up to a
 \subsection{Our Approach}
 
 Round~1 of $\Pi_{\mathsf{Cmp}}$ is the chunked millionaires' structure~\cite{garay2007practical,rathee2020cryptflow2,couteau2018new} with per-chunk OT replaced by a preshared truth table, and Round~2 is the multi-input-gate technique~\cite{patra2021aby2,ohata2020communication}. What is new is that one round combines \emph{all} chunks with sub-kilobyte preprocessing and lands the sign in $\Zring$.
-After opening $c = x + r$, $\ind{x < 0} = p \oplus q \oplus B$ with public $p = \MSB_n(c)$, dealer-known $q = \MSB_n(r)$ and the borrow $B = \ind{\bar{c} < \bar{r}}$ of the low $n - 1$ bits. A \emph{step table} $\mathrm{cdf}_i[v] = \ind{v < r_i}$ yields XOR shares of both $\mathrm{lt}_i = \ind{c_i < r_i}$ and $\mathrm{eq}_i = \ind{c_i = r_i}$ in two lookups, so chunks can be wide.
+After opening $c = x + r$, $\ind{x < 0} = p \oplus q \oplus B$ with public $p = \MSB_n(c)$, dealer-known $q = \MSB_n(r)$ and the borrow $B = \ind{\bar{c} < \bar{r}}$ of the low $n - 1$ bits. Splitting $\bar{c}$ and $\bar{r}$ into $C$ chunks, a \emph{step table} $\mathrm{cdf}_i[v] = \ind{v < r_i}$ yields XOR shares of both $\mathrm{lt}_i = \ind{c_i < r_i}$ and $\mathrm{eq}_i = \ind{c_i = r_i}$ in two lookups, so chunks can be wide.
 Round~2 opens $e_k = y_k \oplus m_k$ for the $2C - 1$ chunk bits; since $y_k = e_k + (1 - 2e_k) m_k$ over every ring, $B = \sum_i \mathrm{lt}_i \prod_{j > i} \mathrm{eq}_j$ expands only into the $3 \cdot 2^{C-1} - 1$ mask monomials that divide its own monomials ($47$ at $C = 5$), not $2^{2C-1}$. Sharing $G_\emptyset = q$ and $G_T = (1 - 2q) \prod_{k \in T} m_k$ then evaluates $p \oplus q \oplus B$ in $\Zring$ with the same $47$ words, with no product with $q$ and no B2A conversion.
 
 \subsection{Contributions}
