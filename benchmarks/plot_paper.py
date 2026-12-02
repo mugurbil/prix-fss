@@ -18,8 +18,10 @@ Figures produced (paper/figures/):
   (range_study)
 - fig_depth.pdf: per-layer hidden-state error of whole decoder LMs
   (llm_fidelity)
-- fig_tradeoff.pdf: block error vs rounds on BERT-base, marker area = key
-  size (benchmark_fss_modes)
+- fig_tradeoff.pdf: block error vs rounds and online link latency on
+  BERT-base (benchmark_fss_modes)
+- fig_trunc_prob.pdf: standard vs cutoff-revealing TruncPr (*_prob) dumbbell
+  comparison across all ten presets on BERT-base (fss_ablation)
 - fig3_crypten_speedup.pdf: PriX vs CrypTen per-block speedup (appendix)
 - fig6_real_weights.pdf: real-checkpoint layer error heatmap (real_weights)
 """
@@ -70,14 +72,14 @@ plt.rcParams.update(
 # Categorical hues in fixed order (validated reference palette), one per
 # preset; markers and line styles give a second, print-safe encoding.
 PRESETS = [
-    ("spline", "PriX spline", "#2a78d6", "o", "-"),
+    ("spline", "PriX Spline", "#2a78d6", "o", "-"),
     ("fusefss", "FuseFSS", "#eb6834", "s", "--"),
     ("sigma", "SIGMA", "#1baf7a", "^", "-."),
     ("wave", "Wave", "#eda100", "v", ":"),
     ("grotto", "Grotto", "#8c564b", "h", "-."),
     # Dark gold: passes every palette check within the non-FSS panels
     # (spline, step, curl); elsewhere its marker and direct label carry it.
-    ("step", "PriX step", "#b8860b", "d", "-"),
+    ("step", "PriX Step", "#b8860b", "d", "-"),
     ("curl", "Curl", "#e87ba4", "D", "--"),
     ("shaft", "SHAFT", "#008300", "P", "-."),
     ("poly", "Poly", "#6250d6", "X", ":"),
@@ -87,15 +89,15 @@ PRESETS = [
 DEPTH_CONTROLS = [
     ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
     ("sigma_big", r"SIGMA, $8\times$ tables", "#1baf7a", "^", "--"),
-    ("spline_prob", r"PriX spline, $\mathsf{TruncPr}$", "#2a78d6", "o", ":"),
+    ("spline_prob", r"PriX Spline, $\mathsf{TruncPr}$", "#2a78d6", "o", ":"),
 ]
 # High-contrast styling for the zoomed bias/resolution control panel (Fig. 3c).
 DEPTH_ABLATION_SPECS = [
     ("sigma", "SIGMA (left, 1x)", "#d95f02", "^", "-"),
     ("sigma_mid", "SIGMA (midpoint)", "#7570b3", "s", "--"),
     ("sigma_big", r"SIGMA ($8\times$ tables)", "#1b9e77", "D", "-."),
-    ("spline_prob", r"PriX spline ($\mathsf{TruncPr}$)", "#e69f00", "v", ":"),
-    ("spline", "PriX spline (ours)", "#2a78d6", "o", "-"),
+    ("spline_prob", r"PriX Spline ($\mathsf{TruncPr}$)", "#e69f00", "v", ":"),
+    ("spline", "PriX Spline (ours)", "#2a78d6", "o", "-"),
 ]
 PALETTE = {k: c for k, _, c, _, _ in PRESETS}
 PALETTE["baseline"] = "#444444"
@@ -241,7 +243,7 @@ def plot_fig3_crypten_speedup():
             color="#d62728",
             linestyle="--",
             linewidth=1.2,
-            label=f"Geomean ({geomean:.1f}x)" if ax_idx == 0 else "",
+            label="Geomean" if ax_idx == 0 else "",
         )
         ax.axhline(1.0, color="#888888", linestyle=":", linewidth=0.8)
 
@@ -286,12 +288,12 @@ def plot_fig6_real_weights():
     ]
 
     presets = [
-        ("spline", "PriX spline"),
+        ("spline", "PriX Spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
-        ("step", "PriX step"),
+        ("step", "PriX Step"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
@@ -356,7 +358,10 @@ def plot_fig6_real_weights():
 
     ax.set_xticks(np.arange(len(presets)))
     ax.set_yticks(np.arange(len(models)))
-    xlabels = ["PriX\nspline" if k == "spline" else lab for k, lab in presets]
+    xlabels = [
+        lab.replace(" ", "\n", 1) if k in ("spline", "step") else lab
+        for k, lab in presets
+    ]
     ax.set_xticklabels(xlabels, fontsize=8.0, fontweight="bold")
     ax.set_yticklabels([m[1] for m in models], fontsize=8.0, fontweight="bold")
     ax.set_xticks(np.arange(-0.5, len(presets), 1), minor=True)
@@ -666,7 +671,7 @@ def plot_fig_sweep():
     )
     rows = (
         ("FSS presets", fss_specs, ("(a)", "(b)")),
-        ("Non-FSS (+ spline)", nonfss_specs, ("(c)", "(d)")),
+        ("Non-FSS (+ PriX Spline)", nonfss_specs, ("(c)", "(d)")),
     )
     seen_handles = {}
     for r_idx, (row_tag, specs, panel_tags) in enumerate(rows):
@@ -906,14 +911,135 @@ def plot_fig_depth():
     return True
 
 
+def _load_net_pair(pts, dev_tag):
+    """Load `(lan, wan)` network benchmark docs for `dev_tag` if complete."""
+    docs = {p: load_json(f"fss_net_{p}_{dev_tag}.json") for p in ("lan", "wan")}
+    if not all(docs.values()):
+        return None
+    n_ok = sum(
+        1
+        for k, *_ in pts
+        if all(
+            docs[p].get(k, {}).get("models", {}).get("bert_base")
+            for p in ("lan", "wan")
+        )
+    )
+    return docs if n_ok >= 3 else None
+
+
+def _draw_tradeoff_scatter(
+    ax, pts, x_fn, label_offsets, xticks_cand, xlabel, title=None
+):
+    """Draw a log-log Block MAE vs cost scatter panel."""
+    valid = []
+    for k, lab, col, mk, m in pts:
+        xv = x_fn(m)
+        if not xv or xv <= 0:
+            continue
+        valid.append((k, lab, col, mk, float(xv), float(m["mae"])))
+    if not valid:
+        return
+    for k, lab, col, mk, rx, ry in valid:
+        sz = 64 if mk == "*" else 44
+        ax.scatter(
+            rx,
+            ry,
+            s=sz,
+            color=col,
+            marker=mk,
+            edgecolor="white",
+            linewidth=0.3 if mk == "*" else 0.8,
+            zorder=4 if k == "spline" else 3,
+        )
+        dx, dy = label_offsets.get(k, (5, 3))
+        ax.annotate(
+            lab,
+            (rx, ry),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            fontsize=6.8,
+            fontweight="bold" if k == "spline" else "normal",
+            color=col if k != "wave" else "#9c6800",
+        )
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ymin = min(v[5] for v in valid) * 0.52
+    ymax = max(v[5] for v in valid) * 1.6
+    ax.set_ylim(ymin, ymax)
+    x_min = min(v[4] for v in valid)
+    x_max = max(v[4] for v in valid)
+    ax.set_xlim(x_min * 0.76, x_max * 1.38)
+    xticks = [t for t in xticks_cand if 0.8 * x_min <= t <= 1.25 * x_max]
+    if len(xticks) >= 2:
+        ax.set_xticks(xticks)
+        ax.set_xticklabels([f"{t:g}" for t in xticks], fontsize=7.4)
+    else:
+        ax.tick_params(axis="x", labelsize=7.4)
+    ax.minorticks_off()
+    ax.tick_params(axis="y", labelsize=7.4)
+    ax.set_xlabel(xlabel, fontsize=8.2)
+    ax.set_ylabel("Block MAE", fontsize=8.2)
+    if title:
+        ax.set_title(title, fontsize=8.5, fontweight="bold")
+    _style(ax)
+
+
+def _draw_latency_bars(ax, pts, doc, title):
+    """Draw horizontal block-time bars ordered fastest-first."""
+    link_pts = [
+        (doc[k]["models"]["bert_base"]["block_time_s"], k, lab, col)
+        for k, lab, col, _, _ in pts
+        if doc.get(k, {}).get("models", {}).get("bert_base")
+    ]
+    link_pts.sort(key=lambda it: it[0])
+    y = np.arange(len(link_pts))
+    vals = [it[0] for it in link_pts]
+    cols = [it[3] for it in link_pts]
+    bars = ax.barh(
+        y,
+        vals,
+        height=0.64,
+        color=cols,
+        edgecolor="white",
+        linewidth=0.4,
+    )
+    max_v = max(vals)
+    for bar, (val, k, _lab, _col) in zip(bars, link_pts, strict=True):
+        ax.text(
+            val + max_v * 0.03,
+            bar.get_y() + bar.get_height() / 2,
+            f"{val:.2f}s",
+            va="center",
+            ha="left",
+            fontsize=6.4,
+            color=INK,
+            fontweight="bold" if k == "spline" else "normal",
+        )
+    ax.set_yticks(y)
+    ax.set_yticklabels([it[2] for it in link_pts], fontsize=7.0)
+    for tick, (_, k, _, _) in zip(ax.get_yticklabels(), link_pts, strict=True):
+        if k == "spline":
+            tick.set_fontweight("bold")
+    ax.invert_yaxis()
+    ax.set_xlim(0, max_v * 1.36)
+    ax.xaxis.set_major_locator(
+        matplotlib.ticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
+    )
+    ax.tick_params(axis="x", labelsize=7.4)
+    ax.set_xlabel("Block time (s)", fontsize=8.2)
+    ax.set_title(title, fontsize=8.5, fontweight="bold")
+    _style(ax)
+    ax.grid(False, axis="y")
+
+
 def _plot_tradeoff_presets(presets, filename):
-    """Block MAE vs rounds (and WAN link time when available) on BERT-base."""
+    """Block MAE vs rounds / key size and online LAN/WAN time on BERT-base."""
     d = load_json("fss_modes_cpu.json")
     if not d:
         return False
-    # Every coordinate is per block: rounds, MAE and key size of the same run.
-    # A preset missing any of them is left out rather than drawn at a default.
-    need = ("block_rounds", "mae", "key_bytes_1p_l128")
+    # Every coordinate is per block: rounds and MAE of the same run.
+    # A preset missing either is left out rather than drawn at a default.
+    need = ("block_rounds", "mae")
     pts = []
     for k, lab, col, mk, _ in presets:
         m = d.get(k, {}).get("models", {}).get("bert_base")
@@ -925,195 +1051,124 @@ def _plot_tradeoff_presets(presets, filename):
     if not pts:
         return False
 
-    net_docs = (
-        {p: load_json(f"fss_net_{p}_cpu.json") for p in ("local", "lan", "wan")}
-        if filename == "fig_tradeoff.pdf"
-        else {}
-    )
-    has_net = (
-        len(net_docs) == 3
-        and all(net_docs.values())
-        and sum(
-            1
-            for k, *_ in pts
-            if all(
-                net_docs[p].get(k, {}).get("models", {}).get("bert_base")
-                for p in ("local", "lan", "wan")
-            )
-        )
-        >= 3
-    )
+    net_backends = []
+    if filename == "fig_tradeoff.pdf":
+        for dev_tag, hw_lbl in (("cpu", "CPU"), ("gpu", "GPU")):
+            pair = _load_net_pair(pts, dev_tag)
+            if pair is not None:
+                net_backends.append((hw_lbl, pair))
 
-    keys = np.asarray([p[4]["key_bytes_1p_l128"] for p in pts], dtype=float)
-    area = 35 + 280 * keys / max(keys.max(), 1.0)
-    if has_net:
-        fig, (ax, ax_net) = plt.subplots(
-            1,
-            2,
-            figsize=(7.0, 2.45),
-            dpi=300,
-            gridspec_kw={"width_ratios": [1.15, 1.0]},
-        )
-    else:
-        fig, ax = plt.subplots(figsize=(4.4, 3.0), dpi=300)
-        ax_net = None
-
-    label_offsets = {
-        "spline": (-12, 13),
+    rounds_offsets = {
+        "spline": (-10, 9),
         "grotto": (7, -3),
-        "fusefss": (11, 2),
-        "wave": (7, -3),
-        "sigma": (5, 4),
+        "fusefss": (8, -2),
+        "wave": (4, -9),
+        "sigma": (-12, 7),
         "step": (7, -3),
         "curl": (6, -3),
         "shaft": (-16, -13),
         "poly": (-26, 4),
         "crypten": (-18, 8),
     }
-    for (k, lab, col, mk, m), a in zip(pts, area, strict=True):
-        rx = m["block_rounds"]
-        ry = m["mae"]
-        ax.scatter(
-            rx,
-            ry,
-            s=a,
-            color=col,
-            marker=mk,
-            edgecolor="white",
-            linewidth=0.3 if mk == "*" else 1.0,
-            zorder=4 if k == "spline" else 3,
-        )
-        dx, dy = label_offsets.get(k, (5, 3))
-        ax.annotate(
-            lab,
-            (rx, ry),
-            xytext=(dx, dy),
-            textcoords="offset points",
-            fontsize=7.0,
-            fontweight="bold" if k == "spline" else "normal",
-            color=col if k != "wave" else "#9c6800",
-        )
-    ax.set_xscale("log")
-    ax.set_yscale("log")
-    ymin = min(float(p[4]["mae"]) for p in pts) * 0.52
-    ymax = max(float(p[4]["mae"]) for p in pts) * 1.6
-    ax.set_ylim(ymin, ymax)
-    r_vals = [float(p[4]["block_rounds"]) for p in pts]
-    r_min, r_max = min(r_vals), max(r_vals)
-    ax.set_xlim(r_min * 0.78, r_max * 1.32)
-    xticks = [
-        r
-        for r in (20, 40, 60, 80, 120, 200)
-        if 0.8 * r_min <= r <= 1.25 * r_max
-    ]
-    if len(xticks) >= 2:
-        ax.set_xticks(xticks)
-        ax.set_xticklabels([str(x) for x in xticks], fontsize=7.8)
-    else:
-        ax.tick_params(axis="x", labelsize=7.8)
-    ax.minorticks_off()
-    ax.tick_params(axis="y", labelsize=7.8)
-    ax.set_xlabel("Rounds per block (log scale)", fontsize=8.5)
-    ax.set_ylabel("Block MAE", fontsize=8.5)
-    # Bubble-size key-size legend
-    for gb in (0.5, 1.5, 3.0):
-        sz = 35 + 280 * (gb * 1e9) / max(keys.max(), 1.0)
-        ax.scatter(
-            [],
-            [],
-            s=sz,
-            color="#bbbbbb",
-            edgecolor="#555555",
-            linewidth=0.7,
-            label=f"{gb:.1f} GB",
-        )
-    ax.legend(
-        title="Key / party",
-        title_fontsize=7.0,
-        fontsize=6.8,
-        frameon=False,
-        loc="upper left",
-        labelspacing=0.6,
-        handletextpad=0.5,
-    )
-    _style(ax)
-    if has_net:
-        ax.set_title(
-            "(a) Error vs. rounds (area = key size)",
-            fontsize=8.8,
-            fontweight="bold",
-        )
-        net_pts = [
-            (k, lab, col)
-            for k, lab, col, _, _ in pts
-            if all(
-                net_docs[p].get(k, {}).get("models", {}).get("bert_base")
-                for p in ("local", "lan", "wan")
-            )
-        ]
-        # Sort by WAN block latency ascending (fastest at top)
-        net_pts.sort(
-            key=lambda it: net_docs["wan"][it[0]]["models"]["bert_base"][
-                "block_time_s"
-            ]
-        )
-        y = np.arange(len(net_pts))
-        h = 0.24
-        link_specs = (
-            ("local", "Local", "#9ecae1"),
-            ("lan", "LAN", "#4292c6"),
-            ("wan", "WAN", "#084594"),
-        )
-        for li, (p, plab, lcol) in enumerate(link_specs):
-            vals = [
-                net_docs[p][k]["models"]["bert_base"]["block_time_s"]
-                for k, _, _ in net_pts
-            ]
-            bars = ax_net.barh(
-                y + (li - 1) * h,
-                vals,
-                height=h,
-                color=lcol,
-                label=plab,
-                edgecolor="white",
-                linewidth=0.4,
-            )
-            if p == "wan":
-                for bar, val in zip(bars, vals, strict=True):
-                    ax_net.text(
-                        val * 1.08,
-                        bar.get_y() + bar.get_height() / 2,
-                        f"{val:.2f}s",
-                        va="center",
-                        ha="left",
-                        fontsize=6.6,
-                        color="#084594",
-                        fontweight="bold",
-                    )
-        ax_net.set_xscale("log")
-        ax_net.set_yticks(y)
-        ax_net.set_yticklabels([it[1] for it in net_pts], fontsize=7.6)
-        ax_net.invert_yaxis()
-        ax_net.set_xlabel("Block time (s, log scale)", fontsize=8.5)
-        ax_net.tick_params(axis="x", labelsize=7.8)
-        max_wan = max(
-            net_docs["wan"][k]["models"]["bert_base"]["block_time_s"]
-            for k, _, _ in net_pts
-        )
-        ax_net.set_xlim(right=max_wan * 2.8)
-        ax_net.legend(
-            fontsize=6.6,
-            frameon=False,
-            loc="upper right",
-        )
-        ax_net.set_title(
-            "(b) Online link latency (BERT-base, 1 block)",
-            fontsize=8.8,
-            fontweight="bold",
-        )
-        _style(ax_net)
+    key_offsets = {
+        "spline": (-20, 8),
+        "grotto": (7, -3),
+        "fusefss": (-38, -2),
+        "wave": (7, -3),
+        "sigma": (-4, 7),
+        "step": (-37, -3),
+        "curl": (-6, -11),
+        "shaft": (-14, -12),
+        "poly": (-6, 5),
+        "crypten": (6, -2),
+    }
 
-    fig.tight_layout()
+    if len(net_backends) >= 2:
+        (hw0, net0), (hw1, net1) = net_backends[0], net_backends[1]
+        fig, axes = plt.subplots(
+            2,
+            3,
+            figsize=(7.2, 4.65),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.4, 1.0, 1.0]},
+        )
+        _draw_tradeoff_scatter(
+            axes[0, 0],
+            pts,
+            lambda m: m["block_rounds"],
+            rounds_offsets,
+            (20, 40, 60, 80, 120, 200),
+            "Rounds per block (log)",
+            "(a) Error vs. rounds",
+        )
+        _draw_latency_bars(
+            axes[0, 1], pts, net0["lan"], f"(b) Online LAN ({hw0})"
+        )
+        _draw_latency_bars(
+            axes[0, 2], pts, net0["wan"], f"(c) Online WAN ({hw0})"
+        )
+        _draw_tradeoff_scatter(
+            axes[1, 0],
+            pts,
+            lambda m: (m.get("key_bytes_1p_l128") or 0) / 1e9,
+            key_offsets,
+            (0.5, 1, 2, 4, 8, 16),
+            "Key / party per block (GB, log)",
+            "(d) Error vs. key size",
+        )
+        _draw_latency_bars(
+            axes[1, 1], pts, net1["lan"], f"(e) Online LAN ({hw1})"
+        )
+        _draw_latency_bars(
+            axes[1, 2], pts, net1["wan"], f"(f) Online WAN ({hw1})"
+        )
+        fig.tight_layout(w_pad=0.9, h_pad=1.0)
+    elif len(net_backends) == 1:
+        hw0, net0 = net_backends[0]
+        fig, axes = plt.subplots(
+            2,
+            2,
+            figsize=(7.1, 4.45),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.15, 1.0]},
+        )
+        _draw_tradeoff_scatter(
+            axes[0, 0],
+            pts,
+            lambda m: m["block_rounds"],
+            rounds_offsets,
+            (20, 40, 60, 80, 120, 200),
+            "Rounds per block (log)",
+            "(a) Error vs. rounds",
+        )
+        _draw_latency_bars(
+            axes[0, 1], pts, net0["lan"], f"(b) Online LAN ({hw0})"
+        )
+        _draw_tradeoff_scatter(
+            axes[1, 0],
+            pts,
+            lambda m: (m.get("key_bytes_1p_l128") or 0) / 1e9,
+            key_offsets,
+            (0.5, 1, 2, 4, 8, 16),
+            "Key / party per block (GB, log)",
+            "(c) Error vs. key size",
+        )
+        _draw_latency_bars(
+            axes[1, 1], pts, net0["wan"], f"(d) Online WAN ({hw0})"
+        )
+        fig.tight_layout(w_pad=1.1, h_pad=1.0)
+    else:
+        fig, ax = plt.subplots(figsize=(4.4, 3.0), dpi=300)
+        _draw_tradeoff_scatter(
+            ax,
+            pts,
+            lambda m: m["block_rounds"],
+            rounds_offsets,
+            (20, 40, 60, 80, 120, 200),
+            "Rounds per block (log)",
+        )
+        fig.tight_layout()
+
     _save(fig, filename)
     return True
 
@@ -1130,134 +1185,520 @@ def plot_fig_sys_tradeoff():
 
 
 PARETO_FSS = ("spline", "grotto", "fusefss", "sigma", "wave")
-PARETO_NONFSS = ("step", "curl")
-# Direct-label offsets (points) at each preset's default level.
-PARETO_LABEL_OFFSETS = {
-    "spline": (6, 3),
-    "step": (6, -10),
-    "grotto": (-30, 6),
-    "fusefss": (6, 3),
-    "sigma": (6, 3),
-    "wave": (6, -9),
-    "curl": (6, 3),
-}
+PARETO_NONFSS = ("step", "curl", "shaft", "poly", "crypten")
+PARETO_FIXED = ("shaft", "poly", "crypten")
 
 
-def plot_fig_pareto():
-    """Block MAE vs cost along each preset's resolution sweep (BERT-base).
-
-    Rows: FSS presets; non-FSS presets with `spline` as the reference.
-    Columns: measured local CPU time per block; key size per block. Each
-    line joins one preset's levels (`benchmarks/variants_sweep.py`, 2^r x its
-    table bins / pieces); the large filled marker is the preset's default.
-    Rounds and online bytes are constant along a sweep and stay in the cost
-    tables.
-    """
+def _load_pareto_backend(pareto_name, modes_name, hw_label):
+    """Load one hardware backend's pareto sweeps plus fixed non-FSS defaults."""
     import variants_sweep
 
-    d = load_json("fss_pareto_cpu.json")
+    d = load_json(pareto_name)
     if not d:
-        return False
-    style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
+        return None
+    style_keys = {k for k, *_ in PRESETS}
     curves = {}
+    online_flags = []
     for name, entry in d.items():
         if name.startswith("_") or not isinstance(entry, dict):
             continue
         m = entry.get("models", {}).get("bert_base")
-        if not m or not all(
-            m.get(f) for f in ("block_time_s", "mae", "key_bytes_1p_l128")
-        ):
+        if not m or not all(m.get(f) for f in ("block_time_s", "mae")):
             continue
         preset, lvl = variants_sweep.sweep_level(name)
-        if preset not in style:
+        if preset not in style_keys:
             continue
         curves.setdefault(preset, []).append(
-            (lvl, m["block_time_s"], m["key_bytes_1p_l128"] / 1e9, m["mae"])
+            (lvl, float(m["block_time_s"]), float(m["mae"]))
         )
+        env = entry.get("_env") or {}
+        if "online_only" in env:
+            online_flags.append(bool(env["online_only"]))
     if not any(len(v) >= 2 for v in curves.values()):
-        return False
-    fig, axes = plt.subplots(
-        2, 2, figsize=(7.1, 4.6), dpi=300, sharey="row", squeeze=False
+        return None
+    modes_d = load_json(modes_name) if modes_name else None
+    if modes_d:
+        for preset in PARETO_FIXED:
+            if preset in curves:
+                continue
+            m = (modes_d.get(preset) or {}).get("models", {}).get("bert_base")
+            if m and all(m.get(f) for f in ("block_time_s", "mae")):
+                curves[preset] = [
+                    (0.0, float(m["block_time_s"]), float(m["mae"]))
+                ]
+    is_online = bool(online_flags) and all(online_flags)
+    xlbl = (
+        f"{hw_label} online time per block (s)"
+        if is_online
+        else f"{hw_label} time per block (s)"
     )
-    rows = (
-        ("FSS presets", PARETO_FSS, ("(a)", "(b)")),
-        (
-            "Non-FSS presets (+ spline)",
-            ("spline",) + PARETO_NONFSS,
-            ("(c)", "(d)"),
-        ),
-    )
-    cols = ((1, "CPU time per block (s)"), (2, "Key per block, 1P (GB)"))
-    for r, (row_lbl, keys, tags) in enumerate(rows):
-        for c, (xi, xlbl) in enumerate(cols):
-            ax = axes[r, c]
-            for k in keys:
-                pts = sorted(curves.get(k, []))
-                if not pts:
-                    continue
-                lab, col, mk, ls = style[k]
-                xs = [p[xi] for p in pts]
-                ys = [p[3] for p in pts]
+    return (hw_label, xlbl, curves)
+
+
+def _draw_pareto_panel(ax, keys, curves, style):
+    """Plot swept curves and fixed-preset markers on one Pareto subplot."""
+    for k in keys:
+        pts = sorted(curves.get(k, []))
+        if not pts:
+            continue
+        lab, col, mk, ls = style[k]
+        xs = [p[1] for p in pts]
+        ys = [p[2] for p in pts]
+        if len(pts) >= 2:
+            ax.plot(
+                xs,
+                ys,
+                color=col,
+                linestyle=ls,
+                linewidth=2.0 if k in ("spline", "step") else 1.4,
+                marker=mk,
+                ms=3.6,
+                markerfacecolor="white",
+                markeredgecolor=col,
+                markeredgewidth=0.9,
+                label=lab,
+                zorder=3,
+            )
+            base = [p for p in pts if p[0] == 0.0]
+            if base:
                 ax.plot(
-                    xs,
-                    ys,
-                    color=col,
-                    linestyle=ls,
-                    linewidth=2.0 if k == "spline" else 1.4,
+                    [base[0][1]],
+                    [base[0][2]],
                     marker=mk,
-                    ms=3.6,
-                    markerfacecolor="white",
-                    markeredgecolor=col,
+                    ms=7.5,
+                    color=col,
+                    markeredgecolor="white",
                     markeredgewidth=0.9,
-                    label=lab,
-                    zorder=3,
+                    linestyle="none",
+                    zorder=4,
                 )
-                base = [p for p in pts if p[0] == 0.0]
-                if base:
-                    bx, by = base[0][xi], base[0][3]
-                    ax.plot(
-                        [bx],
-                        [by],
-                        marker=mk,
-                        ms=8,
-                        color=col,
-                        markeredgecolor="white",
-                        markeredgewidth=1.0,
-                        linestyle="none",
-                        zorder=4,
-                    )
-                    ax.annotate(
-                        lab,
-                        (bx, by),
-                        xytext=PARETO_LABEL_OFFSETS.get(k, (6, 3)),
-                        textcoords="offset points",
-                        fontsize=6.5,
-                        color="#333333",
-                    )
-            ax.set_xscale("log")
-            ax.set_yscale("log")
-            ax.xaxis.set_major_locator(
-                matplotlib.ticker.LogLocator(subs=(1.0, 2.0, 5.0))
+        else:
+            ax.plot(
+                xs,
+                ys,
+                marker=mk,
+                ms=9.5 if mk == "*" else 8.0,
+                color=col,
+                markeredgecolor="white",
+                markeredgewidth=0.35 if mk == "*" else 0.7,
+                linestyle="none",
+                label=lab,
+                zorder=4,
             )
-            ax.xaxis.set_major_formatter(
-                matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}")
-            )
-            ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
-            ax.grid(True, which="major", color="#e6e6e6", linewidth=0.5)
-            ax.set_axisbelow(True)
-            ax.set_title(f"{tags[c]} {row_lbl}", fontsize=8, loc="left")
-            if r == 1:
-                ax.set_xlabel(xlbl, fontsize=8)
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ax.margins(x=0.07)
+    ax.xaxis.set_major_locator(
+        matplotlib.ticker.LogLocator(subs=(1.0, 2.0, 3.0, 5.0))
+    )
+    ax.xaxis.set_minor_locator(
+        matplotlib.ticker.LogLocator(subs=tuple(range(2, 10)))
+    )
+    ax.xaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}")
+    )
+    ax.xaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    ax.yaxis.set_minor_locator(
+        matplotlib.ticker.LogLocator(subs=tuple(range(2, 10)))
+    )
+    ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
+    ax.grid(True, which="major", color="#cccccc", linewidth=0.65)
+    ax.grid(True, which="minor", color="#ebebeb", linewidth=0.45)
+    ax.set_axisbelow(True)
+    ax.tick_params(labelsize=7)
+
+
+def plot_fig_pareto():
+    """Block MAE vs block time along each preset's resolution sweep (BERT-base).
+
+    Rows (or side-by-side panels when only one hardware backend is available):
+    all five FSS presets and all five non-FSS presets. Table/piece-based
+    presets trace their 2^r resolution sweeps (`benchmarks/variants_sweep.py`)
+    with large filled markers at defaults; fixed-polynomial and iterative
+    non-FSS presets (`shaft`, `poly`, `crypten`) appear as single filled
+    markers at their defaults. Columns compare CPU and GPU time per block.
+    """
+    cpu = _load_pareto_backend(
+        "fss_pareto_cpu.json", "fss_modes_cpu.json", "CPU"
+    )
+    gpu = _load_pareto_backend(
+        "fss_pareto_gpu_online.json", "fss_modes_gpu_online.json", "GPU"
+    ) or _load_pareto_backend(
+        "fss_pareto_gpu.json", "fss_modes_gpu.json", "GPU"
+    )
+    backends = [b for b in (cpu, gpu) if b is not None]
+    if not backends:
+        return False
+    style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
+    groups = (
+        ("FSS presets", PARETO_FSS),
+        ("Non-FSS presets", PARETO_NONFSS),
+    )
+    if len(backends) == 2:
+        fig, axes = plt.subplots(
+            2,
+            2,
+            figsize=(7.1, 4.6),
+            dpi=300,
+            sharex="col",
+            sharey="row",
+            squeeze=False,
+        )
+        tags = (("(a)", "(b)"), ("(c)", "(d)"))
+        for r, (row_lbl, keys) in enumerate(groups):
+            for c, (hw_lbl, xlbl, curves) in enumerate(backends):
+                ax = axes[r, c]
+                _draw_pareto_panel(ax, keys, curves, style)
+                ax.set_title(
+                    f"{tags[r][c]} {row_lbl} ({hw_lbl})", fontsize=8, loc="left"
+                )
+                if r == 1:
+                    ax.set_xlabel(xlbl, fontsize=8)
+                if c == 0:
+                    ax.set_ylabel("Block MAE", fontsize=8)
+            handles, labels = axes[r, 0].get_legend_handles_labels()
+            if handles:
+                axes[r, 1].legend(
+                    handles,
+                    labels,
+                    fontsize=6.5,
+                    frameon=True,
+                    facecolor="white",
+                    framealpha=0.85,
+                    edgecolor="none",
+                    loc="lower right" if r == 1 else "upper right",
+                )
+    else:
+        hw_lbl, xlbl, curves = backends[0]
+        fig, axes = plt.subplots(
+            1, 2, figsize=(7.1, 2.75), dpi=300, sharey=True, squeeze=False
+        )
+        tags = ("(a)", "(b)")
+        for c, (grp_lbl, keys) in enumerate(groups):
+            ax = axes[0, c]
+            _draw_pareto_panel(ax, keys, curves, style)
+            ax.set_title(f"{tags[c]} {grp_lbl}", fontsize=8.5, loc="left")
+            ax.set_xlabel(xlbl, fontsize=8)
             if c == 0:
                 ax.set_ylabel("Block MAE", fontsize=8)
-            ax.tick_params(labelsize=7)
-        handles, labels = axes[r, 0].get_legend_handles_labels()
-        if handles:
-            axes[r, 1].legend(
-                handles, labels, fontsize=6.5, frameon=False, loc="upper right"
-            )
+            handles, labels = ax.get_legend_handles_labels()
+            if handles:
+                ax.legend(
+                    handles,
+                    labels,
+                    fontsize=6.8,
+                    frameon=True,
+                    facecolor="white",
+                    framealpha=0.85,
+                    edgecolor="none",
+                    loc="lower right" if c == 1 else "upper right",
+                )
     fig.tight_layout()
     _save(fig, "fig_pareto.pdf")
+    return True
+
+
+TRUNC_PROB_FSS = ("spline", "fusefss", "wave", "grotto", "sigma")
+TRUNC_PROB_NONFSS = ("step", "curl", "shaft", "poly", "crypten")
+TRUNC_PROB_MARKS = {
+    "spline": "*",
+    "fusefss": "*",
+    "curl": "\u2020",
+    "shaft": "\u2020",
+    "poly": "\u2020",
+    "crypten": "\u2020",
+}
+
+
+def _draw_dumbbell_panel(ax, rows, getter, fmt_label, ticks, xlim, title, xlab):
+    """Draw one horizontal log-scale std -> *_prob dumbbell panel."""
+    ax.set_xscale("log")
+    ax.set_xlim(*xlim)
+    ax.set_xticks(ticks)
+    ax.set_xticklabels(
+        [f"{t:g}" for t in ticks],
+        fontsize=7.6,
+    )
+    ax.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
+    ax.grid(True, axis="x", which="major", linestyle=":", alpha=0.65)
+    ax.grid(False, axis="y")
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+    for y, key, col, m_std, m_prb in rows:
+        vs = getter(m_std)
+        vp = getter(m_prb)
+        if not vs or not vp or vs <= 0 or vp <= 0:
+            continue
+        is_spline = key == "spline"
+        lw = 1.9 if is_spline else 1.45
+        ms = 5.4 if is_spline else 4.8
+
+        log_diff = abs(np.log10(vs) - np.log10(vp))
+        if log_diff > 0.14:
+            ax.annotate(
+                "",
+                xy=(vp, y),
+                xytext=(vs, y),
+                arrowprops={
+                    "arrowstyle": "-|>,head_length=0.32,head_width=0.18",
+                    "color": col,
+                    "lw": lw,
+                    "shrinkA": 3.8,
+                    "shrinkB": 4.0,
+                },
+                zorder=3,
+            )
+        elif log_diff > 0.004:
+            ax.plot(
+                [vs, vp],
+                [y, y],
+                color=col,
+                linewidth=lw,
+                zorder=3,
+            )
+
+        if log_diff <= 0.008:
+            # Coincident markers: concentric open ring + inner filled dot.
+            ax.plot(
+                vp,
+                y,
+                marker="o",
+                markersize=ms + 0.6,
+                markerfacecolor="white",
+                markeredgecolor=col,
+                markeredgewidth=1.35 if is_spline else 1.2,
+                linestyle="none",
+                zorder=5 if is_spline else 4,
+            )
+            ax.plot(
+                vs,
+                y,
+                marker="o",
+                markersize=ms * 0.48,
+                color=col,
+                linestyle="none",
+                zorder=6 if is_spline else 5,
+            )
+        else:
+            ax.plot(
+                vs,
+                y,
+                marker="o",
+                markersize=ms,
+                color=col,
+                markeredgecolor="white",
+                markeredgewidth=0.5,
+                linestyle="none",
+                zorder=5 if is_spline else 4,
+            )
+            ax.plot(
+                vp,
+                y,
+                marker="o",
+                markersize=ms,
+                markerfacecolor="white",
+                markeredgecolor=col,
+                markeredgewidth=1.4 if is_spline else 1.25,
+                linestyle="none",
+                zorder=6 if is_spline else 5,
+            )
+
+        txt, muted = fmt_label(vs, vp)
+        ax.annotate(
+            txt,
+            (max(vs, vp), y),
+            xytext=(5, 0),
+            textcoords="offset points",
+            va="center",
+            ha="left",
+            fontsize=7.0,
+            fontweight="bold" if (is_spline and not muted) else "normal",
+            color=MUTED if muted else INK,
+            zorder=7,
+        )
+
+    ax.set_title(title, fontsize=8.5, fontweight="bold", loc="left", pad=5)
+    ax.set_xlabel(xlab, fontsize=8.0)
+
+
+def plot_fig_trunc_prob():
+    """Standard vs cutoff-revealing TruncPr (*_prob) dumbbell on BERT-base."""
+    d = load_json("fss_ablation_cpu.json")
+    if not d:
+        return False
+
+    meta = {k: (lab, col) for k, lab, col, _, _ in PRESETS}
+    ordered = list(TRUNC_PROB_FSS) + list(TRUNC_PROB_NONFSS)
+    pairs = []
+    for k in ordered:
+        m_std = d.get(k, {}).get("models", {}).get("bert_base")
+        m_prb = d.get(f"{k}_prob", {}).get("models", {}).get("bert_base")
+        if not (m_std and m_prb):
+            continue
+        if not (
+            m_std.get("key_bytes_1p_l128")
+            and m_prb.get("key_bytes_1p_l128")
+            and m_std.get("block_rounds")
+            and m_prb.get("block_rounds")
+            and m_std.get("block_time_s")
+            and m_prb.get("block_time_s")
+        ):
+            continue
+        lab, col = meta[k]
+        pairs.append((k, lab + TRUNC_PROB_MARKS.get(k, ""), col, m_std, m_prb))
+    if len(pairs) < 2:
+        return False
+
+    fss_set = set(TRUNC_PROB_FSS)
+    fss_rows = [p for p in pairs if p[0] in fss_set]
+    non_rows = [p for p in pairs if p[0] not in fss_set]
+
+    # Assign y-coordinates from top to bottom with a clear group gap.
+    gap = 1.0 if (fss_rows and non_rows) else 0.0
+    total_h = len(fss_rows) + len(non_rows) - 1 + gap
+    rows = []
+    yticks = []
+    ylabels = []
+    y_cur = total_h
+    for k, lab, col, m_std, m_prb in fss_rows:
+        rows.append((y_cur, k, col, m_std, m_prb))
+        yticks.append(y_cur)
+        ylabels.append(lab)
+        y_cur -= 1.0
+    div_y = y_cur + 0.5 - gap / 2.0 if (fss_rows and non_rows) else None
+    y_cur -= gap
+    for k, lab, col, m_std, m_prb in non_rows:
+        rows.append((y_cur, k, col, m_std, m_prb))
+        yticks.append(y_cur)
+        ylabels.append(lab)
+        y_cur -= 1.0
+
+    fig, axes = plt.subplots(1, 3, figsize=(7.15, 3.4), dpi=300, sharey=True)
+
+    def _fmt_ratio(vs, vp):
+        r = vs / vp
+        return f"{r:.2f}\u00d7" if r < 1.05 else f"{r:.1f}\u00d7", r < 1.05
+
+    def _fmt_rds(vs, vp):
+        pct = 100.0 * (vp - vs) / vs
+        if abs(pct) < 0.5:
+            return "0%", True
+        return f"{pct:+.0f}%", False
+
+    _draw_dumbbell_panel(
+        axes[0],
+        rows,
+        lambda m: m["key_bytes_1p_l128"] / 1e9,
+        _fmt_ratio,
+        (0.25, 0.5, 1, 2, 4, 8, 16),
+        (0.17, 32.0),
+        "(a) Key size / party",
+        "GB per block (log)",
+    )
+    _draw_dumbbell_panel(
+        axes[1],
+        rows,
+        lambda m: m["block_rounds"],
+        _fmt_rds,
+        (40, 60, 100, 200, 400),
+        (35.0, 820.0),
+        "(b) Online rounds",
+        "Rounds per block (log)",
+    )
+    _draw_dumbbell_panel(
+        axes[2],
+        rows,
+        lambda m: m["block_time_s"],
+        _fmt_ratio,
+        (1, 2, 4, 8),
+        (0.65, 16.5),
+        "(c) CPU block time",
+        "Seconds per block (log)",
+    )
+
+    axes[0].set_yticks(yticks)
+    axes[0].set_yticklabels(ylabels, fontsize=8.0)
+    for tick_lbl, (_, k, _, _, _) in zip(
+        axes[0].get_yticklabels(), rows, strict=True
+    ):
+        if k == "spline":
+            tick_lbl.set_fontweight("bold")
+    axes[0].set_ylim(-0.65, total_h + 0.65)
+    for ax in axes[1:]:
+        ax.tick_params(axis="y", length=0)
+
+    if div_y is not None:
+        for ax in axes:
+            ax.axhline(
+                div_y,
+                color="#bbbbbb",
+                linestyle="--",
+                linewidth=0.8,
+                zorder=1,
+            )
+        axes[0].text(
+            0.02,
+            (div_y + 0.65 + 0.14) / (total_h + 1.3),
+            "FSS (2PC)",
+            transform=axes[0].transAxes,
+            fontsize=6.8,
+            color="#666666",
+            style="italic",
+            va="bottom",
+            ha="left",
+        )
+        axes[0].text(
+            0.02,
+            (div_y + 0.65 - 0.16) / (total_h + 1.3),
+            "Non-FSS (N-PC)",
+            transform=axes[0].transAxes,
+            fontsize=6.8,
+            color="#666666",
+            style="italic",
+            va="top",
+            ha="left",
+        )
+
+    handles = [
+        plt.Line2D(
+            [],
+            [],
+            marker="o",
+            markersize=5.4,
+            color="#444444",
+            markeredgecolor="white",
+            markeredgewidth=0.5,
+            linestyle="none",
+            label=(
+                r"Standard preset "
+                r"($\Pi^{\mathrm{ARS}}$ / $\Pi_{\mathsf{Trunc}}$)"
+            ),
+        ),
+        plt.Line2D(
+            [],
+            [],
+            marker="o",
+            markersize=5.4,
+            markerfacecolor="white",
+            markeredgecolor="#444444",
+            markeredgewidth=1.35,
+            linestyle="none",
+            label=r"Cutoff-revealing (*_prob, $\mathsf{TruncPr}$)",
+        ),
+    ]
+    fig.legend(
+        handles=handles,
+        loc="upper center",
+        bbox_to_anchor=(0.54, 0.995),
+        ncol=2,
+        frameon=False,
+        fontsize=8.0,
+        handletextpad=0.35,
+        columnspacing=1.4,
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.91], w_pad=0.9)
+    _save(fig, "fig_trunc_prob.pdf")
     return True
 
 
@@ -1268,6 +1709,7 @@ FIGURES = {
     "fig_tradeoff.pdf": plot_fig_tradeoff,
     "fig_sys_tradeoff.pdf": plot_fig_sys_tradeoff,
     "fig_pareto.pdf": plot_fig_pareto,
+    "fig_trunc_prob.pdf": plot_fig_trunc_prob,
     "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),
     "fig6_real_weights.pdf": lambda: (
         load_json("real_weights_cpu.json") is not None

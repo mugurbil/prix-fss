@@ -14,11 +14,11 @@
 \midrule
 \multirow{4}{*}{\shortstack[l]{\textbf{Curl}\\1-Blk ($L{=}16$)}} & Official Curl (PyTorch, TFP, GMW) & 116 & 65.0\,MB & -- & 1.73\,s & -- & $0.0189$ \\
  & PriX \texttt{curl\_gmw} (same protocol) & 98 & 7.0\,MB & 23.7\,MB & 294.4\,ms (152.0\,ms + 142.4\,ms) & -- & $0.0197$ \\
- & PriX \texttt{curl\_prob} ($\Pi^{(3)}_{\mathsf{Cmp}}$) & 69 & 5.5\,MB & 22.4\,MB & 270.0\,ms (119.6\,ms + 150.4\,ms) & -- & $0.0191$ \\
+ & PriX \texttt{curl\_prob} ($\Pi_{\mathsf{Cmp}}$) & 69 & 5.5\,MB & 22.4\,MB & 270.0\,ms (119.6\,ms + 150.4\,ms) & -- & $0.0191$ \\
  & \emph{Impl.\ / Cmp.\ (Total)} & 1.2$\times$ / 1.4$\times$ (\textbf{1.7$\times$}) & 9.4$\times$ / 1.3$\times$ (\textbf{11.7$\times$}) & -- / 1.1$\times$ (--) & 5.9$\times$ / 1.1$\times$ (\textbf{6.4$\times$}) & -- & 0.96$\times$ / 1.0$\times$ (\textbf{0.99$\times$}) \\
 \midrule
 \multirow{3}{*}{\shortstack[l]{\textbf{SHAFT}\\1-Blk ($L{=}16$)}} & Official SHAFT (PyTorch, local trunc.$^\parallel$) & 120 & 169.3\,MB & -- & 1.98\,s & -- & $1.1\times10^{-3}$ \\
- & PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, $\Pi^{(3)}_{\mathsf{Cmp}}$, $\bmod P$) & 210 & 7.9\,MB & 27.6\,MB & 742.6\,ms (293.4\,ms + 449.3\,ms) & -- & $1.1\times10^{-3}$ \\
+ & PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, $\Pi_{\mathsf{Cmp}}$, $\bmod P$) & 210 & 7.9\,MB & 27.6\,MB & 742.6\,ms (293.4\,ms + 449.3\,ms) & -- & $1.1\times10^{-3}$ \\
  & \emph{Impl.$^\P$} & \textbf{0.57$\times$} & \textbf{21.4$\times$} & -- & \textbf{2.7$\times$} & -- & \textbf{1.0$\times$} \\
 \bottomrule
 \end{tabular}

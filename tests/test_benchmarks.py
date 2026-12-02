@@ -949,16 +949,16 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     }
     tex = tt.render_finetune(d)
     assert (
-        "PriX spline" in tex
+        "PriX Spline" in tex
         and "SIGMA" in tex
-        and "PriX step" in tex
+        and "PriX Step" in tex
         and "LoRA" in tex
     )
     assert "48,000" in tex and "980" in tex and "12.5" in tex
     assert "1.45$\\times$" in tex
     md = tt.render_finetune_md(d)
-    assert "| `tiny_bert` | LoRA | PriX spline |" in md
-    assert "| `tiny_bert` | LoRA | PriX step |" in md
+    assert "| `tiny_bert` | LoRA | PriX Spline |" in md
+    assert "| `tiny_bert` | LoRA | PriX Step |" in md
     mac = tt.finetune_macros(d)
     assert mac["FtTinyBertLoraSplineAcc"] == "84.00"
     assert mac["FtTinyBertLoraSplineRounds"] == "980"
@@ -975,7 +975,7 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     sys_ft = (td / "sys_training_finetune.tex").read_text()
     assert (
         "SIGMA" in sys_ft
-        and "PriX step" in sys_ft
+        and "PriX Step" in sys_ft
         and "spline" not in sys_ft.lower()
     )
 
@@ -1904,7 +1904,7 @@ def test_glue_merge_shards_and_tables(tmp_path):
         0.5,
     ]
     body = tables_glue.render(doc)
-    assert "MRPC" in body and "PriX spline" in body and "\\\\" in body
+    assert "MRPC" in body and "PriX Spline" in body and "\\\\" in body
     assert tables_glue.layer_drift(doc)["bert_base_mrpc_full_s64"]["spline"][
         "layer_nmae_all"
     ] == [0.1, 0.2]
@@ -4384,8 +4384,9 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
 
     tput_fn = re.search(r"^stage_throughput\(\) \{.*?^\}", src, re.M | re.S)
     assert tput_fn is not None
-    assert '--device "$DEVICE" --modes spline --nets lan,wan' in tput_fn.group(
-        0
+    assert (
+        '--device "$DEVICE" --modes spline,step --nets lan,wan'
+        in tput_fn.group(0)
     )
 
     ft_fn = re.search(
@@ -4982,10 +4983,10 @@ def test_plot_tradeoff_aliases_extrapolated_and_tput_macros(
                 }
             }
         },
-        # no block key size: left out of the figure, not drawn at a default
+        # missing MAE: left out of the figure, not drawn at a default
         "wave": {
             "models": {
-                "bert_base": {"block_rounds": 60, "mae": 1e-3},
+                "bert_base": {"block_rounds": 60},
             }
         },
     }
@@ -5229,5 +5230,276 @@ def test_pareto_sweep_variants_are_valid():
     # The pareto stage runs every point and is part of the full study list.
     src = open(os.path.join(BENCH, "run_studies.sh")).read()
     assert re.search(r"^stage_pareto\(\) \{", src, re.M)
+    assert '"shaft", "poly", "crypten"' in src
     stages = re.search(r'^STAGES_ALL="([^"]+)"', src, re.M).group(1).split()
     assert stages.index("pareto") == stages.index("ablation") + 1
+
+
+def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
+    """Figure 5 renders 1x2 (CPU-only) and 2x2 (CPU+GPU), legend only."""
+    sys.path.insert(0, BENCH)
+    import matplotlib.pyplot as plt
+    import plot_paper
+
+    def _entry(t, mae, *, online=False):
+        return {
+            "_env": {"online_only": online},
+            "models": {"bert_base": {"block_time_s": t, "mae": mae}},
+        }
+
+    cpu_pareto = {
+        "spline": _entry(1.7, 2.7e-4),
+        "spline@+1": _entry(1.9, 1.0e-4),
+        "grotto": _entry(2.3, 8.6e-5),
+        "grotto@+1": _entry(2.6, 7.8e-5),
+        "fusefss": _entry(8.4, 2.8e-4),
+        "fusefss@+1": _entry(13.1, 8.1e-5),
+        "sigma": _entry(2.4, 1.2e-3),
+        "sigma@+1": _entry(2.8, 6.2e-4),
+        "wave": _entry(2.9, 1.7e-4),
+        "wave@+1": _entry(4.1, 1.1e-4),
+        "step": _entry(2.2, 1.9e-4),
+        "step@+1": _entry(2.8, 9.0e-5),
+        "curl": _entry(2.2, 1.2e-3),
+        "curl@+1": _entry(2.4, 5.3e-4),
+    }
+    cpu_modes = {
+        "shaft": _entry(5.4, 1.1e-3),
+        "poly": _entry(4.8, 1.5e-3),
+        "crypten": _entry(6.3, 1.4e-3),
+    }
+    gpu_pareto = {
+        k: _entry(
+            v["models"]["bert_base"]["block_time_s"] * 0.25,
+            v["models"]["bert_base"]["mae"],
+            online=True,
+        )
+        for k, v in cpu_pareto.items()
+    }
+    gpu_pareto.update(
+        {
+            k: _entry(
+                v["models"]["bert_base"]["block_time_s"] * 0.25,
+                v["models"]["bert_base"]["mae"],
+                online=True,
+            )
+            for k, v in cpu_modes.items()
+        }
+    )
+
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+        fig.savefig(tmp_path / name)
+
+    monkeypatch.setattr(plot_paper, "_save", _capture)
+
+    # 1) CPU-only -> 1x2 layout, all 5 FSS + all 5 non-FSS, no text labels.
+    files_cpu = {
+        "fss_pareto_cpu.json": cpu_pareto,
+        "fss_modes_cpu.json": cpu_modes,
+    }
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_cpu.get(name)
+    )
+    assert plot_paper.plot_fig_pareto() is True
+    name, fig = saved[-1]
+    assert name == "fig_pareto.pdf"
+    assert len(fig.axes) == 2
+    assert not any(ax.texts for ax in fig.axes)
+    fss_labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
+    nonfss_labels = [t.get_text() for t in fig.axes[1].get_legend().get_texts()]
+    assert fss_labels == ["PriX Spline", "Grotto", "FuseFSS", "SIGMA", "Wave"]
+    assert nonfss_labels == ["PriX Step", "Curl", "SHAFT", "Poly", "CrypTen"]
+    assert "PriX Spline" not in nonfss_labels
+    plt.close(fig)
+
+    # 2) CPU + GPU -> 2x2 layout (CPU left, GPU online right).
+    files_both = dict(files_cpu, **{"fss_pareto_gpu_online.json": gpu_pareto})
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_both.get(name)
+    )
+    assert plot_paper.plot_fig_pareto() is True
+    _, fig2 = saved[-1]
+    assert len(fig2.axes) == 4
+    assert not any(ax.texts for ax in fig2.axes)
+    assert fig2.axes[2].get_xlabel() == "CPU time per block (s)"
+    assert fig2.axes[3].get_xlabel() == "GPU online time per block (s)"
+    nonfss_labels2 = [
+        t.get_text() for t in fig2.axes[3].get_legend().get_texts()
+    ]
+    assert nonfss_labels2 == ["PriX Step", "Curl", "SHAFT", "Poly", "CrypTen"]
+    plt.close(fig2)
+
+
+def test_plot_fig_tradeoff_cpu_and_gpu_layouts(tmp_path, monkeypatch):
+    """Figure 6 renders 2x2 (CPU-only) and 2x3 (CPU+GPU) with key-size panel."""
+    sys.path.insert(0, BENCH)
+    import matplotlib.pyplot as plt
+    import plot_paper
+
+    modes = {
+        "spline": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 47,
+                    "mae": 2.7e-4,
+                    "key_bytes_1p_l128": 1.58e9,
+                }
+            }
+        },
+        "fusefss": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 48,
+                    "mae": 2.7e-4,
+                    "key_bytes_1p_l128": 12.6e9,
+                }
+            }
+        },
+        "sigma": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 68,
+                    "mae": 1.2e-3,
+                    "key_bytes_1p_l128": 1.98e9,
+                }
+            }
+        },
+        "step": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 87,
+                    "mae": 1.9e-4,
+                    "key_bytes_1p_l128": 1.42e9,
+                }
+            }
+        },
+    }
+
+    def _net(times):
+        return {
+            k: {"models": {"bert_base": {"block_time_s": t}}}
+            for k, t in times.items()
+        }
+
+    cpu_lan = _net(
+        {"spline": 0.68, "step": 0.92, "sigma": 1.20, "fusefss": 1.50}
+    )
+    cpu_wan = _net(
+        {"spline": 4.47, "fusefss": 5.68, "sigma": 8.51, "step": 8.75}
+    )
+    gpu_lan = _net(
+        {"spline": 0.15, "step": 0.22, "sigma": 0.26, "fusefss": 0.35}
+    )
+    gpu_wan = _net(
+        {"spline": 3.95, "fusefss": 4.55, "sigma": 7.60, "step": 8.05}
+    )
+
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+        fig.savefig(tmp_path / name)
+
+    monkeypatch.setattr(plot_paper, "_save", _capture)
+
+    # 1) CPU-only -> 2x2: rounds/LAN on top, key-size/WAN on bottom.
+    files_cpu = {
+        "fss_modes_cpu.json": modes,
+        "fss_net_lan_cpu.json": cpu_lan,
+        "fss_net_wan_cpu.json": cpu_wan,
+    }
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_cpu.get(name)
+    )
+    assert plot_paper.plot_fig_tradeoff() is True
+    name, fig = saved[-1]
+    assert name == "fig_tradeoff.pdf"
+    assert len(fig.axes) == 4
+    assert [a.get_title() for a in fig.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Online LAN (CPU)",
+        "(c) Error vs. key size",
+        "(d) Online WAN (CPU)",
+    ]
+    plt.close(fig)
+
+    # 2) CPU + GPU -> 2x3: CPU LAN/WAN top row, key-size + GPU LAN/WAN bottom.
+    files_both = dict(
+        files_cpu,
+        **{
+            "fss_net_lan_gpu.json": gpu_lan,
+            "fss_net_wan_gpu.json": gpu_wan,
+        },
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_both.get(name)
+    )
+    assert plot_paper.plot_fig_tradeoff() is True
+    _, fig2 = saved[-1]
+    assert len(fig2.axes) == 6
+    assert [a.get_title() for a in fig2.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Online LAN (CPU)",
+        "(c) Online WAN (CPU)",
+        "(d) Error vs. key size",
+        "(e) Online LAN (GPU)",
+        "(f) Online WAN (GPU)",
+    ]
+    plt.close(fig2)
+
+
+def test_plot_fig_trunc_prob_renders_and_skips(monkeypatch):
+    """fig_trunc_prob renders 3 dumbbell panels for std vs *_prob."""
+    import matplotlib.pyplot as plt
+    import plot_paper
+
+    monkeypatch.setattr(plot_paper, "load_json", lambda name: None)
+    assert plot_paper.plot_fig_trunc_prob() is False
+
+    def _blk(key_gb, rounds, time_s):
+        return {
+            "models": {
+                "bert_base": {
+                    "key_bytes_1p_l128": key_gb * 1e9,
+                    "block_rounds": rounds,
+                    "block_time_s": time_s,
+                }
+            }
+        }
+
+    doc = {
+        "spline": _blk(1.58, 47, 1.76),
+        "spline_prob": _blk(0.55, 45, 0.90),
+        "sigma": _blk(1.98, 68, 2.46),
+        "sigma_prob": _blk(1.10, 68, 1.95),
+        "step": _blk(1.42, 87, 2.21),
+        "step_prob": _blk(1.12, 69, 1.87),
+        "crypten": _blk(3.13, 430, 6.00),
+        "crypten_prob": _blk(0.53, 285, 2.83),
+    }
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+
+    monkeypatch.setattr(plot_paper, "_save", _capture)
+    monkeypatch.setattr(
+        plot_paper,
+        "load_json",
+        lambda name: doc if name == "fss_ablation_cpu.json" else None,
+    )
+    assert plot_paper.plot_fig_trunc_prob() is True
+    assert len(saved) == 1
+    name, fig = saved[0]
+    assert name == "fig_trunc_prob.pdf"
+    assert len(fig.axes) == 3
+    assert [a.get_title(loc="left") for a in fig.axes] == [
+        "(a) Key size / party",
+        "(b) Online rounds",
+        "(c) CPU block time",
+    ]
+    assert len(fig.axes[0].get_yticks()) == 4
+    plt.close(fig)

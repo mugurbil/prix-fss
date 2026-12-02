@@ -10,7 +10,7 @@
 # Runs under bash 3.2+ (macOS /bin/bash included); glue_full / glue_subset1000 need Linux.
 #
 #   bash benchmarks/run_studies.sh <stage> [<stage> ...]          # FULL runs (hours / days, see below)
-#   DEVICE=cuda bash benchmarks/run_studies.sh fss_main fss_baselines throughput
+#   DEVICE=cuda bash benchmarks/run_studies.sh fss_main pareto network fss_baselines throughput crypten
 #   SMOKE=1 bash benchmarks/run_studies.sh all                     # every stage in SMOKE mode
 #   SMOKE=1 bash benchmarks/run_studies.sh network                 # specific stage(s)
 #
@@ -23,14 +23,15 @@
 #                    paper settings) + their base presets on bert_base and bert_base_full,
 #                    3 sessions x 5 repeats                                                     (~6 h)
 #   pareto           resolution sweeps (benchmarks/variants_sweep.py: 2^r x each preset's table
-#                    bins / pieces) of spline, grotto, fusefss, sigma, wave, step, curl + their
-#                    base presets on bert_base, 3 sessions x 5 repeats                         (~3 h)
+#                    bins / pieces) of spline, grotto, fusefss, sigma, wave, step, curl + all base
+#                    presets (incl. shaft, poly, crypten) on bert_base, 3 sessions x 5 repeats
+#                    (--online-only on GPU/TPU)                                                 (~3 h)
 #   glue_full        full GLUE validation sets at L=128 (RTE 277, MRPC 408, SST-2 872, MNLI-m 9815;
 #                    MODEL_MAX_SAMPLES=bert_base_mnli=1000 to cap) for spline and step, length-bucketed
 #                    batches, 8 shards (>=64 cores) / 4 shards, resumable, Linux only; accuracy only, so it
 #                    can run on a second machine                                  (~10 h on 64 vCPUs)
-#   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline on
-#                    local, lan, wan                                                            (~15 min)
+#   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline, step on
+#                    lan, wan                                                                   (~30 min)
 #   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
 #                    bert_base, local)                                                          (~5 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
@@ -200,24 +201,30 @@ stage_fss_main() {
   fi
 }
 
-pareto_variants() {  # every resolution-sweep point + its base preset
+pareto_variants() {  # every resolution-sweep point + all ten base presets
   "$PY" - <<'EOF'
 import sys
 sys.path.insert(0, "benchmarks")
 import variants_sweep as s
-print(",".join(dict.fromkeys([*s.SWEEP_LEVELS, *s.SWEEP_VARIANTS])))
+print(",".join(dict.fromkeys([*s.SWEEP_LEVELS, "shaft", "poly", "crypten", *s.SWEEP_VARIANTS])))
 EOF
 }
 
 stage_pareto() {
   local V; V="$(pareto_variants)"
+  local stem="fss_pareto_${DEV_TAG}"
+  local mode_flags=""
+  if [[ "$DEVICE" != "cpu" ]]; then
+    stem="${stem}_online"
+    mode_flags="--online-only"
+  fi
   if [[ "$SMOKE" == "1" ]]; then
-    $FSS --modes spline,spline@+1,step,step@+1 --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
-      $PRG_FLAGS $LOADF --out "$OUT/fss_pareto_cpu_${CPU}.json"
+    $FSS --device "$DEVICE" --modes spline,spline@+1,step,step@+1,shaft --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
+      $mode_flags $PRG_FLAGS $LOADF --out "$OUT/${stem}_${HW_SLUG}.json"
     return
   fi
-  $FSS --modes "$V" --models bert_base --skip-primitives --skip-sublayers --repeats 5 --sessions 3 $PRG_FLAGS $LOADF \
-    --out "$OUT/fss_pareto_cpu_${CPU}.json"
+  $FSS --device "$DEVICE" --modes "$V" --models bert_base --skip-primitives --skip-sublayers --repeats 5 --sessions 3 \
+    $mode_flags $PRG_FLAGS $LOADF --out "$OUT/${stem}_${HW_SLUG}.json"
 }
 
 stage_ablation() {
@@ -264,19 +271,19 @@ stage_training_finetune() {
     return
   fi
   "$PY" benchmarks/benchmark_finetuning.py --models bert_small --modes spline,sigma,step \
-    --regimes lora,full --net wan --batch-size 16 --microbatches 1,2 --epochs 2 --iters 3 \
+    --regimes lora,full --net wan --batch-size 16 --microbatches 1,2,4 --epochs 2 --iters 3 \
     $PRG_FLAGS $LOADF --out "$OUT/training_finetune_cpu_${CPU}.json"
 }
 
 stage_throughput() {
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets lan,wan \
+    "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline,step --nets lan,wan \
       --prefill-models bert_base --seq-len 16 --decode-models smollm2_block \
       --batch-sizes 1,4 --microbatches 1,2 --prompt-len 8 --new-tokens 3 \
       --warmup 1 --repeats 2 $PRG_FLAGS $LOADF --out "$OUT/throughput_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline --nets lan,wan \
+  "$PY" benchmarks/benchmark_throughput.py --device "$DEVICE" --modes spline,step --nets lan,wan \
     --prefill-models bert_base,smollm2_135m --decode-models smollm2_block,gpt2_block \
     --batch-sizes 1,4,8,16 --microbatches 1,2,4 --prompt-len 64 --new-tokens 16 \
     --warmup 1 --repeats 5 $PRG_FLAGS $LOADF --out "$OUT/throughput_${DEV_TAG}_${HW_SLUG}.json"
@@ -429,7 +436,7 @@ stage_real_weights() {
 }
 
 stage_network() {
-  SMOKE="$SMOKE" OUT="$OUT" PRG="$PRG_FLAGS" EXTRA="$LOADF" bash benchmarks/run_network.sh
+  DEVICE="$DEVICE" SMOKE="$SMOKE" OUT="$OUT" PRG="$PRG_FLAGS" EXTRA="$LOADF" bash benchmarks/run_network.sh
 }
 
 stage_multihost() {

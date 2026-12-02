@@ -14,12 +14,12 @@ import math
 import numpy as np
 
 PRESET_LABELS = {
-    "spline": "PriX spline",
+    "spline": "PriX Spline",
     "fusefss": "FuseFSS",
     "sigma": "SIGMA",
     "wave": "Wave",
     "grotto": "Grotto",
-    "step": "PriX step",
+    "step": "PriX Step",
     "curl": "Curl",
     "shaft": "SHAFT",
     "poly": "Poly",
@@ -28,10 +28,10 @@ PRESET_LABELS = {
     "sigma_mid": "SIGMA, midpoint tables",
     "sigma_prob": "SIGMA, TruncPr",
     "sigma_big": r"SIGMA, $8\times$ tables",
-    "spline_prob": r"PriX spline, $\mathsf{TruncPr}$",
-    "spline_narrow": r"PriX spline, gates to $2^7$",
-    "spline_deg2": "PriX spline, degree-2 gates",
-    "spline_grotto": "PriX spline, Grotto selection",
+    "spline_prob": r"PriX Spline, $\mathsf{TruncPr}$",
+    "spline_narrow": r"PriX Spline, gates to $2^7$",
+    "spline_deg2": "PriX Spline, degree-2 gates",
+    "spline_grotto": "PriX Spline, Grotto selection",
     "wave_prob": r"Wave, $\mathsf{TruncPr}$",
     "fusefss_prob": r"FuseFSS, $\mathsf{TruncPr}$",
     "grotto_prob": r"Grotto, $\mathsf{TruncPr}$",
@@ -418,7 +418,7 @@ BASELINE_SYSTEMS = (
     ("shaft", r"SHAFT in PriX (\texttt{shaft})"),
     ("puma_puma_sim", "PUMA artifact (official, 3PC)"),
     ("puma", r"PUMA in PriX (\texttt{puma})"),
-    ("spline", r"PriX spline (\texttt{spline})"),
+    ("spline", r"PriX Spline (\texttt{spline})"),
 )
 
 
@@ -1109,7 +1109,7 @@ def decomp_blocks(
 
     # Curl: 3-step decomposition separating pure compiler/implementation
     # speedup (`curl_gmw`, 8-round GMW) from the comparison protocol change
-    # (`curl_prob`, 3-round Pi_Cmp^(3)) and the full move to `spline`. The
+    # (`curl_prob`, 2-round Pi_Cmp) and the full move to `spline`. The
     # PyTorch results' "curl" / "shaft" keys hold PriX's `curl_prob` /
     # `shaft_prob` (benchmark_prix_vs_crypten.PRIX_VARIANTS).
     curl_sides = (
@@ -1140,7 +1140,7 @@ def decomp_blocks(
                 (
                     r"Official Curl (PyTorch, TFP, GMW)",
                     r"PriX \texttt{curl\_gmw} (same protocol)",
-                    r"PriX \texttt{curl\_prob} ($\Pi^{(3)}_{\mathsf{Cmp}}$)",
+                    r"PriX \texttt{curl\_prob} ($\Pi_{\mathsf{Cmp}}$)",
                     *(
                         (r"PriX \texttt{spline} (ours)",)
                         if include_spline
@@ -1181,7 +1181,7 @@ def decomp_blocks(
                 (
                     r"Official SHAFT (PyTorch, local trunc.$^\parallel$)",
                     r"PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, "
-                    r"$\Pi^{(3)}_{\mathsf{Cmp}}$, $\bmod P$)",
+                    r"$\Pi_{\mathsf{Cmp}}$, $\bmod P$)",
                     *(
                         (r"PriX \texttt{spline} (ours)",)
                         if include_spline

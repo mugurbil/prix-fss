@@ -20,12 +20,12 @@ CPU runner for §1: `CRYPTEN_ROOT=/path/to/jimouris/curl bash benchmarks/run_stu
 
 ## 1. PriX (JAX) vs. PyTorch CrypTen / Curl / SHAFT
 
-Section 1 compares all four non-FSS protocol families (`curl`, `shaft`, `poly`, `crypten`) in PriX (3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ comparisons by default) against their PyTorch CrypTen counterparts (8-round GMW carry-lookahead comparisons). PriX runs each family's `<preset>_prob` variant, whose `[EGK+20]` `TruncPr` matches the upstream truncation (the presets themselves use Step-ARS): `curl` runs official [jimouris/curl](https://github.com/jimouris/curl) (`configs/default.yaml`), `shaft` runs official [andeskyl/SHAFT](https://github.com/andeskyl/SHAFT), `poly` runs PUMA/Nimbus piecewise polynomials via an in-memory shim on `jimouris/curl`, and `crypten` runs `jimouris/curl`'s shipped `configs/approximations.yaml`. PyTorch communicates through `gloo`, PriX through its own peer-to-peer TCP transport. Consistent with standard MPC benchmarking practice, PriX reports online-phase latency (`prix.dealer` replay), while PyTorch runs with inline `TFP` triple generation because `TFP` does not separate an offline phase. Pure equal-round, inline-to-inline compiler isolation against official Curl is separately measured in the external decomposition (`stage_fss_baselines`) via `curl_gmw` (`curl_prob` with `mpc.cmp: "gmw"`).
+Section 1 compares all four non-FSS protocol families (`curl`, `shaft`, `poly`, `crypten`) in PriX (2-round $\Pi_{\mathsf{Cmp}}$ comparisons by default) against their PyTorch CrypTen counterparts (8-round GMW carry-lookahead comparisons). PriX runs each family's `<preset>_prob` variant, whose 1-round interactive `[EGK+20]` `TruncPr` matches PyTorch `curl` and `poly` and replaces the 0-round local CrypTen truncation used by PyTorch `shaft` and `crypten` (the presets themselves use Step-ARS; PriX rejects local truncation unconditionally): `curl` runs official [jimouris/curl](https://github.com/jimouris/curl) (`configs/default.yaml`), `shaft` runs official [andeskyl/SHAFT](https://github.com/andeskyl/SHAFT), `poly` runs PUMA/Nimbus piecewise polynomials via an in-memory shim on `jimouris/curl` (inheriting `default.yaml`'s `egk` `TruncPr`), and `crypten` runs `jimouris/curl`'s shipped `configs/approximations.yaml` (`trunc_method.prod: "crypten"`). PyTorch communicates through `gloo`, PriX through its own peer-to-peer TCP transport. Consistent with standard MPC benchmarking practice, PriX reports online-phase latency (`prix.dealer` replay), while PyTorch runs with inline `TFP` triple generation because `TFP` does not separate an offline phase. Pure equal-round, inline-to-inline compiler isolation against official Curl is separately measured in the external decomposition (`stage_fss_baselines`) via `curl_gmw` (`curl_prob` with `mpc.cmp: "gmw"`).
 
 
 ### 1.1 Communication
 
-- **Comparison and truncation differences.** PriX's non-FSS presets default to 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ comparisons, and the `<preset>_prob` variants compared here use interactive `[EGK+20]` `TruncPr` everywhere, including `shaft`, whereas the PyTorch baselines use 8-round GMW carry-lookahead comparisons (and 0-round local truncation in upstream SHAFT). Equal-round GMW isolation is available via `curl_gmw` (`mpc.cmp: "gmw"`).
+- **Comparison and truncation differences.** PriX's non-FSS presets default to 2-round $\Pi_{\mathsf{Cmp}}$ comparisons, and the `<preset>_prob` variants compared here use interactive 1-round `[EGK+20]` `TruncPr` everywhere (including `shaft` and `crypten`), whereas the PyTorch baselines use 8-round GMW carry-lookahead comparisons (and 0-round local CrypTen truncation in upstream SHAFT and `approximations.yaml` CrypTen). Equal-round GMW isolation is available via `curl_gmw` (`mpc.cmp: "gmw"`).
 
 ### 1.2 CPU
 
@@ -103,12 +103,12 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 <!-- generated:fss_bert_base:begin -->
 | `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
 |---|---|---:|---:|---:|---:|---:|
-| `spline` | PriX spline (single-DCF spline gates + Wave-indexed spline LUTs) | **564** | **0.43 GB** | 19.0 GB | **20.1 s** | 0.0003 |
+| `spline` | PriX Spline (single-DCF spline gates + Wave-indexed spline LUTs) | **564** | **0.43 GB** | 19.0 GB | **20.1 s** | 0.0003 |
 | `fusefss` | FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026) | 576 | 0.49 GB | 151.3 GB | 100.0 s | 0.0003 |
 | `wave` | 2-round Wave (Grotto DPF + DCF) | 672 | 0.78 GB | 25.5 GB | 36.0 s | 0.0002 |
 | `grotto` | Grotto one-DPF prefix-parity spline gates | 636 | 0.72 GB | 22.5 GB | 28.8 s | **0.0001** |
 | `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 816 | 0.91 GB | 23.8 GB | 29.7 s | 0.0012 |
-| `step` | PriX step (bior one-hot LUTs + exact tails, Step comparisons and Step-ARS, any N) | 1,044 | 0.94 GB | 17.0 GB | 27.5 s | 0.0002 |
+| `step` | PriX Step (bior one-hot LUTs + exact tails, Step comparisons and Step-ARS, any N) | 1,044 | 0.94 GB | 17.0 GB | 27.5 s | 0.0002 |
 | `curl` | Curl wavelet LUTs (one-hot) + Step-ARS truncation | 1,140 | 0.77 GB | **8.0 GB** | 27.2 s | 0.0012 |
 | `shaft` | SHAFT Fourier activations + ODE Softmax | 3,792 | 2.46 GB | 17.8 GB | 64.7 s | 0.0011 |
 | `poly` | PUMA / Nimbus-style piecewise polynomials | 3,612 | 1.10 GB | 9.6 GB | 57.9 s | 0.0016 |
@@ -120,7 +120,7 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
-| Benchmark | Metric | **PriX spline** | **FuseFSS** | **Wave** | **Grotto** | **SIGMA** | **PriX step** | **Curl** | **SHAFT** | **Poly** | **CrypTen** |
+| Benchmark | Metric | **PriX Spline** | **FuseFSS** | **Wave** | **Grotto** | **SIGMA** | **PriX Step** | **Curl** | **SHAFT** | **Poly** | **CrypTen** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | **GeLU `(1,128,3072)`** | rounds / online 1P | 1 / 3.1 MB | 2 / 6.3 MB | 2 / 18.9 MB | 3 / 18.9 MB | 6 / 22.1 MB | 7 / 32.4 MB | 6 / 16.0 MB | 7 / 18.2 MB | 12 / 37.5 MB | 127 / 305.5 MB |
 | | key 1P (λ=128) / time / MAE | 374 MB / 0.45 s / 5.0e-04 | 7141 MB / 4.89 s / 9.9e-05 | 566 MB / 1.60 s / 4.4e-05 | 528 MB / 0.88 s / 6.2e-05 | 548 MB / 0.82 s / 7.6e-04 | 488 MB / 0.67 s / 1.1e-04 | 189 MB / 0.24 s / 4.4e-04 | 198 MB / 2.33 s / 9.8e-04 | 318 MB / 2.45 s / 9.1e-04 | 2548 MB / 4.14 s / 6.8e-01 |
@@ -168,12 +168,12 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 <!-- generated:fss_net:begin -->
 | Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| PriX spline | 47 | 36 | 1.58 | 0.69 | 0.68 | 4.47 | 0.00027 |
+| PriX Spline | 47 | 36 | 1.58 | 0.69 | 0.68 | 4.47 | 0.00027 |
 | FuseFSS | 48 | 41 | 12.60 | 1.45 | 1.50 | 5.68 | 0.00027 |
 | Wave | 56 | 65 | 2.12 | 1.55 | 1.54 | 7.79 | 0.00017 |
 | Grotto | 53 | 60 | 1.88 | 1.12 | 1.15 | 6.94 | 8.6e-05 |
 | SIGMA | 68 | 76 | 1.98 | 1.17 | 1.20 | 8.51 | 0.0012 |
-| PriX step | 87 | 78 | 1.42 | 0.88 | 0.92 | 8.75 | 0.00019 |
+| PriX Step | 87 | 78 | 1.42 | 0.88 | 0.92 | 8.75 | 0.00019 |
 | Curl | 95 | 64 | 0.67 | 1.18 | 1.22 | 8.19 | 0.0012 |
 | SHAFT | 316 | 205 | 1.48 | 3.20 | 3.35 | 25.99 | 0.0011 |
 | Poly | 301 | 92 | 0.80 | 3.06 | 3.13 | 16.54 | 0.0015 |
@@ -193,7 +193,7 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `benchmarks/real_weights.py` loads one layer (layer 6) of each released checkpoint (`prix/models/hf.py` and `benchmarks/model_registry.py`; the plaintext PriX block reproduces `transformers` to float32 round-off), feeds it the real hidden states of a fixed English passage (a COCO image for ViT), and compares every mode with the `transformers` output. Real checkpoints carry *massive activations* (residual entries up to several thousand, LayerNorm/RMSNorm input variances above $10^4$), which random-weight blocks never produce. Cells: mean absolute error; bold when it exceeds 5% of the mean output magnitude.
 
 <!-- generated:real_weights:begin -->
-| Model (layer 6) | max \|x\| | PriX spline | FuseFSS | Wave | Grotto | SIGMA | PriX step | Curl | SHAFT | Poly | CrypTen |
+| Model (layer 6) | max \|x\| | PriX Spline | FuseFSS | Wave | Grotto | SIGMA | PriX Step | Curl | SHAFT | Poly | CrypTen |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen3 0.6B | 6616 | 0.0004 | 0.00056 | 0.0016 | 0.00014 | 0.0041 | 0.0005 | **0.17** | **0.21** | **0.23** | **0.23** |
 | SmolLM2 135M | 747 | 0.0017 | 0.0037 | 0.0043 | 0.0005 | 0.0087 | 0.0016 | 0.083 | 0.041 | 0.034 | 0.0037 |
@@ -232,20 +232,20 @@ Single-request latency (`batch_size = 1`) leaves both XLA GEMM units and link ba
 <!-- generated:throughput_prefill:begin -->
 | Model | Preset | Link | B=1 ms/tok | B=1 tok/min | Peak (B, M) | Peak tok/min | Batch speedup | Pipe speedup | BW (Mbps / util) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `bert_base` | PriX spline | LAN (10G) | 14.12 | 4,250.6 | (16, 1) | **5,097.8** | 1.20x | 1.00x | 192.5 (2%) |
-| `smollm2_135m` | PriX spline | LAN (10G) | 8.60 | 6,978.5 | (4, 2) | **7,609.2** | 1.09x | 1.03x | 237.4 (2%) |
-| `bert_base` | PriX spline | WAN (100M) | 42.65 | 1,406.8 | (16, 4) | **1,896.8** | 1.35x | 1.07x | 71.6 (72%) |
-| `smollm2_135m` | PriX spline | WAN (100M) | 34.08 | 1,760.4 | (16, 4) | **2,393.6** | 1.36x | 1.06x | 74.7 (75%) |
+| `bert_base` | PriX Spline | LAN (10G) | 14.12 | 4,250.6 | (16, 1) | **5,097.8** | 1.20x | 1.00x | 192.5 (2%) |
+| `smollm2_135m` | PriX Spline | LAN (10G) | 8.60 | 6,978.5 | (4, 2) | **7,609.2** | 1.09x | 1.03x | 237.4 (2%) |
+| `bert_base` | PriX Spline | WAN (100M) | 42.65 | 1,406.8 | (16, 4) | **1,896.8** | 1.35x | 1.07x | 71.6 (72%) |
+| `smollm2_135m` | PriX Spline | WAN (100M) | 34.08 | 1,760.4 | (16, 4) | **2,393.6** | 1.36x | 1.06x | 74.7 (75%) |
 <!-- generated:throughput_prefill:end -->
 
 #### KV-cached autoregressive decode throughput (`tokens/min`)
 <!-- generated:throughput_decode:begin -->
 | Model | Preset | Link | B=1 s/tok | B=1 decode tok/min | Peak (B, M) | Peak decode tok/min | Prefill tok/min | Batch speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| `smollm2_block` | PriX spline | LAN (10G) | 0.371 | 161.8 | (16, 1) | **1,603.8** | 8,474.4 | 9.91x |
-| `gpt2_block` | PriX spline | LAN (10G) | 0.479 | 125.3 | (16, 1) | **1,274.4** | 4,372.6 | 10.17x |
-| `smollm2_block` | PriX spline | WAN (100M) | 2.407 | 24.9 | (16, 2) | **226.3** | 2,427.4 | 9.08x |
-| `gpt2_block` | PriX spline | WAN (100M) | 2.497 | 24.0 | (16, 1) | **198.8** | 1,439.8 | 8.28x |
+| `smollm2_block` | PriX Spline | LAN (10G) | 0.371 | 161.8 | (16, 1) | **1,603.8** | 8,474.4 | 9.91x |
+| `gpt2_block` | PriX Spline | LAN (10G) | 0.479 | 125.3 | (16, 1) | **1,274.4** | 4,372.6 | 10.17x |
+| `smollm2_block` | PriX Spline | WAN (100M) | 2.407 | 24.9 | (16, 2) | **226.3** | 2,427.4 | 9.08x |
+| `gpt2_block` | PriX Spline | WAN (100M) | 2.497 | 24.0 | (16, 1) | **198.8** | 1,439.8 | 8.28x |
 <!-- generated:throughput_decode:end -->
 
 ## 3. Private Training & Fine-Tuning
@@ -265,12 +265,12 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 <!-- generated:training_finetune:begin -->
 | Model | Regime | Preset | MPC acc (%) | Plain acc (%) | Rounds | Online MB (1P) | Key GB (1P) | s/step | Peak tok/min | Pipe speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bert_small` | LoRA | PriX spline | 92.97 | 92.97 | 964 | 1811.9 | 66.3 | 217.544 | **286.6** | 1.01x |
+| `bert_small` | LoRA | PriX Spline | 92.97 | 92.97 | 964 | 1811.9 | 66.3 | 217.544 | **286.6** | 1.01x |
 | `bert_small` | LoRA | SIGMA | 92.97 | 92.97 | 1,118 | 2830.2 | 72.7 | 319.249 | **194.6** | 1.01x |
-| `bert_small` | LoRA | PriX step | 92.97 | 92.97 | 1,742 | 2789.9 | 45.3 | 311.745 | **197.1** | 1.00x |
-| `bert_small` | Full | PriX spline | 91.41 | 91.41 | 791 | 2070.5 | 82.0 | 245.199 | **255.9** | 1.02x |
+| `bert_small` | LoRA | PriX Step | 92.97 | 92.97 | 1,742 | 2789.9 | 45.3 | 311.745 | **197.1** | 1.00x |
+| `bert_small` | Full | PriX Spline | 91.41 | 91.41 | 791 | 2070.5 | 82.0 | 245.199 | **255.9** | 1.02x |
 | `bert_small` | Full | SIGMA | 82.81 | 91.41 | 945 | 3088.8 | 82.9 | 340.518 | **180.8** | 1.00x |
-| `bert_small` | Full | PriX step | 91.41 | 91.41 | 1,460 | 3057.3 | 48.7 | 332.721 | **184.7** | 1.00x |
+| `bert_small` | Full | PriX Step | 91.41 | 91.41 | 1,460 | 3057.3 | 48.7 | 332.721 | **184.7** | 1.00x |
 <!-- generated:training_finetune:end -->
 
 ## 4. GLUE accuracy and external baselines

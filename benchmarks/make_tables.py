@@ -88,12 +88,12 @@ OP_ROWS = [
     ("LayerNorm (4x32x64)", r"LayerNorm ($4\times 32\times 64$)"),
 ]
 FSS_COLS = [
-    ("spline", "PriX spline", r'\texttt{mode="spline"}'),
+    ("spline", "PriX Spline", r'\texttt{mode="spline"}'),
     ("fusefss", "FuseFSS", r'\texttt{mode="fusefss"}'),
     ("wave", "Wave", r'\texttt{mode="wave"}'),
     ("grotto", "Grotto", r'\texttt{mode="grotto"}'),
     ("sigma", "SIGMA", r'\texttt{mode="sigma"}'),
-    ("step", "PriX step", r'\texttt{mode="step"}'),
+    ("step", "PriX Step", r'\texttt{mode="step"}'),
     ("curl", "Curl", r'\texttt{mode="curl"}'),
     ("shaft", "SHAFT", r'\texttt{mode="shaft"}'),
     ("poly", "Poly", r'\texttt{mode="poly"}'),
@@ -741,16 +741,17 @@ def fss_tables(d, d_online=None, net_runs=None):
     if d is None:
         return None
     has_net = bool(net_runs and net_runs.get("lan") and net_runs.get("wan"))
-    net_entries = (
-        [
-            (f"net:{p}:{k}", v.get("_env") or env_of(net_runs[p]))
-            for p in ("lan", "wan")
-            for k, v in net_runs[p].items()
-            if not k.startswith("_") and isinstance(v, dict)
-        ]
+    net_profiles = (
+        tuple(p for p in ("local", "lan", "wan") if net_runs.get(p))
         if has_net
-        else []
+        else ()
     )
+    net_entries = [
+        (f"net:{p}:{k}", v.get("_env") or env_of(net_runs[p]))
+        for p in net_profiles
+        for k, v in net_runs[p].items()
+        if not k.startswith("_") and isinstance(v, dict)
+    ]
     if not guard(
         "tab:fss_primitives/keysize/fss_bert_base",
         variant_entries(d) + variant_entries(d_online, "online:") + net_entries,
@@ -1199,12 +1200,12 @@ def fss_tables(d, d_online=None, net_runs=None):
         # f=12: 1,072 B), so `sigma` is the preset compared here.
         macro("SigmaGeluKeyMatchPct", f"{100 * abs(g / 1430 - 1):.0f}")
     bert_presets = [
-        ("spline", "PriX spline"),
+        ("spline", "PriX Spline"),
         ("fusefss", "FuseFSS"),
         ("wave", "Wave"),
         ("grotto", "Grotto"),
         ("sigma", "SIGMA"),
-        ("step", "PriX step"),
+        ("step", "PriX Step"),
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
         ("poly", "Poly"),
@@ -1215,6 +1216,14 @@ def fss_tables(d, d_online=None, net_runs=None):
     gpu_on = _load_matching_online(
         d, "fss_modes_gpu_online.json", same_cpu=False
     )
+    off_src = (
+        (net_runs.get("local") if net_runs else None)
+        or d_online
+        or (net_runs.get("lan") if net_runs else None)
+    )
+    off_times = {}
+    lan_times = {}
+    wan_times = {}
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
             continue
@@ -1226,6 +1235,18 @@ def fss_tables(d, d_online=None, net_runs=None):
         mae = p.get("mae", 0.0)
         K = k.replace("_", " ").title().replace(" ", "")
         macro(f"CpuBertBase{K}BlockTimeS", f"{cpu_t:.2f}")
+        off_m = (
+            ((off_src.get(k) or {}).get("models") or {}).get("bert_base")
+            if off_src
+            else None
+        )
+        off_val = off_m.get("time_offline_s") if off_m else None
+        if off_val is not None:
+            off_s = f"{off_val:.2f}"
+            off_times[k] = off_val
+            macro(f"CpuBertBase{K}BlockOfflineTimeS", off_s)
+        else:
+            off_s = "--"
         gpu_t_str = "--"
         if (
             gpu_on
@@ -1246,33 +1267,53 @@ def fss_tables(d, d_online=None, net_runs=None):
                 .get("models", {})
                 .get("bert_base")
             )
-            lan_s = (
-                f"{lan_m['block_time_s']:.2f}"
-                if lan_m and "block_time_s" in lan_m
-                else "--"
-            )
-            wan_s = (
-                f"{wan_m['block_time_s']:.2f}"
-                if wan_m and "block_time_s" in wan_m
-                else "--"
-            )
+            lan_v = lan_m.get("block_time_s") if lan_m else None
+            wan_v = wan_m.get("block_time_s") if wan_m else None
+            if lan_v is not None:
+                lan_times[k] = lan_v
+            if wan_v is not None:
+                wan_times[k] = wan_v
+            lan_s = f"{lan_v:.2f}" if lan_v is not None else "--"
+            wan_s = f"{wan_v:.2f}" if wan_v is not None else "--"
             net_cols = f"{lan_s} & {wan_s} & "
         else:
             net_cols = ""
         row_s = (
-            f"{lab} & {rds} & {on_mb:.1f} & {key_gb:.2f} & {cpu_t:.2f} & "
+            f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
             f"{net_cols}{gpu_t_str} & {mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
         if k != "spline":
             sys_tex_rows.append(row_s)
-    net_hdr = r"\textbf{LAN (s)} & \textbf{WAN (s)} & " if has_net else ""
-    fss_colspec = "lrrrrrrrr" if has_net else "lrrrrrr"
+    if "spline" in off_times and "sigma" in off_times:
+        macro(
+            "SplineVsSigmaOfflineTimeX",
+            f"{off_times['sigma'] / off_times['spline']:.1f}",
+        )
+    if "spline" in lan_times and "sigma" in lan_times:
+        macro(
+            "SplineVsSigmaLanTimeX",
+            f"{lan_times['sigma'] / lan_times['spline']:.1f}",
+        )
+    if "spline" in wan_times and "sigma" in wan_times:
+        macro(
+            "SplineVsSigmaWanTimeX",
+            f"{wan_times['sigma'] / wan_times['spline']:.1f}",
+        )
+    net_hdr = (
+        r"\textbf{CPU LAN (s)} & \textbf{CPU WAN (s)} & " if has_net else ""
+    )
+    online_span = 5 if has_net else 3
+    online_end = 3 + online_span
+    fss_colspec = "@{}lrrrrrrrr@{}" if has_net else "@{}lrrrrrr@{}"
     fss_header = (
-        "\\textbf{Preset} & \\textbf{Rounds} & \\textbf{Online MB} & "
-        "\\textbf{Key GB} & \\textbf{CPU Time (s)} & "
+        r" & \multicolumn{2}{c}{\textbf{Offline}} & "
+        f"\\multicolumn{{{online_span}}}{{c}}{{\\textbf{{Online}}}} & \\\\\n"
+        f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{online_end}}}\n"
+        r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
+        r"\textbf{Rounds} & \textbf{Comm (MB)} & "
         f"{net_hdr}"
-        f"\\textbf{{{gpu_label(gpu_on)} Online (s)}} & "
+        f"\\textbf{{{gpu_label(gpu_on)} (s)}} & "
         "\\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
@@ -1288,7 +1329,7 @@ def fss_tables(d, d_online=None, net_runs=None):
     # docs/benchmarks.md block
     desc = {
         "spline": (
-            "PriX spline (single-DCF spline gates + Wave-indexed spline LUTs)"
+            "PriX Spline (single-DCF spline gates + Wave-indexed spline LUTs)"
         ),
         "wave": "2-round Wave (Grotto DPF + DCF)",
         "grotto": "Grotto one-DPF prefix-parity spline gates",
@@ -1297,7 +1338,7 @@ def fss_tables(d, d_online=None, net_runs=None):
             "FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026)"
         ),
         "step": (
-            "PriX step (bior one-hot LUTs + exact tails, Step comparisons "
+            "PriX Step (bior one-hot LUTs + exact tails, Step comparisons "
             "and Step-ARS, any N)"
         ),
         "curl": "Curl wavelet LUTs (one-hot) + Step-ARS truncation",
@@ -1363,7 +1404,7 @@ def fss_ablation_table(d):
     if entries and not guard("tab:ablation", entries):
         return
     keys = [
-        ("spline", r"PriX spline (\texttt{spline})"),
+        ("spline", r"PriX Spline (\texttt{spline})"),
         (
             "spline_narrow",
             r"activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow})",
@@ -1421,7 +1462,7 @@ def fss_ablation_table(d):
         ),
         ("sigma_big", r"SIGMA, $8\times$ tables (\texttt{sigma\_big})"),
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
-        ("step", r'PriX step (\texttt{mode="step"})'),
+        ("step", r'PriX Step (\texttt{mode="step"})'),
         (
             "step_3r",
             r"\texttt{step} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ "
@@ -1441,13 +1482,13 @@ def fss_ablation_table(d):
         ),
         (
             "curl",
-            r'Curl (\texttt{mode="curl"}, 3-round '
-            r"$\Pi^{(3)}_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$)",
+            r'Curl (\texttt{mode="curl"}, 2-round '
+            r"$\Pi_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$)",
         ),
         (
-            "curl_2r",
-            r"\texttt{curl} with 2-round $\Pi_{\mathsf{Cmp}}$ "
-            r"(\texttt{curl\_2r})",
+            "curl_3r",
+            r"\texttt{curl} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ "
+            r"(\texttt{curl\_3r})",
         ),
         ("poly", r'Polynomials (\texttt{mode="poly"})'),
         (
@@ -1552,7 +1593,7 @@ def fss_ablation_table(d):
                 "curl_gmw",
                 "curl_prob",
                 "curl",
-                "curl_2r",
+                "curl_3r",
             ],
         ),
     ]
@@ -1604,7 +1645,7 @@ def fss_ablation_table(d):
                 "curl_gmw",
                 "curl_prob",
                 "curl",
-                "curl_2r",
+                "curl_3r",
                 "poly",
                 "poly_prob",
                 "shaft",
@@ -2116,12 +2157,12 @@ def write_provenance():
 
 
 RING_MODES = [
-    ("spline", "PriX spline"),
+    ("spline", "PriX Spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
-    ("step", "PriX step"),
+    ("step", "PriX Step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Piecewise poly"),
@@ -2222,12 +2263,12 @@ def ring_sweep_tables(d):
 
 
 NET_VARIANTS = [
-    ("spline", "PriX spline"),
+    ("spline", "PriX Spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
-    ("step", "PriX step"),
+    ("step", "PriX Step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
@@ -2365,12 +2406,12 @@ MODERN_ROWS = [
     ("smollm2_135m_full", "SmolLM2 135M, 30 layers"),
 ]
 MODERN_COLS = [
-    ("spline", "PriX spline"),
+    ("spline", "PriX Spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
-    ("step", "PriX step"),
+    ("step", "PriX Step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
 ]
@@ -2439,12 +2480,12 @@ RW_MODELS = [
     ("vit_b16", "ViT-B/16"),
 ]
 RW_VARIANTS = [
-    ("spline", "PriX spline"),
+    ("spline", "PriX Spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
     ("sigma", "SIGMA"),
-    ("step", "PriX step"),
+    ("step", "PriX Step"),
     ("curl", "Curl"),
     ("shaft", "SHAFT"),
     ("poly", "Poly"),
@@ -2563,7 +2604,7 @@ PRG_CONFIGS = [
     ("chacha20", "ChaCha20"),
 ]
 PRG_VARIANTS = [
-    ("spline", "PriX spline"),
+    ("spline", "PriX Spline"),
     ("fusefss", "FuseFSS"),
     ("wave", "Wave"),
     ("grotto", "Grotto"),
@@ -2873,11 +2914,11 @@ def moe_tables():
         )
         e = rw["moonlight_16b"]["1"]
         vcols = [
-            ("spline", "PriX spline"),
+            ("spline", "PriX Spline"),
             ("fusefss", "FuseFSS"),
             ("grotto", "Grotto"),
             ("sigma", "SIGMA"),
-            ("step", "PriX step"),
+            ("step", "PriX Step"),
             ("curl", "Curl"),
             ("crypten", "CrypTen"),
         ]
@@ -3920,6 +3961,18 @@ def main(argv=None):
             "fig:pareto",
             "benchmark_fss_modes.py --variants <sweep>",
             pareto_d,
+        )
+    pareto_gpu_d = load("fss_pareto_gpu_online.json") or load(
+        "fss_pareto_gpu.json"
+    )
+    if pareto_gpu_d and guard(
+        "fig:pareto (GPU)", variant_entries(pareto_gpu_d)
+    ):
+        prov_row(
+            "fig:pareto (GPU)",
+            "benchmark_fss_modes.py --device cuda --online-only "
+            "--variants <sweep>",
+            pareto_gpu_d,
         )
     audit_macros()
     write_macros()

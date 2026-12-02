@@ -673,8 +673,8 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--modes",
-        default="spline",
-        help="comma-separated PriX variant keys (default: spline)",
+        default="spline,step",
+        help="comma-separated PriX variant keys (default: spline,step)",
     )
     p.add_argument(
         "--nets",

@@ -357,7 +357,7 @@ We implement each family from its paper and released code and use the family's o
 \begin{itemize}
     \item \textbf{Truncation.} Every preset uses interactive deterministic truncation ($\Pi^{\text{ARS}}$ for FSS presets, $\Pi_{\mathsf{Trunc}}$ for non-FSS presets; $\mathsf{TruncPr}$ is available via \texttt{\_prob} variants; Appendix~\ref{app:truncation}) rather than local share shifts~\cite{mohassel2017secureml,gupta2024sigma}, which PriX rejects unconditionally.
     \item \textbf{Gate and Fourier instantiations.} The \texttt{fusefss} preset evaluates FuseFSS's $m$-cutpoint DMPF piecewise-polynomial gates---sorting the $m$ masked cutpoints per element and secreting step deltas inside $m$ leaf-folded vector DCFs with fresh per-element masks and $\Pi^{\text{ARS}}$ truncation---and \texttt{shaft} samples its Fourier mask uniformly modulo $P \cdot 2^f$.
-    \item \textbf{Comparisons without FSS.} Without FSS, \texttt{step} uses the 2-round ring-monomial comparison protocol $\Pi_{\mathsf{Cmp}}$ (\texttt{mpc.cmp: "step\_2r"}) of Ugurbil~\cite{ugurbil2026comparison}, while \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten} inherit the compact-key 3-round protocol $\Pi^{(3)}_{\mathsf{Cmp}}$ (\texttt{mpc.cmp: "step\_3r"}; Appendix~\ref{app:comparison}); \texttt{step\_3r} and \texttt{curl\_2r} ablate between them, and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remains selectable.
+    \item \textbf{Comparisons without FSS.} Without FSS, all five presets (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten}) use the 2-round ring-monomial comparison protocol $\Pi_{\mathsf{Cmp}}$ (\texttt{mpc.cmp: "step\_2r"}) of Ugurbil~\cite{ugurbil2026comparison} (Appendix~\ref{app:comparison}); the compact-key 3-round protocol $\Pi^{(3)}_{\mathsf{Cmp}}$ (\texttt{mpc.cmp: "step\_3r"}, ablated in \texttt{step\_3r} and \texttt{curl\_3r}) and the classical 8-round A2B/Kogge--Stone/B2A GMW circuit (\texttt{mpc.cmp: "gmw"}) remain selectable.
 \end{itemize}
 
 \paragraph{Common settings and truncation axes.}
@@ -382,10 +382,10 @@ PriX compiles each local XLA span between rounds and computes bit-exact $\Zring$
 \texttt{wave}~\cite{reis2025wave} & biorthogonal wavelet tables, Grotto DPF indexing, full-domain activations with exact tails (Wave \S 6.2) & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{grotto}~\cite{storrier2023grotto} & one-DPF prefix-parity piece selection with sign-corrected product over 64-bit inputs (degree-2 PriX pieces; Grotto uses degree 3) & $\Pi^{\text{ARS}}$ / DCF \\
 \texttt{step} (ours, $N$-party) & continuous biorthogonal wavelet tables (one-hot) with exact tails behind one narrowed two-threshold comparison, four-window $x^{-1/2}$ up to $2^{16}$, exact indexing & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
-\texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\Pi_{\mathsf{Trunc}}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
-\texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\Pi_{\mathsf{Trunc}}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
-\texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\Pi_{\mathsf{Trunc}}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
-\texttt{crypten}~\cite{knott2021crypten} & limit $\exp$, Newton reciprocal and $x^{-1/2}$ & $\Pi_{\mathsf{Trunc}}$ / $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
+\texttt{curl}~\cite{santos2024curl} & biorthogonal wavelet tables, one-hot lookup & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
+\texttt{shaft}~\cite{kei2025shaft} & Fourier series (GeLU, SiLU), ODE softmax, Newton $x^{-1/2}$ & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
+\texttt{poly}~\cite{dong2023puma,lu2025bumblebee,li2024nimbus} & piecewise low-degree polynomials (PUMA's: variant \texttt{puma}) & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
+\texttt{crypten}~\cite{knott2021crypten} & limit $\exp$, Newton reciprocal and $x^{-1/2}$ & $\Pi_{\mathsf{Trunc}}$ / $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison} \\
 \bottomrule
 \end{tabular}%
 }
@@ -398,7 +398,7 @@ PriX compiles each local XLA span between rounds and computes bit-exact $\Zring$
 
 \paragraph{Setup.}
 Two parties on one host communicate over loopback TCP; network experiments add emulated LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s) links.
-Unless stated otherwise, we report the median of 10 timed runs ($3 \times 5$ in Table~\ref{tab:ablation}) after one untimed compilation run, each with fresh correlated randomness: CPU block, primitive, ablation, throughput, and fine-tuning runs include inline PRG key expansion under the simulated dealer, while GPU block timings (Table~\ref{tab:cost}), emulated LAN/WAN link timings (Table~\ref{tab:cost}, Figure~\ref{fig:tradeoff}b), dealer experiments, and the online phases of Tables~\ref{tab:decomp}, \ref{tab:crypten_llm}, and~\ref{tab:baselines_fss} replay pre-recorded randomness.
+Unless stated otherwise, we report the median of 10 timed runs ($3 \times 5$ in Table~\ref{tab:ablation}) after one untimed compilation run, each with fresh correlated randomness: primitive, ablation, throughput, and fine-tuning runs include inline PRG key expansion under the simulated dealer, while Table~\ref{tab:cost} splits each BERT-base block into offline generation/staging (\texttt{dealer.record}) and pre-recorded online replay over emulated LAN/WAN and GPU (matching Figure~\ref{fig:tradeoff}, dealer experiments, and the online phases of Tables~\ref{tab:decomp}, \ref{tab:crypten_llm}, and~\ref{tab:baselines_fss}).
 Errors are against fp32 plaintext.
 Probabilistic truncation makes every MPC run a random variable; accuracy tables give the mean over three runs with independent correlated randomness where stated.
 Network links are emulated on one host, so they model latency and bandwidth but not a second machine's memory or CPU contention.
@@ -462,9 +462,9 @@ Across all four tasks, \texttt{spline} matches the plaintext model's predictions
 \subsection{What Matters: Ablation and Attribution}
 \label{sec:eval_ablation}
 \paragraph{Ablation.}
-Table~\ref{tab:ablation} isolates the primary single-axis ablations on one and twelve BERT-base layers; Table~\ref{tab:ablation_full} in Appendix~\ref{app:extra} reports all variants across the full \texttt{\_prob} truncation axis.
+Table~\ref{tab:ablation} isolates the primary single-axis ablations on one and twelve BERT-base layers; Table~\ref{tab:ablation_full} and Figure~\ref{fig:trunc_prob} in Appendix~\ref{app:extra} report all variants and per-preset savings across the full \texttt{\_prob} truncation axis.
 From \texttt{spline}, we ablate the activation range (\texttt{spline\_narrow}: $|x| < 2^7$), degree-2 gates (\texttt{spline\_deg2}: standalone $28$-bit $\Pi^{\text{ARS}}$), Grotto piece selection (\texttt{spline\_grotto}), Curl's cutoff-revealing truncation (\texttt{spline\_prob}), and Chebyshev minimax line LUTs (\texttt{table}), stepping down from \texttt{table} through \texttt{table\_bior}, \texttt{table\_haar}, \texttt{table\_lutonly}, and \texttt{table\_norange}.
-From \texttt{sigma}, we vary midpoint sampling (\texttt{sigma\_mid}), $8\times$ tables (\texttt{sigma\_big}), and published 50-bit settings (\texttt{sigma\_paper}); on non-FSS comparisons, \texttt{curl\_gmw} (8-round GMW, $\mathsf{TruncPr}$) and \texttt{curl\_prob} (3-round $\Pi^{(3)}_{\mathsf{Cmp}}$, $\mathsf{TruncPr}$) isolate comparison cost, \texttt{curl} (3-round $\Pi^{(3)}_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$) the cost of the standard truncation functionality, and \texttt{step\_3r} / \texttt{curl\_2r} swap between 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ and 2-round $\Pi_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison}.
+From \texttt{sigma}, we vary midpoint sampling (\texttt{sigma\_mid}), $8\times$ tables (\texttt{sigma\_big}), and published 50-bit settings (\texttt{sigma\_paper}); on non-FSS comparisons, \texttt{curl\_gmw} (8-round GMW, $\mathsf{TruncPr}$) and \texttt{curl\_prob} (2-round $\Pi_{\mathsf{Cmp}}$, $\mathsf{TruncPr}$) isolate comparison cost, \texttt{curl} (2-round $\Pi_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$) the cost of the standard truncation functionality, and \texttt{step\_3r} / \texttt{curl\_3r} swap 2-round $\Pi_{\mathsf{Cmp}}$ for compact-key 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$~\cite{ugurbil2026comparison}.
 Giving up the standard functionality (\texttt{spline\_prob}: \res{SplineProbBlockRounds} rounds, \res{SplineProbBlockKeyGB}~GB keys, \res{SplineProbBlockTimeS}~s) measures what the cutoff-revealing functionality buys: \res{SplineProbVsSigmaRoundsPct}\% fewer rounds, \res{SplineProbVsSigmaOnlinePct}\% less online traffic and \res{SplineProbVsSigmaKeyCmp} keys than \texttt{sigma} (\res{SplineProbVsSigmaProbKeyPct}\% of key size over \texttt{sigma\_prob}, \res{SplineProbVsSigmaTimeX}$\times$ faster on CPU).
 Enlarging SIGMA's tables $8\times$ (\texttt{sigma\_big}: \res{SigmaBigBlockRounds} rounds, \res{SigmaBigBlockOnlineMB}~MB online, \res{SigmaBigBlockKeyGB}~GB keys, \res{SigmaBigBlockTimeS}~s, 1-layer MAE $\res{SigmaBigBlockMAE}$) trades three DCF truncation levels for three DPF tree levels, so keys stay comparable while CPU tree expansion slows: \texttt{spline} still saves \res{SplineVsSigmaBigRoundsPct}\% of rounds, \res{SplineVsSigmaBigOnlinePct}\% of online traffic, and \res{SplineVsSigmaBigKeyCmp} keys at \res{SplineVsSigmaBigTimeX}$\times$ lower CPU time.
 
@@ -488,7 +488,7 @@ Changing one config group at a time repairs every checkpoint failure (Table~\ref
 \subsection{Cost}
 \label{sec:eval_cost}
 Table~\ref{tab:cost} and Figure~\ref{fig:tradeoff} compare all presets on one BERT-base block across CPU, LAN, WAN, and GPU.
-Against SIGMA, \texttt{spline} cuts rounds by \res{SplineVsSigmaRoundsPct}\%, online traffic by \res{SplineVsSigmaOnlinePct}\%, and keys (\res{SplineVsSigmaKeyCmp}), runs \res{SplineVsSigmaTimeX}$\times$ faster on CPU, and achieves \res{SplineVsSigmaMaeX}$\times$ lower block error under identical $\Pi^{\text{ARS}}$ truncation (\texttt{spline\_prob} vs.\ \texttt{sigma\_prob} compares under $\mathsf{TruncPr}$, Table~\ref{tab:ablation}).
+Against SIGMA, \texttt{spline} cuts rounds by \res{SplineVsSigmaRoundsPct}\%, online traffic by \res{SplineVsSigmaOnlinePct}\%, and keys (\res{SplineVsSigmaKeyCmp}), runs \res{SplineVsSigmaOfflineTimeX}$\times$ faster offline and \res{SplineVsSigmaLanTimeX}$\times$/\res{SplineVsSigmaWanTimeX}$\times$ faster online on CPU LAN/WAN, and achieves \res{SplineVsSigmaMaeX}$\times$ lower block error under identical $\Pi^{\text{ARS}}$ truncation (\texttt{spline\_prob} vs.\ \texttt{sigma\_prob} compares under $\mathsf{TruncPr}$, Table~\ref{tab:ablation}).
 Although FuseFSS~\cite{fusefss2026} reports smaller Table~1 GPU keys at $f{=}12$ by lowering operators to 8--10-bit point-sampled LUTs without $\Pi^{\text{ARS}}$, instantiating its degree-2 $M$-cutpoint DMPF spline gate at $f{=}16$ on $\Zring$ takes \res{PrimGeluFusefssKeyB}~B/elem on GeLU (\res{BertBaseFusefssBlockKeyGB}~GB/block) vs.\ \res{PrimGeluSplineKeyB}~B/elem in \texttt{spline} (\res{BertBaseSplineBlockKeyGB}~GB/block; Appendix~\ref{app:fss_artifacts}).
 
 \paragraph{Whole-model cost, pipelining, fine-tuning, and sharding.}
@@ -499,21 +499,20 @@ Intra-party GSPMD sharding scales \res{MultiDevTpModel} (\res{MultiDevTpShareGB}
 
 \paragraph{Resolution sweeps.}
 Table sizes and piece counts set each preset's error, so one configuration per preset can misplace it on the cost--accuracy trade-off.
-Figure~\ref{fig:pareto} sweeps every table- or piece-based preset over $2^r\times$ its own table bins or pieces, keeping its domains, degrees, truncation and comparisons (\texttt{benchmarks/variants\_sweep.py}).
-Rounds and online bytes stay fixed along each sweep, so the curves trade block error against CPU time and key size alone.
-A \texttt{spline} gate's key does not depend on the number of pieces, so finer pieces cost only local evaluation time, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with their table size.
-The non-FSS panels show the same design rules on $N$-party one-hot lookups: \texttt{step} (exact tails, range-extended $x^{-1/2}$, exact indexing, continuous unbiased tables) reaches \res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} with \res{StepVsCurlRoundsX}$\times$ its rounds and \res{StepVsCurlTimeX}$\times$ its CPU time.
+Figure~\ref{fig:pareto} sweeps every table- or piece-based preset over $2^r\times$ its own table bins or pieces across all five FSS presets and all five non-FSS presets, keeping domains, degrees, truncation and comparisons fixed (\texttt{benchmarks/variants\_sweep.py}); the fixed-polynomial and iterative non-FSS baselines (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) appear as single markers at their defaults because they have no constant-round resolution knob.
+Rounds and online bytes stay fixed along each sweep, so the curves trade block error against per-block compute time (and key size: a \texttt{spline} or \texttt{grotto} gate's key does not depend on the number of pieces, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with their table size; defaults in Table~\ref{tab:cost}).
+The non-FSS panel shows the same design rules on $N$-party one-hot lookups: \texttt{step} (exact tails, range-extended $x^{-1/2}$, exact indexing, continuous unbiased tables) reaches \res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} with \res{StepVsCurlRoundsX}$\times$ its rounds and \res{StepVsCurlTimeX}$\times$ its CPU time, dominating \texttt{shaft}, \texttt{poly}, and \texttt{crypten} on both error and latency.
 
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig_pareto}
-\caption{Resolution sweeps on a BERT-base block ($L = 128$): block error against CPU time (left) and key size per party (right, $\lambda = 128$) for $2^r\times$ each preset's table bins or pieces; large filled markers are the presets' defaults. (a, b)~FSS presets; (c, d)~non-FSS presets with \texttt{spline} for reference. Rounds and online bytes are constant along each sweep (Table~\ref{tab:cost}).}
+\caption{Resolution sweeps on a BERT-base block ($L = 128$): block error against per-block compute time for $2^r\times$ each table- or piece-based preset's bins or pieces across all five FSS presets and all five non-FSS presets; large filled markers show each preset's default, and isolated markers (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) are fixed-polynomial or iterative baselines without a constant-round resolution knob. Rounds and online bytes are constant along each sweep (Table~\ref{tab:cost}).}
 \label{fig:pareto}
 \end{figure*}
 
 \begin{table*}[t]
 \centering
-\caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties): loopback CPU (inline dealer), and pre-recorded online time over emulated LAN/WAN and GPU. Online traffic and key size per party ($\lambda = 128$).}
+\caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties): offline key size ($\lambda = 128$, per party) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, and loopback GPU latency.}
 \label{tab:cost}
 \restable{\textwidth}{fss_bert_base}
 \end{table*}
@@ -521,7 +520,7 @@ The non-FSS panels show the same design rules on $N$-party one-hot lookups: \tex
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig_tradeoff}
-\caption{BERT-base block ($L = 128$): (a)~error against rounds (marker area proportional to key size) and (b)~online block time (pre-recorded replay) across loopback, LAN (0.2~ms RTT, 10~Gbit/s), and WAN (40~ms RTT, 100~Mbit/s).}
+\caption{BERT-base block ($L = 128$): block error against rounds (top left) and key size per party at $\lambda = 128$ (bottom left), alongside pre-recorded online latency over LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s), ordered fastest-first per link.}
 \label{fig:tradeoff}
 \end{figure*}
 
@@ -694,10 +693,10 @@ Since $c \in \{0, 1\}$, $x^*$ lies in the piece of $x$ or, in the last index ste
 
 \subsection{Non-FSS Comparison}
 \label{app:comparison}
-Without FSS, PriX defaults (\texttt{mpc.cmp: "step\_3r"}, \texttt{mpc.cmp\_bits: 48}) to the 3-round $N$-party dishonest-majority comparison protocol $\Pi^{(3)}_{\mathsf{Cmp}}$ of Ugurbil~\cite{ugurbil2026comparison}.
-After opening $c = (x + r) \bmod 2^{64}$ in Round~1, parties extract XOR shares of per-chunk less-than and equality predicates across $C = 8$ balanced chunks in $O(1)$ bit lookups from cumulative step bitmasks, open $15$ masked bits in Round~2 to evaluate the disjoint borrow polynomial over $\mathbb{F}_2$ against $255$ bit-packed merged mask values ($4$ words; the $383$ Horner monomials grouped by equal $\mathbb{F}_2$ coefficient, which is optimal over $\mathbb{F}_2$~\cite{ugurbil2026comparison}), and convert the resulting sign bit to $\Zring$ in Round~3 with a 1-bit daBit ($10.00\text{ B/elem}$ online, $120.125\text{ B/elem}$ storage per party; $+8\text{ B}$ for $\share{r \cdot d}$ yields 3-round Beaver-free $\operatorname{ReLU}$, and sharing $(r, \mathrm{cdf})$ across $K$ public shifts evaluates multi-threshold gating in 3 rounds).
-Setting \texttt{mpc.cmp: "step\_2r"} (default for \texttt{step}) selects the 2-round ring-monomial variant $\Pi_{\mathsf{Cmp}}$ ($9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$), while \texttt{mpc.cmp: "gmw"} retains the classical 8-round A2B, Kogge--Stone carry-lookahead, and B2A circuit for backward baseline isolation.
-The presets \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten} inherit the compact-key 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ default (\texttt{mpc.cmp: "step\_3r"}; \texttt{step\_3r} and \texttt{curl\_2r} ablate between 3-round and 2-round Step comparisons).
+Without FSS, PriX defaults (\texttt{mpc.cmp: "step\_2r"}, \texttt{mpc.cmp\_bits: 48}) to the 2-round $N$-party dishonest-majority ring-monomial comparison protocol $\Pi_{\mathsf{Cmp}}$ of Ugurbil~\cite{ugurbil2026comparison} ($9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$).
+After opening $c = (x + r) \bmod 2^{64}$ in Round~1, parties extract XOR shares of per-chunk less-than and equality predicates across balanced chunks in $O(1)$ bit lookups from cumulative step bitmasks, open the masked predicate bits in Round~2, and evaluate the disjoint borrow polynomial locally over $\Zring$ against preshared monomials (with $+376\text{ B}$ for $\share{r \cdot G}$ yielding 2-round Beaver-free $\operatorname{ReLU}$, and sharing $(r, \mathrm{cdf})$ across $K$ public shifts evaluating multi-threshold gating in 2 rounds).
+Setting \texttt{mpc.cmp: "step\_3r"} (ablated in \texttt{step\_3r} and \texttt{curl\_3r}) selects the compact-key 3-round $\mathbb{F}_2$+daBit variant $\Pi^{(3)}_{\mathsf{Cmp}}$ ($C = 8$ balanced chunks, $15$ masked bits opened in Round~2 against $255$ bit-packed merged mask values, and a 1-bit daBit conversion in Round~3: $10.00\text{ B/elem}$ online, $120.125\text{ B/elem}$ storage per party; $+8\text{ B}$ for $\share{r \cdot d}$ yields 3-round Beaver-free $\operatorname{ReLU}$), while \texttt{mpc.cmp: "gmw"} retains the classical 8-round A2B, Kogge--Stone carry-lookahead, and B2A circuit for backward baseline isolation.
+All five non-FSS presets (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten}) inherit the 2-round $\Pi_{\mathsf{Cmp}}$ default.
 
 \subsection{Truncation}
 \label{app:truncation}
@@ -813,6 +812,13 @@ def train_step(x_b, y_b):
 \restable{\textwidth}{fss_ablation_full}
 \end{table*}
 
+\begin{figure*}[t]
+\centering
+\resfig{\textwidth}{fig_trunc_prob}
+\caption{Cost of the standard truncation functionality vs.\ cutoff-revealing $\mathsf{TruncPr}$ (\texttt{\_prob}) on one BERT-base block ($L = 128$, 2 parties; Table~\ref{tab:ablation_full}): filled markers show each preset under standard $\Pi^{\text{ARS}}$ (FSS) or $\Pi_{\mathsf{Trunc}}$ (non-FSS), open markers its \texttt{\_prob} variant, and right-hand labels show the reduction factor or percent change. CPU times are single-host loopback with inline simulated-dealer key generation. $^*$\texttt{spline\_prob} and \texttt{fusefss\_prob} also enable cutoff-revealing local shifts (\texttt{matmul\_defer\_shift}, plus coarse gate indexing in \texttt{spline\_prob}). $^\dagger$Also switches LUT indexing to $\mathsf{TruncPr}$ (\texttt{step\_prob} keeps exact indexing).}
+\label{fig:trunc_prob}
+\end{figure*}
+
 \begin{table*}[t]
 \centering
 \caption{Interval of input magnitudes within 1\% of exact under MPC (4 points/octave); LN cov.: min fraction over six checkpoints inside unscaled $x^{-1/2}$; softmax: max probability error $\times L$ on peaked ($\mathcal{N}(0, 3^2)$) and flat logits.}
@@ -843,12 +849,13 @@ def train_step(x_b, y_b):
 
 \subsection{PriX vs.\ PyTorch CrypTen Across Non-FSS Protocols}
 \label{app:crypten}
-Supplementing the BERT-base decomposition in Table~\ref{tab:decomp}, Table~\ref{tab:crypten_llm} and Figure~\ref{fig:crypten} compare PriX against PyTorch CrypTen across all four non-FSS protocol families, with PriX running each family's $\mathsf{TruncPr}$ variant to match the upstream truncation (\texttt{curl\_prob} vs.\ official \texttt{jimouris/curl}, \texttt{shaft\_prob} vs.\ official \texttt{andeskyl/SHAFT}, \texttt{poly\_prob} vs.\ an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}, and \texttt{crypten\_prob} vs.\ \texttt{jimouris/curl}'s shipped \texttt{approximations.yaml}) on five transformer architectures.
-Here PriX runs its default 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ comparisons~\cite{ugurbil2026comparison} and replays recorded correlated randomness in the online phase while PyTorch CrypTen/Curl/SHAFT runs 8-round GMW comparisons and generates randomness inline (\texttt{TFP}); Table~\ref{tab:decomp} separately isolates equal-round, inline-to-inline execution via \texttt{curl\_gmw}.
+Supplementing the BERT-base decomposition in Table~\ref{tab:decomp}, Table~\ref{tab:crypten_llm} and Figure~\ref{fig:crypten} compare PriX against PyTorch CrypTen across all four non-FSS protocol families (\texttt{curl\_prob} vs.\ official \texttt{jimouris/curl}, \texttt{shaft\_prob} vs.\ official \texttt{andeskyl/SHAFT}, \texttt{poly\_prob} vs.\ an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}, and \texttt{crypten\_prob} vs.\ \texttt{jimouris/curl}'s shipped \texttt{approximations.yaml}) on five transformer architectures.
+PyTorch \texttt{curl} and \texttt{poly} run interactive $\mathsf{TruncPr}$~\cite{escudero2020improved} (\texttt{jimouris/curl}'s \texttt{default.yaml}), whereas PyTorch \texttt{shaft} and \texttt{crypten} (\texttt{approximations.yaml}: \texttt{prod: crypten}) use 0-round local CrypTen truncation; PriX rejects local truncation unconditionally and replaces it with 1-round interactive $\mathsf{TruncPr}$ across all four \texttt{\_prob} variants.
+Here PriX runs its default 2-round $\Pi_{\mathsf{Cmp}}$ comparisons~\cite{ugurbil2026comparison} and replays recorded correlated randomness in the online phase while PyTorch CrypTen/Curl/SHAFT runs 8-round GMW comparisons and generates randomness inline (\texttt{TFP}); Table~\ref{tab:decomp} separately isolates equal-round, inline-to-inline execution via \texttt{curl\_gmw}.
 
 \begin{table*}[t]
 \centering
-\caption{Transformer blocks across all four non-FSS protocol families ($L = 16$, 2 parties): PyTorch CrypTen/Curl/SHAFT (ms, inline \texttt{TFP}) and PriX's \texttt{\_prob} variants online (ms, speedup). $^*$PyTorch \texttt{poly} uses an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}; PyTorch \texttt{crypten} uses \texttt{jimouris/curl}'s shipped \texttt{approximations.yaml}.}
+\caption{Transformer blocks across all four non-FSS protocol families ($L = 16$, 2 parties): PyTorch CrypTen/Curl/SHAFT (ms, inline \texttt{TFP}) and PriX's \texttt{\_prob} variants online (ms, speedup). $^*$PyTorch \texttt{poly} uses an in-memory piecewise-polynomial shim on \texttt{jimouris/curl} (inheriting \texttt{egk} $\mathsf{TruncPr}$); PyTorch \texttt{shaft} and \texttt{crypten} (\texttt{approximations.yaml}) use 0-round local CrypTen truncation, which PriX replaces with 1-round interactive $\mathsf{TruncPr}$.}
 \label{tab:crypten_llm}
 \resizebox{\textwidth}{!}{%
 \begin{tabular}{@{}lrrrrrrrr@{}}
@@ -870,7 +877,7 @@ Here PriX runs its default 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ comparisons~\cite{
 \begin{figure*}[t]
 \centering
 \resfig{\textwidth}{fig3_crypten_speedup}
-\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across all four non-FSS protocol families (PriX \texttt{\_prob} variants; geometric mean dashed).}
+\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across all four non-FSS protocol families (geometric mean dashed). PriX runs its \texttt{\_prob} variants (1-round interactive $\mathsf{TruncPr}$~\cite{escudero2020improved}), matching PyTorch \texttt{curl} and \texttt{poly}$^*$ (on \texttt{jimouris/curl}) and replacing the 0-round local CrypTen truncation used by PyTorch \texttt{shaft} and \texttt{crypten}.}
 \label{fig:crypten}
 \end{figure*}
 
@@ -895,19 +902,19 @@ Against official SIGMA CPU (\texttt{sytorch}) on 12-layer BERT-base ($L = 128$),
 
 \subsection{Throughput, Private Fine-Tuning, and Multi-Accelerator Scaling}
 \label{app:scaling}
-Tables~\ref{tab:throughput_prefill}--\ref{tab:training_finetune} include inline PRG dealer randomness generation (\texttt{Gen + Eval}): Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode} report sustained \texttt{spline} prefill and KV-cached autoregressive decode throughput across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links (\S\ref{sec:eval_cost}), and Table~\ref{tab:training_finetune} compares private LoRA and full Transformer fine-tuning across \texttt{spline}, \texttt{sigma}, and \texttt{step} over \res{FtNet}.
+Tables~\ref{tab:throughput_prefill}--\ref{tab:training_finetune} include inline PRG dealer randomness generation (\texttt{Gen + Eval}): Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode} report sustained \texttt{spline} and \texttt{step} prefill and KV-cached autoregressive decode throughput across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links (\S\ref{sec:eval_cost}), and Table~\ref{tab:training_finetune} compares private LoRA and full Transformer fine-tuning across \texttt{spline}, \texttt{sigma}, and \texttt{step} over \res{FtNet}.
 Table~\ref{tab:multidevice} reports intra-party tensor-parallel inference ($\text{tp} \in \{1, 2, 4, 8\}$) and data-parallel private training ($\text{dp} \in \{1, 2, 4, 8\}$) over XLA GSPMD device meshes.
 
 \begin{table*}[t]
 \centering
-\caption{Sustained prefill throughput (\texttt{mode="spline"}, 2 parties, inline dealer generation) across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links.}
+\caption{Sustained prefill throughput (\texttt{spline} and \texttt{step}, 2 parties, inline dealer generation) across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links.}
 \label{tab:throughput_prefill}
 \restable{\textwidth}{throughput_prefill}
 \end{table*}
 
 \begin{table*}[t]
 \centering
-\caption{Sustained KV-cached autoregressive decode throughput (\texttt{mode="spline"}, 2 parties, inline dealer generation) across $(B, M)$ configurations and emulated LAN/WAN links.}
+\caption{Sustained KV-cached autoregressive decode throughput (\texttt{spline} and \texttt{step}, 2 parties, inline dealer generation) across $(B, M)$ configurations and emulated LAN/WAN links.}
 \label{tab:throughput_decode}
 \restable{\textwidth}{throughput_decode}
 \end{table*}

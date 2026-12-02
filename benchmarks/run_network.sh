@@ -14,15 +14,18 @@
 # `--online-only` isolates online compute + link transfer from inline PRG generation jitter;
 # `key_transfer_s*` reports the time a real dealer needs to ship one party's keys (NOT in time_s).
 #
-#   bash benchmarks/run_network.sh                    # paper profiles (local, lan, wan)
+#   bash benchmarks/run_network.sh                    # paper profiles (local, lan, wan) on CPU
+#   DEVICE=cuda bash benchmarks/run_network.sh        # paper profiles on GPU
 #   PROFILES="wan" bash benchmarks/run_network.sh
 #   SMOKE=1 bash benchmarks/run_network.sh            # < 5 min sanity run
 #
-# Writes benchmarks/results/fss_net_<profile>_cpu_<cpu>.json (one file per profile).
+# Writes benchmarks/results/fss_net_<profile>_<dev>_<hw>.json (one file per profile).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
+DEVICE="${DEVICE:-cpu}"
+[[ "${GPU:-0}" == "1" ]] && DEVICE="cuda"
 VARIANTS=${VARIANTS:-spline,wave,grotto,sigma,fusefss,step,curl,shaft,poly,crypten}
 PROFILES=${PROFILES:-local lan wan}
 REPEATS=${REPEATS:-10}
@@ -35,6 +38,24 @@ if [[ "${SMOKE:-0}" == "1" ]]; then
 fi
 mkdir -p "$OUT"
 CPU=$(PYTHONPATH=. $PY -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
+DEV_TAG="cpu"
+HW_SLUG="$CPU"
+if [[ "$DEVICE" == "cuda" ]]; then
+  DEV_TAG="gpu"
+  HW_SLUG="cuda"
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    _gn="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/_/g; s/^_+|_+$//g')"
+    [[ -n "$_gn" ]] && HW_SLUG="$_gn"
+  fi
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-cuda,cpu}"
+  export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-cuda_async}"
+elif [[ "$DEVICE" == "tpu" ]]; then
+  DEV_TAG="tpu"
+  HW_SLUG="${TPU_SLUG:-tpu}"
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-tpu,cpu}"
+else
+  export JAX_PLATFORMS="cpu"
+fi
 
 # One-way latency (ms) and bandwidth (Mbit/s) per profile; empty = no emulation.
 # (A case statement rather than an associative array keeps bash 3.2, macOS's /bin/bash, working.)
@@ -53,10 +74,10 @@ _loadavg() {
 
 for p in $PROFILES; do
   lat="$(_lat "$p")"; bw="$(_bw "$p")"
-  f="$OUT/fss_net_${p}_cpu_${CPU}.json"
-  echo "=== profile $p: latency=${lat:-0} ms, bandwidth=${bw:-inf} Mbps (load $(_loadavg))"
-  PRIX_NET_LATENCY_MS="$lat" PRIX_NET_BANDWIDTH_MBPS="$bw" JAX_PLATFORMS=cpu PYTHONPATH=. \
-    $PY benchmarks/benchmark_fss_modes.py --modes "$VARIANTS" --models "$MODELS" \
+  f="$OUT/fss_net_${p}_${DEV_TAG}_${HW_SLUG}.json"
+  echo "=== profile $p ($DEV_TAG): latency=${lat:-0} ms, bandwidth=${bw:-inf} Mbps (load $(_loadavg))"
+  PRIX_NET_LATENCY_MS="$lat" PRIX_NET_BANDWIDTH_MBPS="$bw" PYTHONPATH=. \
+    $PY benchmarks/benchmark_fss_modes.py --device "$DEVICE" --modes "$VARIANTS" --models "$MODELS" \
       --skip-primitives --skip-sublayers --repeats "$REPEATS" --online-only $PRG $EXTRA --out "$f"
   $PY - "$f" "$p" "${lat:-0}" "${bw:-0}" <<'EOF'
 import json, sys
