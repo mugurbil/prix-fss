@@ -560,14 +560,14 @@ Tables~\ref{tab:throughput_prefill}--\ref{tab:training_finetune} evaluate full-l
 
 \begin{table}[t]
 \centering
-\caption{Sustained prefill throughput (\texttt{spline}, 2 parties, inline dealer generation) across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links.}
+\caption{Sustained prefill throughput (\texttt{spline} and \texttt{step}, 2 parties, inline dealer generation) across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links.}
 \label{tab:throughput_prefill}
 \restable{\textwidth}{throughput_prefill}
 \end{table}
 
 \begin{table}[t]
 \centering
-\caption{Sustained KV-cached autoregressive decode throughput (\texttt{spline}, 2 parties, inline dealer generation) across $(B, M)$ configurations and emulated LAN/WAN links.}
+\caption{Sustained KV-cached autoregressive decode throughput (\texttt{spline} and \texttt{step}, 2 parties, inline dealer generation) across $(B, M)$ configurations and emulated LAN/WAN links.}
 \label{tab:throughput_decode}
 \restable{\textwidth}{throughput_decode}
 \end{table}

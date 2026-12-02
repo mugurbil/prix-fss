@@ -3178,32 +3178,57 @@ def _load_prefix_files(prefix):
     return out
 
 
+def _hw_item_ids(items, prefix):
+    """Return unique `(row_id, macro_tag)` pairs per hardware/compile file."""
+    devs = [str((d.get("_meta") or {}).get("device") or fn) for fn, d in items]
+    lbls = [
+        str((d.get("_meta") or {}).get("label") or "").strip() for _, d in items
+    ]
+    dev_counts = {}
+    lbl_counts = {}
+    for dev, lbl in zip(devs, lbls, strict=True):
+        dev_counts[dev] = dev_counts.get(dev, 0) + 1
+        lbl_counts[(dev, lbl)] = lbl_counts.get((dev, lbl), 0) + 1
+    out = []
+    for (fn, _), dev, lbl in zip(items, devs, lbls, strict=True):
+        if dev_counts[dev] == 1:
+            row_id = dev
+        elif lbl and lbl_counts[(dev, lbl)] == 1:
+            row_id = lbl
+        else:
+            row_id = os.path.splitext(fn)[0]
+            if row_id.startswith(prefix):
+                row_id = row_id[len(prefix) :]
+        tag = _dw("".join(ch for ch in row_id.title() if ch.isalnum()))
+        out.append((row_id, tag))
+    return out
+
+
 def hardware_tables(docs=None):
     """Write `hardware.tex` and `Hw*` macros from `hardware_*.json` files."""
     items = docs if docs is not None else _load_prefix_files("hardware_")
     if not items:
         return None
+    item_ids = _hw_item_ids(items, "hardware_")
     entries = []
     rows = []
-    for fn, d in items:
+    for (_fn, d), (row_id, _) in zip(items, item_ids, strict=True):
         blk = d.get("block") or {}
         env = blk.get("_env") or env_of(d)
         if not env:
             continue
-        meta = d.get("_meta") or {}
-        dev = str(meta.get("device") or fn)
-        entries.append((f"hw:{dev}", env))
+        entries.append((f"hw:{row_id}", env))
         het_env = (
             d["hetero_cpu"].get("_env")
             if isinstance(d.get("hetero_cpu"), dict)
             else None
         )
         if het_env:
-            entries.append((f"hw:{dev}+cpu", het_env))
+            entries.append((f"hw:{row_id}+cpu", het_env))
     if not entries or not guard("tab:hardware", entries):
         return None
 
-    for fn, d in items:
+    for (fn, d), (_, tag) in zip(items, item_ids, strict=True):
         meta = d.get("_meta") or {}
         blk = d.get("block") or {}
         mm = d.get("matmuls") or {}
@@ -3232,13 +3257,6 @@ def hardware_tables(docs=None):
         rows.append(
             f"{label} & \\texttt{{{impl}}} & {exact} & {mm_cell} & "
             f"{bt_cell} & {mae_cell} & \\texttt{{{prg_cell}}} \\\\"
-        )
-        tag = _dw(
-            "".join(
-                ch
-                for ch in str(meta.get("device") or fn).title()
-                if ch.isalnum()
-            )
         )
         if bt is not None:
             macro(f"Hw{tag}BlockS", f"{bt:.2f}")
@@ -3279,69 +3297,111 @@ def hardware_tables(docs=None):
     return True
 
 
-def compile_tables(d=None):
+def compile_tables(docs=None):
     """Write `compile.tex` and `Compile*` macros from `compile_*.json`."""
-    if d is None:
-        items = _load_prefix_files("compile_")
-        if not items:
-            return None
-        d = items[0][1]
-    runs = d.get("runs") if isinstance(d, dict) else None
-    if not isinstance(runs, dict) or not runs:
+    if docs is None:
+        raw_items = _load_prefix_files("compile_")
+    elif isinstance(docs, dict):
+        raw_items = [("compile.json", docs)]
+    else:
+        raw_items = list(docs)
+    items = [
+        (fn, d)
+        for fn, d in raw_items
+        if isinstance(d, dict) and isinstance(d.get("runs"), dict) and d["runs"]
+    ]
+    if not items:
         return None
+
+    item_ids = _hw_item_ids(items, "compile_")
     entries = [
-        (f"compile:{k}", v.get("_env") or env_of(d))
-        for k, v in runs.items()
+        (f"compile:{row_id}:{k}", v.get("_env") or env_of(d))
+        for (_, d), (row_id, _) in zip(items, item_ids, strict=True)
+        for k, v in d["runs"].items()
         if isinstance(v, dict)
     ]
     if not entries or not guard("tab:compile", entries):
         return None
 
+    multi = len(items) > 1
+    unqual_idx = next(
+        (
+            i
+            for i, (_, d) in enumerate(items)
+            if (d.get("_meta") or {}).get("device") == "cpu"
+        ),
+        0,
+    )
     rows = []
-    for key in sorted(runs):
-        r = runs[key]
-        if not isinstance(r, dict):
-            continue
-        mode = str(r.get("mode", "")).replace("_", r"\_")
-        model = str(r.get("model", "")).replace("_", r"\_")
-        cold = float(r["cold_s"])
-        warm = float(r["warm_cache_s"])
-        steady = float(r["steady_s"])
-        sp = float(r.get("cache_speedup_x") or (cold / warm if warm else 0.0))
-        cmb = float(r.get("cache_mb", 0.0))
-        rows.append(
-            f"\\texttt{{{mode}}} & \\texttt{{{model}}} & {cold:.2f} & "
-            f"{warm:.2f} & {steady:.2f} & {sp:.1f}$\\times$ & {cmb:.1f} \\\\"
-        )
-        tag = _dw(
-            "".join(
-                p.title()
-                for p in f"{r.get('mode', '')}_{r.get('model', '')}".split("_")
+    for idx, ((fn, d), (_, dev_tag)) in enumerate(
+        zip(items, item_ids, strict=True)
+    ):
+        meta = d.get("_meta") or {}
+        raw_be = meta.get("label") or meta.get("device") or fn
+        backend_lbl = str(raw_be).replace("_", r"\_")
+        runs = d["runs"]
+        for key in sorted(runs):
+            r = runs[key]
+            if not isinstance(r, dict):
+                continue
+            mode = str(r.get("mode", "")).replace("_", r"\_")
+            model = str(r.get("model", "")).replace("_", r"\_")
+            cold = float(r["cold_s"])
+            warm = float(r["warm_cache_s"])
+            steady = float(r["steady_s"])
+            sp = float(
+                r.get("cache_speedup_x") or (cold / warm if warm else 0.0)
             )
-        )
-        macro(f"Compile{tag}ColdS", f"{cold:.2f}")
-        macro(f"Compile{tag}WarmS", f"{warm:.2f}")
-        macro(f"Compile{tag}SpeedupX", f"{sp:.1f}")
-        macro(f"Compile{tag}CacheMB", f"{cmb:.1f}")
+            cmb = float(r.get("cache_mb", 0.0))
+            prefix = f"{backend_lbl} & " if multi else ""
+            rows.append(
+                f"{prefix}\\texttt{{{mode}}} & \\texttt{{{model}}} & "
+                f"{cold:.2f} & {warm:.2f} & {steady:.2f} & "
+                f"{sp:.1f}$\\times$ & {cmb:.1f} \\\\"
+            )
+            tag = _dw(
+                "".join(
+                    p.title()
+                    for p in f"{r.get('mode', '')}_{r.get('model', '')}".split(
+                        "_"
+                    )
+                )
+            )
+            vals = (
+                ("ColdS", f"{cold:.2f}"),
+                ("WarmS", f"{warm:.2f}"),
+                ("SpeedupX", f"{sp:.1f}"),
+                ("CacheMB", f"{cmb:.1f}"),
+            )
+            if multi:
+                for suffix, val in vals:
+                    macro(f"Compile{dev_tag}{tag}{suffix}", val)
+            if not multi or idx == unqual_idx:
+                for suffix, val in vals:
+                    macro(f"Compile{tag}{suffix}", val)
 
     if not rows:
         return None
+    fallback = "results/compile_*.json" if multi else "results/compile.json"
     prov_row(
         "tab:compile",
         "benchmarks/benchmark_hardware.py --bench compile",
-        d,
-        fallback_file="results/compile.json",
+        items[0][1],
+        fallback_file=fallback,
         entries=entries,
     )
+    be_hdr = r"\textbf{Backend} & " if multi else ""
     hdr = (
-        r"\textbf{Preset} & \textbf{Model} & \textbf{Cold (s)} & "
-        r"\textbf{Cached Start (s)} & \textbf{Steady (s)} & "
-        r"\textbf{Cache Speedup} & \textbf{Cache (MB)} \\"
+        f"{be_hdr}\\textbf{{Preset}} & \\textbf{{Model}} & "
+        r"\textbf{Cold (s)} & \textbf{Cached Start (s)} & "
+        r"\textbf{Steady (s)} & \textbf{Cache Speedup} & "
+        r"\textbf{Cache (MB)} \\"
         "\n\\midrule\n"
     )
+    colspec = "@{}lllrrrrr@{}" if multi else "@{}llrrrrr@{}"
     write(
         os.path.join(TABLES, "compile.tex"),
-        tabular("@{}llrrrrr@{}", hdr + "\n".join(rows) + "\n"),
+        tabular(colspec, hdr + "\n".join(rows) + "\n"),
     )
     return True
 

@@ -102,7 +102,10 @@ def _detect_matmul_impl(device):
 
 def _bench_ring_matmuls(device, shapes, repeats):
     """Benchmark bit-exact mod-2^64 ring matmuls vs float32 plaintext."""
-    if device in ("metal", "mps"):
+    if device == "cpu":
+        os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    elif device in ("metal", "mps"):
+        os.environ.setdefault("JAX_PLATFORMS", "cpu")
         os.environ.setdefault("PRIX_DEVICE", "metal")
     import jax
 
@@ -161,15 +164,11 @@ def _bench_ring_matmuls(device, shapes, repeats):
     return out, all_exact, impl
 
 
-def _block_party(model_name, mode, prg_overrides, repeats, online_only):
+def _block_party(model_name, mode, repeats, online_only):
     """2PC worker run under `prix.run` for block timing + provenance."""
     import prix
     import prix.communicator as comm
     import prix.dealer as dealer
-
-    prix.set_mode(mode)
-    for k, v in prg_overrides.items():
-        prix.cfg[k] = v
 
     d, h, ffn, L = BLOCK_MODELS[model_name]
     np.random.seed(123)
@@ -231,13 +230,9 @@ def _block_party(model_name, mode, prg_overrides, repeats, online_only):
     }
 
 
-def _compile_party(model_name, mode, prg_overrides):
+def _compile_party(model_name):
     """Single-session 2PC worker used to time cold vs cached XLA runs."""
     import prix
-
-    prix.set_mode(mode)
-    for k, v in prg_overrides.items():
-        prix.cfg[k] = v
 
     d, h, ffn, L = BLOCK_MODELS[model_name]
     np.random.seed(123)
@@ -277,22 +272,46 @@ def _dir_bytes(path):
     return total
 
 
-def _run_compile_probe_child(args):
-    """Run one compile probe inside a fresh Python process."""
+def _run_with_mode_and_prg(fn, mode, prg_ov, device):
+    """Run 2PC `fn` with `mode` and PRG overrides loaded before `prix.init`."""
     import prix
 
+    with prix.cfg.temp_override({}):
+        prix._load_config_keeping_opt_ins(mode, prg_ov)
+        for k, v in prg_ov.items():
+            prix.cfg[k] = v
+        return prix.run(fn, world_size=2, device=device)
+
+
+def _run_compile_probe_child(args):
+    """Run one compile probe inside a fresh Python process."""
     _prov.use_simulated_dealer(True)
     prg_ov = _prg_overrides(args)
     dev = None if args.device == "auto" else args.device
-    res = prix.run(
-        functools.partial(
-            _compile_party, args.child_model, args.child_mode, prg_ov
-        ),
-        world_size=2,
-        mode=args.child_mode,
-        device=dev,
+    res = _run_with_mode_and_prg(
+        functools.partial(_compile_party, args.child_model),
+        args.child_mode,
+        prg_ov,
+        dev,
     )
     print(json.dumps(res))
+
+
+def _run_matmuls_probe_child(args):
+    """Run ring matmul benchmark inside a fresh Python process."""
+    shapes = SMOKE_MATMUL_SHAPES if args.smoke else MATMUL_SHAPES
+    matmuls, all_exact, impl = _bench_ring_matmuls(
+        args.device, shapes, args.matmul_repeats
+    )
+    print(
+        json.dumps(
+            {
+                "matmuls": matmuls,
+                "all_exact": all_exact,
+                "impl": impl,
+            }
+        )
+    )
 
 
 def _prg_overrides(args):
@@ -309,32 +328,41 @@ def run_hardware(args):
     if not args.ignore_load:
         _prov.check_load(args.max_load)
 
-    shapes = SMOKE_MATMUL_SHAPES if args.smoke else MATMUL_SHAPES
-    matmuls, all_exact, impl = _bench_ring_matmuls(
-        args.device, shapes, args.matmul_repeats
-    )
+    mm_cmd = [
+        sys.executable,
+        os.path.abspath(__file__),
+        "--_child-matmuls",
+        "--device",
+        args.device,
+        "--matmul-repeats",
+        str(args.matmul_repeats),
+    ]
+    if args.smoke:
+        mm_cmd.append("--smoke")
+    mm_raw = subprocess.run(mm_cmd, capture_output=True, text=True, check=True)
+    mm_res = json.loads(mm_raw.stdout.strip().splitlines()[-1])
+    matmuls = mm_res["matmuls"]
+    all_exact = bool(mm_res["all_exact"])
+    impl = mm_res["impl"]
     if not all_exact:
         raise RuntimeError("Ring matmul bit-exactness check failed!")
-
-    import prix
 
     _prov.use_simulated_dealer(True)
     prg_ov = _prg_overrides(args)
     model = "tiny" if args.smoke else args.model
     dev = None if args.device == "auto" else args.device
 
-    block_res = prix.run(
+    block_res = _run_with_mode_and_prg(
         functools.partial(
             _block_party,
             model,
             args.mode,
-            prg_ov,
             args.repeats,
             args.online_only,
         ),
-        world_size=2,
-        mode=args.mode,
-        device=dev,
+        args.mode,
+        prg_ov,
+        dev,
     )
     out = {
         "_meta": {
@@ -350,18 +378,17 @@ def run_hardware(args):
     }
 
     if args.hetero_cpu and args.device != "cpu":
-        hetero = prix.run(
+        hetero = _run_with_mode_and_prg(
             functools.partial(
                 _block_party,
                 model,
                 args.mode,
-                prg_ov,
                 args.repeats,
                 args.online_only,
             ),
-            world_size=2,
-            mode=args.mode,
-            device=[args.device, "cpu"],
+            args.mode,
+            prg_ov,
+            [args.device, "cpu"],
         )
         out["hetero_cpu"] = hetero
 
@@ -469,9 +496,12 @@ def main():
     p.add_argument("--max-load", type=float, default=2.0)
     p.add_argument("--ignore-load", action="store_true")
     p.add_argument("--out", default="")
-    # Internal single-process child mode for cold/warm compile measurement.
+    # Internal single-process child modes for compile & ring-matmul probes.
     p.add_argument(
         "--_child-compile", action="store_true", help=argparse.SUPPRESS
+    )
+    p.add_argument(
+        "--_child-matmuls", action="store_true", help=argparse.SUPPRESS
     )
     p.add_argument("--child-model", default="tiny", help=argparse.SUPPRESS)
     p.add_argument("--child-mode", default="spline", help=argparse.SUPPRESS)
@@ -479,6 +509,9 @@ def main():
 
     if args._child_compile:
         _run_compile_probe_child(args)
+        return
+    if args._child_matmuls:
+        _run_matmuls_probe_child(args)
         return
 
     res = run_compile(args) if args.bench == "compile" else run_hardware(args)

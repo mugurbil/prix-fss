@@ -4604,6 +4604,154 @@ def test_hardware_and_compile_tables(tmp_path):
     assert r"\resdef{CompileSplineBertBaseSpeedupX}{8.0}" in nums
 
 
+def test_hardware_and_compile_tables_multi_backend_and_multi_gpu(tmp_path):
+    """Multi-GPU (same device) and multi-backend compile tables stay unique."""
+    base_git = {"commit": "deadbeef", "diff_sha256": None, "dirty": False}
+    env_cpu = {
+        "git": base_git,
+        "cfg_hash": "hw_cpu",
+        "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
+        "host": {"cpu": "TestCPU", "backend": "cpu"},
+    }
+    env_l4 = {
+        "git": base_git,
+        "cfg_hash": "hw_l4",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+        "host": {"cpu": "TestCPU", "backend": "gpu"},
+    }
+    env_a100 = {
+        "git": base_git,
+        "cfg_hash": "hw_a100",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+        "host": {"cpu": "TestCPU", "backend": "gpu"},
+    }
+
+    def _hw(label, impl, bt, env):
+        return {
+            "_meta": {
+                "bench": "hardware",
+                "device": "cuda",
+                "label": label,
+                "matmul_impl": impl,
+                "all_bit_exact": True,
+            },
+            "matmuls": {
+                "ffn_up": {
+                    "ring_ms": 2.0,
+                    "f32_ms": 0.5,
+                    "overhead_x": 4.0,
+                    "bit_exact": True,
+                    "impl": impl,
+                }
+            },
+            "block": {"block_time_s": bt, "mae": 0.00027, "_env": env},
+            "_env": env,
+        }
+
+    def _comp(dev, label, cold, warm, env):
+        return {
+            "_meta": {"bench": "compile", "device": dev, "label": label},
+            "runs": {
+                "spline/bert_base": {
+                    "mode": "spline",
+                    "model": "bert_base",
+                    "cold_s": cold,
+                    "warm_cache_s": warm,
+                    "steady_s": 0.5,
+                    "cache_speedup_x": cold / warm,
+                    "cache_mb": 32.0,
+                    "_env": env,
+                }
+            },
+            "_env": env,
+        }
+
+    p, td = _run_make_tables(
+        tmp_path,
+        {
+            "hardware_gpu_l4.json": _hw("NVIDIA L4", "int8", 0.19, env_l4),
+            "hardware_gpu_a100.json": _hw("NVIDIA A100", "f64", 0.11, env_a100),
+            "compile_cpu_test.json": _comp("cpu", "CPU", 18.4, 2.3, env_cpu),
+            "compile_gpu_test.json": _comp(
+                "cuda", "NVIDIA L4", 24.0, 1.5, env_l4
+            ),
+        },
+    )
+    assert p.returncode == 0, p.stderr
+    hw_tex = (td / "hardware.tex").read_text()
+    assert "NVIDIA L4" in hw_tex and "NVIDIA A100" in hw_tex
+    comp_tex = (td / "compile.tex").read_text()
+    assert r"\textbf{Backend}" in comp_tex
+    assert "CPU" in comp_tex and "NVIDIA L4" in comp_tex
+    nums = (td / "numbers.tex").read_text()
+    assert r"\resdef{HwNvidiaLFourBlockS}{0.19}" in nums
+    assert r"\resdef{HwNvidiaAOneZeroZeroBlockS}{0.11}" in nums
+    assert r"\resdef{CompileCpuSplineBertBaseSpeedupX}{8.0}" in nums
+    assert r"\resdef{CompileCudaSplineBertBaseSpeedupX}{16.0}" in nums
+    assert r"\resdef{CompileSplineBertBaseSpeedupX}{8.0}" in nums
+
+
+def test_benchmark_hardware_run_hardware_isolates_matmuls(monkeypatch):
+    """run_hardware must probe ring matmuls in a child and set PRG pre-init."""
+    import json
+    from types import SimpleNamespace
+
+    import benchmark_hardware as bh
+
+    monkeypatch.setattr(
+        bh,
+        "_bench_ring_matmuls",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("ring matmuls must not initialize JAX in parent")
+        ),
+    )
+    sub_calls = []
+
+    def _fake_sub(cmd, **kwargs):
+        sub_calls.append(cmd)
+        payload = {
+            "matmuls": {"ffn_up": {"ring_ms": 1.0, "bit_exact": True}},
+            "all_exact": True,
+            "impl": "f64",
+        }
+        return SimpleNamespace(stdout=json.dumps(payload) + "\n")
+
+    run_calls = []
+
+    def _fake_run(fn, mode, prg_ov, device):
+        run_calls.append((fn, mode, dict(prg_ov), device))
+        return {"block_time_s": 0.5, "mae": 1e-4, "_env": {"prg": {}}}
+
+    monkeypatch.setattr(bh.subprocess, "run", _fake_sub)
+    monkeypatch.setattr(bh, "_run_with_mode_and_prg", _fake_run)
+
+    args = SimpleNamespace(
+        device="cpu",
+        label="CPU",
+        mode="spline",
+        model="bert_base",
+        repeats=1,
+        matmul_repeats=2,
+        online_only=True,
+        hetero_cpu=False,
+        smoke=True,
+        prng="chacha12",
+        fss_prg="auto",
+        max_load=2.0,
+        ignore_load=True,
+    )
+    res = bh.run_hardware(args)
+    assert len(sub_calls) == 1
+    assert "--_child-matmuls" in sub_calls[0]
+    assert "--smoke" in sub_calls[0]
+    assert len(run_calls) == 1
+    _, mode, prg_ov, dev = run_calls[0]
+    assert mode == "spline"
+    assert prg_ov == {"mpc.prng": "chacha12", "mpc.fss_prg": "auto"}
+    assert dev == "cpu"
+    assert res["_meta"]["all_bit_exact"] is True
+
+
 def test_benchmark_embedding_models_and_analytical_costs():
     """Verify benchmark_embedding defines models, presets, and cost formulas."""
     import benchmark_embedding as be
