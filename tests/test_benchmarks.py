@@ -229,7 +229,149 @@ def test_fss_merge_sessions_pools_samples():
     assert (
         st["n_samples"] == 4 and len(st["mae_all"]) == 4 and st["time_s"] == 2.0
     )
+    assert st["session_time_s"] == [1.0, 3.0]
     assert out["default"]["_env"]["sessions"] == 2
+
+
+def test_fss_session_variant_order_rotates_evenly():
+    import benchmark_fss_modes as b
+
+    vs = [f"v{i}" for i in range(9)]
+    assert b.session_variant_order(vs, 0, 1) == vs
+    orders = [b.session_variant_order(vs, s, 3) for s in range(3)]
+    assert orders[0] == vs
+    assert orders[1] == vs[3:] + vs[:3]
+    assert orders[2] == vs[6:] + vs[:6]
+    for v in vs:
+        pos = sorted(o.index(v) for o in orders)
+        assert pos[1] - pos[0] == 3 and pos[2] - pos[1] == 3
+
+
+def test_fss_merge_sessions_records_env_and_warns_on_spread(capsys):
+    import benchmark_fss_modes as b
+
+    def make_var(t, la, ts):
+        st = b.add_totals(
+            b.summarize(_fake_samples(t, [1e-4] * len(t))), 12, 12
+        )
+        st["n_layers"] = 12
+        return {
+            "_env": {"cfg_hash": "h", "loadavg": la, "timestamp": ts},
+            "primitives": {},
+            "sublayers": {},
+            "models": {"bert_base_full": st},
+        }
+
+    s0 = {
+        "a": make_var([1.0, 1.0], [1.0, 1.0, 1.0], "2026-01-01T00:00:00+00:00"),
+        "b": make_var([2.0, 2.0], [1.2, 1.1, 1.0], "2026-01-01T00:01:00+00:00"),
+        "_env": {
+            "loadavg_start": 0.5,
+            "loadavg": [2.0, 1.5, 1.2],
+            "timestamp": "2026-01-01T00:02:00+00:00",
+            "variants": ["a", "b"],
+        },
+    }
+    s1 = {
+        "b": make_var([3.0, 3.0], [9.0, 7.0, 5.0], "2026-01-01T00:05:00+00:00"),
+        "a": make_var([1.0, 1.0], [1.1, 1.1, 1.0], "2026-01-01T00:06:00+00:00"),
+        "_env": {
+            "loadavg_start": 0.8,
+            "loadavg": [3.0, 2.5, 2.0],
+            "timestamp": "2026-01-01T00:07:00+00:00",
+            "variants": ["b", "a"],
+        },
+    }
+    out = b.merge_sessions([s0, s1])
+    assert [k for k in out if not k.startswith("_")] == ["a", "b"]
+    assert out["_env"]["sessions"] == 2
+    assert out["_env"]["session_loadavg_starts"] == [0.5, 0.8]
+    assert out["_env"]["session_variant_orders"] == [["a", "b"], ["b", "a"]]
+    assert out["b"]["_env"]["session_loadavgs"] == [
+        [1.2, 1.1, 1.0],
+        [9.0, 7.0, 5.0],
+    ]
+    assert out["b"]["_env"]["session_timestamps"] == [
+        "2026-01-01T00:01:00+00:00",
+        "2026-01-01T00:05:00+00:00",
+    ]
+    assert out["b"]["models"]["bert_base_full"]["session_time_s"] == [2.0, 3.0]
+    captured = capsys.readouterr().out
+    assert "WARNING: b/bert_base_full" in captured
+    assert "WARNING: a/" not in captured
+
+
+def test_fss_main_checks_load_and_rotates_each_session(monkeypatch, tmp_path):
+    import json
+
+    import benchmark_fss_modes as b
+
+    load_calls = []
+    run_orders = []
+
+    def fake_check_load(max_load, ignore, what="", wait_s=None):
+        load_calls.append((what, wait_s))
+        return 0.5 + 0.1 * len(load_calls)
+
+    def fake_run(fn, args, **kwargs):
+        run_orders.append(list(args.variants))
+        res = {}
+        for k in args.variants:
+            st = b.add_totals(
+                b.summarize(_fake_samples([1.0, 1.0], [1e-4, 1e-4])), 12, None
+            )
+            st["n_layers"] = 12
+            res[k] = {
+                "_env": {
+                    "cfg_hash": f"h-{k}",
+                    "loadavg": [1.0, 1.0, 1.0],
+                    "timestamp": "2026-01-01T00:00:00+00:00",
+                },
+                "primitives": {},
+                "sublayers": {},
+                "models": {"bert_base": st},
+            }
+        res["_env"] = {
+            "loadavg_start": args.loadavg_start,
+            "timestamp": "2026-01-01T00:00:00+00:00",
+            "variants": list(args.variants),
+        }
+        return res
+
+    monkeypatch.setattr(b.provenance, "check_load", fake_check_load)
+    monkeypatch.setattr(b.provenance, "use_simulated_dealer", lambda: {})
+    monkeypatch.setattr(b.prix, "run", fake_run)
+    monkeypatch.delenv("PRIX_LOAD_WAIT_S", raising=False)
+
+    out_path = tmp_path / "out.json"
+    b.main(
+        [
+            "--modes",
+            "spline,sigma,shaft",
+            "--models",
+            "bert_base",
+            "--skip-primitives",
+            "--skip-sublayers",
+            "--repeats",
+            "2",
+            "--sessions",
+            "3",
+            "--out",
+            str(out_path),
+        ]
+    )
+    assert len(load_calls) == 3
+    assert load_calls[0][1] == 0.0
+    assert load_calls[1][1] >= 180.0 and load_calls[2][1] >= 180.0
+    assert run_orders == [
+        ["spline", "sigma", "shaft"],
+        ["sigma", "shaft", "spline"],
+        ["shaft", "spline", "sigma"],
+    ]
+    saved = json.loads(out_path.read_text())
+    assert saved["_env"]["sessions"] == 3
+    assert saved["_env"]["session_variant_orders"] == run_orders
+    assert saved["_env"]["session_loadavg_starts"] == [0.6, 0.7, 0.8]
 
 
 def test_fss_variant_registry_and_apply_variant():
@@ -516,7 +658,7 @@ def test_study_scripts_have_no_machine_specific_paths(script):
         assert "/usr/local/google/" not in f.read()
 
 
-@pytest.mark.parametrize("paper", ["prix.tex", "comparison.tex"])
+@pytest.mark.parametrize("paper", ["prix.tex", "spline.tex", "comparison.tex"])
 def test_paper_result_macros_are_letters_only(paper):
     """make_tables.macro drops non-letters: such a \\res name never resolves."""
     import re
@@ -972,12 +1114,6 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
     p, td = _run_make_tables(tmp_path, {"training_finetune_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
     assert (td / "training_finetune.tex").exists()
-    sys_ft = (td / "sys_training_finetune.tex").read_text()
-    assert (
-        "SIGMA" in sys_ft
-        and "PriX Step" in sys_ft
-        and "spline" not in sys_ft.lower()
-    )
 
     bad = {
         **d,
@@ -1140,48 +1276,6 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
     assert p.returncode == 0, p.stderr
     assert (td / "throughput_prefill.tex").exists()
     assert (td / "throughput_decode.tex").exists()
-    assert not (td / "sys_throughput_prefill.tex").exists()
-
-    env_sig = {**_train_env(), "cfg_hash": "h-sig"}
-    d_both = {
-        **d,
-        "sigma": {
-            **d["spline"],
-            "_env": env_sig,
-            "nets": {
-                "wan": {
-                    "prefill": {
-                        "bert_base": {
-                            "grid": {
-                                k: {**v, "_env": env_sig}
-                                for k, v in d["spline"]["nets"]["wan"][
-                                    "prefill"
-                                ]["bert_base"]["grid"].items()
-                            }
-                        }
-                    },
-                    "kv_decode": {
-                        "smollm2_block": {
-                            "grid": {
-                                k: {**v, "_env": env_sig}
-                                for k, v in d["spline"]["nets"]["wan"][
-                                    "kv_decode"
-                                ]["smollm2_block"]["grid"].items()
-                            }
-                        }
-                    },
-                }
-            },
-        },
-    }
-    both_dir = tmp_path / "both"
-    both_dir.mkdir()
-    p2, td2 = _run_make_tables(both_dir, {"throughput_cpu_test.json": d_both})
-    assert p2.returncode == 0, p2.stderr
-    sys_pre = (td2 / "sys_throughput_prefill.tex").read_text()
-    sys_dec = (td2 / "sys_throughput_decode.tex").read_text()
-    assert "SIGMA" in sys_pre and "spline" not in sys_pre.lower()
-    assert "SIGMA" in sys_dec and "spline" not in sys_dec.lower()
 
     with pytest.raises(provenance.ProvenanceError, match="_env"):
         ttp.render_prefill({"spline": {"nets": {}}})
@@ -3472,9 +3566,6 @@ def test_fss_baseline_tables_and_dcf_audit_macros(tmp_path):
     assert "BaseSplineVsOfficialSigmaRoundsX" in nums
     assert "BaseSigmaVsOfficialSigmaRoundsX" in nums
     assert r"PriX \texttt{spline}" in tex
-    sys_base = (td / "sys_baselines_fss.tex").read_text()
-    assert "Official SIGMA C++" in sys_base
-    assert r"PriX \texttt{spline}" not in sys_base
 
     dirty_sigma = {**sigma_doc, "meta": {"tree_clean": False}}
     dirty_dir = tmp_path / "dirty"
@@ -3877,18 +3968,12 @@ def test_decomp_external_table_and_pytorch_baseline_modes(tmp_path):
     for token in ("SIGMA", "FuseFSS", "Curl", "SHAFT", "Impl."):
         assert token in tex
     assert r"PriX \texttt{spline}" in tex
-    sys_decomp = (td / "sys_decomp_external.tex").read_text()
-    for token in ("SIGMA", "FuseFSS", "Curl", "SHAFT", "Impl."):
-        assert token in sys_decomp
-    assert r"PriX \texttt{spline}" not in sys_decomp
     nums_txt = (td / "numbers.tex").read_text()
     macros = {}
     for line in nums_txt.splitlines():
         if line.startswith(r"\resdef{"):
             k, v = line[len(r"\resdef{") : -1].split("}{", 1)
             macros[k] = v
-    assert macros["SysDecompSigmaImplRoundsX"] == "7.8"
-    assert macros["SysDecompFuseImplCpuOnlineX"] == "100"
     assert (
         r"7.8$\times$ / 1.0$\times$ / 1.7$\times$ (\textbf{13.1$\times$})"
         in tex
@@ -4289,7 +4374,6 @@ def test_multidevice_tables_and_oom_row(tmp_path, monkeypatch):
     assert "OOM" in tex
     assert r"qwen3\_8b" in tex
     assert r"bert\_small" in tex
-    assert not (tmp_path / "sys_multidevice.tex").exists()
     assert mt.MACROS["MultiDevTpModel"] == r"\texttt{qwen3\_8b}"
     assert mt.MACROS["MultiDevTpShareGB"] == "62.4"
     assert mt.MACROS["MultiDevTpMaxDeg"] == "8"
@@ -4301,38 +4385,6 @@ def test_multidevice_tables_and_oom_row(tmp_path, monkeypatch):
     assert mt.MACROS["MultiDevDpMaxTokMin"] == "27,927"
     assert mt.MACROS["MultiDevDpMaxScaleX"] == "3.64"
     assert mt.MACROS["MultiDevDpRounds"] == "320"
-
-    env_sig = {**env, "cfg_hash": "h_sigma"}
-    sig_tp_runs = {
-        k: {**v, "_env": env_sig}
-        for k, v in sample["spline"]["tp_infer"]["runs"].items()
-    }
-    sig_dp_runs = {
-        k: {**v, "_env": env_sig}
-        for k, v in sample["spline"]["dp_train"]["regimes"]["lora"].items()
-    }
-    sample_both = {
-        **sample,
-        "sigma": {
-            "_env": env_sig,
-            "tp_infer": {
-                **sample["spline"]["tp_infer"],
-                "_env": env_sig,
-                "runs": sig_tp_runs,
-            },
-            "dp_train": {
-                **sample["spline"]["dp_train"],
-                "_env": env_sig,
-                "regimes": {"lora": sig_dp_runs},
-            },
-        },
-    }
-    assert mt.multidevice_tables(sample_both) is True
-    sys_tex = (tmp_path / "sys_multidevice.tex").read_text()
-    assert "OOM" in sys_tex and r"qwen3\_8b" in sys_tex
-    assert "spline" not in sys_tex.lower()
-    assert mt.MACROS["SysMultiDevTpMaxDeg"] == "8"
-    assert mt.MACROS["SysMultiDevDpMaxScaleX"] == "3.64"
 
 
 def test_run_studies_trimmed_stages_and_gpu_flags():
@@ -4397,6 +4449,12 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     assert "--net wan" in ft_fn.group(0)
     assert "--iters 3" in ft_fn.group(0)
 
+    dealer_fn = re.search(r"^stage_dealer\(\) \{.*?^\}", src, re.M | re.S)
+    assert dealer_fn is not None
+    assert "--modes spline,sigma,wave,step,curl" in dealer_fn.group(0)
+    assert re.search(r"^stage_hardware\(\) \{", src, re.M) is not None
+    assert re.search(r"^stage_compile\(\) \{", src, re.M) is not None
+
     abl_fn = re.search(r"^stage_ablation\(\) \{.*?^\}", src, re.M | re.S)
     assert abl_fn is not None
     assert "--skip-sublayers --repeats 5 --sessions 3" in abl_fn.group(0)
@@ -4441,6 +4499,109 @@ def test_run_studies_trimmed_stages_and_gpu_flags():
     )
     assert m_to is not None
     assert float(eval(m_to.group(1), {"__builtins__": {}})) > 600.0
+
+
+def test_hardware_and_compile_tables(tmp_path):
+    """make_tables renders hardware.tex and compile.tex with provenance."""
+    env_cpu = {
+        "git": {"commit": "deadbeef", "diff_sha256": None, "dirty": False},
+        "cfg_hash": "hw_cpu",
+        "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
+        "host": {"cpu": "TestCPU", "backend": "cpu"},
+    }
+    env_tpu = {
+        **env_cpu,
+        "cfg_hash": "hw_tpu",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+        "host": {"cpu": "TestTPU", "backend": "tpu"},
+    }
+    hw_cpu = {
+        "_meta": {
+            "bench": "hardware",
+            "device": "cpu",
+            "label": "CPU",
+            "matmul_impl": "f64",
+            "all_bit_exact": True,
+        },
+        "matmuls": {
+            "ffn_up": {
+                "ring_ms": 12.5,
+                "f32_ms": 2.5,
+                "overhead_x": 5.0,
+                "bit_exact": True,
+                "impl": "f64",
+            }
+        },
+        "block": {
+            "block_time_s": 0.68,
+            "mae": 0.00027,
+            "_env": env_cpu,
+        },
+        "_env": env_cpu,
+    }
+    hw_tpu = {
+        "_meta": {
+            "bench": "hardware",
+            "device": "tpu",
+            "label": "TPU v5e",
+            "matmul_impl": "int8",
+            "all_bit_exact": True,
+        },
+        "matmuls": {
+            "ffn_up": {
+                "ring_ms": 1.2,
+                "f32_ms": 0.4,
+                "overhead_x": 3.0,
+                "bit_exact": True,
+                "impl": "int8",
+            }
+        },
+        "block": {
+            "block_time_s": 0.14,
+            "mae": 0.00027,
+            "_env": env_tpu,
+        },
+        "hetero_cpu": {
+            "block_time_s": 0.45,
+            "mae": 0.00027,
+            "_env": {**env_tpu, "cfg_hash": "hw_tpu_cpu"},
+        },
+        "_env": env_tpu,
+    }
+    comp_doc = {
+        "_meta": {"bench": "compile", "device": "cpu", "label": "CPU"},
+        "runs": {
+            "spline/bert_base": {
+                "mode": "spline",
+                "model": "bert_base",
+                "cold_s": 18.4,
+                "warm_cache_s": 2.3,
+                "steady_s": 0.69,
+                "cache_speedup_x": 8.0,
+                "cache_mb": 42.5,
+                "_env": env_cpu,
+            }
+        },
+        "_env": env_cpu,
+    }
+    p, td = _run_make_tables(
+        tmp_path,
+        {
+            "hardware_cpu_test.json": hw_cpu,
+            "hardware_tpu_test.json": hw_tpu,
+            "compile_cpu_test.json": comp_doc,
+        },
+    )
+    assert p.returncode == 0, p.stderr
+    hw_tex = (td / "hardware.tex").read_text()
+    assert "CPU" in hw_tex and "TPU v5e" in hw_tex and "TPU v5e + CPU" in hw_tex
+    assert r"\texttt{int8}" in hw_tex and r"\texttt{f64}" in hw_tex
+    comp_tex = (td / "compile.tex").read_text()
+    assert r"\texttt{spline}" in comp_tex and r"\texttt{bert\_base}" in comp_tex
+    nums = (td / "numbers.tex").read_text()
+    assert r"\resdef{HwTpuBlockS}{0.14}" in nums
+    assert r"\resdef{HwTpuHeteroBlockS}{0.45}" in nums
+    assert r"\resdef{CompileSplineBertBaseSpeedupX}{8.0}" in nums
 
 
 def test_benchmark_embedding_models_and_analytical_costs():
@@ -5451,55 +5612,244 @@ def test_plot_fig_tradeoff_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     plt.close(fig2)
 
 
+def test_plot_fig_tradeoff_prob_cpu_and_gpu_layouts(tmp_path, monkeypatch):
+    """fig_tradeoff_prob renders 2x2 (CPU) and 2x3 (CPU+GPU) for *_prob."""
+    sys.path.insert(0, BENCH)
+    import matplotlib.pyplot as plt
+    import plot_paper
+
+    ablation = {
+        "spline_prob": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 45,
+                    "mae": 3.3e-4,
+                    "key_bytes_1p_l128": 0.55e9,
+                }
+            }
+        },
+        "fusefss_prob": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 47,
+                    "mae": 1.6e-4,
+                    "key_bytes_1p_l128": 9.38e9,
+                }
+            }
+        },
+        "sigma_prob": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 68,
+                    "mae": 1.36e-3,
+                    "key_bytes_1p_l128": 1.10e9,
+                }
+            }
+        },
+        "step_prob": {
+            "models": {
+                "bert_base": {
+                    "block_rounds": 69,
+                    "mae": 1.88e-4,
+                    "key_bytes_1p_l128": 1.12e9,
+                }
+            }
+        },
+    }
+
+    def _net(times):
+        return {
+            k: {"models": {"bert_base": {"block_time_s": t}}}
+            for k, t in times.items()
+        }
+
+    cpu_lan = _net(
+        {
+            "spline_prob": 0.58,
+            "step_prob": 0.80,
+            "sigma_prob": 1.20,
+            "fusefss_prob": 1.35,
+        }
+    )
+    cpu_wan = _net(
+        {
+            "spline_prob": 4.15,
+            "fusefss_prob": 5.35,
+            "step_prob": 7.40,
+            "sigma_prob": 8.51,
+        }
+    )
+    gpu_lan = _net(
+        {
+            "spline_prob": 0.13,
+            "step_prob": 0.19,
+            "sigma_prob": 0.26,
+            "fusefss_prob": 0.31,
+        }
+    )
+    gpu_wan = _net(
+        {
+            "spline_prob": 3.65,
+            "fusefss_prob": 4.25,
+            "step_prob": 6.80,
+            "sigma_prob": 7.60,
+        }
+    )
+
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+        fig.savefig(tmp_path / name)
+
+    monkeypatch.setattr(plot_paper, "_save", _capture)
+
+    # Without *_prob network results, fig_tradeoff_prob skips cleanly.
+    monkeypatch.setattr(
+        plot_paper,
+        "load_json",
+        lambda name: ablation if name == "fss_ablation_cpu.json" else None,
+    )
+    assert plot_paper.plot_fig_tradeoff_prob() is False
+
+    # 1) CPU-only -> 2x2: rounds/LAN on top, key-size/WAN on bottom.
+    files_cpu = {
+        "fss_ablation_cpu.json": ablation,
+        "fss_net_lan_cpu.json": cpu_lan,
+        "fss_net_wan_cpu.json": cpu_wan,
+    }
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_cpu.get(name)
+    )
+    assert plot_paper.plot_fig_tradeoff_prob() is True
+    name, fig = saved[-1]
+    assert name == "fig_tradeoff_prob.pdf"
+    assert len(fig.axes) == 4
+    assert [a.get_title() for a in fig.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Online LAN (CPU)",
+        "(c) Error vs. key size",
+        "(d) Online WAN (CPU)",
+    ]
+    plt.close(fig)
+
+    # 2) CPU + GPU -> 2x3: CPU LAN/WAN top row, key-size + GPU LAN/WAN bottom.
+    files_both = dict(
+        files_cpu,
+        **{
+            "fss_net_lan_gpu.json": gpu_lan,
+            "fss_net_wan_gpu.json": gpu_wan,
+        },
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_both.get(name)
+    )
+    assert plot_paper.plot_fig_tradeoff_prob() is True
+    _, fig2 = saved[-1]
+    assert len(fig2.axes) == 6
+    assert [a.get_title() for a in fig2.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Online LAN (CPU)",
+        "(c) Online WAN (CPU)",
+        "(d) Error vs. key size",
+        "(e) Online LAN (GPU)",
+        "(f) Online WAN (GPU)",
+    ]
+    plt.close(fig2)
+
+    net_src = open(os.path.join(BENCH, "run_network.sh")).read()
+    for k, *_ in plot_paper.PRESETS:
+        assert f"{k}_prob" in net_src
+
+
 def test_plot_fig_trunc_prob_renders_and_skips(monkeypatch):
-    """fig_trunc_prob renders 3 dumbbell panels for std vs *_prob."""
+    """fig_trunc_prob renders 2x2 dumbbell panels (key, rounds, LAN, WAN)."""
     import matplotlib.pyplot as plt
     import plot_paper
 
     monkeypatch.setattr(plot_paper, "load_json", lambda name: None)
     assert plot_paper.plot_fig_trunc_prob() is False
 
-    def _blk(key_gb, rounds, time_s):
+    def _blk(key_gb, rounds):
         return {
             "models": {
                 "bert_base": {
                     "key_bytes_1p_l128": key_gb * 1e9,
                     "block_rounds": rounds,
-                    "block_time_s": time_s,
                 }
             }
         }
 
+    def _net(times):
+        return {
+            k: {"models": {"bert_base": {"block_time_s": t}}}
+            for k, t in times.items()
+        }
+
     doc = {
-        "spline": _blk(1.58, 47, 1.76),
-        "spline_prob": _blk(0.55, 45, 0.90),
-        "sigma": _blk(1.98, 68, 2.46),
-        "sigma_prob": _blk(1.10, 68, 1.95),
-        "step": _blk(1.42, 87, 2.21),
-        "step_prob": _blk(1.12, 69, 1.87),
-        "crypten": _blk(3.13, 430, 6.00),
-        "crypten_prob": _blk(0.53, 285, 2.83),
+        "spline": _blk(1.58, 47),
+        "spline_prob": _blk(0.55, 45),
+        "sigma": _blk(1.98, 68),
+        "sigma_prob": _blk(1.10, 68),
+        "step": _blk(1.42, 87),
+        "step_prob": _blk(1.12, 69),
+        "crypten": _blk(3.13, 430),
+        "crypten_prob": _blk(0.53, 285),
     }
+    lan = _net(
+        {
+            "spline": 0.68,
+            "spline_prob": 0.58,
+            "sigma": 1.20,
+            "sigma_prob": 1.20,
+            "step": 0.92,
+            "step_prob": 0.80,
+            "crypten": 2.47,
+            "crypten_prob": 1.95,
+        }
+    )
+    wan = _net(
+        {
+            "spline": 4.47,
+            "spline_prob": 4.15,
+            "sigma": 8.51,
+            "sigma_prob": 8.51,
+            "step": 8.75,
+            "step_prob": 7.40,
+            "crypten": 40.38,
+            "crypten_prob": 31.20,
+        }
+    )
     saved = []
 
     def _capture(fig, name):
         saved.append((name, fig))
 
     monkeypatch.setattr(plot_paper, "_save", _capture)
+    # Missing LAN/WAN -> skips cleanly.
     monkeypatch.setattr(
         plot_paper,
         "load_json",
         lambda name: doc if name == "fss_ablation_cpu.json" else None,
     )
+    assert plot_paper.plot_fig_trunc_prob() is False
+
+    files = {
+        "fss_ablation_cpu.json": doc,
+        "fss_net_lan_cpu.json": lan,
+        "fss_net_wan_cpu.json": wan,
+    }
+    monkeypatch.setattr(plot_paper, "load_json", lambda name: files.get(name))
     assert plot_paper.plot_fig_trunc_prob() is True
     assert len(saved) == 1
     name, fig = saved[0]
     assert name == "fig_trunc_prob.pdf"
-    assert len(fig.axes) == 3
+    assert len(fig.axes) == 4
     assert [a.get_title(loc="left") for a in fig.axes] == [
         "(a) Key size / party",
         "(b) Online rounds",
-        "(c) CPU block time",
+        "(c) Online LAN (CPU)",
+        "(d) Online WAN (CPU)",
     ]
     assert len(fig.axes[0].get_yticks()) == 4
     plt.close(fig)

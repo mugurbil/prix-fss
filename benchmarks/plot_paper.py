@@ -20,8 +20,10 @@ Figures produced (paper/figures/):
   (llm_fidelity)
 - fig_tradeoff.pdf: block error vs rounds and online link latency on
   BERT-base (benchmark_fss_modes)
+- fig_tradeoff_prob.pdf: block error vs rounds, key size, and online link
+  latency under cutoff-revealing TruncPr (*_prob) on BERT-base
 - fig_trunc_prob.pdf: standard vs cutoff-revealing TruncPr (*_prob) dumbbell
-  comparison across all ten presets on BERT-base (fss_ablation)
+  comparison (key size, rounds, online LAN/WAN latency) on BERT-base
 - fig3_crypten_speedup.pdf: PriX vs CrypTen per-block speedup (appendix)
 - fig6_real_weights.pdf: real-checkpoint layer error heatmap (real_weights)
 """
@@ -84,6 +86,9 @@ PRESETS = [
     ("shaft", "SHAFT", "#008300", "P", "-."),
     ("poly", "Poly", "#6250d6", "X", ":"),
     ("crypten", "CrypTen", "#e34948", "*", "--"),
+]
+PROB_PRESETS = [
+    (f"{k}_prob", lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS
 ]
 # Controls drawn in the depth figure only, in their base preset's colour.
 DEPTH_CONTROLS = [
@@ -940,6 +945,8 @@ def _draw_tradeoff_scatter(
     if not valid:
         return
     for k, lab, col, mk, rx, ry in valid:
+        is_spline = k in ("spline", "spline_prob")
+        is_wave = k in ("wave", "wave_prob")
         sz = 64 if mk == "*" else 44
         ax.scatter(
             rx,
@@ -949,7 +956,7 @@ def _draw_tradeoff_scatter(
             marker=mk,
             edgecolor="white",
             linewidth=0.3 if mk == "*" else 0.8,
-            zorder=4 if k == "spline" else 3,
+            zorder=4 if is_spline else 3,
         )
         dx, dy = label_offsets.get(k, (5, 3))
         ax.annotate(
@@ -958,8 +965,8 @@ def _draw_tradeoff_scatter(
             xytext=(dx, dy),
             textcoords="offset points",
             fontsize=6.8,
-            fontweight="bold" if k == "spline" else "normal",
-            color=col if k != "wave" else "#9c6800",
+            fontweight="bold" if is_spline else "normal",
+            color=col if not is_wave else "#9c6800",
         )
     ax.set_xscale("log")
     ax.set_yscale("log")
@@ -1005,6 +1012,7 @@ def _draw_latency_bars(ax, pts, doc, title):
     )
     max_v = max(vals)
     for bar, (val, k, _lab, _col) in zip(bars, link_pts, strict=True):
+        is_spline = k in ("spline", "spline_prob")
         ax.text(
             val + max_v * 0.03,
             bar.get_y() + bar.get_height() / 2,
@@ -1013,12 +1021,12 @@ def _draw_latency_bars(ax, pts, doc, title):
             ha="left",
             fontsize=6.4,
             color=INK,
-            fontweight="bold" if k == "spline" else "normal",
+            fontweight="bold" if is_spline else "normal",
         )
     ax.set_yticks(y)
     ax.set_yticklabels([it[2] for it in link_pts], fontsize=7.0)
     for tick, (_, k, _, _) in zip(ax.get_yticklabels(), link_pts, strict=True):
-        if k == "spline":
+        if k in ("spline", "spline_prob"):
             tick.set_fontweight("bold")
     ax.invert_yaxis()
     ax.set_xlim(0, max_v * 1.36)
@@ -1032,14 +1040,23 @@ def _draw_latency_bars(ax, pts, doc, title):
     ax.grid(False, axis="y")
 
 
-def _plot_tradeoff_presets(presets, filename):
+def _plot_tradeoff_presets(
+    presets,
+    filename,
+    source_json="fss_modes_cpu.json",
+    include_net=None,
+    require_net=False,
+    rounds_offsets=None,
+    key_offsets=None,
+):
     """Block MAE vs rounds / key size and online LAN/WAN time on BERT-base."""
-    d = load_json("fss_modes_cpu.json")
+    d = load_json(source_json)
     if not d:
         return False
     # Every coordinate is per block: rounds and MAE of the same run.
     # A preset missing either is left out rather than drawn at a default.
     need = ("block_rounds", "mae")
+    tag = os.path.splitext(filename)[0]
     pts = []
     for k, lab, col, mk, _ in presets:
         m = d.get(k, {}).get("models", {}).get("bert_base")
@@ -1047,42 +1064,50 @@ def _plot_tradeoff_presets(presets, filename):
             pts.append((k, lab, col, mk, m))
         elif m:
             missing = [f for f in need if not m.get(f)]
-            print(f"fig_tradeoff: skipping {k} (missing {missing})")
+            print(f"{tag}: skipping {k} (missing {missing})")
     if not pts:
         return False
 
+    if include_net is None:
+        include_net = filename in ("fig_tradeoff.pdf", "fig_tradeoff_prob.pdf")
+
     net_backends = []
-    if filename == "fig_tradeoff.pdf":
+    if include_net:
         for dev_tag, hw_lbl in (("cpu", "CPU"), ("gpu", "GPU")):
             pair = _load_net_pair(pts, dev_tag)
             if pair is not None:
                 net_backends.append((hw_lbl, pair))
+    if require_net and not net_backends:
+        return False
 
-    rounds_offsets = {
-        "spline": (-10, 9),
-        "grotto": (7, -3),
-        "fusefss": (8, -2),
-        "wave": (4, -9),
-        "sigma": (-12, 7),
-        "step": (7, -3),
-        "curl": (6, -3),
-        "shaft": (-16, -13),
-        "poly": (-26, 4),
-        "crypten": (-18, 8),
-    }
-    key_offsets = {
-        "spline": (-20, 8),
-        "grotto": (7, -3),
-        "fusefss": (-38, -2),
-        "wave": (7, -3),
-        "sigma": (-4, 7),
-        "step": (-37, -3),
-        "curl": (-6, -11),
-        "shaft": (-14, -12),
-        "poly": (-6, 5),
-        "crypten": (6, -2),
-    }
+    if rounds_offsets is None:
+        rounds_offsets = {
+            "spline": (-10, 9),
+            "grotto": (7, -3),
+            "fusefss": (8, -2),
+            "wave": (4, -9),
+            "sigma": (-12, 7),
+            "step": (7, -3),
+            "curl": (6, -3),
+            "shaft": (-16, -13),
+            "poly": (-26, 4),
+            "crypten": (-18, 8),
+        }
+    if key_offsets is None:
+        key_offsets = {
+            "spline": (-20, 8),
+            "grotto": (7, -3),
+            "fusefss": (-38, -2),
+            "wave": (7, -3),
+            "sigma": (-4, 7),
+            "step": (-37, -3),
+            "curl": (-6, -11),
+            "shaft": (-14, -12),
+            "poly": (-6, 5),
+            "crypten": (6, -2),
+        }
 
+    key_xticks = (0.25, 0.5, 1, 2, 4, 8, 16)
     if len(net_backends) >= 2:
         (hw0, net0), (hw1, net1) = net_backends[0], net_backends[1]
         fig, axes = plt.subplots(
@@ -1112,7 +1137,7 @@ def _plot_tradeoff_presets(presets, filename):
             pts,
             lambda m: (m.get("key_bytes_1p_l128") or 0) / 1e9,
             key_offsets,
-            (0.5, 1, 2, 4, 8, 16),
+            key_xticks,
             "Key / party per block (GB, log)",
             "(d) Error vs. key size",
         )
@@ -1149,7 +1174,7 @@ def _plot_tradeoff_presets(presets, filename):
             pts,
             lambda m: (m.get("key_bytes_1p_l128") or 0) / 1e9,
             key_offsets,
-            (0.5, 1, 2, 4, 8, 16),
+            key_xticks,
             "Key / party per block (GB, log)",
             "(c) Error vs. key size",
         )
@@ -1178,10 +1203,41 @@ def plot_fig_tradeoff():
     return _plot_tradeoff_presets(PRESETS, "fig_tradeoff.pdf")
 
 
-def plot_fig_sys_tradeoff():
-    """Block MAE vs rounds on BERT-base across existing published presets."""
-    existing = [p for p in PRESETS if p[0] != "spline"]
-    return _plot_tradeoff_presets(existing, "fig_sys_tradeoff.pdf")
+def plot_fig_tradeoff_prob():
+    """Block MAE vs rounds, key size, and online LAN/WAN for *_prob."""
+    rounds_offsets = {
+        "spline_prob": (-10, 9),
+        "fusefss_prob": (-20, -13),
+        "grotto_prob": (7, -3),
+        "wave_prob": (-6, 8),
+        "step_prob": (7, -3),
+        "sigma_prob": (-26, -12),
+        "curl_prob": (7, -3),
+        "poly_prob": (-18, 7),
+        "shaft_prob": (-18, -12),
+        "crypten_prob": (-26, 7),
+    }
+    key_offsets = {
+        "spline_prob": (-28, -13),
+        "grotto_prob": (7, -3),
+        "fusefss_prob": (-42, -2),
+        "step_prob": (7, 4),
+        "wave_prob": (7, -10),
+        "sigma_prob": (7, -3),
+        "curl_prob": (7, -3),
+        "poly_prob": (-6, 7),
+        "shaft_prob": (-34, -3),
+        "crypten_prob": (-14, 7),
+    }
+    return _plot_tradeoff_presets(
+        PROB_PRESETS,
+        "fig_tradeoff_prob.pdf",
+        source_json="fss_ablation_cpu.json",
+        include_net=True,
+        require_net=True,
+        rounds_offsets=rounds_offsets,
+        key_offsets=key_offsets,
+    )
 
 
 PARETO_FSS = ("spline", "grotto", "fusefss", "sigma", "wave")
@@ -1522,31 +1578,72 @@ def _draw_dumbbell_panel(ax, rows, getter, fmt_label, ticks, xlim, title, xlab):
     ax.set_xlabel(xlab, fontsize=8.0)
 
 
+def _dumbbell_log_axis(rows, getter, candidates, left_pad=0.72, right_pad=2.0):
+    """Compute log-scale `(ticks, xlim)` with room for right-hand labels."""
+    vals = []
+    for _, _, _, m_std, m_prb in rows:
+        for m in (m_std, m_prb):
+            v = getter(m)
+            if v and v > 0:
+                vals.append(float(v))
+    lo = min(vals) * left_pad
+    hi = max(vals) * right_pad
+    ticks = [t for t in candidates if lo * 0.95 <= t <= hi * 0.92]
+    if len(ticks) < 2:
+        ticks = [t for t in candidates if lo * 0.6 <= t <= hi * 1.1]
+    return tuple(ticks), (lo, hi)
+
+
 def plot_fig_trunc_prob():
     """Standard vs cutoff-revealing TruncPr (*_prob) dumbbell on BERT-base."""
     d = load_json("fss_ablation_cpu.json")
-    if not d:
+    lan = load_json("fss_net_lan_cpu.json")
+    wan = load_json("fss_net_wan_cpu.json")
+    if not (d and lan and wan):
         return False
 
     meta = {k: (lab, col) for k, lab, col, _, _ in PRESETS}
     ordered = list(TRUNC_PROB_FSS) + list(TRUNC_PROB_NONFSS)
     pairs = []
     for k in ordered:
+        kp = f"{k}_prob"
         m_std = d.get(k, {}).get("models", {}).get("bert_base")
-        m_prb = d.get(f"{k}_prob", {}).get("models", {}).get("bert_base")
-        if not (m_std and m_prb):
+        m_prb = d.get(kp, {}).get("models", {}).get("bert_base")
+        lan_std = lan.get(k, {}).get("models", {}).get("bert_base")
+        lan_prb = lan.get(kp, {}).get("models", {}).get("bert_base")
+        wan_std = wan.get(k, {}).get("models", {}).get("bert_base")
+        wan_prb = wan.get(kp, {}).get("models", {}).get("bert_base")
+        if not (
+            m_std and m_prb and lan_std and lan_prb and wan_std and wan_prb
+        ):
             continue
         if not (
             m_std.get("key_bytes_1p_l128")
             and m_prb.get("key_bytes_1p_l128")
             and m_std.get("block_rounds")
             and m_prb.get("block_rounds")
-            and m_std.get("block_time_s")
-            and m_prb.get("block_time_s")
+            and lan_std.get("block_time_s")
+            and lan_prb.get("block_time_s")
+            and wan_std.get("block_time_s")
+            and wan_prb.get("block_time_s")
         ):
             continue
+        rec_std = {
+            "key_bytes_1p_l128": m_std["key_bytes_1p_l128"],
+            "block_rounds": m_std["block_rounds"],
+            "lan_time_s": lan_std["block_time_s"],
+            "wan_time_s": wan_std["block_time_s"],
+        }
+        rec_prb = {
+            "key_bytes_1p_l128": m_prb["key_bytes_1p_l128"],
+            "block_rounds": m_prb["block_rounds"],
+            "lan_time_s": lan_prb["block_time_s"],
+            "wan_time_s": wan_prb["block_time_s"],
+        }
         lab, col = meta[k]
-        pairs.append((k, lab + TRUNC_PROB_MARKS.get(k, ""), col, m_std, m_prb))
+        pairs.append(
+            (k, lab + TRUNC_PROB_MARKS.get(k, ""), col, rec_std, rec_prb)
+        )
     if len(pairs) < 2:
         return False
 
@@ -1574,7 +1671,7 @@ def plot_fig_trunc_prob():
         ylabels.append(lab)
         y_cur -= 1.0
 
-    fig, axes = plt.subplots(1, 3, figsize=(7.15, 3.4), dpi=300, sharey=True)
+    fig, axes = plt.subplots(2, 2, figsize=(7.15, 5.4), dpi=300, sharey=True)
 
     def _fmt_ratio(vs, vp):
         r = vs / vp
@@ -1586,8 +1683,20 @@ def plot_fig_trunc_prob():
             return "0%", True
         return f"{pct:+.0f}%", False
 
+    lan_ticks, lan_xlim = _dumbbell_log_axis(
+        rows,
+        lambda m: m["lan_time_s"],
+        (0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
+    )
+    wan_ticks, wan_xlim = _dumbbell_log_axis(
+        rows,
+        lambda m: m["wan_time_s"],
+        (1, 2, 5, 10, 20, 40, 80),
+        right_pad=2.1,
+    )
+
     _draw_dumbbell_panel(
-        axes[0],
+        axes[0, 0],
         rows,
         lambda m: m["key_bytes_1p_l128"] / 1e9,
         _fmt_ratio,
@@ -1597,7 +1706,7 @@ def plot_fig_trunc_prob():
         "GB per block (log)",
     )
     _draw_dumbbell_panel(
-        axes[1],
+        axes[0, 1],
         rows,
         lambda m: m["block_rounds"],
         _fmt_rds,
@@ -1607,29 +1716,39 @@ def plot_fig_trunc_prob():
         "Rounds per block (log)",
     )
     _draw_dumbbell_panel(
-        axes[2],
+        axes[1, 0],
         rows,
-        lambda m: m["block_time_s"],
+        lambda m: m["lan_time_s"],
         _fmt_ratio,
-        (1, 2, 4, 8),
-        (0.65, 16.5),
-        "(c) CPU block time",
+        lan_ticks,
+        lan_xlim,
+        "(c) Online LAN (CPU)",
+        "Seconds per block (log)",
+    )
+    _draw_dumbbell_panel(
+        axes[1, 1],
+        rows,
+        lambda m: m["wan_time_s"],
+        _fmt_ratio,
+        wan_ticks,
+        wan_xlim,
+        "(d) Online WAN (CPU)",
         "Seconds per block (log)",
     )
 
-    axes[0].set_yticks(yticks)
-    axes[0].set_yticklabels(ylabels, fontsize=8.0)
-    for tick_lbl, (_, k, _, _, _) in zip(
-        axes[0].get_yticklabels(), rows, strict=True
-    ):
-        if k == "spline":
-            tick_lbl.set_fontweight("bold")
-    axes[0].set_ylim(-0.65, total_h + 0.65)
-    for ax in axes[1:]:
-        ax.tick_params(axis="y", length=0)
+    for ax_l, ax_r in ((axes[0, 0], axes[0, 1]), (axes[1, 0], axes[1, 1])):
+        ax_l.set_yticks(yticks)
+        ax_l.set_yticklabels(ylabels, fontsize=8.0)
+        for tick_lbl, (_, k, _, _, _) in zip(
+            ax_l.get_yticklabels(), rows, strict=True
+        ):
+            if k == "spline":
+                tick_lbl.set_fontweight("bold")
+        ax_l.set_ylim(-0.65, total_h + 0.65)
+        ax_r.tick_params(axis="y", length=0)
 
     if div_y is not None:
-        for ax in axes:
+        for ax in axes.flat:
             ax.axhline(
                 div_y,
                 color="#bbbbbb",
@@ -1637,28 +1756,29 @@ def plot_fig_trunc_prob():
                 linewidth=0.8,
                 zorder=1,
             )
-        axes[0].text(
-            0.02,
-            (div_y + 0.65 + 0.14) / (total_h + 1.3),
-            "FSS (2PC)",
-            transform=axes[0].transAxes,
-            fontsize=6.8,
-            color="#666666",
-            style="italic",
-            va="bottom",
-            ha="left",
-        )
-        axes[0].text(
-            0.02,
-            (div_y + 0.65 - 0.16) / (total_h + 1.3),
-            "Non-FSS (N-PC)",
-            transform=axes[0].transAxes,
-            fontsize=6.8,
-            color="#666666",
-            style="italic",
-            va="top",
-            ha="left",
-        )
+        for ax_l in (axes[0, 0], axes[1, 0]):
+            ax_l.text(
+                0.02,
+                (div_y + 0.65 + 0.14) / (total_h + 1.3),
+                "FSS (2PC)",
+                transform=ax_l.transAxes,
+                fontsize=6.8,
+                color="#666666",
+                style="italic",
+                va="bottom",
+                ha="left",
+            )
+            ax_l.text(
+                0.02,
+                (div_y + 0.65 - 0.16) / (total_h + 1.3),
+                "Non-FSS (N-PC)",
+                transform=ax_l.transAxes,
+                fontsize=6.8,
+                color="#666666",
+                style="italic",
+                va="top",
+                ha="left",
+            )
 
     handles = [
         plt.Line2D(
@@ -1697,7 +1817,7 @@ def plot_fig_trunc_prob():
         handletextpad=0.35,
         columnspacing=1.4,
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.91], w_pad=0.9)
+    fig.tight_layout(rect=[0, 0, 1, 0.945], w_pad=0.9, h_pad=1.0)
     _save(fig, "fig_trunc_prob.pdf")
     return True
 
@@ -1707,7 +1827,7 @@ FIGURES = {
     "fig_sweep.pdf": plot_fig_sweep,
     "fig_depth.pdf": plot_fig_depth,
     "fig_tradeoff.pdf": plot_fig_tradeoff,
-    "fig_sys_tradeoff.pdf": plot_fig_sys_tradeoff,
+    "fig_tradeoff_prob.pdf": plot_fig_tradeoff_prob,
     "fig_pareto.pdf": plot_fig_pareto,
     "fig_trunc_prob.pdf": plot_fig_trunc_prob,
     "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),

@@ -99,17 +99,6 @@ FSS_COLS = [
     ("poly", "Poly", r'\texttt{mode="poly"}'),
     ("crypten", "CrypTen", r'\texttt{mode="crypten"}'),
 ]
-EXISTING_PRESETS = (
-    "fusefss",
-    "wave",
-    "grotto",
-    "sigma",
-    "step",
-    "curl",
-    "shaft",
-    "poly",
-    "crypten",
-)
 ACC_ROWS = [
     ("exp(neg)", r"$\exp$, $[-8, 0]$"),
     ("exp(mixed)", r"$\exp$, $[-4, 2]$"),
@@ -857,10 +846,6 @@ def fss_tables(d, d_online=None, net_runs=None):
     prim_full = _prim_tex(cols)
     if prim_full:
         write(os.path.join(TABLES, "fss_primitives.tex"), prim_full)
-    sys_cols = [c for c in cols if c[0] != "spline"]
-    prim_sys = _prim_tex(sys_cols)
-    if prim_sys:
-        write(os.path.join(TABLES, "sys_primitives.tex"), prim_sys)
 
     # key-size / end-to-end table
     sub_specs = [
@@ -1039,9 +1024,6 @@ def fss_tables(d, d_online=None, net_runs=None):
     ks_full = _keysize_tex(cols)
     if ks_full:
         write(os.path.join(TABLES, "fss_keysize.tex"), ks_full)
-    ks_sys = _keysize_tex(sys_cols)
-    if ks_sys:
-        write(os.path.join(TABLES, "sys_keysize.tex"), ks_sys)
 
     # derived macros (spline vs sigma, existing presets vs sigma, etc.)
     def _bb(*ks):
@@ -1212,7 +1194,6 @@ def fss_tables(d, d_online=None, net_runs=None):
         ("crypten", "CrypTen"),
     ]
     tex_rows = []
-    sys_tex_rows = []
     gpu_on = _load_matching_online(
         d, "fss_modes_gpu_online.json", same_cpu=False
     )
@@ -1283,8 +1264,6 @@ def fss_tables(d, d_online=None, net_runs=None):
             f"{net_cols}{gpu_t_str} & {mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
-        if k != "spline":
-            sys_tex_rows.append(row_s)
     if "spline" in off_times and "sigma" in off_times:
         macro(
             "SplineVsSigmaOfflineTimeX",
@@ -1321,11 +1300,6 @@ def fss_tables(d, d_online=None, net_runs=None):
         os.path.join(TABLES, "fss_bert_base.tex"),
         tabular(fss_colspec, fss_header + "\n".join(tex_rows) + "\n"),
     )
-    if sys_tex_rows:
-        write(
-            os.path.join(TABLES, "sys_bert_base.tex"),
-            tabular(fss_colspec, fss_header + "\n".join(sys_tex_rows) + "\n"),
-        )
     # docs/benchmarks.md block
     desc = {
         "spline": (
@@ -1847,7 +1821,6 @@ def dealer_tables(d):
             f"{r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |"
         )
     tex_rows = []
-    sys_tex_rows = []
     for key, v in d.items():
         if key.startswith("_") or "secure" not in v:
             continue
@@ -1868,8 +1841,6 @@ def dealer_tables(d):
             f"{int(r['rounds'])} \\\\"
         )
         tex_rows.append(row_s)
-        if mode_label in EXISTING_PRESETS:
-            sys_tex_rows.append(row_s)
     dealer_hdr = (
         "\\textbf{Preset} & \\textbf{Block} & \\textbf{Dealer Gen. (s)} & "
         "\\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & "
@@ -1880,11 +1851,6 @@ def dealer_tables(d):
         os.path.join(TABLES, "dealer.tex"),
         tabular("llrrrrrr", dealer_hdr + "\n".join(tex_rows)),
     )
-    if sys_tex_rows:
-        write(
-            os.path.join(TABLES, "sys_dealer.tex"),
-            tabular("llrrrrrr", dealer_hdr + "\n".join(sys_tex_rows)),
-        )
     host_display = env.get("host", "linux-workstation")
     if any(
         sub in host_display.lower() for sub in ("google", "corp", "internal")
@@ -2340,22 +2306,6 @@ def net_tables():
             + [row[6]]
         )
         lines.append(f"{label} & " + " & ".join(cells) + r" \\")
-    sys_times = {v: ts for v, ts in times.items() if v != "spline"}
-    sys_lines = []
-    if sys_times:
-        sys_best = [min(t[i] for t in sys_times.values()) for i in range(3)]
-        for v, label, row, ts in tex:
-            if v == "spline":
-                continue
-            cells = (
-                row[:3]
-                + [
-                    (f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c)
-                    for c, t, b in zip(row[3:6], ts, sys_best, strict=True)
-                ]
-                + [row[6]]
-            )
-            sys_lines.append(f"{label} & " + " & ".join(cells) + r" \\")
     if "spline" in times and "shaft" in times:
         macro(
             "NetWanShaftOverSpline",
@@ -2389,11 +2339,6 @@ def net_tables():
         os.path.join(TABLES, "net.tex"),
         tabular("lrrrrrrr", net_hdr + "\n".join(lines) + "\n"),
     )
-    if sys_lines:
-        write(
-            os.path.join(TABLES, "sys_net.tex"),
-            tabular("lrrrrrrr", net_hdr + "\n".join(sys_lines) + "\n"),
-        )
     return "\n".join(md)
 
 
@@ -2530,7 +2475,6 @@ def real_weight_tables():
         for v, lab in RW_VARIANTS
         if any(v in d[m][lay[m]]["variants"] for m, _ in rows)
     ]
-    sys_cols = [(v, lab) for v, lab in cols if v != "spline"]
     md = [
         "| Model (layer 6) | max \\|x\\| | "
         + " | ".join(lab for _, lab in cols)
@@ -2538,25 +2482,20 @@ def real_weight_tables():
         "|---|---:|" + "---:|" * len(cols),
     ]
     tex = []
-    sys_tex = []
     for m, lab in rows:
         e = d[m][lay[m]]
-        cm, ct, sys_ct = [], [], []
+        cm, ct = [], []
         for v, _ in cols:
             r = e["variants"].get(v)
             if r is None or "mae" not in r:
                 cm.append("n/a" if r is None else "error")
                 ct.append("--")  # noqa: E702
-                if v != "spline":
-                    sys_ct.append("--")
                 continue
             bad = r["nmae"] > 0.05
             val = f"{r['mae']:.2g}" if r["mae"] < 1e4 else f"{r['mae']:.0e}"
             cell_t = f"\\textbf{{{val}}}" if bad else val
             cm.append(f"**{val}**" if bad else val)
             ct.append(cell_t)
-            if v != "spline":
-                sys_ct.append(cell_t)
             ltag = (
                 lab.replace(" ", "")
                 .replace(".", "p")
@@ -2568,10 +2507,6 @@ def real_weight_tables():
             macro(_dw(f"Rw{ltag}{vtag}Nmae"), f"{r['nmae']:.1g}")
         md.append(f"| {lab} | {e['x_max_abs']:.0f} | " + " | ".join(cm) + " |")
         tex.append(f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(ct) + r" \\")
-        if sys_cols:
-            sys_tex.append(
-                f"{lab} & {e['x_max_abs']:.0f} & " + " & ".join(sys_ct) + r" \\"
-            )
     write(
         os.path.join(TABLES, "real_weights.tex"),
         tabular(
@@ -2583,18 +2518,6 @@ def real_weight_tables():
             + "\n",
         ),
     )
-    if sys_cols:
-        write(
-            os.path.join(TABLES, "sys_real_weights.tex"),
-            tabular(
-                "lr" + "r" * len(sys_cols),
-                "Model & $\\max|x|$ & "
-                + " & ".join(lab for _, lab in sys_cols)
-                + " \\\\\n\\midrule\n"
-                + "\n".join(sys_tex)
-                + "\n",
-            ),
-        )
     return "\n".join(md)
 
 
@@ -2675,7 +2598,6 @@ def prg_table():
         "|---|" + "---:|" * len(cfgs),
     ]
     tex = []
-    sys_tex = []
     for v, lab in PRG_VARIANTS:
         if any(
             v not in runs[k] or "bert_base" not in runs[k][v].get("models", {})
@@ -2706,8 +2628,6 @@ def prg_table():
         )
         row_s = f"{lab} & " + " & ".join(cells) + r" \\"
         tex.append(row_s)
-        if v != "spline":
-            sys_tex.append(row_s)
     prg_hdr = (
         "Variant & " + " & ".join(lab for _, lab in cfgs) + " \\\\\n\\midrule\n"
     )
@@ -2715,11 +2635,6 @@ def prg_table():
         os.path.join(TABLES, "prg.tex"),
         tabular("l" + "r" * len(cfgs), prg_hdr + "\n".join(tex) + "\n"),
     )
-    if sys_tex:
-        write(
-            os.path.join(TABLES, "sys_prg.tex"),
-            tabular("l" + "r" * len(cfgs), prg_hdr + "\n".join(sys_tex) + "\n"),
-        )
     return "\n".join(md)
 
 
@@ -3035,12 +2950,6 @@ def finetuning_tables(d, name="training_finetune_cpu.json"):
         os.path.join(TABLES, "training_finetune.tex"),
         tabular(tables_training.FINETUNE_COLSPEC, rows),
     )
-    sys_rows = tables_training.render_finetune(d, exclude_modes=("spline",))
-    if sys_rows:
-        write(
-            os.path.join(TABLES, "sys_training_finetune.tex"),
-            tabular(tables_training.FINETUNE_COLSPEC, sys_rows),
-        )
     return md
 
 
@@ -3055,12 +2964,6 @@ def throughput_tables(d, name="throughput_cpu.json"):
         pre_md = tables_throughput.render_prefill_md(d)
         dec_rows = tables_throughput.render_decode(d)
         dec_md = tables_throughput.render_decode_md(d)
-        sys_pre_rows = tables_throughput.render_prefill(
-            d, exclude_modes=("spline",)
-        )
-        sys_dec_rows = tables_throughput.render_decode(
-            d, exclude_modes=("spline",)
-        )
     except _prov.ProvenanceError as e:
         REFUSED.append(("tab:throughput", str(e)))
         print(f"REFUSED [tab:throughput] {e}", file=sys.stderr)
@@ -3086,16 +2989,6 @@ def throughput_tables(d, name="throughput_cpu.json"):
         write(
             os.path.join(TABLES, "throughput_decode.tex"),
             tabular(tables_throughput.DECODE_COLSPEC, dec_rows),
-        )
-    if sys_pre_rows:
-        write(
-            os.path.join(TABLES, "sys_throughput_prefill.tex"),
-            tabular(tables_throughput.PREFILL_COLSPEC, sys_pre_rows),
-        )
-    if sys_dec_rows:
-        write(
-            os.path.join(TABLES, "sys_throughput_decode.tex"),
-            tabular(tables_throughput.DECODE_COLSPEC, sys_dec_rows),
         )
     return pre_md or None, dec_md or None
 
@@ -3218,7 +3111,7 @@ def _render_multidevice_mode(me, prefix=""):
 
 
 def multidevice_tables(d=None):
-    """Write `multidevice.tex`, `sys_multidevice.tex`, and MultiDev macros."""
+    """Write `multidevice.tex` and MultiDev macros."""
     if d is None:
         d = (
             load("multidevice_tpu.json")
@@ -3240,36 +3133,14 @@ def multidevice_tables(d=None):
             None,
         )
     )
-    sys_mode_key = next(
-        (k for k in EXISTING_PRESETS if isinstance(d.get(k), dict)),
-        None,
-    ) or next(
-        (
-            k
-            for k, v in d.items()
-            if k != "spline" and not k.startswith("_") and isinstance(v, dict)
-        ),
-        None,
-    )
-    if not mode_key and not sys_mode_key:
+    if not mode_key:
         return None
-    entries = []
-    if mode_key:
-        entries.extend(_collect_multidevice_entries(d, mode_key))
-    if sys_mode_key and sys_mode_key != mode_key:
-        entries.extend(_collect_multidevice_entries(d, sys_mode_key))
+    entries = _collect_multidevice_entries(d, mode_key)
     if not guard("tab:multidevice", entries):
         return None
 
-    body_rows = (
-        _render_multidevice_mode(d[mode_key], prefix="") if mode_key else None
-    )
-    sys_body_rows = (
-        _render_multidevice_mode(d[sys_mode_key], prefix="Sys")
-        if sys_mode_key
-        else None
-    )
-    if not body_rows and not sys_body_rows:
+    body_rows = _render_multidevice_mode(d[mode_key], prefix="")
+    if not body_rows:
         return None
 
     prov_row(
@@ -3285,16 +3156,193 @@ def multidevice_tables(d=None):
         r"\textbf{Online MB} \\"
         "\n\\midrule\n"
     )
-    if body_rows:
-        write(
-            os.path.join(TABLES, "multidevice.tex"),
-            tabular("llrrrrr", header + "\n".join(body_rows) + "\n"),
+    write(
+        os.path.join(TABLES, "multidevice.tex"),
+        tabular("llrrrrr", header + "\n".join(body_rows) + "\n"),
+    )
+    return True
+
+
+def _load_prefix_files(prefix):
+    """Return sorted `(fname, doc)` pairs for `<prefix>*.json` in `RES`."""
+    if not os.path.isdir(RES):
+        return []
+    out = []
+    for fn in sorted(os.listdir(RES)):
+        if fn.startswith(prefix) and fn.endswith(".json"):
+            with open(os.path.join(RES, fn)) as f:
+                doc = json.load(f)
+            if isinstance(doc, dict):
+                doc.setdefault("_file", f"results/{fn}")
+                out.append((fn, doc))
+    return out
+
+
+def hardware_tables(docs=None):
+    """Write `hardware.tex` and `Hw*` macros from `hardware_*.json` files."""
+    items = docs if docs is not None else _load_prefix_files("hardware_")
+    if not items:
+        return None
+    entries = []
+    rows = []
+    for fn, d in items:
+        blk = d.get("block") or {}
+        env = blk.get("_env") or env_of(d)
+        if not env:
+            continue
+        meta = d.get("_meta") or {}
+        dev = str(meta.get("device") or fn)
+        entries.append((f"hw:{dev}", env))
+        het_env = (
+            d["hetero_cpu"].get("_env")
+            if isinstance(d.get("hetero_cpu"), dict)
+            else None
         )
-    if sys_body_rows:
-        write(
-            os.path.join(TABLES, "sys_multidevice.tex"),
-            tabular("llrrrrr", header + "\n".join(sys_body_rows) + "\n"),
+        if het_env:
+            entries.append((f"hw:{dev}+cpu", het_env))
+    if not entries or not guard("tab:hardware", entries):
+        return None
+
+    for fn, d in items:
+        meta = d.get("_meta") or {}
+        blk = d.get("block") or {}
+        mm = d.get("matmuls") or {}
+        ffn = mm.get("ffn_up") or next(iter(mm.values()), {})
+        label = str(meta.get("label") or meta.get("device") or fn).replace(
+            "_", r"\_"
         )
+        impl = str(meta.get("matmul_impl") or ffn.get("impl") or "--").replace(
+            "_", r"\_"
+        )
+        exact = "Yes" if meta.get("all_bit_exact") else "No"
+        ring_ms = ffn.get("ring_ms")
+        ov_x = ffn.get("overhead_x")
+        mm_cell = (
+            f"{ring_ms:.2f} ({ov_x:.1f}$\\times$)"
+            if ring_ms is not None and ov_x is not None
+            else (f"{ring_ms:.2f}" if ring_ms is not None else "--")
+        )
+        bt = blk.get("block_time_s")
+        bt_cell = f"{bt:.2f}" if bt is not None else "--"
+        mae = blk.get("mae")
+        mae_cell = f"{mae:.5f}" if mae is not None else "--"
+        env = blk.get("_env") or env_of(d) or {}
+        _, prg_tag = _prov.env_prg_secure(env)
+        prg_cell = str(prg_tag).replace("_", r"\_")
+        rows.append(
+            f"{label} & \\texttt{{{impl}}} & {exact} & {mm_cell} & "
+            f"{bt_cell} & {mae_cell} & \\texttt{{{prg_cell}}} \\\\"
+        )
+        tag = _dw(
+            "".join(
+                ch
+                for ch in str(meta.get("device") or fn).title()
+                if ch.isalnum()
+            )
+        )
+        if bt is not None:
+            macro(f"Hw{tag}BlockS", f"{bt:.2f}")
+        if ring_ms is not None:
+            macro(f"Hw{tag}MatmulMs", f"{ring_ms:.2f}")
+        het = d.get("hetero_cpu")
+        if isinstance(het, dict) and het.get("block_time_s") is not None:
+            hbt = het["block_time_s"]
+            hmae = het.get("mae", 0.0)
+            _, hprg = _prov.env_prg_secure(het.get("_env") or {})
+            hprg_cell = str(hprg).replace("_", r"\_")
+            rows.append(
+                f"{label} + CPU & \\texttt{{{impl}}} / \\texttt{{f64}} & "
+                f"Yes & -- & {hbt:.2f} & {hmae:.5f} & "
+                f"\\texttt{{{hprg_cell}}} \\\\"
+            )
+            macro(f"Hw{tag}HeteroBlockS", f"{hbt:.2f}")
+
+    if not rows:
+        return None
+    prov_row(
+        "tab:hardware",
+        "benchmarks/benchmark_hardware.py --bench hardware",
+        items[0][1],
+        fallback_file="results/hardware_*.json",
+        entries=entries,
+    )
+    hdr = (
+        r"\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & "
+        r"\textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (s)} & "
+        r"\textbf{MAE} & \textbf{PRG} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "hardware.tex"),
+        tabular("@{}lllrrrr@{}", hdr + "\n".join(rows) + "\n"),
+    )
+    return True
+
+
+def compile_tables(d=None):
+    """Write `compile.tex` and `Compile*` macros from `compile_*.json`."""
+    if d is None:
+        items = _load_prefix_files("compile_")
+        if not items:
+            return None
+        d = items[0][1]
+    runs = d.get("runs") if isinstance(d, dict) else None
+    if not isinstance(runs, dict) or not runs:
+        return None
+    entries = [
+        (f"compile:{k}", v.get("_env") or env_of(d))
+        for k, v in runs.items()
+        if isinstance(v, dict)
+    ]
+    if not entries or not guard("tab:compile", entries):
+        return None
+
+    rows = []
+    for key in sorted(runs):
+        r = runs[key]
+        if not isinstance(r, dict):
+            continue
+        mode = str(r.get("mode", "")).replace("_", r"\_")
+        model = str(r.get("model", "")).replace("_", r"\_")
+        cold = float(r["cold_s"])
+        warm = float(r["warm_cache_s"])
+        steady = float(r["steady_s"])
+        sp = float(r.get("cache_speedup_x") or (cold / warm if warm else 0.0))
+        cmb = float(r.get("cache_mb", 0.0))
+        rows.append(
+            f"\\texttt{{{mode}}} & \\texttt{{{model}}} & {cold:.2f} & "
+            f"{warm:.2f} & {steady:.2f} & {sp:.1f}$\\times$ & {cmb:.1f} \\\\"
+        )
+        tag = _dw(
+            "".join(
+                p.title()
+                for p in f"{r.get('mode', '')}_{r.get('model', '')}".split("_")
+            )
+        )
+        macro(f"Compile{tag}ColdS", f"{cold:.2f}")
+        macro(f"Compile{tag}WarmS", f"{warm:.2f}")
+        macro(f"Compile{tag}SpeedupX", f"{sp:.1f}")
+        macro(f"Compile{tag}CacheMB", f"{cmb:.1f}")
+
+    if not rows:
+        return None
+    prov_row(
+        "tab:compile",
+        "benchmarks/benchmark_hardware.py --bench compile",
+        d,
+        fallback_file="results/compile.json",
+        entries=entries,
+    )
+    hdr = (
+        r"\textbf{Preset} & \textbf{Model} & \textbf{Cold (s)} & "
+        r"\textbf{Cached Start (s)} & \textbf{Steady (s)} & "
+        r"\textbf{Cache Speedup} & \textbf{Cache (MB)} \\"
+        "\n\\midrule\n"
+    )
+    write(
+        os.path.join(TABLES, "compile.tex"),
+        tabular("@{}llrrrrr@{}", hdr + "\n".join(rows) + "\n"),
+    )
     return True
 
 
@@ -3544,12 +3592,6 @@ def fss_baseline_tables():
     for k, v in macros.items():
         macro(k, v)
     write(os.path.join(TABLES, "baselines_fss.tex"), tex)
-    sys_tex, sys_macros = tf.fss_baseline_rows(
-        prix_doc, sigma_cpu, fusefss_cpu, include_spline=False
-    )
-    for k, v in sys_macros.items():
-        macro(k, v)
-    write(os.path.join(TABLES, "sys_baselines_fss.tex"), sys_tex)
     prov_row(
         "tab:baselines_fss",
         "baselines/{sigma,fusefss}/run_*_cpu.py + benchmark_fss_modes.py",
@@ -3660,20 +3702,6 @@ def decomp_external_table():
     for k, v in macros.items():
         macro(k, v)
     write(os.path.join(TABLES, "decomp_external.tex"), tex)
-    sys_tex, sys_macros = tf.decomp_external_rows(
-        prix_cpu,
-        sigma_cpu,
-        fusefss_cpu,
-        pytorch_cpu=pytorch_cpu,
-        prix_gpu=prix_gpu,
-        sigma_gpu=official_gpu.get("sigma"),
-        fusefss_gpu=official_gpu.get("fusefss"),
-        pytorch_gpu=pytorch_gpu,
-        include_spline=False,
-    )
-    for k, v in sys_macros.items():
-        macro(k, v)
-    write(os.path.join(TABLES, "sys_decomp_external.tex"), sys_tex)
     prov_row(
         table,
         "run_studies.sh fss_baselines / compare_fss_baselines.py",
@@ -3949,6 +3977,8 @@ def main(argv=None):
     if tput_dec_md:
         replace_block(docs_bench, "throughput_decode", tput_dec_md)
     multidevice_tables()
+    hardware_tables()
+    compile_tables()
     glue_tables()
     range_study_tables()
     llm_fidelity_tables()

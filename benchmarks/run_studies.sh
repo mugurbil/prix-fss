@@ -32,8 +32,8 @@
 #                    can run on a second machine                                  (~10 h on 64 vCPUs)
 #   throughput       sustained tokens/min (prefill + KVCache decode) x (B, M) in spline, step on
 #                    lan, wan                                                                   (~30 min)
-#   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma on
-#                    bert_base, local)                                                          (~5 min)
+#   dealer           OnlineDealerServer / offline bundles vs simulated dealer (spline,sigma,wave,
+#                    step,curl on bert_base, local)                                             (~10 min)
 #   crypten          PriX (JAX, online) vs Curl/CrypTen (PyTorch) in curl mode (needs CRYPTEN_ROOT) (~8 min)
 #   training_finetune Private Transformer fine-tuning on bert_small: LoRA vs Full x {spline,
 #                    sigma, step}, 3 iters                                                      (~12 h)
@@ -55,7 +55,7 @@
 #   multidevice      multi-TPU / multi-GPU tensor-parallel inference + data-parallel training   (~30 min)
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables (~10 s)
 #   Optional manual stages outside `all`: glue_subset1000, modern, multihost, moe,
-#                    inkling, training_mnist, accuracy, ring_sweep, embedding.
+#                    inkling, training_mnist, accuracy, ring_sweep, embedding, hardware, compile.
 #
 # Environment:
 #   DEVICE        accelerator backend: cpu (default), cuda (or GPU=1), or tpu
@@ -93,6 +93,9 @@ elif [[ "$DEVICE" == "rocm" ]]; then
   export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-default}"
 elif [[ "$DEVICE" == "tpu" ]]; then
   unset JAX_PLATFORMS
+elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
+  export PRIX_DEVICE="metal"
 else
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
   export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-}"
@@ -151,6 +154,9 @@ if [[ "$DEVICE" == "cuda" ]]; then
 elif [[ "$DEVICE" == "tpu" ]]; then
   DEV_TAG="tpu"
   HW_SLUG="tpu"
+elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
+  DEV_TAG="metal"
+  HW_SLUG="metal"
 else
   DEV_TAG="cpu"
   HW_SLUG="$CPU"
@@ -337,8 +343,32 @@ stage_dealer() {
       --out "$OUT/dealer_cpu_${CPU}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma --models bert_base --n 3 --net local $PRG_FLAGS $LOADF \
+  "$PY" benchmarks/benchmark_dealer.py --modes spline,sigma,wave,step,curl --models bert_base --n 3 --net local $PRG_FLAGS $LOADF \
     --out "$OUT/dealer_cpu_${CPU}.json"
+}
+
+stage_hardware() {
+  local -a extra=()
+  [[ "$DEVICE" != "cpu" ]] && extra+=(--hetero-cpu)
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" --smoke \
+      --repeats 2 --matmul-repeats 3 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
+      --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
+    return
+  fi
+  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" \
+    --repeats 5 --matmul-repeats 10 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
+    --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
+}
+
+stage_compile() {
+  if [[ "$SMOKE" == "1" ]]; then
+    "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" --smoke \
+      $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
+    return
+  fi
+  "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" \
+    $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
 }
 
 stage_embedding() {

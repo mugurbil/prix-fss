@@ -26,7 +26,7 @@ PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
 DEVICE="${DEVICE:-cpu}"
 [[ "${GPU:-0}" == "1" ]] && DEVICE="cuda"
-VARIANTS=${VARIANTS:-spline,wave,grotto,sigma,fusefss,step,curl,shaft,poly,crypten}
+VARIANTS=${VARIANTS:-spline,wave,grotto,sigma,fusefss,step,curl,shaft,poly,crypten,spline_prob,wave_prob,grotto_prob,sigma_prob,fusefss_prob,step_prob,curl_prob,shaft_prob,poly_prob,crypten_prob}
 PROFILES=${PROFILES:-local lan wan}
 REPEATS=${REPEATS:-10}
 MODELS=${MODELS:-bert_base}

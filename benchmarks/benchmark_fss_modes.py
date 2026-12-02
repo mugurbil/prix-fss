@@ -100,6 +100,8 @@ Usage:
 
 import argparse
 import contextlib
+import copy
+import ctypes
 import gc
 import json
 import os
@@ -880,11 +882,57 @@ def add_totals(st, n_layers, measured):
     return st
 
 
+def session_variant_order(variants, session_idx, n_sessions):
+    """Return variant execution order for `session_idx` of `n_sessions`.
+
+    Session 0 runs in the requested order. Later sessions cyclically shift the
+    order by `(session_idx * len(variants)) // n_sessions` so each variant runs
+    at maximally separated points across a multi-session study, keeping a
+    transient load spike from hitting the same variants in a majority of
+    sessions.
+    """
+    ordered = list(variants)
+    if n_sessions <= 1 or len(ordered) <= 1 or session_idx <= 0:
+        return ordered
+    shift = (int(session_idx) * len(ordered)) // int(n_sessions)
+    return ordered[shift:] + ordered[:shift]
+
+
+def _session_load_wait_s(session_idx):
+    """Return load-settle wait budget (s) before starting `session_idx`."""
+    env_wait = float(os.environ.get("PRIX_LOAD_WAIT_S", "0") or 0)
+    if session_idx <= 0:
+        return env_wait
+    return max(env_wait, 180.0)
+
+
+def _trim_heap():
+    """Return freed glibc heap pages to the OS between variants on Linux."""
+    if sys.platform != "linux":
+        return
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def merge_sessions(results):
     """Merge per-variant outputs across independent MPC sessions."""
     if len(results) == 1:
         return results[0]
     out = json.loads(json.dumps(results[0]))
+    if isinstance(out.get("_env"), dict):
+        out["_env"]["sessions"] = len(results)
+        for field, dest in (
+            ("loadavg_start", "session_loadavg_starts"),
+            ("loadavg", "session_loadavgs"),
+            ("timestamp", "session_timestamps"),
+            ("variants", "session_variant_orders"),
+        ):
+            vals = [(r.get("_env") or {}).get(field) for r in results]
+            if any(v is not None for v in vals):
+                out["_env"][dest] = vals
+    spreads = []
     for key, var in out.items():
         if key.startswith("_") or not isinstance(var, dict):
             continue
@@ -892,8 +940,20 @@ def merge_sessions(results):
         var["_env"]["session_cfg_hashes"] = [
             r[key]["_env"]["cfg_hash"] for r in results
         ]
+        for field, dest in (
+            ("loadavg", "session_loadavgs"),
+            ("timestamp", "session_timestamps"),
+        ):
+            vals = [r[key]["_env"].get(field) for r in results]
+            if any(v is not None for v in vals):
+                var["_env"][dest] = vals
         for sec in ("primitives", "sublayers", "models"):
             for name, st in var.get(sec, {}).items():
+                sess_times = [
+                    float(np.median(r[key][sec][name]["time_samples"]))
+                    for r in results
+                    if r[key][sec][name].get("time_samples")
+                ]
                 for r in results[1:]:
                     other = r[key][sec][name]
                     for k, v in other.items():
@@ -903,12 +963,24 @@ def merge_sessions(results):
                         ):
                             st[k] = list(st.get(k, [])) + list(v)
                 summarize(st)
+                if sess_times:
+                    st["session_time_s"] = sess_times
+                    lo, hi = min(sess_times), max(sess_times)
+                    if lo > 0 and hi / lo > 1.15:
+                        spreads.append((key, name, hi / lo, sess_times))
                 if sec == "primitives":
                     st["time_ms"] = st["time_s"] * 1000.0
                 if sec == "models":
                     var[sec][name] = add_totals(
                         st, st["n_layers"], st.get("measured_layers")
                     )
+    for key, name, ratio, sess_times in spreads:
+        fmt = ", ".join(f"{t:.2f}s" for t in sess_times)
+        print(
+            f"WARNING: {key}/{name} cross-session median spread "
+            f"{ratio:.2f}x [{fmt}]",
+            flush=True,
+        )
     return out
 
 
@@ -940,8 +1012,9 @@ def _party_main(args):
             getattr(args, "prng", None),
             getattr(args, "primitives", None),
         )
-        gc.collect()
         jax.clear_caches()
+        gc.collect()
+        _trim_heap()
     out["_env"] = {
         **provenance.host_info(),
         "git": provenance.git_info(),
@@ -1209,9 +1282,6 @@ def main(argv=None):
     args = parse_args(argv)
     # Cost benchmark: explicit opt-in to the simulated dealer.
     provenance.use_simulated_dealer()
-    args.loadavg_start = provenance.check_load(
-        args.max_load, args.ignore_load, what="FSS benchmark"
-    )
     out = args.out or default_out(args.device, "fss_modes")
     if args.peers:
         if args.sessions != 1:
@@ -1219,6 +1289,9 @@ def main(argv=None):
                 "--sessions is not supported with --peers; "
                 "rerun the command instead"
             )
+        args.loadavg_start = provenance.check_load(
+            args.max_load, args.ignore_load, what="FSS benchmark"
+        )
         results = _run_multihost(args)
         if args.rank != 0:
             return
@@ -1230,18 +1303,34 @@ def main(argv=None):
                 if args.network in ("lan", "wan")
                 else tuple(float(v) for v in args.network.split(","))
             )
-        results = merge_sessions(
-            [
+        n_sessions = max(1, args.sessions)
+        sess_results = []
+        for s in range(n_sessions):
+            what = (
+                "FSS benchmark"
+                if n_sessions == 1
+                else f"FSS benchmark session {s + 1}/{n_sessions}"
+            )
+            sess_args = copy.copy(args)
+            sess_args.variants = session_variant_order(
+                args.variants, s, n_sessions
+            )
+            sess_args.loadavg_start = provenance.check_load(
+                args.max_load,
+                args.ignore_load,
+                what=what,
+                wait_s=_session_load_wait_s(s),
+            )
+            sess_results.append(
                 prix.run(
                     _party_main,
-                    args,
+                    sess_args,
                     world_size=2,
                     device=args.device,
                     network=net,
                 )
-                for _ in range(max(1, args.sessions))
-            ]
-        )
+            )
+        results = merge_sessions(sess_results)
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "w") as f:
         json.dump(results, f, indent=2)
