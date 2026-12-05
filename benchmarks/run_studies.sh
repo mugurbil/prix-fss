@@ -238,7 +238,7 @@ stage_pareto() {
     $mode_flags $PRG_FLAGS $LOADF --out "$OUT/${stem}_${HW_SLUG}.json" || return 1
   if [[ "$DEVICE" == "cpu" ]]; then
     "$PY" benchmarks/real_weights.py --models qwen3_06b --layers 6 --seq 128 --repeats 3 \
-      --variants step@-2,step@-1,step,step@+1,step@+2,curl@-1,curl,curl@+1,curl@+2,curl@+3,shaft,poly,crypten \
+      --variants grotto@-1,grotto@-0.5,grotto,grotto@+0.5,grotto@+1,grotto@+1.5,wave@-2,wave@-1,wave,wave@+1,wave@+2,sigma@-2,sigma@-1,sigma,sigma@+1,sigma@+2,sigma@+3,fusefss@-1,fusefss@-0.5,fusefss,fusefss@+0.5,fusefss@+1,step@-2,step@-1,step,step@+1,step@+2,curl@-1,curl,curl@+1,curl@+2,curl@+3,shaft,poly,crypten \
       $PRG_FLAGS $LOADF --out "$OUT/real_weights_pareto_cpu_${HW_SLUG}.json"
   fi
 }
