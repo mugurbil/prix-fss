@@ -1,17 +1,17 @@
 \begin{tabular}{@{}lrrrrrrrr@{}}
 \toprule
- & \multicolumn{2}{c}{\textbf{Offline}} & \multicolumn{5}{c}{\textbf{Online}} & \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-8}
-\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & \textbf{Rounds} & \textbf{Comm (MB)} & \textbf{CPU LAN (s)} & \textbf{CPU WAN (s)} & \textbf{GPU (s)} & \textbf{Block MAE} \\
+ & \multicolumn{2}{c}{\textbf{Offline}} & \multicolumn{4}{c}{\textbf{Online}} & & \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-7}
+\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & \textbf{Rounds} & \textbf{Comm (MB)} & \textbf{CPU LAN (s)} & \textbf{CPU WAN (s)} & \textbf{Synth.\ MAE} & \textbf{Real NMAE} \\
 \midrule
-FuseFSS & 12.60 & 30.77 & 48 & 41.0 & 1.62 & 5.75 & -- & 0.00027 \\
-Wave & 2.12 & 3.43 & 56 & 64.7 & 1.15 & 7.29 & -- & 0.00017 \\
-Grotto & 1.88 & 2.70 & 53 & 59.9 & 1.21 & 6.95 & -- & 0.00009 \\
-SIGMA & 1.98 & 2.86 & 68 & 75.7 & 1.30 & 8.57 & -- & 0.00122 \\
-PriX Step & 1.42 & 1.81 & 87 & 78.0 & 0.94 & 8.72 & -- & 0.00019 \\
-Curl & 1.08 & 1.33 & 88 & 64.0 & 0.74 & 7.52 & -- & 0.00123 \\
-SHAFT & 2.61 & 4.23 & 314 & 203.4 & 2.05 & 24.37 & -- & 0.00112 \\
-Poly & 1.91 & 3.34 & 293 & 90.2 & 1.61 & 14.56 & -- & 0.00155 \\
-CrypTen & 3.40 & 5.09 & 424 & 368.7 & 2.30 & 39.79 & -- & 0.00140 \\
+FuseFSS & 12.60 & 30.77 & 48 & 41.0 & 1.62 & 5.75 & 0.00027 & 0.017 \\
+Wave & 2.12 & 3.43 & 56 & 64.7 & 1.15 & 7.29 & 0.00017 & 0.0038 \\
+Grotto & 1.88 & 2.70 & 53 & 59.9 & 1.21 & 6.95 & 0.00009 & 0.0021 \\
+SIGMA & 1.98 & 2.86 & 68 & 75.7 & 1.30 & 8.57 & 0.00122 & \textbf{0.30} \\
+PriX Step & 1.42 & 1.81 & 87 & 78.0 & 0.94 & 8.72 & 0.00019 & 0.0027 \\
+Curl & 1.08 & 1.33 & 88 & 64.0 & 0.74 & 7.52 & 0.00123 & \textbf{2.08} \\
+SHAFT & 2.61 & 4.23 & 314 & 203.4 & 2.05 & 24.37 & 0.00112 & \textbf{0.40} \\
+Poly & 1.91 & 3.34 & 293 & 90.2 & 1.61 & 14.56 & 0.00155 & \textbf{0.45} \\
+CrypTen & 3.40 & 5.09 & 424 & 368.7 & 2.30 & 39.79 & 0.00140 & \textbf{6.3e5} \\
 \bottomrule
 \end{tabular}

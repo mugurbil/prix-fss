@@ -1,24 +1,24 @@
-\begin{tabular}{@{}llrrrrrr@{}}
+\begin{tabular}{@{}llrrrrr@{}}
 \toprule
-\textbf{Baseline} & \textbf{System / Factor} & \textbf{Rounds} & \textbf{Online 1P} & \textbf{Key ($\lambda{=}128$)} & \textbf{CPU} & \textbf{GPU} & \textbf{MAE} \\
+\textbf{Baseline} & \textbf{System / Factor} & \textbf{Rounds} & \textbf{Online 1P} & \textbf{Key ($\lambda{=}128$)} & \textbf{CPU} & \textbf{MAE} \\
 \midrule
-\multirow{4}{*}{\shortstack[l]{\textbf{SIGMA}\\12L BERT ($L=128$)}} & Official SIGMA (EzPC, 50b, $f{=}12$) & 7,056 & 825.0\,MB & 23.30\,GB & 179.39\,s (152.63\,s + 26.76\,s) & -- & $2.2\times10^{-3}$ \\
- & PriX \texttt{sigma\_paper} (50b, $f{=}12$) & 804 & 889.7\,MB & 18.56\,GB & 34.93\,s (19.26\,s + 15.67\,s) & -- & $2.0\times10^{-3}$ \\
- & PriX \texttt{sigma} (64b, $f{=}16$) & 816 & 908.6\,MB & 23.79\,GB & 43.02\,s (26.86\,s + 16.16\,s) & -- & $1.3\times10^{-3}$ \\
- & \emph{Impl.\ / Ring\ (Total)} & 8.8$\times$ / 0.99$\times$ (\textbf{8.6$\times$}) & 0.93$\times$ / 0.98$\times$ (\textbf{0.91$\times$}) & 1.3$\times$ / 0.78$\times$ (\textbf{0.98$\times$}) & 5.1$\times$ / 0.81$\times$ (\textbf{4.2$\times$}) & -- & 1.1$\times$ / 1.6$\times$ (\textbf{1.7$\times$}) \\
+\multirow{4}{*}{\shortstack[l]{\textbf{SIGMA}\\12L BERT ($L=128$)}} & Official SIGMA (EzPC, 50b, $f{=}12$) & 7,056 & 825.0\,MB & 23.30\,GB & 179.39\,s (152.63\,s + 26.76\,s) & $2.2\times10^{-3}$ \\
+ & PriX \texttt{sigma\_paper} (50b, $f{=}12$) & 804 & 889.7\,MB & 18.56\,GB & 34.93\,s (19.26\,s + 15.67\,s) & $2.0\times10^{-3}$ \\
+ & PriX \texttt{sigma} (64b, $f{=}16$) & 816 & 908.6\,MB & 23.79\,GB & 43.02\,s (26.86\,s + 16.16\,s) & $1.3\times10^{-3}$ \\
+ & \emph{Impl.\ / Ring\ (Total)} & 8.8$\times$ / 0.99$\times$ (\textbf{8.6$\times$}) & 0.93$\times$ / 0.98$\times$ (\textbf{0.91$\times$}) & 1.3$\times$ / 0.78$\times$ (\textbf{0.98$\times$}) & 5.1$\times$ / 0.81$\times$ (\textbf{4.2$\times$}) & 1.1$\times$ / 1.6$\times$ (\textbf{1.7$\times$}) \\
 \midrule
-\multirow{4}{*}{\shortstack[l]{\textbf{FuseFSS}\\GeLU gate (per elem.)}} & Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$) & 1 & 2.0\,B & 128.0 (524k)\,B & 71.5\,ms (70.6\,ms + 0.9\,ms) & -- & $7.2\times10^{-5}$ \\
- & Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$) & 1 & 4.0\,B & 3.8 (15.6k)\,B & 122.2\,ms (4.0\,ms + 118.2\,ms) & -- & $1406$ ($1.1\times10^{-4}$$^*$) \\
- & PriX \texttt{fusefss} (fresh, ARS) & 2 & 16.0\,B & 18.2\,KB & 48.7\,ms (32.9\,ms + 15.9\,ms) & -- & $9.2\times10^{-5}$ \\
- & \emph{Impl.$^{\S\P}$} & \textbf{0.50$\times$} & \textbf{0.25$\times$} & \textbf{0.86$\times$} & \textbf{2.5$\times$} & -- & \textbf{1.2$\times$} \\
+\multirow{4}{*}{\shortstack[l]{\textbf{FuseFSS}\\GeLU gate (per elem.)}} & Official FuseFSS (\texttt{lut16}, 1-mask$^\dagger$) & 1 & 2.0\,B & 128.0 (524k)\,B & 71.5\,ms (70.6\,ms + 0.9\,ms) & $7.2\times10^{-5}$ \\
+ & Official FuseFSS (\texttt{spline}, 1-mask$^\ddagger$) & 1 & 4.0\,B & 3.8 (15.6k)\,B & 122.2\,ms (4.0\,ms + 118.2\,ms) & $1406$ ($1.1\times10^{-4}$$^*$) \\
+ & PriX \texttt{fusefss} (fresh, ARS) & 2 & 16.0\,B & 18.2\,KB & 48.7\,ms (32.9\,ms + 15.9\,ms) & $9.2\times10^{-5}$ \\
+ & \emph{Impl.$^{\S\P}$} & \textbf{0.50$\times$} & \textbf{0.25$\times$} & \textbf{0.86$\times$} & \textbf{2.5$\times$} & \textbf{1.2$\times$} \\
 \midrule
-\multirow{4}{*}{\shortstack[l]{\textbf{Curl}\\1-Blk ($L{=}16$)}} & Official Curl (PyTorch, TFP, GMW) & 116 & 65.0\,MB & -- & 1.85\,s & -- & $0.0193$ \\
- & PriX \texttt{curl\_gmw} (same protocol) & 98 & 7.0\,MB & 23.7\,MB & 310.7\,ms (85.3\,ms + 225.4\,ms) & -- & $0.0183$ \\
- & PriX \texttt{curl\_prob} ($\Pi_{\mathsf{Cmp}}$) & 64 & 5.5\,MB & 29.3\,MB & 335.2\,ms (165.3\,ms + 169.9\,ms) & -- & $0.0182$ \\
- & \emph{Impl.\ / Cmp.\ (Total)} & 1.2$\times$ / 1.5$\times$ (\textbf{1.8$\times$}) & 9.4$\times$ / 1.3$\times$ (\textbf{11.7$\times$}) & -- / 0.81$\times$ (--) & 6.0$\times$ / 0.93$\times$ (\textbf{5.5$\times$}) & -- & 1.1$\times$ / 1.0$\times$ (\textbf{1.1$\times$}) \\
+\multirow{4}{*}{\shortstack[l]{\textbf{Curl}\\1-Blk ($L{=}16$)}} & Official Curl (PyTorch, TFP, GMW) & 116 & 65.0\,MB & -- & 1.85\,s & $0.0193$ \\
+ & PriX \texttt{curl\_gmw} (same protocol) & 98 & 7.0\,MB & 23.7\,MB & 310.7\,ms (85.3\,ms + 225.4\,ms) & $0.0183$ \\
+ & PriX \texttt{curl\_prob} ($\Pi_{\mathsf{Cmp}}$) & 64 & 5.5\,MB & 29.3\,MB & 335.2\,ms (165.3\,ms + 169.9\,ms) & $0.0182$ \\
+ & \emph{Impl.\ / Cmp.\ (Total)} & 1.2$\times$ / 1.5$\times$ (\textbf{1.8$\times$}) & 9.4$\times$ / 1.3$\times$ (\textbf{11.7$\times$}) & -- / 0.81$\times$ (--) & 6.0$\times$ / 0.93$\times$ (\textbf{5.5$\times$}) & 1.1$\times$ / 1.0$\times$ (\textbf{1.1$\times$}) \\
 \midrule
-\multirow{3}{*}{\shortstack[l]{\textbf{SHAFT}\\1-Blk ($L{=}16$)}} & Official SHAFT (PyTorch, local trunc.$^\parallel$) & 120 & 169.3\,MB & -- & 2.18\,s & -- & $1.2\times10^{-3}$ \\
- & PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, $\Pi_{\mathsf{Cmp}}$, $\bmod P$) & 208 & 7.8\,MB & 121.2\,MB & 824.5\,ms (381.3\,ms + 443.2\,ms) & -- & $1.1\times10^{-3}$ \\
- & \emph{Impl.$^\P$} & \textbf{0.58$\times$} & \textbf{21.7$\times$} & -- & \textbf{2.6$\times$} & -- & \textbf{1.1$\times$} \\
+\multirow{3}{*}{\shortstack[l]{\textbf{SHAFT}\\1-Blk ($L{=}16$)}} & Official SHAFT (PyTorch, local trunc.$^\parallel$) & 120 & 169.3\,MB & -- & 2.18\,s & $1.2\times10^{-3}$ \\
+ & PriX \texttt{shaft\_prob} ($\mathsf{TruncPr}$, $\Pi_{\mathsf{Cmp}}$, $\bmod P$) & 208 & 7.8\,MB & 121.2\,MB & 824.5\,ms (381.3\,ms + 443.2\,ms) & $1.1\times10^{-3}$ \\
+ & \emph{Impl.$^\P$} & \textbf{0.58$\times$} & \textbf{21.7$\times$} & -- & \textbf{2.6$\times$} & \textbf{1.1$\times$} \\
 \bottomrule
 \end{tabular}

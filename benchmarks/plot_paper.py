@@ -184,16 +184,28 @@ def _load_gpu_crypten():
 
 
 def plot_fig3_crypten_speedup():
-    """Fig 3: Grouped speedup bars per Transformer block x mode."""
+    """Fig 3: Speedup bars per Transformer block + elementary operator dots."""
     cpu, cpu_label = _load_cpu_crypten()
     gpu, gpu_label = _load_gpu_crypten()
 
     models = [
-        ("BertTiny (2-Block, seq=16)", "BERT-tiny"),
-        ("BertBase (1-Block, seq=16)", "BERT-base"),
+        ("BertTiny (2-Block, seq=16)", "BERT-\ntiny"),
+        ("BertBase (1-Block, seq=16)", "BERT-\nbase"),
         ("GPT2 (1-Block, seq=16)", "GPT-2"),
-        ("Llama (1-Block, d=768, seq=16)", "Llama-768"),
-        ("ModernBert (1-Block, seq=16)", "ModernBERT"),
+        ("Llama (1-Block, d=768, seq=16)", "Llama-\n768"),
+        ("ModernBert (1-Block, seq=16)", "Modern-\nBERT"),
+    ]
+    ops = [
+        ("Private MatMul (128x128)", "MatMul"),
+        ("Private Mul (128x128)", "Mul"),
+        ("Comparison / ReLU (32x64)", "Cmp/ReLU"),
+        ("Exp (32x64)", "Exp"),
+        ("Reciprocal (32x64)", "Recip"),
+        ("InvSqrt (32x64)", "InvSqrt"),
+        ("GeLU (32x64)", "GeLU"),
+        ("SiLU (32x64)", "SiLU"),
+        ("Softmax (4x32x32)", "Softmax"),
+        ("LayerNorm (4x32x64)", "LayerNorm"),
     ]
 
     datasets = [
@@ -203,16 +215,6 @@ def plot_fig3_crypten_speedup():
     ]
     if not datasets:
         return
-    two_ds = len(datasets) > 1
-    fig, axes = plt.subplots(
-        1,
-        len(datasets),
-        figsize=(7.0, 2.8) if two_ds else (4.8, 2.7),
-        sharey=True,
-        dpi=300,
-        squeeze=False,
-    )
-    axes = axes[0]
     modes = [
         ("curl", "Curl"),
         ("shaft", "SHAFT"),
@@ -220,6 +222,40 @@ def plot_fig3_crypten_speedup():
         ("crypten", "CrypTen"),
     ]
     mode_colors = [PALETTE[m] for m, _ in modes]
+    mode_markers = {k: mk for k, _, _, mk, _ in PRESETS}
+
+    def _has_micro(d):
+        px_d = d.get("prix_online") or d.get("prix", {})
+        return all(
+            all(
+                k in (d["crypten"].get(m, {}).get("micro") or {})
+                and k in (px_d.get(m, {}).get("micro") or {})
+                for k, _ in ops
+            )
+            for m, _ in modes
+        )
+
+    show_ops = len(datasets) == 1 and _has_micro(datasets[0][0])
+    two_ds = len(datasets) > 1
+    if show_ops:
+        fig, axes = plt.subplots(
+            1,
+            2,
+            figsize=(7.2, 2.75),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.15, 1.0]},
+            squeeze=False,
+        )
+    else:
+        fig, axes = plt.subplots(
+            1,
+            len(datasets),
+            figsize=(7.0, 2.8) if two_ds else (4.8, 2.7),
+            sharey=True,
+            dpi=300,
+            squeeze=False,
+        )
+    axes = axes[0]
 
     for ax_idx, (d, title) in enumerate(datasets):
         ax = axes[ax_idx]
@@ -259,17 +295,78 @@ def plot_fig3_crypten_speedup():
         )
         ax.axhline(1.0, color="#888888", linestyle=":", linewidth=0.8)
 
-        ax.set_title(
-            f"{title} ({geomean:.1f}x geomean)",
-            fontweight="bold",
-            fontsize=9.5,
-            pad=6,
+        hdr = (
+            f"(a) Transformer blocks ({geomean:.1f}x geomean)"
+            if show_ops
+            else f"{title} ({geomean:.1f}x geomean)"
         )
+        ax.set_title(hdr, fontweight="bold", fontsize=8.8, pad=6)
         ax.set_xticks(x)
-        ax.set_xticklabels([m[1] for m in models], fontsize=8)
+        ax.set_xticklabels([m[1] for m in models], fontsize=7.2)
         _style(ax)
         if ax_idx == 0:
-            ax.set_ylabel("Speedup over PyTorch (x)", fontsize=9)
+            ax.set_ylabel("Speedup over PyTorch (x)", fontsize=8.5)
+
+    if show_ops:
+        ax_op = axes[1]
+        d = datasets[0][0]
+        px_d = d.get("prix_online") or d.get("prix", {})
+        all_op_sp = []
+        y_pos = np.arange(len(ops))
+        per_op_vals = {i: [] for i in range(len(ops))}
+        for m, _label in modes:
+            for i, (op_key, _) in enumerate(ops):
+                c_val = d["crypten"][m]["micro"][op_key]
+                p_val = px_d[m]["micro"][op_key]
+                c_s = c_val["total_s"] if isinstance(c_val, dict) else c_val
+                p_s = p_val["total_s"] if isinstance(p_val, dict) else p_val
+                ratio = float(c_s / p_s)
+                per_op_vals[i].append((m, ratio))
+                all_op_sp.append(ratio)
+
+        for i in range(len(ops)):
+            vals = [v for _, v in per_op_vals[i]]
+            ax_op.plot(
+                [min(vals), max(vals)],
+                [i, i],
+                color="#cccccc",
+                linewidth=1.8,
+                zorder=1,
+            )
+            for m, v in per_op_vals[i]:
+                mk = mode_markers.get(m, "o")
+                ax_op.scatter(
+                    v,
+                    i,
+                    color=PALETTE[m],
+                    marker=mk,
+                    s=46 if mk == "*" else 30,
+                    edgecolor="white",
+                    linewidth=0.35 if mk == "*" else 0.55,
+                    zorder=3,
+                )
+
+        op_gm = float(np.exp(np.mean(np.log(all_op_sp))))
+        ax_op.axvline(1.0, color="#888888", linestyle=":", linewidth=0.9)
+        ax_op.axvline(op_gm, color="#d62728", linestyle="--", linewidth=1.2)
+        ax_op.set_xscale("log")
+        ax_op.set_xlim(0.32, 9.0)
+        ticks = [0.5, 1, 2, 4, 8]
+        ax_op.set_xticks(ticks)
+        ax_op.set_xticklabels([f"{t:g}x" for t in ticks], fontsize=7.6)
+        ax_op.xaxis.set_minor_locator(matplotlib.ticker.NullLocator())
+        ax_op.set_yticks(y_pos)
+        ax_op.set_yticklabels([lbl for _, lbl in ops], fontsize=7.6)
+        ax_op.invert_yaxis()
+        _style(ax_op)
+        ax_op.grid(False, axis="y")
+        ax_op.set_xlabel("Speedup over PyTorch (x, log)", fontsize=8.5)
+        ax_op.set_title(
+            f"(b) Elementary ops ({op_gm:.1f}x geomean)",
+            fontweight="bold",
+            fontsize=8.8,
+            pad=6,
+        )
 
     handles, labels = axes[0].get_legend_handles_labels()
     fig.legend(
@@ -281,7 +378,7 @@ def plot_fig3_crypten_speedup():
         frameon=False,
         fontsize=8.0,
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.89])
+    fig.tight_layout(rect=[0, 0, 1, 0.88])
     fig.savefig(os.path.join(FIGS, "fig3_crypten_speedup.pdf"))
     plt.close(fig)
     print("Generated paper/figures/fig3_crypten_speedup.pdf")
@@ -1111,12 +1208,12 @@ def _plot_tradeoff_presets(
             "grotto": (7, -3),
             "fusefss": (-38, -2),
             "wave": (7, -3),
-            "sigma": (-4, 7),
+            "sigma": (-28, -11),
             "step": (-37, -3),
-            "curl": (-6, -11),
-            "shaft": (-14, -12),
-            "poly": (-6, 5),
-            "crypten": (6, -2),
+            "curl": (-6, -12),
+            "shaft": (-12, -13),
+            "poly": (-14, 7),
+            "crypten": (7, -2),
         }
 
     key_xticks = (0.25, 0.5, 1, 2, 4, 8, 16)
@@ -1497,9 +1594,145 @@ def plot_fig_pareto():
     return _plot_pareto(include_spline=True, filename="fig_pareto.pdf")
 
 
+def _load_real_weights_pareto(
+    pareto_file="real_weights_pareto_cpu.json",
+    rw_file="real_weights_cpu.json",
+    model="qwen3_06b",
+    layer="6",
+):
+    """Load real-checkpoint Pareto curves plus FSS/non-FSS defaults."""
+    import variants_sweep
+
+    d = load_json(pareto_file)
+    variants = ((d or {}).get(model) or {}).get(str(layer), {}).get("variants")
+    if not isinstance(variants, dict):
+        return None
+    style_keys = {k for k, *_ in PRESETS if k != "spline"}
+    curves = {}
+    for name, r in variants.items():
+        if not isinstance(r, dict):
+            continue
+        if not r.get("time_s") or not r.get("nmae"):
+            continue
+        preset, lvl = variants_sweep.sweep_level(name)
+        if preset not in style_keys:
+            continue
+        curves.setdefault(preset, []).append(
+            (lvl, float(r["time_s"]), float(r["nmae"]))
+        )
+    if not any(len(v) >= 2 for v in curves.values()):
+        return None
+    rw = load_json(rw_file)
+    rw_vars = ((rw or {}).get(model) or {}).get(str(layer), {}).get("variants")
+    if isinstance(rw_vars, dict):
+        for preset in ("grotto", "wave", "sigma", "fusefss"):
+            if preset in curves:
+                continue
+            r = rw_vars.get(preset)
+            if isinstance(r, dict) and r.get("time_s") and r.get("nmae"):
+                curves[preset] = [(0.0, float(r["time_s"]), float(r["nmae"]))]
+    return curves
+
+
 def plot_fig_prix_pareto():
-    """Block MAE vs block time along 2^r sweeps (PriX 9 presets, no SplineX)."""
-    return _plot_pareto(include_spline=False, filename="fig_prix_pareto.pdf")
+    """Combined 9-preset Pareto sweeps on synthetic BERT-base vs real Qwen3."""
+    rw_curves = _load_real_weights_pareto()
+    if rw_curves is None:
+        return _plot_pareto(
+            include_spline=False, filename="fig_prix_pareto.pdf"
+        )
+    cpu = _load_pareto_backend(
+        "fss_pareto_cpu.json", "fss_modes_cpu.json", "CPU"
+    )
+    if cpu is None:
+        return False
+    _, _, cpu_curves = cpu
+    all_keys = (
+        "grotto",
+        "wave",
+        "sigma",
+        "fusefss",
+        "step",
+        "curl",
+        "shaft",
+        "poly",
+        "crypten",
+    )
+    style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.75), dpi=300, squeeze=False)
+    axes_row = axes[0]
+
+    _draw_pareto_panel(axes_row[0], all_keys, cpu_curves, style)
+    axes_row[0].set_title(
+        r"(a) Synthetic BERT-base ($N(0,1)$ inputs)",
+        fontsize=8.5,
+        fontweight="bold",
+        loc="left",
+    )
+    axes_row[0].set_xlabel("CPU time per block (s)", fontsize=8.0)
+    axes_row[0].set_ylabel("Block MAE", fontsize=8.0)
+
+    _draw_pareto_panel(axes_row[1], all_keys, rw_curves, style)
+    axes_row[1].set_title(
+        "(b) Real checkpoint (Qwen3-0.6B, layer 6)",
+        fontsize=8.5,
+        fontweight="bold",
+        loc="left",
+    )
+    axes_row[1].set_xlabel("CPU time per layer (s)", fontsize=8.0)
+    axes_row[1].set_ylabel("Layer-6 NMAE", fontsize=8.0)
+    ylo, yhi = axes_row[1].get_ylim()
+    yhi = max(yhi, 0.9)
+    axes_row[1].set_ylim(min(ylo, 1.5e-4), yhi)
+    axes_row[1].axhspan(0.05, yhi, color="#fdf0f0", zorder=0)
+    axes_row[1].axhline(
+        0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
+    )
+    axes_row[1].text(
+        0.98,
+        0.056,
+        "0.05 (fail)",
+        transform=axes_row[1].get_yaxis_transform(),
+        ha="right",
+        va="bottom",
+        fontsize=6.5,
+        color="#c0392b",
+    )
+    curl_pts = sorted(rw_curves.get("curl", []))
+    if curl_pts:
+        tx, ty = curl_pts[-1][1], curl_pts[-1][2]
+        axes_row[1].annotate(
+            "Curl (16x LUT sweep):\ndomain clipped",
+            xy=(tx, ty),
+            xytext=(5.1, 0.115),
+            fontsize=6.5,
+            color="#9e3059",
+            ha="left",
+            va="center",
+            arrowprops={
+                "arrowstyle": "->",
+                "color": "#9e3059",
+                "lw": 0.75,
+                "shrinkA": 2,
+                "shrinkB": 4,
+            },
+        )
+
+    handles, labels = axes_row[0].get_legend_handles_labels()
+    fig.legend(
+        handles,
+        labels,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.995),
+        ncol=5,
+        frameon=False,
+        fontsize=7.5,
+        columnspacing=1.0,
+        handletextpad=0.4,
+    )
+    fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.2)
+    _save(fig, "fig_prix_pareto.pdf")
+    return True
 
 
 TRUNC_PROB_FSS = ("spline", "fusefss", "wave", "grotto", "sigma")
@@ -1887,6 +2120,368 @@ def plot_fig_prix_trunc_prob():
     )
 
 
+def plot_fig_prix_systems():
+    """2-panel systems breakdown: dealer pipeline + XLA compile cache."""
+    dealer = load_json("dealer_cpu.json")
+    comp = load_json("compile_cpu.json")
+    if not dealer or not comp:
+        return False
+
+    d_order = [
+        ("curl", "Curl"),
+        ("step", "PriX Step"),
+        ("sigma", "SIGMA"),
+        ("wave", "Wave"),
+    ]
+    d_rows = []
+    for k, lab in d_order:
+        rec = (dealer.get(f"{k}/bert_base") or {}).get("secure")
+        if isinstance(rec, dict) and all(
+            f in rec for f in ("gen_s", "recv_s", "online_s")
+        ):
+            d_rows.append((lab, rec))
+
+    c_order = [
+        ("step/bert_base", "PriX Step (L=128)"),
+        ("step/bert_base_16", "PriX Step (L=16)"),
+        ("sigma/bert_base", "SIGMA (L=128)"),
+        ("sigma/bert_base_16", "SIGMA (L=16)"),
+    ]
+    runs = comp.get("runs") or {}
+    c_rows = [
+        (lab, runs[k]) for k, lab in c_order if isinstance(runs.get(k), dict)
+    ]
+    if not d_rows or not c_rows:
+        return False
+
+    fig, (ax0, ax1) = plt.subplots(
+        1,
+        2,
+        figsize=(7.2, 2.35),
+        dpi=300,
+        gridspec_kw={"width_ratios": [1.05, 1.0]},
+    )
+
+    # Panel (a): Dealer pipeline stacked horizontal bars
+    y0 = np.arange(len(d_rows))
+    gen_v = np.array([float(r["gen_s"]) for _, r in d_rows])
+    rcv_v = np.array([float(r["recv_s"]) for _, r in d_rows])
+    on_v = np.array([float(r["online_s"]) for _, r in d_rows])
+    h0 = 0.54
+    ax0.barh(
+        y0, gen_v, height=h0, color="#4e79a7", edgecolor="white", label="Gen."
+    )
+    ax0.barh(
+        y0,
+        rcv_v,
+        left=gen_v,
+        height=h0,
+        color="#f28e2b",
+        edgecolor="white",
+        label="Transfer",
+    )
+    ax0.barh(
+        y0,
+        on_v,
+        left=gen_v + rcv_v,
+        height=h0,
+        color="#59a14f",
+        edgecolor="white",
+        label="Online",
+    )
+    tots = gen_v + rcv_v + on_v
+    max_t0 = float(tots.max())
+    for idx, ((_lab, r), tot) in enumerate(zip(d_rows, tots, strict=True)):
+        mb = float(r.get("bundle_mb_1p", 0.0))
+        ax0.text(
+            tot + max_t0 * 0.025,
+            idx,
+            f"{tot:.1f}s ({mb / 1000:.2f} GB)",
+            va="center",
+            ha="left",
+            fontsize=6.8,
+            color=INK,
+        )
+    ax0.set_yticks(y0)
+    ax0.set_yticklabels([lab for lab, _ in d_rows], fontsize=7.8)
+    ax0.invert_yaxis()
+    ax0.set_xlim(0, max_t0 * 1.50)
+    ax0.set_xlabel("Time per block (s)", fontsize=8.2)
+    ax0.set_title(
+        "(a) Dealer pipeline (BERT-base, L=128)",
+        fontsize=8.5,
+        fontweight="bold",
+        loc="left",
+    )
+    _style(ax0)
+    ax0.grid(False, axis="y")
+    ax0.legend(
+        loc="upper right",
+        fontsize=6.8,
+        frameon=True,
+        facecolor="white",
+        framealpha=0.88,
+        edgecolor="none",
+    )
+
+    # Panel (b): Cold compile vs cached startup vs steady state
+    y1 = np.arange(len(c_rows))
+    cold_v = np.array([float(r["cold_s"]) for _, r in c_rows])
+    warm_v = np.array([float(r["warm_cache_s"]) for _, r in c_rows])
+    stdy_v = np.array([float(r["steady_s"]) for _, r in c_rows])
+    h1 = 0.25
+    ax1.barh(
+        y1 - h1,
+        cold_v,
+        height=h1,
+        color="#e15759",
+        edgecolor="white",
+        label="Cold compile",
+    )
+    ax1.barh(
+        y1,
+        warm_v,
+        height=h1,
+        color="#4e79a7",
+        edgecolor="white",
+        label="Cached start",
+    )
+    ax1.barh(
+        y1 + h1,
+        stdy_v,
+        height=h1,
+        color="#59a14f",
+        edgecolor="white",
+        label="Steady block",
+    )
+    max_t1 = float(cold_v.max())
+    for idx, (_lab, r) in enumerate(c_rows):
+        sp_x = float(r.get("cache_speedup_x", 0.0))
+        cmb = float(r.get("cache_mb", 0.0))
+        ax1.text(
+            float(r["warm_cache_s"]) + max_t1 * 0.02,
+            idx + 0.02,
+            f"{sp_x:.1f}x ({cmb:.1f} MB)",
+            va="center",
+            ha="left",
+            fontsize=6.6,
+            color="#2b4c70",
+        )
+    ax1.set_yticks(y1)
+    ax1.set_yticklabels([lab for lab, _ in c_rows], fontsize=7.6)
+    ax1.invert_yaxis()
+    ax1.set_xlim(0, max_t1 * 1.18)
+    ax1.set_xlabel("Time (s)", fontsize=8.2)
+    ax1.set_title(
+        "(b) XLA cold vs. cached startup",
+        fontsize=8.4,
+        fontweight="bold",
+        loc="left",
+    )
+    _style(ax1)
+    ax1.grid(False, axis="y")
+    ax1.legend(
+        loc="lower right",
+        fontsize=6.8,
+        frameon=True,
+        facecolor="white",
+        framealpha=0.88,
+        edgecolor="none",
+    )
+
+    fig.tight_layout(w_pad=1.3)
+    _save(fig, "fig_prix_systems.pdf")
+    return True
+
+
+def plot_fig_prix_throughput():
+    """2-panel batching & micro-batch pipelining scaling for PriX Step."""
+    d = load_json("throughput_cpu.json")
+    nets = ((d or {}).get("step") or {}).get("nets")
+    if not isinstance(nets, dict) or not nets:
+        return False
+
+    bs = (1, 4, 8, 16)
+    xs = np.arange(len(bs))
+    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(7.2, 2.50), dpi=300)
+
+    # Panel (a): Prefill throughput (tok/min)
+    pre_models = [
+        ("smollm2_135m", "SmolLM2-135M", "#1baf7a", "o"),
+        ("bert_base", "BERT-base", "#2a78d6", "s"),
+    ]
+    pre_links = [("lan", "LAN", "-"), ("wan", "WAN", "--")]
+    max_pre = 0.0
+    for m_key, m_lab, col, mk in pre_models:
+        for n_key, n_lab, ls in pre_links:
+            grid = (
+                ((nets.get(n_key) or {}).get("prefill") or {})
+                .get(m_key, {})
+                .get("grid")
+            )
+            if not isinstance(grid, dict):
+                continue
+            best_vals, m1_vals = [], []
+            for b in bs:
+                cand = [
+                    float(grid[f"B={b},M={m}"]["tokens_per_min"])
+                    for m in (1, 2, 4)
+                    if isinstance(grid.get(f"B={b},M={m}"), dict)
+                    and "tokens_per_min" in grid[f"B={b},M={m}"]
+                ]
+                best_vals.append(max(cand) if cand else np.nan)
+                c1 = grid.get(f"B={b},M=1")
+                m1_vals.append(
+                    float(c1["tokens_per_min"])
+                    if isinstance(c1, dict) and "tokens_per_min" in c1
+                    else np.nan
+                )
+            arr_b = np.asarray(best_vals, float)
+            if np.all(np.isnan(arr_b)):
+                continue
+            max_pre = max(max_pre, float(np.nanmax(arr_b)))
+            ax0.plot(
+                xs,
+                arr_b,
+                color=col,
+                linestyle=ls,
+                marker=mk,
+                ms=4.5,
+                lw=1.8,
+                label=f"{m_lab} ({n_lab})",
+                zorder=4,
+            )
+            if n_key == "wan":
+                arr_1 = np.asarray(m1_vals, float)
+                ax0.plot(
+                    xs,
+                    arr_1,
+                    color=col,
+                    linestyle=":",
+                    marker=mk,
+                    ms=3.5,
+                    markerfacecolor="white",
+                    lw=1.1,
+                    alpha=0.8,
+                    zorder=3,
+                )
+                ax0.fill_between(
+                    xs, arr_1, arr_b, color=col, alpha=0.14, zorder=2
+                )
+    ax0.plot(
+        [], [], color=INK, linestyle=":", lw=1.1, label="WAN M=1 (unpipelined)"
+    )
+    ax0.set_xticks(xs)
+    ax0.set_xticklabels([str(b) for b in bs], fontsize=7.8)
+    ax0.set_ylim(0, max(100.0, max_pre * 1.15))
+    ax0.set_xlabel("Batch size B", fontsize=8.2)
+    ax0.set_ylabel("Prefill throughput (tok/min)", fontsize=8.2)
+    ax0.set_title(
+        "(a) Prefill scaling (PriX Step, L=64)",
+        fontsize=8.5,
+        fontweight="bold",
+        loc="left",
+    )
+    _style(ax0)
+    ax0.legend(
+        loc="center",
+        bbox_to_anchor=(0.54, 0.43),
+        ncol=2,
+        fontsize=5.5,
+        columnspacing=0.8,
+        handlelength=1.5,
+        borderpad=0.25,
+        frameon=True,
+        facecolor="white",
+        framealpha=0.92,
+        edgecolor="none",
+    )
+
+    # Panel (b): KV-cached decode (tok/min, log)
+    dec_models = [
+        ("smollm2_block", "SmolLM2 block", "#1baf7a", "o"),
+        ("gpt2_block", "GPT-2 block", "#eb6834", "^"),
+    ]
+    min_dec, max_dec = np.inf, 0.0
+    for m_key, m_lab, col, mk in dec_models:
+        for n_key, n_lab, ls in pre_links:
+            grid = (
+                ((nets.get(n_key) or {}).get("kv_decode") or {})
+                .get(m_key, {})
+                .get("grid")
+            )
+            if not isinstance(grid, dict):
+                continue
+            best_vals = []
+            for b in bs:
+                cand = [
+                    float(grid[f"B={b},M={m}"]["decode_tokens_per_min"])
+                    for m in (1, 2, 4)
+                    if isinstance(grid.get(f"B={b},M={m}"), dict)
+                    and "decode_tokens_per_min" in grid[f"B={b},M={m}"]
+                ]
+                best_vals.append(max(cand) if cand else np.nan)
+            arr_d = np.asarray(best_vals, float)
+            if np.all(np.isnan(arr_d)):
+                continue
+            min_dec = min(min_dec, float(np.nanmin(arr_d)))
+            max_dec = max(max_dec, float(np.nanmax(arr_d)))
+            ax1.plot(
+                xs,
+                arr_d,
+                color=col,
+                linestyle=ls,
+                marker=mk,
+                ms=4.5,
+                lw=1.8,
+                label=f"{m_lab} ({n_lab})",
+                zorder=4,
+            )
+            if m_key == "smollm2_block" and arr_d[0] > 0:
+                sp = float(arr_d[-1] / arr_d[0])
+                ax1.annotate(
+                    f"{sp:.1f}x",
+                    (xs[-1], arr_d[-1]),
+                    xytext=(-6, 6),
+                    textcoords="offset points",
+                    ha="right",
+                    fontsize=6.8,
+                    fontweight="bold",
+                    color=col,
+                )
+
+    ax1.set_yscale("log")
+    if np.isfinite(min_dec) and max_dec > 0:
+        ax1.set_ylim(max(1.0, min_dec * 0.65), max_dec * 1.85)
+    yticks = [10, 30, 100, 300, 1000]
+    ax1.set_yticks(yticks)
+    ax1.set_yticklabels([f"{t:,}" for t in yticks], fontsize=7.6)
+    ax1.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
+    ax1.set_xticks(xs)
+    ax1.set_xticklabels([str(b) for b in bs], fontsize=7.8)
+    ax1.set_xlabel("Batch size B", fontsize=8.2)
+    ax1.set_ylabel("Decode throughput (tok/min, log)", fontsize=8.2)
+    ax1.set_title(
+        "(b) KV-cached decode (PriX Step)",
+        fontsize=8.5,
+        fontweight="bold",
+        loc="left",
+    )
+    _style(ax1)
+    ax1.legend(
+        loc="lower right",
+        fontsize=6.5,
+        frameon=True,
+        facecolor="white",
+        framealpha=0.9,
+        edgecolor="none",
+    )
+
+    fig.tight_layout(w_pad=1.3)
+    _save(fig, "fig_prix_throughput.pdf")
+    return True
+
+
 FIGURES = {
     "fig_range.pdf": plot_fig_range,
     "fig_sweep.pdf": plot_fig_sweep,
@@ -1899,6 +2494,8 @@ FIGURES = {
     "fig_prix_pareto.pdf": plot_fig_prix_pareto,
     "fig_trunc_prob.pdf": plot_fig_trunc_prob,
     "fig_prix_trunc_prob.pdf": plot_fig_prix_trunc_prob,
+    "fig_prix_systems.pdf": plot_fig_prix_systems,
+    "fig_prix_throughput.pdf": plot_fig_prix_throughput,
     "fig3_crypten_speedup.pdf": lambda: _guarded(plot_fig3_crypten_speedup),
     "fig6_real_weights.pdf": lambda: (
         load_json("real_weights_cpu.json") is not None

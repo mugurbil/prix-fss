@@ -5150,6 +5150,36 @@ def test_fss_tables_supports_crypten_preset(tmp_path, monkeypatch):
     assert "`crypten`" in md
     assert "CrypTen" in (tmp_path / "fss_bert_base.tex").read_text()
 
+    # With valid real_weights_cpu.json, prix_bert_base.tex gains Real NMAE
+    # and drops empty GPU (s), while fss_bert_base.tex stays unchanged.
+    rw_env = {
+        **env,
+        "cfg_hash": "h1",
+        "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
+    }
+    rw_doc = {
+        "_env": rw_env,
+        "qwen3_06b": {
+            "6": {
+                "variants": {
+                    "crypten": {"_env": rw_env, "nmae": 0.45, "mae": 0.23}
+                }
+            }
+        },
+    }
+    monkeypatch.setattr(
+        mt,
+        "load",
+        lambda name: rw_doc if name == "real_weights_cpu.json" else None,
+    )
+    mt.fss_tables(doc, None)
+    fss_tex = (tmp_path / "fss_bert_base.tex").read_text()
+    prix_tex = (tmp_path / "prix_bert_base.tex").read_text()
+    assert "Real NMAE" not in fss_tex
+    assert "Real NMAE" in prix_tex
+    assert "GPU (s)" not in prix_tex
+    assert r"\textbf{0.45}" in prix_tex
+
 
 def test_benchmark_audit_regression_fixes(tmp_path):
     """Pin benchmark fixes: 6-tuple unpack, preproc keys, GPU decomp, guards."""
@@ -5737,6 +5767,216 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     ]
     assert nonfss_labels2 == ["PriX Step", "Curl", "SHAFT", "Poly", "CrypTen"]
     plt.close(fig2)
+
+    # 3) With real_weights_pareto_cpu.json, fig_prix_pareto combines all 9
+    # PriX presets across (a) synthetic BERT-base and (b) real Qwen3-0.6B L6,
+    # while fig_pareto keeps its 2x2 FSS / non-FSS split.
+    rw_pareto = {
+        "qwen3_06b": {
+            "6": {
+                "variants": {
+                    "step": {"time_s": 5.2, "nmae": 0.001},
+                    "step@+1": {"time_s": 7.3, "nmae": 0.0008},
+                    "curl": {"time_s": 3.4, "nmae": 0.33},
+                    "curl@+3": {"time_s": 5.2, "nmae": 0.28},
+                    "shaft": {"time_s": 8.2, "nmae": 0.40},
+                    "poly": {"time_s": 6.4, "nmae": 0.45},
+                    "crypten": {"time_s": 7.7, "nmae": 0.45},
+                }
+            }
+        }
+    }
+    fss_keys = ("grotto", "wave", "sigma", "fusefss")
+    rw_defaults = {
+        "qwen3_06b": {
+            "6": {
+                "variants": {
+                    k: {"time_s": 4.0 + i, "nmae": 0.002 * (i + 1)}
+                    for i, k in enumerate(fss_keys)
+                }
+            }
+        }
+    }
+    files_rw = dict(
+        files_both,
+        **{
+            "real_weights_pareto_cpu.json": rw_pareto,
+            "real_weights_cpu.json": rw_defaults,
+        },
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_rw.get(name)
+    )
+    assert plot_paper.plot_fig_prix_pareto() is True
+    pname2, pfig2 = saved[-1]
+    assert pname2 == "fig_prix_pareto.pdf"
+    assert len(pfig2.axes) == 2
+    assert len(pfig2.legends) == 1
+    leg_labs = [t.get_text() for t in pfig2.legends[0].get_texts()]
+    assert "SplineX" not in leg_labs
+    assert len(leg_labs) == 9
+    assert "PriX Step" in leg_labs and "Grotto" in leg_labs
+    assert "Qwen3-0.6B" in pfig2.axes[1].get_title(loc="left")
+    plt.close(pfig2)
+
+    assert plot_paper.plot_fig_pareto() is True
+    _, fig3 = saved[-1]
+    assert len(fig3.axes) == 4
+    plt.close(fig3)
+
+
+def test_plot_fig_prix_systems_and_throughput(tmp_path, monkeypatch):
+    """PriX systems and throughput figures render 2-panel summaries."""
+    sys.path.insert(0, BENCH)
+    import matplotlib.pyplot as plt
+    import plot_paper
+
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+        fig.savefig(tmp_path / name)
+
+    monkeypatch.setattr(plot_paper, "_save", _capture)
+
+    dealer = {
+        f"{k}/bert_base": {
+            "secure": {
+                "gen_s": 2.0 + i * 0.3,
+                "recv_s": 3.0 + i * 1.0,
+                "online_s": 0.9 + i * 0.2,
+                "bundle_mb_1p": 1100.0 + i * 300.0,
+            }
+        }
+        for i, k in enumerate(("curl", "step", "sigma", "wave"))
+    }
+    comp = {
+        "runs": {
+            "step/bert_base": {
+                "cold_s": 27.1,
+                "warm_cache_s": 10.1,
+                "steady_s": 2.6,
+                "cache_speedup_x": 2.7,
+                "cache_mb": 3.8,
+            },
+            "sigma/bert_base": {
+                "cold_s": 19.1,
+                "warm_cache_s": 8.1,
+                "steady_s": 2.8,
+                "cache_speedup_x": 2.3,
+                "cache_mb": 2.1,
+            },
+        }
+    }
+
+    def _grid(mult, field):
+        return {
+            f"B={b},M={m}": {field: mult * (1.0 + 0.1 * b + 0.05 * m)}
+            for b in (1, 4, 8, 16)
+            for m in (1, 2, 4)
+        }
+
+    tput = {
+        "step": {
+            "nets": {
+                "lan": {
+                    "prefill": {
+                        "bert_base": {"grid": _grid(3000.0, "tokens_per_min")},
+                        "smollm2_135m": {
+                            "grid": _grid(3800.0, "tokens_per_min")
+                        },
+                    },
+                    "kv_decode": {
+                        "smollm2_block": {
+                            "grid": _grid(110.0, "decode_tokens_per_min")
+                        },
+                        "gpt2_block": {
+                            "grid": _grid(95.0, "decode_tokens_per_min")
+                        },
+                    },
+                },
+                "wan": {
+                    "prefill": {
+                        "bert_base": {"grid": _grid(770.0, "tokens_per_min")},
+                        "smollm2_135m": {
+                            "grid": _grid(1020.0, "tokens_per_min")
+                        },
+                    },
+                    "kv_decode": {
+                        "smollm2_block": {
+                            "grid": _grid(18.0, "decode_tokens_per_min")
+                        },
+                        "gpt2_block": {
+                            "grid": _grid(17.0, "decode_tokens_per_min")
+                        },
+                    },
+                },
+            }
+        }
+    }
+    files = {
+        "dealer_cpu.json": dealer,
+        "compile_cpu.json": comp,
+        "throughput_cpu.json": tput,
+    }
+    monkeypatch.setattr(plot_paper, "load_json", lambda name: files.get(name))
+
+    assert plot_paper.plot_fig_prix_systems() is True
+    sname, sfig = saved[-1]
+    assert sname == "fig_prix_systems.pdf"
+    assert len(sfig.axes) == 2
+    plt.close(sfig)
+
+    assert plot_paper.plot_fig_prix_throughput() is True
+    tname, tfig = saved[-1]
+    assert tname == "fig_prix_throughput.pdf"
+    assert len(tfig.axes) == 2
+    plt.close(tfig)
+
+
+def test_decomp_external_rows_hides_empty_gpu_column():
+    """decomp_external_rows drops GPU column when all GPU cells are absent."""
+    import tables_fidelity as tf
+
+    def _m(t):
+        return {
+            "total_rounds": 100,
+            "total_online_gb_1p": 0.1,
+            "total_key_gb_1p_l128": 1.0,
+            "total_time_s": t,
+            "mae": 1e-3,
+        }
+
+    prix_cpu = {
+        "sigma_paper": {"models": {"bert_base": _m(10.0)}},
+        "sigma": {"models": {"bert_base": _m(12.0)}},
+    }
+    sigma_cpu = {
+        "sigma_official_cpu": {"models": {"bert_base": _m(40.0)}},
+    }
+    tex_cpu, _ = tf.decomp_external_rows(
+        prix_cpu, sigma_cpu, {}, include_spline=False
+    )
+    assert r"\textbf{GPU}" not in tex_cpu
+    assert "@{}llrrrrr@{}" in tex_cpu
+
+    prix_gpu = {
+        "sigma_paper": {"models": {"bert_base": _m(1.0)}},
+        "sigma": {"models": {"bert_base": _m(1.2)}},
+    }
+    sigma_gpu = {
+        "sigma_official_gpu": {"models": {"bert_base": _m(4.0)}},
+    }
+    tex_gpu, _ = tf.decomp_external_rows(
+        prix_cpu,
+        sigma_cpu,
+        {},
+        prix_gpu=prix_gpu,
+        sigma_gpu=sigma_gpu,
+        include_spline=False,
+    )
+    assert r"\textbf{GPU}" in tex_gpu
+    assert "@{}llrrrrrr@{}" in tex_gpu
 
 
 def test_plot_fig_tradeoff_cpu_and_gpu_layouts(tmp_path, monkeypatch):

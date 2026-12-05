@@ -1206,6 +1206,69 @@ def fss_tables(d, d_online=None, net_runs=None):
     off_times = {}
     lan_times = {}
     wan_times = {}
+
+    def _fmt_real_nmae(val):
+        if val < 0.01:
+            return f"{val:.4f}"
+        if val < 0.1:
+            return f"{val:.3f}"
+        if val < 10.0:
+            return f"{val:.2f}"
+        return f"{val:.1e}".replace("e+0", "e").replace("e+", "e")
+
+    rw_max = {}
+    rw_d = load("real_weights_cpu.json")
+    if rw_d:
+        rw_entries = [
+            (f"{m}:{v}", r.get("_env") or env_of(rw_d))
+            for m, layers in rw_d.items()
+            if not m.startswith("_") and isinstance(layers, dict)
+            for e in layers.values()
+            if isinstance(e, dict)
+            for v, r in e.get("variants", {}).items()
+        ]
+        try:
+            if rw_entries:
+                _prov.assert_consistent(rw_entries, "tab:prix_bert_base/rw")
+            for k, _ in bert_presets:
+                vals = []
+                for m, _ in RW_MODELS:
+                    layers = rw_d.get(m)
+                    if not isinstance(layers, dict):
+                        continue
+                    lay = (
+                        "6"
+                        if "6" in layers
+                        else next(
+                            iter(
+                                sorted(
+                                    (x for x in layers if x.isdigit()),
+                                    key=int,
+                                )
+                            ),
+                            None,
+                        )
+                    )
+                    r = (
+                        (layers.get(lay) or {}).get("variants", {}).get(k)
+                        if lay is not None
+                        else None
+                    )
+                    if isinstance(r, dict) and r.get("nmae") is not None:
+                        vals.append(float(r["nmae"]))
+                if vals:
+                    rw_max[k] = max(vals)
+        except _prov.ProvenanceError:
+            rw_max = {}
+
+    has_gpu = bool(
+        gpu_on
+        and any(
+            k in gpu_on and "bert_base" in (gpu_on[k].get("models") or {})
+            for k, _ in bert_presets
+        )
+    )
+
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
             continue
@@ -1266,7 +1329,21 @@ def fss_tables(d, d_online=None, net_runs=None):
         )
         tex_rows.append(row_s)
         if k != "spline":
-            prix_tex_rows.append(row_s)
+            prix_gpu_col = f"{gpu_t_str} & " if has_gpu else ""
+            prix_row = (
+                f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
+                f"{net_cols}{prix_gpu_col}{mae:.5f}"
+            )
+            if rw_max:
+                if k in rw_max:
+                    rn = _fmt_real_nmae(rw_max[k])
+                    macro(f"RwMaxNmae{K}", rn)
+                    rn_cell = f"\\textbf{{{rn}}}" if rw_max[k] > 0.05 else rn
+                else:
+                    rn_cell = "--"
+                prix_row += f" & {rn_cell}"
+            prix_row += " \\\\"
+            prix_tex_rows.append(prix_row)
     if "spline" in off_times and "sigma" in off_times:
         macro(
             "SplineVsSigmaOfflineTimeX",
@@ -1304,9 +1381,33 @@ def fss_tables(d, d_online=None, net_runs=None):
         tabular(fss_colspec, fss_header + "\n".join(tex_rows) + "\n"),
     )
     if prix_tex_rows:
+        prix_online_span = (4 if has_net else 2) + (1 if has_gpu else 0)
+        prix_online_end = 3 + prix_online_span
+        prix_gpu_hdr = (
+            f"\\textbf{{{gpu_label(gpu_on)} (s)}} & " if has_gpu else ""
+        )
+        n_r = 2 + prix_online_span + (2 if rw_max else 1)
+        prix_colspec = "@{}l" + "r" * n_r + "@{}"
+        tail_top = "& & \\\\" if rw_max else "& \\\\"
+        mae_hdr = (
+            r"\textbf{Synth.\ MAE} & \textbf{Real NMAE} \\"
+            if rw_max
+            else r"\textbf{Block MAE} \\"
+        )
+        prix_header = (
+            r" & \multicolumn{2}{c}{\textbf{Offline}} & "
+            f"\\multicolumn{{{prix_online_span}}}{{c}}{{\\textbf{{Online}}}} "
+            f"{tail_top}\n"
+            f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{prix_online_end}}}\n"
+            r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
+            r"\textbf{Rounds} & \textbf{Comm (MB)} & "
+            f"{net_hdr}{prix_gpu_hdr}{mae_hdr}\n\\midrule\n"
+        )
         write(
             os.path.join(TABLES, "prix_bert_base.tex"),
-            tabular(fss_colspec, fss_header + "\n".join(prix_tex_rows) + "\n"),
+            tabular(
+                prix_colspec, prix_header + "\n".join(prix_tex_rows) + "\n"
+            ),
         )
     # docs/benchmarks.md block
     desc = {
@@ -1725,6 +1826,30 @@ def fss_ablation_table(d):
         if se.get("key_bytes_1p_l128") and se_sig.get("key_bytes_1p_l128"):
             k_r = se["key_bytes_1p_l128"] / se_sig["key_bytes_1p_l128"]
             macro("SplineProbVsSigmaProbKeyPct", f"{100 * (1 - k_r):.0f}")
+
+    cg = _bb_m("curl_gmw")
+    cp = _bb_m("curl_prob")
+    st_ab = _bb_m("step")
+    if cg:
+        if _blk_rds(cg) is not None:
+            macro("AblCurlGmwRounds", f"{int(_blk_rds(cg))}")
+        if cg.get("online_bytes_1p") is not None:
+            macro("AblCurlGmwOnlineMB", f"{cg['online_bytes_1p'] / 1e6:.1f}")
+        if cg.get("mae") is not None:
+            macro("AblCurlGmwMAE", f"{cg['mae']:.5f}")
+        if st_ab and st_ab.get("online_bytes_1p"):
+            macro(
+                "AblCurlGmwVsStepOnlineX",
+                f"{cg['online_bytes_1p'] / st_ab['online_bytes_1p']:.2f}",
+            )
+    if cp:
+        if cp.get("mae") is not None:
+            macro("AblCurlProbMAE", f"{cp['mae']:.5f}")
+        if st_ab and st_ab.get("mae"):
+            macro(
+                "AblCurlProbVsStepMaeX",
+                f"{cp['mae'] / st_ab['mae']:.0f}",
+            )
 
     header = (
         r"\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & "
@@ -4143,6 +4268,64 @@ def main(argv=None):
             "--variants <sweep>",
             pareto_gpu_d,
         )
+    rw_pareto_d = load("real_weights_pareto_cpu.json")
+    if rw_pareto_d:
+        rw_p_entries = [
+            (f"{m}:{v}", r.get("_env") or env_of(rw_pareto_d))
+            for m, layers in rw_pareto_d.items()
+            if not m.startswith("_") and isinstance(layers, dict)
+            for e in layers.values()
+            if isinstance(e, dict)
+            for v, r in e.get("variants", {}).items()
+        ]
+        if guard("fig:pareto (real weights)", rw_p_entries):
+            prov_row(
+                "fig:pareto (Qwen3 L6)",
+                "real_weights.py --models qwen3_06b --variants <sweep>",
+                rw_pareto_d,
+                entries=rw_p_entries,
+            )
+            q6 = (
+                (rw_pareto_d.get("qwen3_06b") or {})
+                .get("6", {})
+                .get("variants", {})
+            )
+            curl_nmaes = [
+                float(r["nmae"])
+                for k, r in q6.items()
+                if (k == "curl" or k.startswith("curl@"))
+                and isinstance(r, dict)
+                and r.get("nmae") is not None
+            ]
+            step_nmaes = [
+                float(r["nmae"])
+                for k, r in q6.items()
+                if (k == "step" or k.startswith("step@"))
+                and isinstance(r, dict)
+                and r.get("nmae") is not None
+            ]
+            if curl_nmaes:
+                macro("RwParetoQwenCurlMinNmae", f"{min(curl_nmaes):.2f}")
+                macro("RwParetoQwenCurlMaxNmae", f"{max(curl_nmaes):.2f}")
+            if step_nmaes:
+                macro("RwParetoQwenStepMinNmae", f"{min(step_nmaes):.4f}")
+                macro("RwParetoQwenStepMaxNmae", f"{max(step_nmaes):.4f}")
+            st0 = q6.get("step")
+            c3 = q6.get("curl@+3")
+            if isinstance(st0, dict) and isinstance(c3, dict):
+                if st0.get("time_s") is not None:
+                    macro("RwParetoQwenStepDefaultS", f"{st0['time_s']:.1f}")
+                if st0.get("nmae") is not None:
+                    macro("RwParetoQwenStepDefaultNmae", f"{st0['nmae']:.4f}")
+                if c3.get("time_s") is not None:
+                    macro("RwParetoQwenCurlMaxResS", f"{c3['time_s']:.1f}")
+                if c3.get("nmae") is not None:
+                    macro("RwParetoQwenCurlMaxResNmae", f"{c3['nmae']:.2f}")
+                if st0.get("nmae") and c3.get("nmae"):
+                    macro(
+                        "RwParetoQwenCurlMaxResVsStepX",
+                        f"{c3['nmae'] / st0['nmae']:.0f}",
+                    )
     audit_macros()
     write_macros()
     write_provenance()

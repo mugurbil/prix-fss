@@ -457,51 +457,19 @@ Every table, figure, and macro is generated programmatically by \texttt{benchmar
 
 \subsection{Compiler Speedup: PriX vs.\ PyTorch CrypTen, Curl, and SHAFT}
 \label{sec:eval_crypten}
-To measure the end-to-end gain of XLA span fusion, pruned upper-triangular limb GEMMs, and 2-round comparisons over eager PyTorch MPC, Table~\ref{tab:crypten_llm}, Figure~\ref{fig:crypten}, and Table~\ref{tab:crypten_ops} compare PriX's \texttt{\_prob} presets (online replay, interactive $\mathsf{TruncPr}$) against PyTorch CrypTen/Curl/SHAFT (inline \texttt{TFP}) across five Transformer architectures ($L = 16$) and ten elementary operators across all four non-FSS protocol families.
-
-\begin{table}[t]
-\centering
-\caption{Transformer block latency across four non-FSS protocol families ($L = 16$, 2 parties, CPU): PyTorch CrypTen/Curl/SHAFT (ms, inline \texttt{TFP}) vs.\ PriX's \texttt{\_prob} online phase (ms, speedup). $^*$PyTorch \texttt{poly} runs an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}; PyTorch \texttt{shaft} and \texttt{crypten} use 0-round local CrypTen truncation, which PriX upgrades to 1-round interactive $\mathsf{TruncPr}$.}
-\label{tab:crypten_llm}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrrrrrr@{}}
-\toprule
- & \multicolumn{2}{c}{\textbf{Curl}} & \multicolumn{2}{c}{\textbf{SHAFT}} & \multicolumn{2}{c}{\textbf{Poly$^*$}} & \multicolumn{2}{c}{\textbf{CrypTen}} \\
-\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
-\textbf{Model} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} \\
-\midrule
-\resrows{cpu_llm}{9}\\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
+To measure the end-to-end gain of XLA span fusion, pruned upper-triangular limb GEMMs, and 2-round comparisons over eager PyTorch MPC, Figure~\ref{fig:crypten} (full latencies in Appendix~\ref{app:tables}, Tables~\ref{tab:crypten_llm}--\ref{tab:crypten_ops}) compares PriX's \texttt{\_prob} presets (online replay) against PyTorch CrypTen/Curl/SHAFT (inline \texttt{TFP}) across five Transformer architectures ($L = 16$) and ten elementary operators across all four non-FSS protocol families. PyTorch \texttt{curl} and \texttt{poly} (\texttt{Poly*}, an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}) already use 1-round interactive $\mathsf{TruncPr}$, whereas PyTorch \texttt{shaft} and \texttt{crypten} rely on 0-round local CrypTen share truncation; PriX \textbf{unconditionally rejects} local truncation (\S\ref{sec:protocols}, \S\ref{sec:security}) and upgrades \texttt{shaft} and \texttt{crypten} to 1-round interactive $\mathsf{TruncPr}$ (which realizes Curl's cutoff-revealing functionality).
 
 \begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig3_crypten_speedup}
-\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across five Transformer blocks and ten elementary operators across all four non-FSS protocol families (geometric mean dashed).}
+\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across (a)~five Transformer blocks ($L = 16$) and (b)~ten elementary operators across all four non-FSS protocol families (geometric mean dashed; dotted line marks $1\times$). PriX unconditionally refuses CrypTen's insecure 0-round local truncation and upgrades PyTorch \texttt{shaft} and \texttt{crypten} to 1-round interactive $\mathsf{TruncPr}$ (Curl's cutoff-revealing functionality). $^*$PyTorch \texttt{poly} uses an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}.}
 \label{fig:crypten}
 \end{figure}
-
-\begin{table}[t]
-\centering
-\caption{Elementary MPC operator latencies (ms, PyTorch / \textbf{PriX (speedup)}, 2 parties, CPU) across all four non-FSS protocol families.}
-\label{tab:crypten_ops}
-\resizebox{\textwidth}{!}{%
-\begin{tabular}{@{}lrrrr@{}}
-\toprule
-\textbf{Operator} & \textbf{Curl} & \textbf{SHAFT} & \textbf{Poly$^*$} & \textbf{CrypTen} \\
-\midrule
-\resrows{cpu_ops}{5}\\
-\bottomrule
-\end{tabular}%
-}
-\end{table}
 
 PriX outperforms PyTorch CrypTen/Curl/SHAFT on \res{cpuNumFaster} of \res{cpuNumConfigs} benchmarked CPU configurations:
 \begin{itemize}[leftmargin=1.6em]
     \item \textbf{Transformer blocks:} \textbf{\res{cpuLlmSpeedupGeomean}$\times$} geometric-mean speedup across all 20 model--protocol pairs (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$), reaching \textbf{\res{cpuSpCurlGPT}$\times$} on GPT-2 Curl ($\res{cpuCryptenCurlGPT}\,\text{ms} \to \res{cpuPrixCurlGPT}\,\text{ms}$), \textbf{\res{cpuSpCurlBertBase}$\times$} on BERT-base Curl ($\res{cpuCryptenCurlBertBase}\,\text{ms} \to \res{cpuPrixCurlBertBase}\,\text{ms}$), and \textbf{\res{cpuSpCurlLlama}$\times$} on Llama-768 Curl.
-    \item \textbf{Elementary operators:} \textbf{\res{cpuOpsSpeedupGeomean}$\times$} geometric-mean speedup (up to \res{cpuOpsSpeedupMax}$\times$), including \res{cpuSpCurlMatMul}$\times$ on $128\times 128$ private MatMul (10 pruned limbs vs.\ 16 eager PyTorch GEMMs), \res{cpuSpCurlGeLU}$\times$ on GeLU, \res{cpuSpCurlInvSqrt}$\times$ on $x^{-1/2}$, and \res{cpuSpCurlSoftmax}$\times$ on Softmax.
+    \item \textbf{Elementary operators:} \textbf{\res{cpuOpsSpeedupGeomean}$\times$} geometric-mean speedup (up to \res{cpuOpsSpeedupMax}$\times$), including \res{cpuSpCurlMatMul}$\times$ on $128\times 128$ private MatMul (10 pruned limbs vs.\ 16 eager PyTorch GEMMs), \res{cpuSpCurlGeLU}$\times$ on GeLU, \res{cpuSpCurlInvSqrt}$\times$ on $x^{-1/2}$, and \res{cpuSpCurlSoftmax}$\times$ on Softmax. Every $<1\times$ point in Figure~\ref{fig:crypten}(b) (e.g.\ \texttt{Exp}, \texttt{InvSqrt}, \texttt{LayerNorm}) occurs exclusively under \texttt{shaft} and \texttt{crypten}, where PriX pays the extra interactive $\mathsf{TruncPr}$ round on small isolated tensors rather than permitting insecure 0-round local truncation---whereas on full Transformer blocks (Figure~\ref{fig:crypten}(a)), XLA fusion and pruned limb GEMMs overcome that extra round on every benchmarked model--protocol pair (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$).
     \item \textbf{Controlled equal-round, inline-to-inline check:} To separate XLA compilation from both pre-recorded replay and 2-round $\Pi_{\mathsf{Cmp}}$, Table~\ref{tab:decomp} isolates \texttt{curl\_gmw} (8-round GMW, inline randomness generation) against official PyTorch Curl on BERT-base: PriX remains \textbf{\res{SysDecompCurlImplCpuX}$\times$} faster total (\res{SysDecompCurlImplCpuOnlineX}$\times$ online-only) at matched protocol math, with 2-round $\Pi_{\mathsf{Cmp}}$ adding a further \res{SysDecompCurlCmpRoundsX}$\times$ round reduction.
 \end{itemize}
 
@@ -521,54 +489,40 @@ Against PyTorch Curl and SHAFT on 1-block BERT-base ($L = 16$), compiled XLA exe
 
 \subsection{Nine Protocol Families on One Substrate}
 \label{sec:eval_protocols}
-Holding the compiler, $\Zring$ ($f=16$) representation, AES-128 MMO PRG, and dealer fixed, Table~\ref{tab:cost}, Figure~\ref{fig:tradeoff}, Figure~\ref{fig:pareto}, and Figure~\ref{fig:trunc_prob} compare all nine built-in presets on one 12-head BERT-base block ($d=768, L=128$) across offline generation, LAN, WAN, resolution sweeps, and the standard-vs.-$\mathsf{TruncPr}$ truncation axis.
+Holding the compiler, $\Zring$ ($f=16$) representation, AES-128 MMO PRG, and dealer fixed, Table~\ref{tab:cost}, Figure~\ref{fig:pareto}, and Figure~\ref{fig:trunc_prob} (with round/key scatter and LAN/WAN bar breakdowns in Figure~\ref{fig:tradeoff}, Appendix~\ref{app:tables}) compare all nine built-in presets on one 12-head BERT-base block ($d=768, L=128$) across offline generation, LAN, WAN, resolution sweeps, and the standard-vs.-$\mathsf{TruncPr}$ truncation axis.
 
 \begin{table}[t]
 \centering
-\caption{All nine protocol presets on one BERT-base block ($d = 768, L = 128$, 2 parties, $\Zring, f = 16$): offline per-party key size ($\lambda = 128$) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, and block MAE.}
+\caption{All nine protocol presets on one BERT-base block ($d = 768, L = 128$, 2 parties, $\Zring, f = 16$): offline per-party key size ($\lambda = 128$) and CPU generation/staging time (\texttt{dealer.record}), pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, synthetic BERT-base block MAE (\textbf{Synth.\ MAE}), and worst Layer-6 normalized MAE across five released Hugging Face checkpoints (\textbf{Real NMAE}: Qwen3-0.6B, SmolLM2-135M, Gemma~3-270M, Gemma~2-2B, and ViT-B/16; bold $> 0.05$).}
 \label{tab:cost}
 \restable{\textwidth}{prix_bert_base}
 \end{table}
 
 \begin{figure}[t]
 \centering
-\resfig{\textwidth}{fig_prix_tradeoff}
-\caption{BERT-base block ($L = 128$) across PriX's nine built-in presets: block error vs.\ rounds (top left) and per-party key size (bottom left), alongside pre-recorded online latency over LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s), ordered fastest-first per link.}
-\label{fig:tradeoff}
-\end{figure}
-
-\begin{figure}[t]
-\centering
-\resfig{\textwidth}{fig_prix_pareto}
-\caption{Resolution sweeps across $2^r\times$ table bins or pieces on BERT-base ($L = 128$) for PriX's nine built-in presets: FSS presets (left) and non-FSS $N$-party presets (right), with large filled markers at defaults.}
+\resfig{0.98\textwidth}{fig_prix_pareto}
+\caption{Combined 9-preset resolution sweeps ($2^r\times$ table bins or pieces, large filled markers at defaults): (a)~synthetic unit-scale BERT-base ($L = 128$, $N(0,1)$ inputs), and (b)~a real released checkpoint (Qwen3-0.6B Layer~6, $L = 128$), showing \texttt{step} and \texttt{curl} $2^r\times$ sweeps alongside fixed FSS and non-FSS defaults (shaded region $> 0.05$ NMAE marks failure).}
 \label{fig:pareto}
 \end{figure}
 
 \begin{figure}[t]
 \centering
-\resfig{\textwidth}{fig_prix_trunc_prob}
+\resfig{0.90\textwidth}{fig_prix_trunc_prob}
 \caption{Cost of the standard interactive truncation functionality ($\Pi^{\text{ARS}}$ / $\Pi_{\mathsf{Trunc}}$, filled) vs.\ cutoff-revealing $\mathsf{TruncPr}$ (\texttt{\_prob}, open) on BERT-base ($L = 128$) across PriX's nine built-in presets. $^*$\texttt{fusefss\_prob} also enables local gate/product shifts; $^\dagger$also switches LUT indexing to $\mathsf{TruncPr}$ (\texttt{step\_prob} keeps exact indexing).}
 \label{fig:trunc_prob}
 \end{figure}
 
 Putting all nine families on one substrate clarifies the systems trade-offs immediately:
 \begin{itemize}[leftmargin=1.6em]
-    \item \textbf{2-party FSS vs.\ $N$-party non-FSS.} Among the four 2PC FSS presets, \texttt{grotto} achieves the lowest LAN latency (\res{NetGrottoLanS}~s) and block error (\res{BertBaseGrottoBlockMAE}) in \res{BertBaseGrottoBlockRounds} rounds (\res{BertBaseGrottoBlockKeyGB}~GB keys), while \texttt{fusefss} uses the fewest rounds (\res{BertBaseFusefssBlockRounds}) and lowest WAN latency (\res{NetFuseFSSWanS}~s) at \res{BertBaseFusefssBlockKeyGB}~GB keys per block. Among $N$-party presets without FSS, \texttt{step} runs in \res{BertBaseStepBlockRounds} rounds and \res{NetPriXStepLanS}~s LAN (\res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl}), while \texttt{curl} minimizes offline storage (\res{BertBaseCurlBlockKeyGB}~GB/block).
-    \item \textbf{Resolution sweeps and truncation sensitivity.} Figures~\ref{fig:pareto} and~\ref{fig:trunc_prob} show that rounds and online bytes stay fixed across resolution sweeps (trading offline/compute time for error), while upgrading from cutoff-revealing $\mathsf{TruncPr}$ to standard deterministic truncation adds modest key/round overhead that stays clearly priced per preset.
-    \item \textbf{End-to-end non-colluding dealer pipeline.} Table~\ref{tab:dealer} measures the full online/offline dealer path on \texttt{bert\_base}: masked-weight setup is a fixed 57~MB one-time cost, while \texttt{sigma} generates a single-use query bundle in \res{BertBaseSigmaBlockOfflineS}~s (\res{BertBaseSigmaShippedMB}~MB shipped), streams in \res{BertBaseSigmaDealerRecvS}~s, and executes online in \res{BertBaseSigmaDealerOnlineS}~s.
+    \item \textbf{2-party FSS vs.\ $N$-party non-FSS.} Among the four 2PC FSS presets, \texttt{grotto} achieves the lowest LAN latency (\res{NetGrottoLanS}~s) and block error (\res{BertBaseGrottoBlockMAE}) in \res{BertBaseGrottoBlockRounds} rounds (\res{BertBaseGrottoBlockKeyGB}~GB keys), while \texttt{fusefss} uses the fewest rounds (\res{BertBaseFusefssBlockRounds}) and lowest WAN latency (\res{NetFuseFSSWanS}~s) at \res{BertBaseFusefssBlockKeyGB}~GB keys per block. Among $N$-party presets without FSS, \texttt{step} runs in \res{BertBaseStepBlockRounds} rounds and \res{NetPriXStepLanS}~s LAN---faster on LAN and inline CPU time (Fig.~\ref{fig:pareto}(a)) than \texttt{wave}, \texttt{sigma}, and \texttt{fusefss} with the smallest real-checkpoint-safe keys (\res{BertBaseStepBlockKeyGB}~GB)---and achieves \res{StepVsCurlMaeX}$\times$ lower synthetic block MAE than \texttt{curl} (\res{BertBaseCurlBlockKeyGB}~GB/block). Crucially, \texttt{curl} only looks close to \texttt{step} on synthetic BERT-base for two reasons: (i)~inside PriX it borrows \texttt{step}'s 2-round $\Pi_{\mathsf{Cmp}}$ and deterministic $\Pi_{\mathsf{Trunc}}$/exact indexing (upstream \texttt{curl\_gmw} uses \res{AblCurlGmwRounds} rounds and \res{AblCurlGmwVsStepOnlineX}$\times$ more online traffic than \texttt{step}, while \texttt{curl\_prob} degrades \res{AblCurlProbVsStepMaeX}$\times$ in MAE), and (ii)~unit-scale $N(0,1)$ inputs stay inside Curl's narrow hard-coded LUT bounds. Across five released Hugging Face checkpoints (Table~\ref{tab:cost}), \texttt{step} is the \emph{only} $N$-party non-FSS preset that remains accurate (worst Layer-6 NMAE \res{RwMaxNmaeStep} vs.\ \res{RwMaxNmaeCurl} for \texttt{curl}), and on Qwen3-0.6B Layer~6 (Fig.~\ref{fig:pareto}(b)) scaling \texttt{curl}'s tables $16\times$ still leaves it flat at \res{RwParetoQwenCurlMaxResNmae} NMAE at \res{RwParetoQwenCurlMaxResS}~s (\res{RwParetoQwenCurlMaxResVsStepX}$\times$ worse than \texttt{step}'s \res{RwParetoQwenStepDefaultNmae} NMAE at \res{RwParetoQwenStepDefaultS}~s).
+    \item \textbf{Resolution sweeps and truncation sensitivity.} Figures~\ref{fig:pareto} and~\ref{fig:trunc_prob} show that rounds and online bytes stay fixed across resolution sweeps (trading offline/compute time for error when the protocol's approximation domain covers real activations), while upgrading from cutoff-revealing $\mathsf{TruncPr}$ to standard deterministic truncation adds modest key/round overhead that stays clearly priced per preset.
+    \item \textbf{End-to-end non-colluding dealer pipeline.} Figure~\ref{fig:systems}(a) (detailed in Table~\ref{tab:dealer}, Appendix~\ref{app:tables}) measures the full online/offline dealer path on \texttt{bert\_base}: masked-weight setup is a fixed 57~MB one-time cost, while \texttt{sigma} generates a single-use query bundle in \res{BertBaseSigmaBlockOfflineS}~s (\res{BertBaseSigmaShippedMB}~MB shipped), streams in \res{BertBaseSigmaDealerRecvS}~s, and executes online in \res{BertBaseSigmaDealerOnlineS}~s.
 \end{itemize}
-
-\begin{table}[t]
-\centering
-\caption{End-to-end non-colluding dealer preprocessing and online execution per BERT-base block ($L = 128$, CPU): dealer generation time, per-party shipped query bundle, one-time masked-weight setup, receive time, and online execution.}
-\label{tab:dealer}
-\restable{0.85\textwidth}{prix_dealer}
-\end{table}
 
 \subsection{Cross-Hardware Backends and XLA Compilation Caching}
 \label{sec:eval_hardware}
 Table~\ref{tab:hardware} evaluates PriX's bit-exact $\Zring$ ring matrix multiplications (against \texttt{float32} plaintext) and end-to-end 2PC Transformer block latency across hardware backends, including heterogeneous multi-party sessions (e.g.\ \texttt{[device, "cpu"]}) where parties automatically negotiate compatible \texttt{chacha12} streams.
-Table~\ref{tab:compile} measures cold XLA compilation against persistent compilation caching (\texttt{\textasciitilde/.cache/prix/jax}) across presets and sequence lengths, showing how cached XLA artifacts eliminate repeated compilation latency across subsequent invocations.
+Figure~\ref{fig:systems}(b) (and Table~\ref{tab:compile} in Appendix~\ref{app:tables}) measures cold XLA compilation against persistent compilation caching (\texttt{\textasciitilde/.cache/prix/jax}) across presets and sequence lengths, showing how cached XLA artifacts eliminate repeated compilation latency across subsequent invocations.
 
 \begin{table}[t]
 \centering
@@ -577,34 +531,27 @@ Table~\ref{tab:compile} measures cold XLA compilation against persistent compila
 \restable{\textwidth}{hardware}
 \end{table}
 
-\begin{table}[t]
+\begin{figure}[t]
 \centering
-\caption{XLA cold compilation vs.\ persistent cache startup (\texttt{\textasciitilde/.cache/prix/jax}) and steady-state block latency across presets and model sizes.}
-\label{tab:compile}
-\restable{\textwidth}{prix_compile}
-\end{table}
+\resfig{0.98\textwidth}{fig_prix_systems}
+\caption{End-to-end systems overheads on CPU: (a)~non-colluding dealer pipeline per BERT-base block ($L = 128$, one-time 57~MB masked-weight setup omitted), showing dealer generation, TCP bundle transfer, and online execution annotated with total latency and shipped bundle size; (b)~cold XLA compilation vs.\ persistent cache startup (\texttt{\textasciitilde/.cache/prix/jax}) and steady-state block latency.}
+\label{fig:systems}
+\end{figure}
 
 \subsection{Throughput, KV-Cached Decoding, and Private LoRA Fine-Tuning}
 \label{sec:eval_scaling}
-Tables~\ref{tab:throughput_prefill}--\ref{tab:training_finetune} evaluate full-lifecycle workloads with inline PRG dealer generation included:
+Figure~\ref{fig:throughput} and Table~\ref{tab:training_finetune} (with full summary tables in Appendix~\ref{app:tables}, Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode}) evaluate full-lifecycle workloads with inline PRG dealer generation included:
 \begin{itemize}[leftmargin=1.6em]
-    \item \textbf{Sustained prefill and KV-cached autoregressive decode (Tables~\ref{tab:throughput_prefill}--\ref{tab:throughput_decode}).} Under \texttt{step}, batching ($B$) amortizes WAN RTTs (\res{TputPreBertBaseStepWanBatchX}$\times$ on BERT-base prefill; \res{TputDecSmollmTwoBlockStepWanBatchX}$\times$ on SmolLM2 KV-cached decode), while micro-batch pipelining ($M > 1$) overlaps XLA compute with asynchronous collectives once link bandwidth saturates, reaching \res{TputPreBertBaseStepLanPeakTokMin} / \res{TputPreBertBaseStepWanPeakTokMin}~tok/min on BERT-base prefill (LAN / WAN) and \res{TputDecSmollmTwoBlockStepLanPeakTokMin} / \res{TputDecSmollmTwoBlockStepWanPeakTokMin}~tok/min on SmolLM2 block decode (LAN / WAN).
-    \item \textbf{Private LoRA vs.\ full Transformer fine-tuning (Table~\ref{tab:training_finetune}).} On \res{FtModel} over \res{FtNet} across distinct presets without changing a line of training code, private LoRA matches plaintext accuracy identically (\res{FtStepLoraAcc}\% across \texttt{sigma} and \texttt{step}) while cutting online traffic \res{FtStepLoraVsFullOnlineX}$\times$ vs.\ full fine-tuning under \texttt{step} (reaching \res{FtStepLoraTokMin}~tok/min). Full fine-tuning exposes the impact of table resolution under momentum: \texttt{step} matches plaintext (\res{FtStepFullAcc}\%), whereas \texttt{sigma}'s coarser point-sampled tables drop to \res{FtSigmaFullAcc}\%. Meanwhile, \texttt{step} demonstrates the $N$-party key--round trade-off directly inside training, using \res{FtSigmaVsStepKeyX}$\times$ smaller keys (\res{FtStepLoraKeyGB}~GB vs.\ \res{FtSigmaLoraKeyGB}~GB/step) with \res{FtStepVsSigmaOnlineX}$\times$ the online bytes of \texttt{sigma} at \res{FtStepLoraRounds} vs.\ \res{FtSigmaLoraRounds} rounds.
+    \item \textbf{Sustained prefill and KV-cached autoregressive decode (Figure~\ref{fig:throughput}).} Under \texttt{step}, batching ($B$) amortizes WAN RTTs (\res{TputPreBertBaseStepWanBatchX}$\times$ unpipelined on BERT-base prefill; \res{TputDecSmollmTwoBlockStepWanBatchX}$\times$ on SmolLM2 KV-cached decode), while micro-batch pipelining ($M > 1$) overlaps XLA compute with asynchronous collectives once link bandwidth saturates, reaching \res{TputPreBertBaseStepLanPeakTokMin} / \res{TputPreBertBaseStepWanPeakTokMin}~tok/min on BERT-base prefill (LAN / WAN) and \res{TputDecSmollmTwoBlockStepLanPeakTokMin} / \res{TputDecSmollmTwoBlockStepWanPeakTokMin}~tok/min on SmolLM2 block decode (LAN / WAN).
+    \item \textbf{Private LoRA vs.\ full Transformer fine-tuning (Table~\ref{tab:training_finetune}).} On \res{FtModel} over \res{FtNet} across distinct presets without changing a line of training code, private LoRA matches plaintext accuracy identically (\res{FtStepLoraAcc}\% across \texttt{sigma} and \texttt{step}) with comparable online traffic (\res{FtStepLoraVsFullOnlineX}$\times$ full fine-tuning under \texttt{step}) and a \res{FtStepLoraPipeX}$\times$ micro-batch pipelining speedup (reaching \res{FtStepLoraTokMin}~tok/min). Full fine-tuning exposes the impact of table resolution under momentum: \texttt{step} matches plaintext (\res{FtStepFullAcc}\%), whereas \texttt{sigma}'s coarser point-sampled tables drop to \res{FtSigmaFullAcc}\%. Meanwhile, \texttt{step} demonstrates the $N$-party key--round trade-off directly inside training, using \res{FtSigmaVsStepKeyX}$\times$ smaller keys (\res{FtStepLoraKeyGB}~GB vs.\ \res{FtSigmaLoraKeyGB}~GB/step) with \res{FtStepVsSigmaOnlineX}$\times$ the online bytes of \texttt{sigma} at \res{FtStepLoraRounds} vs.\ \res{FtSigmaLoraRounds} rounds.
 \end{itemize}
 
-\begin{table}[t]
+\begin{figure}[t]
 \centering
-\caption{Sustained prefill throughput (\texttt{step}, 2 parties, inline dealer generation) across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links.}
-\label{tab:throughput_prefill}
-\restable{\textwidth}{prix_throughput_prefill}
-\end{table}
-
-\begin{table}[t]
-\centering
-\caption{Sustained KV-cached autoregressive decode throughput (\texttt{step}, 2 parties, inline dealer generation) across $(B, M)$ configurations and emulated LAN/WAN links.}
-\label{tab:throughput_decode}
-\restable{\textwidth}{prix_throughput_decode}
-\end{table}
+\resfig{0.98\textwidth}{fig_prix_throughput}
+\caption{Sustained throughput scaling under \texttt{step} (2 parties, inline dealer generation): (a)~prefill throughput ($L = 64$) across batch sizes $B$ on LAN and WAN, highlighting micro-batch pipelining gains ($M > 1$) over unpipelined $M = 1$ WAN execution (dotted/shaded); (b)~KV-cached autoregressive decode throughput ($64 + 16$ tokens, log scale).}
+\label{fig:throughput}
+\end{figure}
 
 \begin{table}[t]
 \centering
@@ -633,7 +580,7 @@ To prevent silent security regressions in research prototypes and benchmarks, \t
 \paragraph{Limitations.}
 \begin{itemize}[leftmargin=1.6em]
     \item \textbf{Semi-honest security with a non-colluding dealer.} PriX is a research prototype and does not protect against malicious deviations or dealer collusion (its optional transcript/Beaver consistency checks are debugging aids, not active security~\cite{shark2025,lightshark2026}, nor VOLE-authenticated two-server DPF verification~\cite{mouris2026paras}).
-    \item \textbf{Per-query preprocessing bandwidth.} Single-use Beaver triples and FSS keys require streaming gigabytes of correlated randomness per Transformer inference (Table~\ref{tab:dealer}); dealer-free HE--MPC stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} trade higher online compute to eliminate the dealer (PriX's \texttt{mpc.he\_linear} covers linear layers only).
+    \item \textbf{Per-query preprocessing bandwidth.} Single-use Beaver triples and FSS keys require streaming gigabytes of correlated randomness per Transformer inference (Figure~\ref{fig:systems}(a), Table~\ref{tab:dealer}); dealer-free HE--MPC stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} trade higher online compute to eliminate the dealer (PriX's \texttt{mpc.he\_linear} covers linear layers only).
     \item \textbf{Unchecked runtime input domains and static XLA shapes.} Bounded LUTs and piecewise gates degrade silently outside their documented domains, requiring offline calibration (\texttt{calibrate\_norm\_prescale}, \texttt{calibrate\_activation\_range}), which reveals one public integer bound per layer. XLA compiles per static tensor shape, so variable sequence lengths benefit from power-of-two padding buckets.
     \item \textbf{Evaluation scope.} The uniform multi-preset benchmark suite reported in this paper targets CPU and emulated LAN/WAN links; multi-chip GPU/TPU GSPMD sharding is implemented, verified by unit/parity tests, and documented in the repository, while multi-host accelerator cluster sweeps remain future work.
 \end{itemize}
@@ -649,10 +596,86 @@ PriX bridges these worlds by keeping secret-shared computation directly inside J
 
 PriX is open source under the MIT license (\url{https://github.com/mugurbil/prix}) and installable from PyPI as \texttt{prix-jax}.
 
-\clearpage
 {\sloppy
 \bibliographystyle{plain}
 \bibliography{references}
 }
+
+\clearpage
+\appendix
+
+%======================================================================
+\section{Detailed Benchmark Tables and Link Breakdowns}
+\label{app:tables}
+%======================================================================
+
+This appendix collects the complete latency, key-size, and link-breakdown tables summarized by the figures in \S\ref{sec:evaluation}.
+
+\begin{figure}[h]
+\centering
+\resfig{\textwidth}{fig_prix_tradeoff}
+\caption{BERT-base block ($L = 128$) across PriX's nine built-in presets: block error vs.\ rounds (top left) and per-party key size (bottom left), alongside pre-recorded online latency over LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s), ordered fastest-first per link.}
+\label{fig:tradeoff}
+\end{figure}
+
+\begin{table}[h]
+\centering
+\caption{Transformer block latency across four non-FSS protocol families ($L = 16$, 2 parties, CPU): PyTorch CrypTen/Curl/SHAFT (ms, inline \texttt{TFP}) vs.\ PriX's \texttt{\_prob} online phase (ms, speedup). $^*$PyTorch \texttt{poly} runs an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}; PyTorch \texttt{shaft} and \texttt{crypten} use 0-round local CrypTen truncation, which PriX upgrades to 1-round interactive $\mathsf{TruncPr}$.}
+\label{tab:crypten_llm}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{\textbf{Curl}} & \multicolumn{2}{c}{\textbf{SHAFT}} & \multicolumn{2}{c}{\textbf{Poly$^*$}} & \multicolumn{2}{c}{\textbf{CrypTen}} \\
+\cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7} \cmidrule(lr){8-9}
+\textbf{Model} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} & \textbf{PyTorch} & \textbf{PriX (sp.)} \\
+\midrule
+\resrows{cpu_llm}{9}\\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Elementary MPC operator latencies (ms, PyTorch / \textbf{PriX (speedup)}, 2 parties, CPU) across all four non-FSS protocol families.}
+\label{tab:crypten_ops}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Operator} & \textbf{Curl} & \textbf{SHAFT} & \textbf{Poly$^*$} & \textbf{CrypTen} \\
+\midrule
+\resrows{cpu_ops}{5}\\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{End-to-end non-colluding dealer preprocessing and online execution per BERT-base block ($L = 128$, CPU): dealer generation time, per-party shipped query bundle, one-time masked-weight setup, receive time, and online execution.}
+\label{tab:dealer}
+\restable{0.85\textwidth}{prix_dealer}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{XLA cold compilation vs.\ persistent cache startup (\texttt{\textasciitilde/.cache/prix/jax}) and steady-state block latency across presets and model sizes.}
+\label{tab:compile}
+\restable{\textwidth}{prix_compile}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Sustained prefill throughput (\texttt{step}, 2 parties, inline dealer generation) across batch sizes $B$, micro-batch pipeline depths $M$, and emulated LAN/WAN links.}
+\label{tab:throughput_prefill}
+\restable{\textwidth}{prix_throughput_prefill}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Sustained KV-cached autoregressive decode throughput (\texttt{step}, 2 parties, inline dealer generation) across $(B, M)$ configurations and emulated LAN/WAN links.}
+\label{tab:throughput_decode}
+\restable{\textwidth}{prix_throughput_decode}
+\end{table}
 
 \end{document}

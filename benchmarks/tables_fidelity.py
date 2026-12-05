@@ -1205,17 +1205,21 @@ def _fmt_split_time(rec, dev):
     )
 
 
-def _fmt_rec_cells(rec):
+def _fmt_rec_cells(rec, include_gpu=True):
     tex = rec.get("tex") or {}
     mae = rec.get("mae")
-    return (
+    cells = [
         f"{int(rec['rounds']):,}" if rec.get("rounds") else "--",
         _fmt_bytes(rec.get("online")),
         tex.get("key") or _fmt_bytes(rec.get("key") or None),
         _fmt_split_time(rec, "cpu"),
-        _fmt_split_time(rec, "gpu"),
-        tex.get("mae") or (f"${texsci(mae)}$" if mae is not None else "--"),
+    ]
+    if include_gpu:
+        cells.append(_fmt_split_time(rec, "gpu"))
+    cells.append(
+        tex.get("mae") or (f"${texsci(mae)}$" if mae is not None else "--")
     )
+    return tuple(cells)
 
 
 def _fmt_factor_cell(ratios, metric):
@@ -1240,17 +1244,24 @@ def decomp_external_rows(*docs, include_spline=True, **more_docs):
     The macros also carry the factors of each phase (`...CpuOnlineX`,
     `...CpuOfflineX`) wherever both systems of a step have that phase.
     """
+    blocks = decomp_blocks(*docs, include_spline=include_spline, **more_docs)
+    has_gpu = any(
+        rec.get("gpu") is not None for blk in blocks for _, rec in blk["rows"]
+    )
+    gpu_hdr = r"\textbf{GPU} & " if has_gpu else ""
+    row_metrics = [m for m, _ in DECOMP_METRICS if has_gpu or m != "gpu"]
     lines = [
         r"\textbf{Baseline} & \textbf{System / Factor} & \textbf{Rounds} & "
         r"\textbf{Online 1P} & \textbf{Key ($\lambda{=}128$)} & "
-        r"\textbf{CPU} & \textbf{GPU} & \textbf{MAE} \\",
+        rf"\textbf{{CPU}} & {gpu_hdr}\textbf{{MAE}} \\",
     ]
     macros = {}
-    for block in decomp_blocks(
-        *docs, include_spline=include_spline, **more_docs
-    ):
+    for block in blocks:
         ratios = decomp_ratios(block)
-        rows = [(name, *_fmt_rec_cells(rec)) for name, rec in block["rows"]]
+        rows = [
+            (name, *_fmt_rec_cells(rec, include_gpu=has_gpu))
+            for name, rec in block["rows"]
+        ]
         if len(block["factor_tex"]) == 1:
             factor_name = block["factor_tex"][0]
         else:
@@ -1258,7 +1269,7 @@ def decomp_external_rows(*docs, include_spline=True, **more_docs):
         rows.append(
             (
                 rf"\emph{{{factor_name}}}",
-                *(_fmt_factor_cell(ratios, m) for m, _ in DECOMP_METRICS),
+                *(_fmt_factor_cell(ratios, m) for m in row_metrics),
             )
         )
         for name, by_metric in ratios.items():
@@ -1278,8 +1289,9 @@ def decomp_external_rows(*docs, include_spline=True, **more_docs):
             f" & {' & '.join(rows[0])} \\\\"
         )
         lines.extend(f" & {' & '.join(row)} \\\\" for row in rows[1:])
+    colspec = "@{}llrrrrrr@{}" if has_gpu else "@{}llrrrrr@{}"
     tex = (
-        "\\begin{tabular}{@{}llrrrrrr@{}}\n\\toprule\n"
+        f"\\begin{{tabular}}{{{colspec}}}\n\\toprule\n"
         + "\n".join(lines)
         + "\n\\bottomrule\n\\end{tabular}\n"
     )
