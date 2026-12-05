@@ -135,7 +135,7 @@ So two rounds are not new in themselves. What is missing is the \emph{combinatio
 \centering
 \begin{tikzpicture}
 \begin{semilogyaxis}[
-    width=0.92\textwidth, height=7.4cm,
+    width=0.92\textwidth, height=7.8cm,
     xmin=0.5, xmax=8.7, ymin=18, ymax=7800,
     xtick={1,...,8},
     xlabel={Online rounds},
@@ -155,19 +155,19 @@ So two rounds are not new in themselves. What is missing is the \emph{combinatio
 \addplot[only marks, mark=triangle, mark size=3.4pt, thick, color=figamber] coordinates {(1,1179.8) (2,688.4)};
 \addlegendentry{FSS, $N = 2$ only}
 \node[font=\scriptsize, anchor=west] at (axis cs:2.12,5096) {Damg{\aa}rd et al.~\cite{damgard2026modulus}, $25.5\text{ B}$};
-\node[font=\scriptsize, anchor=west] at (axis cs:2.12,2832) {2-layer OTTT, $8.9\text{ B}$};
-\node[font=\scriptsize, anchor=west] at (axis cs:2.12,2160) {Zyskind et al.~\cite{zyskind2025high} ($+q$), $8.9\text{ B}$};
-\node[font=\scriptsize, anchor=west] at (axis cs:2.12,860) {$\Pi_{\mathsf{Cmp}}$, $9.1\text{ B}$};
-\node[font=\scriptsize, anchor=east] at (axis cs:1.88,553.8) {$\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, $9.8\text{ B}$};
-\node[font=\scriptsize, anchor=west] at (axis cs:3.12,112) {$\Pi^{(3)}_{\mathsf{Cmp}}$, $10.0\text{ B}$};
-\node[font=\scriptsize, anchor=south] at (axis cs:3,150) {1-level multi-in AND, $10.0\text{ B}$};
+\draw[thin, figamber!70, shorten <=3.5pt] (axis cs:2,2832) -- (axis cs:2.34,3050) node[font=\scriptsize, text=black, anchor=west, inner sep=1.5pt] {2-layer OTTT, $8.9\text{ B}$};
+\draw[thin, figamber!70, shorten <=3.5pt] (axis cs:2,2272.9) -- (axis cs:2.34,2050) node[font=\scriptsize, text=black, anchor=west, inner sep=1.5pt] {Zyskind et al.~\cite{zyskind2025high} ($+q$), $8.9\text{ B}$};
+\draw[thin, figblue!75, shorten <=3.5pt] (axis cs:2,840) -- (axis cs:2.42,930) node[font=\scriptsize, text=figblue, anchor=west, inner sep=1.5pt] {$\Pi_{\mathsf{Cmp}}$, $9.1\text{ B}$};
+\draw[thin, figamber!75, shorten <=4pt] (axis cs:2,688.4) -- (axis cs:2.42,645) node[font=\scriptsize, text=black, anchor=west, inner sep=1.5pt] {DPF, 1-bit + daBit, $8.1\text{ B}$};
+\draw[thin, figblue!75, shorten <=3.5pt] (axis cs:2,553.8) -- (axis cs:2.42,435) node[font=\scriptsize, text=figblue, anchor=west, inner sep=1.5pt] {$\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, $9.8\text{ B}$};
+\node[font=\scriptsize, text=figblue, anchor=west] at (axis cs:3.12,110) {$\Pi^{(3)}_{\mathsf{Cmp}}$, $10.0\text{ B}$};
+\node[font=\scriptsize, anchor=south] at (axis cs:3,152) {1-level multi-in AND, $10.0\text{ B}$};
 \node[font=\scriptsize, anchor=north] at (axis cs:4,45) {4-in AND, $11.6\text{ B}$};
 \node[font=\scriptsize, anchor=south] at (axis cs:5,215) {$\nu = 8$, $9.9\text{ B}$};
 \node[font=\scriptsize, anchor=south] at (axis cs:6,49) {$\nu = 4$, $12.6\text{ B}$};
 \node[font=\scriptsize, anchor=north] at (axis cs:7,36.5) {$\nu = 2$, $18.4\text{ B}$};
 \node[font=\scriptsize, anchor=south] at (axis cs:8,60) {$\nu = 1$, $29.6\text{ B}$};
-\node[font=\scriptsize, anchor=west] at (axis cs:1.12,1179.8) {DCF, $\Zring$ payload, $8.0\text{ B}$};
-\node[font=\scriptsize, anchor=north west] at (axis cs:2.08,655) {DPF, 1-bit + daBit, $8.1\text{ B}$};
+\node[font=\scriptsize, anchor=south west] at (axis cs:1.06,1200) {DCF, $\Zring$ payload, $8.0\text{ B}$};
 \draw[->, black!55] (axis cs:1,4000) -- (axis cs:1,7300) node[above, font=\scriptsize, black!70] {OTTT: $2^{51}\text{ B}$};
 \end{semilogyaxis}
 \end{tikzpicture}
