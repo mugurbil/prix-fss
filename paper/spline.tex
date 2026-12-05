@@ -18,7 +18,7 @@
 \makeatother
 
 \newif\ifanon
-\anontrue % Set \anontrue for double-blind USENIX Security submission; \anonfalse for camera-ready/ePrint
+\anonfalse % Set \anontrue for double-blind submission; \anonfalse for camera-ready/ePrint
 
 \hypersetup{
     colorlinks=true,
@@ -132,7 +132,7 @@ On a BERT-base block under the same standard $\Pi^{\text{ARS}}$ truncation, Spli
 On SmolLM2-135M end to end, SplineX agrees with plaintext on \res{LlmSmolSplineAgree}\% of next-token predictions.
 
 To compare on equal terms, we implement SplineX as a plugin inside PriX~\cite{ugurbil2026prix}, an open-source JAX/XLA MPC framework hosting nine existing protocol families, check each baseline against its unmodified official artifact (SIGMA, FuseFSS, Curl, and SHAFT, plus 3PC PUMA on GLUE), and extend PriX's implementation-factor chains into an implementation factor (the artifact against PriX's preset for the same protocol) times a protocol factor (that preset against SplineX): against official SIGMA CPU (\texttt{sytorch}) on BERT-base, rounds change by \res{DecompSigmaTotRoundsX} (\res{DecompSigmaImplRoundsX} from PriX's batching of \texttt{sytorch}'s sequential attention heads, which SIGMA's CUDA \texttt{gpuMHA} already batches, and \res{DecompSigmaProtRoundsX} from SplineX's gates) and key size by \res{DecompSigmaTotKeyX} (\res{DecompSigmaProtKeyX} from the protocol), with factors above one favoring the right.
-The comparison also uncovers input-recovery flaws in the released FuseFSS and SHAFT artifacts, which we disclose and patch.
+The comparison also uncovers input-recovery flaws in the released FuseFSS and SHAFT artifacts, which we identify and patch.
 \end{abstract}
 
 %======================================================================
@@ -565,8 +565,7 @@ Additionally, \texttt{keygen\_dcf\_lt} signs leaf word $g$ inconsistently with \
 
 \paragraph{SHAFT: unmasked Fourier period.}
 In SHAFT~\cite{kei2025shaft} (\texttt{andeskyl/SHAFT} @ \texttt{e7536c9}), \texttt{generate\_trig\_triple} draws $t \in [0, P)$ without reduction mod~$P$, so opening $\delta = x - t$ reveals $x$ within one period under any dealer and exactly under the default TFP provider (\res{AuditShaftAllRecovered} one of \res{AuditShaftTrials} trials on all \res{AuditShaftFunctions} activations); PriX's \texttt{shaft} samples and opens mod $P\cdot 2^f$.
-Both bugs and patches were disclosed privately prior to submission (\texttt{baselines/\{fusefss,shaft\}/}).
-% TODO(author): add the report dates and the authors' responses (acknowledged / fixed in commit ... / no reply).
+Reproducers and patches for both issues are included in \texttt{baselines/\{fusefss,shaft\}/}, and PriX implements only the repaired constructions.
 
 %======================================================================
 \section{Limitations}
@@ -592,7 +591,7 @@ CryptGPU~\cite{tan2021cryptgpu}, Piranha~\cite{watson2022piranha}, Orca~\cite{ja
 FSS-based protocols~\cite{wagh2022pika,gupta2022llama,gupta2024sigma,reis2025wave,fusefss2026} build on DPF/DCF~\cite{boyle2015function,boyle2016function,boyle2021fss}.
 Pika~\cite{wagh2022pika} evaluates lookup tables by full-domain DPF evaluation, Boyle et al.~\cite{boyle2021fss} evaluate splines with one DCF whose payload holds every piece's mask-re-centred coefficients, on which LLAMA~\cite{gupta2022llama} builds, and Grotto~\cite{storrier2023grotto} selects spline pieces over the full 64-bit domain with one DPF through prefix parities, which Wave~\cite{reis2025wave} combines with wavelet-compressed tables; hybrid HE--MPC protocols evaluate linear layers homomorphically~\cite{huang2022cheetah,hao2022iron,pang2024bolt,lu2025bumblebee,li2024nimbus}; Curl~\cite{santos2024curl} and SHAFT~\cite{kei2025shaft} replace tables by wavelets and Fourier series.
 Third-party evaluation that reveals permuted activations~\cite{ugurbil2025fission} is outside our threat model.
-Active security~\cite{shark2025,lightshark2026,mosformer2025}, FHE-only inference~\cite{thor2025,euston2026,rosetta2026} and model-level optimizations~\cite{mpcache2025,comet2025,cipherprune2025} are orthogonal.
+Active security~\cite{shark2025,lightshark2026,mosformer2025}, FHE-only inference and wavelet-compressed programmable bootstrapping~\cite{gouert2024ripple,thor2025,euston2026,rosetta2026}, and model-level optimizations~\cite{mpcache2025,comet2025,cipherprune2025} are orthogonal.
 Systematizations note how hard these systems are to compare~\cite{sok2026private,sok2026transformer}; our evaluation is one step toward comparisons on equal terms.
 
 %======================================================================
@@ -601,10 +600,8 @@ Systematizations note how hard these systems are to compare~\cite{sok2026private
 %======================================================================
 Approximations for private transformers are accurate on the intervals their designers chose; released models leave those intervals, and tables sized on single operators are too coarse at depth.
 Measured on whole models with released weights, the remedy is not more rounds: covering the inputs real models produce, fitting polynomial pieces instead of steps, and evaluating splines with one vector DCF in \textbf{SplineX} give an accurate two-party protocol suite that is also cheaper than SIGMA.
+Code, drivers, and audit patches are MIT-licensed in PriX (\url{https://github.com/mugurbil/prix}).
 
-% End of the main body (<= 13-page USENIX Security '27 limit).
-% References and Appendices (starting with the mandatory Open Science Appendix
-% and recommended Ethics Considerations Appendix) follow.
 \clearpage
 {\sloppy
 \bibliographystyle{plain}
@@ -613,22 +610,6 @@ Measured on whole models with released weights, the remedy is not more rounds: c
 
 \clearpage
 \appendix
-
-%======================================================================
-\section{Open Science}
-\label{app:openscience}
-%======================================================================
-SplineX's protocol plugin and presets, the whole-checkpoint range, depth, GLUE, and ablation drivers, the external baseline harnesses and FuseFSS/SHAFT audit reproducers and patches, and the provenance-verified result files that generate every table, figure and number in this paper build on the open-source PriX framework~\cite{ugurbil2026prix} and will be released under the MIT license upon publication, and are provided in an anonymized repository for artifact evaluation upon submission.
-% TODO(author): add the anonymized artifact link (e.g. anonymous.4open.science) before submission.
-
-%======================================================================
-\section{Ethics Considerations}
-\label{app:ethics}
-%======================================================================
-This work studies cryptographic protocols and systems for computing on private data; it involves no human subjects, user studies, or personal data, using only publicly released checkpoints and public datasets (GLUE, WikiText-2, MNIST, and a COCO validation image).
-The external artifacts we benchmark and audit are public research prototypes, run unmodified at the commits we cite; we reported the FuseFSS and SHAFT vulnerabilities privately to the respective authors with proof-of-concept scripts and patches before publication, and PriX includes only the repaired constructions~\cite{ugurbil2026prix}.
-SplineX provides semi-honest (2+1)-party security with a non-colluding dealer; we state this threat model and its limits explicitly (\S\ref{sec:limitations}) so that practitioners do not deploy it against malicious adversaries.
-% Note on AI assistance (confirm before submission): AI-based tools were used in artifact development, drafting/editing, related-work search, and review; no figures were AI-generated, and the authors verified and take full responsibility for all content.
 
 %======================================================================
 \section{Functionalities and Proofs}
@@ -690,7 +671,7 @@ Since $c \in \{0, 1\}$, $x^*$ lies in the piece of $x$ or, in the last index ste
 
 \subsection{Non-FSS Comparison}
 \label{app:comparison}
-Without FSS, PriX defaults (\texttt{mpc.cmp: "step\_2r"}, \texttt{mpc.cmp\_bits: 48}) to the 2-round $N$-party dishonest-majority ring-monomial comparison protocol $\Pi_{\mathsf{Cmp}}$ of Ugurbil~\cite{ugurbil2026comparison} ($9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$).
+Without FSS, PriX defaults (\texttt{mpc.cmp: "step\_2r"}, \texttt{mpc.cmp\_bits: 48}) to the 2-round $N$-party dishonest-majority ring-monomial comparison protocol $\Pi_{\mathsf{Cmp}}$ of Ugurbil~\cite{ugurbil2026comparison} (building on chunked $N$-party comparison protocols~\cite{malten2023comparisons}; $9.125\text{ B/elem}$ online, $840\text{ B/elem}$ storage at $n = 48$).
 After opening $c = (x + r) \bmod 2^{64}$ in Round~1, parties extract XOR shares of per-chunk less-than and equality predicates across balanced chunks in $O(1)$ bit lookups from cumulative step bitmasks, open the masked predicate bits in Round~2, and evaluate the disjoint borrow polynomial locally over $\Zring$ against preshared monomials (with $+376\text{ B}$ for $\share{r \cdot G}$ yielding 2-round Beaver-free $\operatorname{ReLU}$, and sharing $(r, \mathrm{cdf})$ across $K$ public shifts evaluating multi-threshold gating in 2 rounds).
 Setting \texttt{mpc.cmp: "step\_3r"} (ablated in \texttt{step\_3r} and \texttt{curl\_3r}) selects the compact-key 3-round $\mathbb{F}_2$+daBit variant $\Pi^{(3)}_{\mathsf{Cmp}}$ ($C = 8$ balanced chunks, $15$ masked bits opened in Round~2 against $255$ bit-packed merged mask values, and a 1-bit daBit conversion in Round~3: $10.00\text{ B/elem}$ online, $120.125\text{ B/elem}$ storage per party; $+8\text{ B}$ for $\share{r \cdot d}$ yields 3-round Beaver-free $\operatorname{ReLU}$), while \texttt{mpc.cmp: "gmw"} retains the classical 8-round A2B, Kogge--Stone carry-lookahead, and B2A circuit for backward baseline isolation.
 All five non-FSS presets (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{poly}, and \texttt{crypten}) inherit the 2-round $\Pi_{\mathsf{Cmp}}$ default.
@@ -699,7 +680,7 @@ All five non-FSS presets (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{
 \label{app:truncation}
 \begin{enumerate}
     \item \textbf{Local share truncation} (CrypTen, SecureML~\cite{mohassel2017secureml}): each party shifts its share. Its error depends on the shares, not only on $x$, and leaks on reconstruction~\cite{gupta2024sigma}. PriX rejects it.
-    \item \textbf{$\mathsf{TruncPr}$}~\cite{catrina2010secure,escudero2020improved}: open $c = x + r$ for a dealer pair $(r, \lfloor r/2^m \rfloor)$, output $\lfloor c / 2^m \rfloor - \lfloor r/2^m \rfloor$: one round. The opened $c$ fixes the rounding, so it does not realize the functionality with a hidden rounding coin~\cite{li2023efficient}; for $|x| < 2^{\ell - 1}$ it realizes the functionality that reveals a uniform cutoff $s$ and rounds up iff $x \bmod 2^m \ge s$~\cite{santos2024curl}. PriX uses $\ell = 62$: the mask covers $\ell$ bits and a shared bit hides the carry into bit $\ell$, so the opening is uniform for every such $x$.
+    \item \textbf{$\mathsf{TruncPr}$}~\cite{catrina2010secure,escudero2020improved}: open $c = x + r$ for a dealer pair $(r, \lfloor r/2^m \rfloor)$, output $\lfloor c / 2^m \rfloor - \lfloor r/2^m \rfloor$: one round. The opened $c$ fixes the rounding, so it does not realize the functionality with a hidden rounding coin~\cite{li2023efficient}; for $|x| < 2^{\ell - 1}$ it realizes the functionality that reveals a uniform cutoff $s$ and rounds up iff $x \bmod 2^m \ge s$~\cite{santos2024curl} (over prime fields, eliminating the statistical-security slack of $\mathsf{TruncPr}$ already requires a full-width wrap comparison~\cite{ugurbil2023truncation}). PriX uses $\ell = 62$: the mask covers $\ell$ bits and a shared bit hides the carry into bit $\ell$, so the opening is uniform for every such $x$.
     \item \textbf{$\Pi^{\text{ARS}}$}~\cite{gupta2024sigma}: a DCF on the opened value detects the wrap, giving the exact floor $\lfloor x / 2^m \rfloor$ (\texttt{sigma\_ars\_floor}, used by \texttt{sigma\_paper}) in one round; adding $2^{m-1}$ locally on party~0 before opening yields deterministic round-half-up $\lfloor (x + 2^{m-1}) / 2^m \rfloor$ (\texttt{sigma\_ars}) at zero extra rounds, traffic, or key size, avoiding sub-ULP negative bias accumulation under SGD momentum during fine-tuning.
     \item \textbf{$\Pi_{\mathsf{Trunc}}$}~\cite{ugurbil2026comparison}: fused 2-round $N$-party Step-ARS reusing the Round-1 opening directly for an $m$-bit unsigned Step borrow ($8.375\text{ B/elem}$ online, $128\text{ B/elem}$ storage at $m = 16$, zero online PRGs), giving deterministic round-half-up (\texttt{step\_ars}, default for all non-FSS presets) or exact floor (\texttt{step\_ars\_floor}) under the standard truncation functionality for $|x| < 2^{62} - 2^{m-1}$.
 \end{enumerate}
