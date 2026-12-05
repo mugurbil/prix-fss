@@ -8,7 +8,7 @@ debug:
   trace_comm: False   # tag collectives with op/shape/callsite to fail fast on rank desyncs (debug only)
 encoder:
   precision_bits: 16
-  truncation: "step_ars"     # interactive truncation & product rescaling: prob (probabilistic TruncPr [CdH10, EGK+20], 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | step_ars / step_ars_floor (N-party 2-round fused Step-ARS, deterministic round-half-up / exact floor, standard security, 128 B storage at m=16) | step_ars_3r / step_ars_3r_floor (N-party 3-round F2+daBit Step-ARS, 72 B storage at m=16)
+  truncation: "step_ars"     # interactive truncation & product rescaling: prob (probabilistic TruncPr [CdH10, EGK+20], 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | step_ars / step_ars_floor (N-party 2-round fused Step-ARS, deterministic round-half-up / exact floor, standard security, 128 B storage at m=16) | step_ars_sum / step_ars_sum_floor (N-party 2-round weighted-sum Step-ARS, 104.5 B storage at m=16) | step_ars_3r / step_ars_3r_floor (N-party 3-round F2+daBit Step-ARS, 72 B storage at m=16)
   lut_indexing: "exact"      # LUT input -> bin index (>> j) before lookup: exact | prob | wave | sigma
   haar_sampling: "left"      # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
   lut_scale_bits: null       # Wave first-order LUTs (spline_lut / bior): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
@@ -211,10 +211,10 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
-  cmp: "step_2r"           # non-FSS comparison protocol (>= 2 parties): step_2r (2-round Pi_Cmp, 840 B key at 48b, default) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
-  cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_3r / step_2r (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
-  cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_3r / step_2r (0 = DP-balanced optimum; 1..16 = fixed width)
-  gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w) under mpc.cmp: step_3r / step_2r: comparisons exact only for |x| < 2^gate_input_bits (width gate_input_bits + precision + 2, capped at cmp_bits); null = cmp_bits
+  cmp: "step_2r"           # non-FSS comparison protocol (>= 2 parties): step_2r (2-round Pi_Cmp, 840 B key at 48b, default) | step_sum (2-round Pi^sum weighted chunk sums, 553.75 B key at 48b) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
+  cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_3r / step_2r / step_sum (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
+  cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_3r / step_2r / step_sum (0 = DP-balanced optimum; 1..16 = fixed width)
+  gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w) under mpc.cmp: step_3r / step_2r / step_sum: comparisons exact only for |x| < 2^gate_input_bits (width gate_input_bits + precision + 2, capped at cmp_bits); null = cmp_bits
   masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
   fss_bits: 48             # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic

@@ -289,6 +289,55 @@ class OnlineDealer(Dealer):
             Array.from_shares(blk, precision=0, device=device),
         )
 
+    def generate_step_sum(
+        self,
+        size,
+        kind,
+        nbits,
+        chunk_bits=0,
+        mode="cmp",
+        device=None,
+    ):
+        """Generate weighted-sum Step material via the online dealer."""
+        from prix.array import Array
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = sum_kernels.resolve_sum_layout(
+            int(nbits), int(chunk_bits), kind=kind
+        )
+        k_masks, _ = sum_kernels.mode_k_and_neg(mode)
+        width = sum_kernels.block_width(lay, mode)
+        _acct_preproc(sum_kernels.preproc_bits(lay, n, mode))
+        generator = OnlineDealerClient.get().get_generator(device=device)
+        r = generate_random_ring_element(
+            (n,), generator=generator, device=device
+        )
+        rho = generate_random_ring_element(
+            (n, k_masks, lay.rho_words), generator=generator, device=device
+        )
+        if comm.get().get_rank() == 0:
+            blk = OnlineDealerClient.get().request(
+                "step_sum",
+                device,
+                (n,),
+                kind,
+                int(nbits),
+                int(chunk_bits),
+                str(mode),
+            )
+        else:
+            blk = generate_random_ring_element(
+                (n, width), generator=generator, device=device
+            )
+        return (
+            Array.from_shares(r, precision=0, device=device),
+            Array.from_shares(rho, precision=0, device=device),
+            Array.from_shares(blk, precision=0, device=device),
+        )
+
     def prob_trunc_rng(self, size, l_bits, m, device=None):
         """Generate probabilistic truncation masks via the online dealer."""
         from prix.array import Array

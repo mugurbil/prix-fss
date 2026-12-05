@@ -42,6 +42,7 @@ from prix.dealer.kernels import _sim_spline_key_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_step_jit
+from prix.dealer.kernels import _sim_step_sum_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
 from prix.dealer.kernels import _sim_wave_full_key_jit
 from prix.encoder import DATATYPE
@@ -396,6 +397,41 @@ class SimulatedDealer(Dealer):
         )
         return _wrap_shares(
             shares, ("arithmetic", "binary", "arithmetic"), device=device
+        )
+
+    def generate_step_sum(
+        self,
+        size,
+        kind,
+        nbits,
+        chunk_bits=0,
+        mode="cmp",
+        device=None,
+    ):
+        """Generate weighted-sum Step comparison / ARS material."""
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = sum_kernels.resolve_sum_layout(
+            int(nbits), int(chunk_bits), kind=kind
+        )
+        k_masks, _ = sum_kernels.mode_k_and_neg(mode)
+        width = sum_kernels.block_width(lay, mode)
+        bits = sum_kernels.preproc_bits(lay, n, mode)
+        is_rank0 = self.rank == 0
+        _acct_preproc(bits)
+        n_rho = k_masks * lay.rho_words
+        tot = n * (1 + n_rho + width)
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, n * (1 + n_rho) if is_rank0 else 0
+        )
+        shares = _sim_step_sum_jit(
+            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
+        )
+        return _wrap_shares(
+            shares, ("arithmetic", "arithmetic", "arithmetic"), device=device
         )
 
     def prob_trunc_rng(self, size, l_bits, m, device=None):

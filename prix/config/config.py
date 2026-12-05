@@ -219,15 +219,41 @@ METHOD_KEYS = {
 
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
-_CMP_MODES = ("step_2r", "step_3r", "gmw")
+_CMP_MODES = ("step_2r", "step_3r", "step_sum", "gmw")
 # The single source of truth for `encoder.truncation` modes. Each Step-ARS
 # mode maps to the `prix.step.step_ars` keyword arguments it selects.
 SIGMA_ARS_MODES = ("sigma_ars", "sigma_ars_floor")
 STEP_ARS_MODES = {
-    "step_ars": {"round_nearest": True, "f2_monos": False},
-    "step_ars_floor": {"round_nearest": False, "f2_monos": False},
-    "step_ars_3r": {"round_nearest": True, "f2_monos": True},
-    "step_ars_3r_floor": {"round_nearest": False, "f2_monos": True},
+    "step_ars": {
+        "round_nearest": True,
+        "f2_monos": False,
+        "sum_mode": False,
+    },
+    "step_ars_floor": {
+        "round_nearest": False,
+        "f2_monos": False,
+        "sum_mode": False,
+    },
+    "step_ars_3r": {
+        "round_nearest": True,
+        "f2_monos": True,
+        "sum_mode": False,
+    },
+    "step_ars_3r_floor": {
+        "round_nearest": False,
+        "f2_monos": True,
+        "sum_mode": False,
+    },
+    "step_ars_sum": {
+        "round_nearest": True,
+        "f2_monos": False,
+        "sum_mode": True,
+    },
+    "step_ars_sum_floor": {
+        "round_nearest": False,
+        "f2_monos": False,
+        "sum_mode": True,
+    },
 }
 TRUNCATION_MODES = ("prob", *SIGMA_ARS_MODES, *STEP_ARS_MODES)
 LUT_INDEXING_MODES = ("exact", "prob", "wave", "sigma")

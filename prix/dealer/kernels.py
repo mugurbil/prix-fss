@@ -358,6 +358,151 @@ def _sim_step_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
     return d_r, d_m, blk
 
 
+def _przs_sum_block_chunked(
+    s0,
+    c0,
+    s1,
+    c1,
+    start,
+    n_rows,
+    width,
+    cdf_words,
+    n_blocks,
+    l_max,
+    val_fn,
+):
+    """PRZS ``(n_rows, width)`` with ``cdf_words`` mod ``2^{l_max}`` planes."""
+    from prix.step import sum_kernels
+
+    if n_rows == 0:
+        return jnp.zeros((0, width), dtype=DATATYPE)
+    c0 = _offset_jax(c0) + jnp.uint64(start)
+    c1 = _offset_jax(c1) + jnp.uint64(start)
+
+    def combine(a, b, add):
+        a_cdf = jax.lax.bitcast_convert_type(
+            a[:, :cdf_words], jnp.uint64
+        ).reshape(a.shape[0], n_blocks, l_max)
+        b_cdf = jax.lax.bitcast_convert_type(
+            b[:, :cdf_words], jnp.uint64
+        ).reshape(b.shape[0], n_blocks, l_max)
+        plane_fn = (
+            sum_kernels.add_planes_mod2l_jax
+            if add
+            else sum_kernels.sub_planes_mod2l_jax
+        )
+        lo_res = jax.lax.bitcast_convert_type(
+            plane_fn(a_cdf, b_cdf, l_max).reshape(a.shape[0], cdf_words),
+            DATATYPE,
+        )
+        hi_res = (
+            a[:, cdf_words:] + b[:, cdf_words:]
+            if add
+            else a[:, cdf_words:] - b[:, cdf_words:]
+        )
+        return jnp.concatenate([lo_res, hi_res], axis=1)
+
+    def rows_at(row0, rows):
+        off = jnp.asarray(row0).astype(jnp.uint64) * jnp.uint64(width)
+        a0 = _prg_raw(s0, c0 + off, (rows * width,)).reshape(rows, width)
+        a1 = _prg_raw(s1, c1 + off, (rows * width,)).reshape(rows, width)
+        d = combine(a0, a1, add=False)
+        if val_fn is not None:
+            d = combine(d, val_fn(row0, rows), add=True)
+        return d
+
+    chunk = max(1, _PRZS_CHUNK_U64 // max(1, width))
+    if n_rows <= chunk:
+        return rows_at(0, n_rows)
+    n_full = n_rows // chunk
+
+    def body(i, buf):
+        return jax.lax.dynamic_update_slice(
+            buf, rows_at(i * chunk, chunk), (i * chunk, 0)
+        )
+
+    buf = jax.lax.fori_loop(
+        0, n_full, body, jnp.zeros((n_rows, width), dtype=DATATYPE)
+    )
+    rem = n_rows - n_full * chunk
+    if rem:
+        buf = jax.lax.dynamic_update_slice(
+            buf, rows_at(n_full * chunk, rem), (n_full * chunk, 0)
+        )
+    return buf
+
+
+@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
+def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
+    """Fused PRZS Step-sum correlated randomness kernel."""
+    from prix.step import sum_kernels
+
+    k_masks, _ = sum_kernels.mode_k_and_neg(mode)
+    rho_words = lay.rho_words
+    n_rho = k_masks * rho_words
+    width = sum_kernels.block_width(lay, mode)
+    if n == 0:
+        return (
+            jnp.zeros((0,), dtype=DATATYPE),
+            jnp.zeros((0, k_masks, rho_words), dtype=DATATYPE),
+            jnp.zeros((0, width), dtype=DATATYPE),
+        )
+
+    d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
+
+    u0_rho = _prg_raw(
+        s0, _offset_jax(c0) + jnp.uint64(n), (n * n_rho,)
+    ).reshape(n, k_masks, rho_words)
+    u1_rho = _prg_raw(
+        s1, _offset_jax(c1) + jnp.uint64(n), (n * n_rho,)
+    ).reshape(n, k_masks, rho_words)
+    slot_masks = jnp.asarray(
+        [(1 << lk) - 1 for lk in lay.l_ks], dtype=jnp.uint64
+    )[None, None, :]
+    rho_slots_diff = (
+        sum_kernels.unpack_rho_jax(u0_rho, lay)
+        - sum_kernels.unpack_rho_jax(u1_rho, lay)
+    ) & slot_masks
+
+    val_fn = None
+    if is_rank0:
+        rm = _prg_raw(s_loc, c_loc, (n * (1 + n_rho),))
+        r = rm[:n]
+        rho_loc = rm[n:].reshape(n, k_masks, rho_words)
+        rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay)
+        d_rho = sum_kernels.pack_rho_jax(
+            (rho_slots_diff + rho_slots_loc) & slot_masks, lay
+        )
+
+        def val_fn(row0, rows):
+            return sum_kernels.dealer_material(
+                jax.lax.dynamic_slice_in_dim(r, row0, rows),
+                jax.lax.dynamic_slice_in_dim(rho_loc, row0, rows),
+                lay,
+                mode,
+            )
+
+    else:
+        d_rho = sum_kernels.pack_rho_jax(rho_slots_diff, lay)
+
+    blk = _przs_sum_block_chunked(
+        s0,
+        c0,
+        s1,
+        c1,
+        n * (1 + n_rho),
+        n,
+        width,
+        lay.cdf_words,
+        lay.n_blocks,
+        lay.l_max,
+        val_fn,
+    )
+    if is_rank0:
+        return d_r + r, d_rho, blk
+    return d_r, d_rho, blk
+
+
 @prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
 def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
     n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1

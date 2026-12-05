@@ -883,6 +883,34 @@ class _SymbolicDealer(Dealer):
             meta_array((n, width), precision=0, ptype="arithmetic"),
         )
 
+    def generate_step_sum(
+        self,
+        size,
+        kind,
+        nbits,
+        chunk_bits=0,
+        mode="cmp",
+        device=None,
+    ):
+        from prix.step import sum_kernels
+
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = sum_kernels.resolve_sum_layout(
+            int(nbits), int(chunk_bits), kind=kind
+        )
+        k_masks, _ = sum_kernels.mode_k_and_neg(mode)
+        width = sum_kernels.block_width(lay, mode)
+        bits = sum_kernels.preproc_bits(lay, n, mode)
+        _acct_compute(elem_ops=2 * n * width)
+        _acct_preproc(bits)
+        return (
+            meta_array((n,), precision=0, ptype="arithmetic"),
+            meta_array(
+                (n, k_masks, lay.rho_words), precision=0, ptype="arithmetic"
+            ),
+            meta_array((n, width), precision=0, ptype="arithmetic"),
+        )
+
     def prob_trunc_rng(self, size, l_bits, m, device=None):
         s = _norm_shape(size)
         _acct_compute(elem_ops=6 * _prod(s))

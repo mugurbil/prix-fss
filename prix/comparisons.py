@@ -11,11 +11,12 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics.breakdown import cost_scope
 
-CMP_MODES = ("step_2r", "step_3r", "gmw")
+CMP_MODES = ("step_2r", "step_3r", "step_sum", "gmw")
+_STEP_MODES = ("step_3r", "step_2r", "step_sum")
 
 
 def cmp_method() -> str:
-    """Return `mpc.cmp`: 'step_2r' (default), 'step_3r', 'gmw', or custom."""
+    """Return `mpc.cmp`: 'step_2r', 'step_3r', 'step_sum', 'gmw', or custom."""
     from prix.protocol_registry import get_comparison
     from prix.protocol_registry import list_comparisons
 
@@ -27,7 +28,7 @@ def cmp_method() -> str:
 
 
 def active_backend() -> str:
-    """Return active backend: 'fss', 'step_3r', 'step_2r', 'gmw', or custom."""
+    """Return 'fss', 'step_3r', 'step_2r', 'step_sum', 'gmw', or custom."""
     from prix.protocol_registry import get_comparison
 
     m = cmp_method()
@@ -41,8 +42,8 @@ def active_backend() -> str:
 
 
 def step_active() -> bool:
-    """Return True when comparisons use 2- or 3-round Step (N >= 2)."""
-    return active_backend() in ("step_3r", "step_2r")
+    """Return True when comparisons use Step (N >= 2)."""
+    return active_backend() in _STEP_MODES
 
 
 def max_real_bits():
@@ -51,7 +52,7 @@ def max_real_bits():
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
         nbits = int(getattr(cfg.mpc, "fss_bits", 64) or 64)
         return nbits - 2 - f
-    if cmp_method() in ("step_3r", "step_2r"):
+    if cmp_method() in _STEP_MODES:
         nbits = int(getattr(cfg.mpc, "cmp_bits", 48) or 48)
         return nbits - 1 - f
     return None
@@ -79,7 +80,7 @@ def ltz(x, nbits=None, widen: bool = False):
 
             ringprobe.record("cmp", x.share)
             return fss.fss_ltz(x)
-        if backend in ("step_3r", "step_2r"):
+        if backend in _STEP_MODES:
             from prix import step
 
             return step.step_cmp(
@@ -88,6 +89,7 @@ def ltz(x, nbits=None, widen: bool = False):
                 nbits=nbits,
                 widen=widen,
                 f2_monos=(backend == "step_3r"),
+                sum_mode=(backend == "step_sum"),
             )
         from prix import circuit
 
@@ -111,7 +113,7 @@ def eqz(x, nbits=None, widen: bool = False):
             le0 = 1 - custom.ltz(-x, nbits=nbits, widen=widen)
             with IgnoreEncodings([ge0, le0]):
                 return ge0 * le0
-        if backend in ("step_3r", "step_2r"):
+        if backend in _STEP_MODES:
             from prix import step
 
             return step.step_cmp(
@@ -120,6 +122,7 @@ def eqz(x, nbits=None, widen: bool = False):
                 nbits=nbits,
                 widen=widen,
                 f2_monos=(backend == "step_3r"),
+                sum_mode=(backend == "step_sum"),
             )
         from prix import circuit
 
@@ -131,7 +134,7 @@ def neq(x, nbits=None, widen: bool = False):
     from prix.protocol_registry import get_comparison
 
     backend = active_backend()
-    if backend in ("step_3r", "step_2r") or get_comparison(backend) is not None:
+    if backend in _STEP_MODES or get_comparison(backend) is not None:
         return 1 - eqz(x, nbits=nbits, widen=widen)
     with cost_scope(f"eq.{backend}"):
         from prix import circuit
@@ -157,11 +160,14 @@ def relu(x, return_ltz: bool = False):
             from prix import fss
 
             return fss.fss_relu(x, return_ltz=return_ltz)
-        if backend in ("step_3r", "step_2r"):
+        if backend in _STEP_MODES:
             from prix import step
 
             return step.step_relu(
-                x, return_ltz=return_ltz, f2_monos=(backend == "step_3r")
+                x,
+                return_ltz=return_ltz,
+                f2_monos=(backend == "step_3r"),
+                sum_mode=(backend == "step_sum"),
             )
         from prix import circuit
 
@@ -173,10 +179,7 @@ def abs_val(x, return_ltz: bool = False):
     from prix.protocol_registry import get_comparison
 
     backend = active_backend()
-    if (
-        backend in ("fss", "step_3r", "step_2r")
-        or get_comparison(backend) is not None
-    ):
+    if backend in ("fss", *_STEP_MODES) or get_comparison(backend) is not None:
         if return_ltz:
             relu_x, is_neg = relu(x, return_ltz=True)
             return 2 * relu_x - x, is_neg
@@ -239,7 +242,7 @@ def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
             return fss.fss_ltz_and_abs_lt(
                 x, width, return_neg_part=return_neg_part
             )
-        if backend in ("step_3r", "step_2r"):
+        if backend in _STEP_MODES:
             from prix import step
 
             return step.step_ltz_and_abs_lt(
@@ -248,6 +251,7 @@ def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
                 return_neg_part=return_neg_part,
                 f2_monos=(backend == "step_3r"),
                 nbits=gate_cmp_bits(x),
+                sum_mode=(backend == "step_sum"),
             )
         from prix import circuit
 
@@ -303,7 +307,7 @@ def lt_multi(
             return fss.fss_lt_multi_const(
                 x, thresholds, thresholds_are_raw=thresholds_are_raw
             )
-        if backend in ("step_3r", "step_2r"):
+        if backend in _STEP_MODES:
             from prix import step
 
             return step.step_lt_multi(
@@ -313,6 +317,7 @@ def lt_multi(
                 nbits=nbits,
                 widen=widen,
                 f2_monos=(backend == "step_3r"),
+                sum_mode=(backend == "step_sum"),
             )
         from prix import circuit
 
@@ -336,10 +341,14 @@ def max_pairwise(x, y):
             from prix import fss
 
             return fss.fss_max_pairwise(x, y)
-        if backend in ("step_3r", "step_2r"):
+        if backend in _STEP_MODES:
             from prix import step
 
-            return y + step.step_relu(x - y, f2_monos=(backend == "step_3r"))
+            return y + step.step_relu(
+                x - y,
+                f2_monos=(backend == "step_3r"),
+                sum_mode=(backend == "step_sum"),
+            )
         from prix import circuit
 
         return circuit.gmw_max_pairwise(x, y)

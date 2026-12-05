@@ -7,10 +7,12 @@
 
 """Tests for N-party Step protocols (comparisons, ReLU, gating, ARS)."""
 
+import math
 import os
 import tempfile
 import unittest
 
+import jax.numpy as jnp
 import numpy as np
 
 import prix
@@ -21,7 +23,10 @@ from prix.dealer import bundle_gen
 from prix.dealer import bundle_replay
 from prix.dealer import get_preproc_stats
 from prix.dealer import reset_preproc_stats
+from prix.diagnostics import cost_model
+from prix.distributed.pipeline import pipelined_linear
 from prix.step import kernels as step_kernels
+from prix.step import sum_kernels
 
 
 def _edge_values():
@@ -949,6 +954,489 @@ class TestLockstep(unittest.TestCase):
             )
         np.testing.assert_allclose(got, live, atol=1e-6)
         self.assertEqual(stats, live_stats)
+
+
+def _party_step_sum_neq_and_activations():
+    x_np = np.asarray(
+        [-3.5, -1.0, -0.25, 0.0, 0.25, 1.5, 5.0], dtype=np.float64
+    )
+    y_np = np.asarray(
+        [-3.5, 1.0, -0.25, 2.0**-16, 0.25, 0.0, 5.0], dtype=np.float64
+    )
+    x = prix.array(x_np, src=0)
+    y = prix.array(y_np, src=0)
+
+    comm.get().reset_communication_stats()
+    neq = x != y
+    neq_rounds = comm.get().comm_rounds
+
+    gelu = x.gelu()
+    silu = x.silu()
+    return {
+        "x": x_np,
+        "y": y_np,
+        "neq": np.asarray(neq.reconstruct()),
+        "neq_rounds": neq_rounds,
+        "gelu": np.asarray(gelu.reconstruct()),
+        "silu": np.asarray(silu.reconstruct()),
+    }
+
+
+def _party_step_sum_pipelined():
+    rank = comm.get().get_rank()
+    rng = np.random.default_rng(17 + rank)
+    w_raw = rng.standard_normal((8, 6)).astype(np.float64) * 0.5
+    b_raw = rng.standard_normal(8).astype(np.float64) * 0.25
+    w = prix.array(w_raw, src=0)
+    b = prix.array(b_raw, src=0)
+    mbs = [
+        prix.array(rng.standard_normal((2, 6)).astype(np.float64) * 0.5, src=1)
+        for _ in range(3)
+    ]
+    outs = pipelined_linear(mbs, w, b)
+    seq = [np.asarray(m.matmul(w.t()).add(b).reconstruct()) for m in mbs]
+    pipe = [np.asarray(o.reconstruct()) for o in outs]
+    return seq, pipe
+
+
+def _step_sum_offline_workload(x):
+    return x < 0, x.relu(), x.trunc_pr(62, 16)
+
+
+def _trace_step_sum_offline():
+    x = prix.array(np.zeros(6, dtype=np.float64), src=0)
+    return _step_sum_offline_workload(x)
+
+
+def _party_step_sum_offline(kind):
+    import prix.dealer as dealer
+
+    x_np = np.asarray([-5.5, -0.25, 0.0, 0.25, 4.0, 12.75], dtype=np.float64)
+    x = prix.array(x_np, src=0)
+    c = comm.get()
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            c.reset_communication_stats()
+            ltz, relu, tr = _step_sum_offline_workload(x)
+            stats = (c.comm_rounds, c.comm_bytes)
+    else:
+        c.reset_communication_stats()
+        ltz, relu, tr = _step_sum_offline_workload(x)
+        stats = (c.comm_rounds, c.comm_bytes)
+    return (
+        np.asarray(ltz.reconstruct()),
+        np.asarray(relu.reconstruct()),
+        np.asarray(tr.reconstruct()),
+        stats,
+    )
+
+
+class TestStepSum(unittest.TestCase):
+    def test_sum_layouts_and_plane_math(self):
+        expected = (
+            ("ltz", 14, 0, (4, 4, 5), (2, 1), 2, 4, 80.5),
+            ("ltz", 16, 0, (5, 5, 5), (2, 1), 2, 4, 96.5),
+            ("ltz", 32, 0, (6, 6, 6, 6, 7), (2, 2, 1), 3, 8, 297.0),
+            (
+                "ltz",
+                48,
+                0,
+                (6, 6, 7, 7, 7, 7, 7),
+                (2, 2, 1, 1, 1),
+                3,
+                14,
+                553.75,
+            ),
+            (
+                "ltz",
+                64,
+                0,
+                (6,) * 7 + (7,) * 3,
+                (2, 2, 1, 1, 2, 1, 1),
+                4,
+                23,
+                986.875,
+            ),
+            ("ars", 1, 0, (1,), (1,), 1, 1, 40.125),
+            ("ars", 16, 0, (5, 5, 6), (2, 1), 2, 4, 104.5),
+            ("ars", 30, 0, (6,) * 5, (2, 2, 1), 3, 8, 281.0),
+            ("eqz", 48, 0, (4,) * 12, (12,), 4, 4, 224.5),
+            ("eqz", 64, 0, (4,) * 11 + (5,) * 4, (15,), 4, 4, 288.5),
+        )
+        for nb_row in expected:
+            kind, nb, cb, exp_w, exp_blk, exp_lmax, exp_r2, exp_bytes = nb_row
+            lay = sum_kernels.resolve_sum_layout(nb, cb, kind=kind)
+            self.assertEqual(lay.chunks, exp_w)
+            self.assertEqual(lay.blocks, exp_blk)
+            self.assertEqual(lay.l_max, exp_lmax)
+            self.assertEqual(lay.r2_bits, exp_r2)
+            mode = "ars" if kind == "ars" else "cmp"
+            self.assertEqual(
+                sum_kernels.preproc_bits(lay, 1, mode), int(exp_bytes * 8)
+            )
+
+        # Fixed chunk width resolves cleanly with optimal block grouping.
+        lay_fx48 = sum_kernels.resolve_sum_layout(48, 8, kind="ltz")
+        self.assertEqual(lay_fx48.chunks, (8, 8, 8, 8, 8, 7))
+        lay_fx16 = sum_kernels.resolve_sum_layout(16, 4, kind="ars")
+        self.assertEqual(lay_fx16.chunks, (4, 4, 4, 4))
+
+        # Validation guards.
+        with self.assertRaises(ValueError):
+            sum_kernels.resolve_sum_layout(1, 0, kind="ltz")
+        with self.assertRaises(ValueError):
+            sum_kernels.resolve_sum_layout(48, 0, kind="bogus")
+        with self.assertRaises(ValueError):
+            sum_kernels.resolve_sum_layout(16, 25, kind="ars")
+        with self.assertRaises(ValueError):
+            sum_kernels.arith_words(lay_fx48, "ars")
+
+        rng = np.random.default_rng(1234)
+        shifts = np.arange(64, dtype=np.uint64)[:, None, None]
+        for lmax in range(1, 8):
+            mod = 1 << lmax
+            a = rng.integers(0, mod, size=(64, 3), dtype=np.uint64)
+            b = rng.integers(0, mod, size=(64, 3), dtype=np.uint64)
+            a_pl = np.stack([(a >> p) & 1 for p in range(lmax)], axis=-1)
+            pa = np.sum(a_pl << shifts, axis=0)
+            b_pl = np.stack([(b >> p) & 1 for p in range(lmax)], axis=-1)
+            pb = np.sum(b_pl << shifts, axis=0)
+            sub_np = sum_kernels.sub_planes_mod2l_np(pa, pb, lmax)
+            add_np = sum_kernels.add_planes_mod2l_np(sub_np, pb, lmax)
+            np.testing.assert_array_equal(add_np, pa)
+            sub_j = sum_kernels.sub_planes_mod2l_jax(
+                jnp.asarray(pa), jnp.asarray(pb), lmax
+            )
+            add_j = sum_kernels.add_planes_mod2l_jax(
+                sub_j, jnp.asarray(pb), lmax
+            )
+            np.testing.assert_array_equal(np.asarray(sub_j), sub_np)
+            np.testing.assert_array_equal(np.asarray(add_j), pa)
+
+        lay64 = sum_kernels.resolve_sum_layout(64, 0, kind="ltz")
+        raw_rho = rng.integers(
+            0, 1 << 63, size=(5, 3, lay64.rho_words), dtype=np.int64
+        )
+        slots_np = sum_kernels.unpack_rho_np(raw_rho, lay64)
+        slots_j = sum_kernels.unpack_rho_jax(jnp.asarray(raw_rho), lay64)
+        np.testing.assert_array_equal(np.asarray(slots_j), slots_np)
+        repacked = sum_kernels.pack_rho_jax(slots_j, lay64)
+        np.testing.assert_array_equal(
+            np.asarray(sum_kernels.unpack_rho_jax(repacked, lay64)), slots_np
+        )
+
+    def test_step_sum_cmp_ops_2pc_and_3pc(self):
+        runs = [
+            (2, {}),
+            (2, {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}),
+            (3, {}),
+            (3, {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}),
+            (2, {"mpc.cmp_chunk_bits": 8}),
+        ]
+        n_elem = len(_edge_values())
+        for ws, extra in runs:
+            ov = {"mpc.cmp": "step_sum", **extra}
+            res = _run_crypten(_party_cmp_and_ops, world_size=ws, overrides=ov)
+            TestStepComparison._assert_ops(self, res, expected_rounds=2)
+            if "mpc.cmp_chunk_bits" not in extra:
+                # 48-bit Step-sum cuts key size vs step_2r (553.75 vs 840 B).
+                self.assertAlmostEqual(
+                    res["ltz_stats"][2]["bytes"], n_elem * 553.75
+                )
+                self.assertAlmostEqual(
+                    res["eqz_stats"][2]["bytes"], n_elem * 224.5
+                )
+                self.assertAlmostEqual(
+                    res["relu_stats"][2]["bytes"], n_elem * 809.75
+                )
+                self.assertAlmostEqual(
+                    res["gate_stats"][2]["bytes"], n_elem * 1309.25
+                )
+
+        act = _run_step(
+            _party_step_sum_neq_and_activations,
+            world_size=2,
+            overrides={"mpc.cmp": "step_sum"},
+        )
+        np.testing.assert_allclose(
+            act["neq"], (act["x"] != act["y"]).astype(float), atol=1e-4
+        )
+        self.assertEqual(act["neq_rounds"], 2)
+        ref_gelu = (
+            0.5
+            * act["x"]
+            * np.array([1.0 + math.erf(v / math.sqrt(2.0)) for v in act["x"]])
+        )
+        ref_silu = act["x"] / (1.0 + np.exp(-act["x"]))
+        np.testing.assert_allclose(act["gelu"], ref_gelu, atol=2e-3)
+        np.testing.assert_allclose(act["silu"], ref_silu, atol=2e-3)
+
+    def test_step_ars_sum_exact_2pc_and_3pc(self):
+        cases = (
+            ("step_ars_sum", True, 2),
+            ("step_ars_sum_floor", False, 2),
+            ("step_ars_sum", True, 3),
+            ("step_ars_sum_floor", False, 3),
+        )
+        for mode, round_nearest, ws in cases:
+            res = _run_crypten(
+                _party_step_ars_sweep,
+                world_size=ws,
+                overrides={"encoder.truncation": mode},
+            )
+            for m, (got, stats) in res.items():
+                vals = _ars_test_ints(m)
+                off = (1 << (m - 1)) if round_nearest else 0
+                np.testing.assert_array_equal(
+                    got, (vals + off) >> m, err_msg=f"{mode} ws={ws} m={m}"
+                )
+                self.assertEqual(stats[0], 2)
+
+            prod, mm = _run_crypten(
+                _party_step_ars_mul_matmul,
+                world_size=ws,
+                overrides={"encoder.truncation": mode},
+            )
+            a = np.asarray(
+                [[-2.75, 0.5, 3.125], [1.25, -4.5, 0.0]], dtype=np.float64
+            )
+            b = np.asarray(
+                [[1.5, -0.25], [2.0, 3.5], [-1.0, 0.75]], dtype=np.float64
+            )
+            np.testing.assert_allclose(prod, a * a, atol=1e-3)
+            np.testing.assert_allclose(mm, a @ b, atol=1e-3)
+
+        vals = np.asarray(
+            [
+                -123456,
+                -8193,
+                -8192,
+                -1,
+                0,
+                1,
+                13,
+                8191,
+                8192,
+                8193,
+                65535,
+                123456,
+            ],
+            dtype=np.int64,
+        )
+        for ov in (
+            {"encoder.truncation": "step_ars_sum"},
+            {"encoder.truncation": "step_ars_sum_floor"},
+            {"mpc.cmp": "gmw", "encoder.truncation": "step_ars_sum_floor"},
+        ):
+            q, rem, rounds = _run_crypten(
+                _party_exact_truncmod, world_size=2, overrides=ov
+            )
+            np.testing.assert_array_equal(q, vals >> 13, err_msg=str(ov))
+            np.testing.assert_array_equal(
+                rem, vals - ((vals >> 13) << 13), err_msg=str(ov)
+            )
+            self.assertEqual(rounds, 2)
+
+    def test_step_ars_sum_batch_pipeline_and_dealer_parity(self):
+        for mode, round_nearest in (
+            ("step_ars_sum", True),
+            ("step_ars_sum_floor", False),
+        ):
+            got, rds = _run_crypten(
+                _party_step_ars_batch,
+                world_size=3,
+                overrides={"encoder.truncation": mode},
+            )
+            self.assertEqual(rds, 2)
+            for m, arr in got.items():
+                vals = _ars_test_ints(m)
+                off = (1 << (m - 1)) if round_nearest else 0
+                np.testing.assert_array_equal(arr, (vals + off) >> m)
+
+            on = _run_crypten(
+                _party_step_ars_record_replay,
+                world_size=2,
+                overrides={"encoder.truncation": mode},
+            )
+            sim = _run_crypten(
+                _party_step_ars_record_replay,
+                world_size=2,
+                overrides={
+                    "encoder.truncation": mode,
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            )
+            self.assertEqual(on["live_rounds"], 2)
+            self.assertEqual(on["live_rounds"], on["rep_rounds"])
+            self.assertEqual(on["live_bytes"], on["rep_bytes"])
+            self.assertEqual(on["live_rounds"], sim["live_rounds"])
+            self.assertEqual(on["live_bytes"], sim["live_bytes"])
+            np.testing.assert_array_equal(on["live"], on["rep"])
+            np.testing.assert_array_equal(on["live"], sim["live"])
+
+            seq, pipe = _run_step(
+                _party_step_sum_pipelined,
+                world_size=2,
+                overrides={"encoder.truncation": mode},
+            )
+            for s_out, p_out in zip(seq, pipe, strict=True):
+                np.testing.assert_allclose(p_out, s_out, atol=1e-3)
+
+        # Record/replay parity for step_sum comparisons.
+        rr = _run_crypten(
+            _party_record_replay_parity,
+            world_size=2,
+            overrides={"mpc.cmp": "step_sum"},
+        )
+        self.assertEqual(rr["live_rounds"], 4)
+        self.assertEqual(rr["rep_rounds"], 4)
+        self.assertEqual(rr["live_bytes"], rr["rep_bytes"])
+        np.testing.assert_allclose(rr["live_relu"], rr["rep_relu"], atol=1e-4)
+        np.testing.assert_allclose(rr["live_ltz"], rr["rep_ltz"], atol=1e-4)
+
+        # Offline dealer and file replay parity for step_sum + step_ars_sum.
+        sum_ov = {
+            "mpc.cmp": "step_sum",
+            "encoder.truncation": "step_ars_sum",
+        }
+        on_ltz, on_relu, on_tr, on_stats = _run_step(
+            _party_step_sum_offline, "online", overrides=sum_ov
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            import prix.dealer as dealer
+
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger")
+            try:
+                cfg.set_mode("step")
+                with cfg.temp_override(sum_ov):
+                    tr_off = dealer.trace(
+                        _trace_step_sum_offline,
+                        world_size=2,
+                    )
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {
+                        **sum_ov,
+                        "communicator.verbose": True,
+                        "mpc.dealer": "offline",
+                    }
+                ):
+                    off_ltz, off_relu, off_tr, off_stats = prix.run(
+                        _party_step_sum_offline,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr_off, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+
+            cfg.set_mode("step")
+            with cfg.temp_override({**sum_ov, "communicator.verbose": True}):
+                tr_relu = bundle_gen.trace(_trace_relu_step, world_size=2)
+                setup, bundles = bundle_gen.generate(tr_relu, n=1)
+                bundle_gen.write_bundles(setup, bundles, tmp)
+            f_relu, f_rounds, _ = _run_step(
+                _party_file_bundle_replay,
+                tmp,
+                overrides={**sum_ov, "mpc.dealer": "files"},
+            )
+            self.assertEqual(f_rounds, 2)
+            np.testing.assert_allclose(
+                f_relu, np.maximum([-3.5, 0.0, 2.25, 9.5], 0.0), atol=1e-4
+            )
+
+        with tempfile.TemporaryDirectory() as tmp_ars:
+            cfg.set_mode("step")
+            with cfg.temp_override({**sum_ov, "communicator.verbose": True}):
+                tr_ars = bundle_gen.trace(_trace_ars_step, world_size=2)
+                setup_a, bundles_a = bundle_gen.generate(tr_ars, n=1)
+                bundle_gen.write_bundles(setup_a, bundles_a, tmp_ars)
+            f_ars, f_ars_rounds = _run_step(
+                _party_ars_file_bundle_replay,
+                tmp_ars,
+                overrides={**sum_ov, "mpc.dealer": "files"},
+            )
+            self.assertEqual(f_ars_rounds, 2)
+            np.testing.assert_allclose(
+                f_ars,
+                np.asarray([-3, 0, 0, 10], dtype=np.float64) / (1 << 16),
+                atol=1e-7,
+            )
+
+        np.testing.assert_array_equal(off_ltz, on_ltz)
+        np.testing.assert_allclose(off_relu, on_relu, atol=1e-4)
+        np.testing.assert_allclose(off_tr, on_tr, atol=1e-4)
+        self.assertEqual(off_stats, on_stats)
+
+    def test_step_sum_lockstep_and_estimate_cost(self):
+        for trunc in ("step_ars", "step_ars_sum"):
+            ov = {"mpc.cmp": "step_sum", "encoder.truncation": trunc}
+            lk = _run_step(_party_lockstep_lut_and_cmp, overrides=ov)
+            np.testing.assert_allclose(lk["f_lut"], lk["seq_lut"], atol=1e-6)
+            np.testing.assert_allclose(lk["r_lut"], lk["seq_lut"], atol=1e-6)
+            np.testing.assert_array_equal(lk["f_lt"], lk["seq_lt"])
+            np.testing.assert_array_equal(lk["r_lt"], lk["seq_lt"])
+            self.assertEqual(lk["fused_stats"], lk["rep_stats"])
+            self.assertEqual(lk["fused_stats"][0], lk["lut_stats"][0])
+            self.assertEqual(
+                lk["fused_stats"][1], lk["lut_stats"][1] + lk["lt_stats"][1]
+            )
+            live, live_stats = _run_step(
+                _party_lockstep_gelu_live, overrides=ov
+            )
+            self.assertEqual(live_stats[0], 7)
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg.set_mode("step")
+                with cfg.temp_override({**ov, "communicator.verbose": True}):
+                    tr = bundle_gen.trace(_trace_lockstep_gelu, world_size=2)
+                    setup, bundles = bundle_gen.generate(tr, n=1)
+                    bundle_gen.write_bundles(setup, bundles, tmp)
+                got, f_stats = _run_step(
+                    _party_lockstep_gelu_files,
+                    tmp,
+                    overrides={**ov, "mpc.dealer": "files"},
+                )
+            np.testing.assert_allclose(got, live, atol=1e-6)
+            self.assertEqual(f_stats, live_stats)
+
+        ov_sum = {"mpc.cmp": "step_sum", "encoder.truncation": "step_ars_sum"}
+        rep_ltz = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)) < 0,
+            mode="step",
+            overrides=ov_sum,
+        )
+        rep_eqz = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)) == 0,
+            mode="step",
+            overrides=ov_sum,
+        )
+        rep_relu = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)).relu(),
+            mode="step",
+            overrides=ov_sum,
+        )
+        rep_ars = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)).trunc_pr(62, 16),
+            mode="step",
+            overrides=ov_sum,
+        )
+        self.assertEqual(rep_ltz.rounds, 2)
+        self.assertAlmostEqual(rep_ltz.online_bytes / 64, 9.75)
+        self.assertAlmostEqual(rep_ltz.preproc_bytes / 64, 553.75)
+        self.assertEqual(rep_eqz.rounds, 2)
+        self.assertAlmostEqual(rep_eqz.online_bytes / 64, 8.5)
+        self.assertAlmostEqual(rep_eqz.preproc_bytes / 64, 224.5)
+        self.assertEqual(rep_relu.rounds, 2)
+        self.assertAlmostEqual(rep_relu.online_bytes / 64, 9.75)
+        self.assertAlmostEqual(rep_relu.preproc_bytes / 64, 809.75)
+        self.assertEqual(rep_ars.rounds, 2)
+        self.assertAlmostEqual(rep_ars.online_bytes / 64, 8.5)
+        self.assertAlmostEqual(rep_ars.preproc_bytes / 64, 104.5)
 
 
 if __name__ == "__main__":

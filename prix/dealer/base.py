@@ -272,6 +272,7 @@ BUILTIN_RANDOMNESS_METHODS = frozenset(
         "B2A_rng",
         "generate_one_hot",
         "generate_step",
+        "generate_step_sum",
         "prob_trunc_rng",
         "generate_trig_triple",
         "generate_dcf_key",

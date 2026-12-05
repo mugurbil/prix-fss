@@ -139,7 +139,10 @@ def _exact_truncmod(x, m):
         from prix import step
 
         use_f2 = ars_mode is not None and ars_mode["f2_monos"]
-        q = step.step_ars(x, m_i, round_nearest=False, f2_monos=use_f2)
+        use_sum = ars_mode is not None and ars_mode["sum_mode"]
+        q = step.step_ars(
+            x, m_i, round_nearest=False, f2_monos=use_f2, sum_mode=use_sum
+        )
         rem = x.clone()
         rem.share = x.share - q.share * jnp.int64(1 << m_i)
         return q, rem
@@ -170,8 +173,9 @@ def _exact_truncmod_gen(x, m):
 
     ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
     use_f2 = ars_mode is not None and ars_mode["f2_monos"]
+    use_sum = ars_mode is not None and ars_mode["sum_mode"]
     (q,) = yield from step_truncation.step_ars_batch_gen(
-        [(x, m_i)], round_nearest=False, f2_monos=use_f2
+        [(x, m_i)], round_nearest=False, f2_monos=use_f2, sum_mode=use_sum
     )
     rem = x.clone()
     rem.share = x.share - q.share * jnp.int64(1 << m_i)
@@ -222,7 +226,7 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
     backend = comparisons.active_backend()
     if (
         cfg.encoder.lut_indexing == "exact"
-        and backend in ("step_3r", "step_2r")
+        and backend in ("step_3r", "step_2r", "step_sum")
         and get_comparison(backend) is None
         and _step_exact_index_active()
     ):
@@ -238,6 +242,7 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
                     thresholds,
                     nbits=nbits,
                     f2_monos=(backend == "step_3r"),
+                    sum_mode=(backend == "step_sum"),
                 ),
             )
             return _bior_lut_finish_state(state, truncation), lt

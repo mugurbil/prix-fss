@@ -41,6 +41,7 @@ class OnlineDealerServer:
             "b2a",
             "one_hot",
             "step",
+            "step_sum",
             "prob_trunc",
             "trig_triple",
             "weight_mask",
@@ -276,6 +277,76 @@ class OnlineDealerServer:
                     ).view(np.int64)
                     xor_part ^= blk[:, :n_xor]
                     arith_part -= blk[:, n_xor:]
+        return jnp.asarray(out)
+
+    def step_sum(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
+        """Generate party 0's share of weighted-sum Step correlation blocks."""
+        from prix.random import prng_tag
+        from prix.random import stream_np
+        from prix.step import sum_kernels
+
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = sum_kernels.resolve_sum_layout(
+            int(nbits), int(chunk_bits), kind=kind
+        )
+        k_masks, _ = sum_kernels.mode_k_and_neg(mode)
+        width = sum_kernels.block_width(lay, mode)
+        r = self._get_additive_prss((n,))
+        rho_acc = np.zeros((n, k_masks, len(lay.l_ks)), dtype=np.uint64)
+        for gen in self.generators:
+            raw = np.asarray(
+                generate_random_ring_element(
+                    (n, k_masks, lay.rho_words), generator=gen
+                ),
+                dtype=np.int64,
+            )
+            rho_acc += sum_kernels.unpack_rho_np(raw, lay)
+        slot_masks = np.asarray(
+            [(1 << lk) - 1 for lk in lay.l_ks], dtype=np.uint64
+        )
+        rho_slots = rho_acc & slot_masks[None, None, :]
+        tag = prng_tag()
+        prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
+        if n == 0:
+            return jnp.zeros((0, width), dtype=DATATYPE)
+        chunk_rows = max(1, (1 << 22) // max(1, width))
+        out = np.empty((n, width), dtype=np.int64)
+        cdf_w = lay.cdf_words
+        for row0 in range(0, n, chunk_rows):
+            rows = min(chunk_rows, n - row0)
+            r_sl = r[row0 : row0 + rows]
+            rho_sl = sum_kernels.pack_rho_jax(
+                jnp.asarray(rho_slots[row0 : row0 + rows]), lay
+            )
+            mat = np.asarray(
+                sum_kernels.dealer_material(r_sl, rho_sl, lay, mode),
+                dtype=np.int64,
+            )
+            cdf_part = (
+                np.ascontiguousarray(mat[:, :cdf_w])
+                .view(np.uint64)
+                .reshape(rows, lay.n_blocks, lay.l_max)
+            )
+            arith_part = np.ascontiguousarray(mat[:, cdf_w:])
+            word_off = np.uint64(row0 * width)
+            with np.errstate(over="ignore"):
+                for key, off0 in prss_gens:
+                    blk = stream_np(
+                        tag, key, off0 + word_off, (rows, width)
+                    ).view(np.int64)
+                    cdf_blk = (
+                        np.ascontiguousarray(blk[:, :cdf_w])
+                        .view(np.uint64)
+                        .reshape(rows, lay.n_blocks, lay.l_max)
+                    )
+                    cdf_part = sum_kernels.sub_planes_mod2l_np(
+                        cdf_part, cdf_blk, lay.l_max
+                    )
+                    arith_part -= blk[:, cdf_w:]
+            out[row0 : row0 + rows, :cdf_w] = cdf_part.reshape(
+                rows, cdf_w
+            ).view(np.int64)
+            out[row0 : row0 + rows, cdf_w:] = arith_part
         return jnp.asarray(out)
 
     def prob_trunc(self, size, l_bits, m):
