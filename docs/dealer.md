@@ -172,10 +172,13 @@ transfer under emulated LAN/WAN, load and conversion time, and the online phase.
 <!-- generated:dealer:begin -->
 | Mode · block | Dealer gen. | Shipped / party | Seed-compressed (λ=128) | Setup / model | Receive | Prepare | Online | Rounds |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| spline · bert_base | 2.12 s | 1625 MB | 1581 MB | 57 MB | 4.07 s | 0.00 s | 0.88 s | 47.0 |
-| sigma · bert_base | 2.67 s | 2067 MB | 1983 MB | 57 MB | 5.25 s | 0.00 s | 1.85 s | 68.0 |
+| spline · bert_base | 2.88 s | 1625 MB | 1581 MB | 57 MB | 8.00 s | 0.00 s | 1.07 s | 47.0 |
+| sigma · bert_base | 2.89 s | 2067 MB | 1983 MB | 57 MB | 5.30 s | 0.00 s | 2.06 s | 68.0 |
+| wave · bert_base | 2.90 s | 2187 MB | 2124 MB | 57 MB | 9.48 s | 0.00 s | 1.74 s | 56.0 |
+| step · bert_base | 2.54 s | 1417 MB | 1417 MB | 57 MB | 4.52 s | 0.00 s | 1.06 s | 87.0 |
+| curl · bert_base | 1.92 s | 1083 MB | 1082 MB | 57 MB | 2.54 s | 0.00 s | 0.83 s | 88.0 |
 
-2 parties, one block per inference, CPU (`linux-workstation`), cryptographic PRNGs (AES-128-NI), medians of 3 inferences, commit `13ef060`. Receive and online times are on loopback.
+2 parties, one block per inference, CPU (`linux-workstation`), cryptographic PRNGs (AES-128-NI), medians of 3 inferences, commit `604e7f9`. Receive and online times are on loopback.
 <!-- generated:dealer:end -->
 
 Bundles currently carry each party's **expanded** material. A dealer can instead send some of it

@@ -92,6 +92,20 @@ def use_simulated_dealer(enable=True):
     return dict(SIMULATED_DEALER_OVERRIDES)
 
 
+# Paths that never affect benchmark execution (manuscripts, docs, outputs).
+NON_CODE_PATHS = (
+    "benchmarks/results",
+    "paper",
+    "docs",
+    "README.md",
+)
+_NON_CODE_EXCLUDES = tuple(f":(exclude){p}" for p in NON_CODE_PATHS)
+
+
+def _is_non_code_path(path):
+    return any(path == p or path.startswith(p + "/") for p in NON_CODE_PATHS)
+
+
 def _git(*args):
     try:
         return subprocess.run(
@@ -111,11 +125,11 @@ def git_info():
         _git("describe", "--always", "--dirty", "--abbrev=12").strip() or None
     )
     head = _git("rev-parse", "HEAD").strip() or None
-    diff = _git("diff", "HEAD", "--", ".", ":(exclude)benchmarks/results")
+    diff = _git("diff", "HEAD", "--", ".", *_NON_CODE_EXCLUDES)
     untracked = [
         p
         for p in _git("ls-files", "--others", "--exclude-standard").splitlines()
-        if p.endswith(".py") and not p.startswith("benchmarks/results")
+        if p.endswith(".py") and not _is_non_code_path(p)
     ]
     return {
         "describe": describe,
@@ -137,6 +151,92 @@ def code_id(env):
     rev = g.get("commit") or g.get("describe")
     diff = g.get("diff_sha256") or "clean"
     return f"{rev}+{diff}"
+
+
+@functools.lru_cache(maxsize=128)
+def _code_tree_hash(commit):
+    """Return 16-hex sha256 of `commit`'s tree excluding NON_CODE_PATHS."""
+    if not commit:
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "-C", REPO, "ls-tree", "-r", commit],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    if res.returncode != 0 or not res.stdout:
+        return None
+    lines = [
+        line
+        for line in res.stdout.splitlines()
+        if "\t" in line and not _is_non_code_path(line.split("\t", 1)[1])
+    ]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+@functools.lru_cache(maxsize=128)
+def _diff_is_non_code_only(commit, diff_sha256):
+    """Return True if `(commit, diff_sha256)` matches a non-code commit."""
+    base_tree = _code_tree_hash(commit)
+    if not base_tree or not diff_sha256:
+        return False
+    try:
+        res = subprocess.run(
+            [
+                "git",
+                "-C",
+                REPO,
+                "rev-list",
+                "--reverse",
+                "--ancestry-path",
+                f"{commit}..HEAD",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except Exception:  # noqa: BLE001
+        return False
+    if res.returncode != 0:
+        return False
+    for desc in res.stdout.splitlines()[:50]:
+        desc = desc.strip()
+        if not desc or _code_tree_hash(desc) != base_tree:
+            continue
+        diff_out = _git(
+            "diff",
+            commit,
+            desc,
+            "--",
+            ".",
+            ":(exclude)benchmarks/results",
+        )
+        if (
+            diff_out.strip()
+            and hashlib.sha256(diff_out.encode()).hexdigest()[:16]
+            == diff_sha256
+        ):
+            return True
+    return False
+
+
+def _canonical_code_id(env):
+    """Return canonical tree ID if commit/diff touch only NON_CODE_PATHS."""
+    raw = code_id(env)
+    g = (env or {}).get("git") or {}
+    if not isinstance(g, dict) or not g:
+        return raw
+    commit = g.get("commit")
+    diff = g.get("diff_sha256")
+    tree = _code_tree_hash(commit)
+    if not tree:
+        return raw
+    if not diff or _diff_is_non_code_only(commit, diff):
+        return f"tree:{tree}"
+    return raw
 
 
 def _plain(obj):
@@ -456,7 +556,9 @@ def assert_consistent(entries, table):
     codes = {code_id(e) for _, e in entries}
     problems = []
     if len(codes) > 1:
-        problems.append(f"mixed code versions {sorted(codes)}")
+        canonical = {_canonical_code_id(e) for _, e in entries}
+        if len(canonical) > 1:
+            problems.append(f"mixed code versions {sorted(codes)}")
     per_key = {}
     for k, e in entries:
         h = (e or {}).get("cfg_hash")

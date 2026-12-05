@@ -88,6 +88,50 @@ def test_assert_consistent_refuses_mixed_code_cfg_and_insecure_prg():
     assert p.env_prg_secure({}) == (False, "unrecorded")
 
 
+def test_assert_consistent_allows_verified_non_code_diffs():
+    import provenance as p
+
+    sec = {"prg": {"secure": True, "fss_prg_effective": "aes128"}}
+    c_base = "604e7f96c2cf23d3f2551b582bb1b8200fe01693"
+    c_paper = "d8d5999a636c20d3bc3d25af2c985cb993a620c6"
+    c_other_code = "d2f61a8a702d8fbd494590bf0d3d644916bd1f5f"
+
+    e_clean = {
+        "git": {"commit": c_base, "diff_sha256": None},
+        "cfg_hash": "h1",
+        **sec,
+    }
+    e_paper_commit = {
+        "git": {"commit": c_paper, "diff_sha256": None},
+        "cfg_hash": "h1",
+        **sec,
+    }
+    e_paper_diff = {
+        "git": {"commit": c_base, "diff_sha256": "7c9ef92704644631"},
+        "cfg_hash": "h1",
+        **sec,
+    }
+
+    p.assert_consistent([("spline", e_clean), ("step", e_paper_commit)], "t")
+    p.assert_consistent([("spline", e_clean), ("step", e_paper_diff)], "t")
+
+    e_bad_diff = {
+        "git": {"commit": c_base, "diff_sha256": "0000000000000000"},
+        "cfg_hash": "h1",
+        **sec,
+    }
+    with pytest.raises(p.ProvenanceError, match="mixed code"):
+        p.assert_consistent([("spline", e_clean), ("step", e_bad_diff)], "t")
+
+    e_other_code = {
+        "git": {"commit": c_other_code, "diff_sha256": None},
+        "cfg_hash": "h1",
+        **sec,
+    }
+    with pytest.raises(p.ProvenanceError, match="mixed code"):
+        p.assert_consistent([("spline", e_clean), ("step", e_other_code)], "t")
+
+
 def test_check_load_aborts_above_threshold():
     import provenance as p
 
