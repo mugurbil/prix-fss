@@ -226,7 +226,7 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
     backend = comparisons.active_backend()
     if (
         cfg.encoder.lut_indexing == "exact"
-        and backend in ("step_3r", "step_2r", "step_sum")
+        and backend in ("step_auto", "step_3r", "step_2r", "step_sum")
         and get_comparison(backend) is None
         and _step_exact_index_active()
     ):
@@ -242,7 +242,11 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
                     thresholds,
                     nbits=nbits,
                     f2_monos=(backend == "step_3r"),
-                    sum_mode=(backend == "step_sum"),
+                    sum_mode=(
+                        None
+                        if backend == "step_auto"
+                        else (backend == "step_sum")
+                    ),
                 ),
             )
             return _bior_lut_finish_state(state, truncation), lt

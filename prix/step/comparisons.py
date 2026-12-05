@@ -21,6 +21,8 @@ from prix.encoder import to_jax
 from prix.step import kernels as step_kernels
 from prix.step import sum_kernels
 
+_STEP_AUTO_SUM_MIN_BITS = 32
+
 
 def _resolve_f2_monos(f2_monos):
     if f2_monos is not None:
@@ -30,12 +32,17 @@ def _resolve_f2_monos(f2_monos):
     return cmp_method() == "step_3r"
 
 
-def _resolve_sum_mode(sum_mode):
+def _resolve_sum_mode(sum_mode, eff_bits: int):
     if sum_mode is not None:
         return bool(sum_mode)
     from prix.comparisons import cmp_method
 
-    return cmp_method() == "step_sum"
+    method = cmp_method()
+    if method == "step_sum":
+        return True
+    if method == "step_auto":
+        return eff_bits >= _STEP_AUTO_SUM_MIN_BITS
+    return False
 
 
 def _step_setup(
@@ -44,8 +51,8 @@ def _step_setup(
     """Resolve layout, chunk_bits, backend variant, shape, and element count."""
     if comm.get().get_world_size() < 2:
         raise ValueError(
-            "mpc.cmp: step_3r / step_2r / step_sum needs at least 2 "
-            "computing parties"
+            "mpc.cmp: step_auto / step_3r / step_2r / step_sum needs at least "
+            "2 computing parties"
         )
     cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
     if nbits is None:
@@ -55,7 +62,7 @@ def _step_setup(
     else:
         eff_bits = min(cfg_bits, int(nbits))
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
-    use_sum = _resolve_sum_mode(sum_mode)
+    use_sum = _resolve_sum_mode(sum_mode, eff_bits)
     use_f2 = (
         False if (f2_monos is None and use_sum) else _resolve_f2_monos(f2_monos)
     )
@@ -172,7 +179,7 @@ def step_cmp(
 
 
 def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
-    """Compute Beaver-free fused ReLU (`step_3r`, `step_2r`, or `step_sum`)."""
+    """Compute Beaver-free fused ReLU via Step."""
     from prix.array import Array
     from prix.array import Ptype
     from prix.diagnostics.cost_model import _MetaShare

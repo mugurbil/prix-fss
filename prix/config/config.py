@@ -219,7 +219,7 @@ METHOD_KEYS = {
 
 
 _DEALER_MODES = ("online", "offline", "files", "simulated")
-_CMP_MODES = ("step_2r", "step_3r", "step_sum", "gmw")
+_CMP_MODES = ("step_auto", "step_2r", "step_3r", "step_sum", "gmw")
 # The single source of truth for `encoder.truncation` modes. Each Step-ARS
 # mode maps to the `prix.step.step_ars` keyword arguments it selects.
 SIGMA_ARS_MODES = ("sigma_ars", "sigma_ars_floor")

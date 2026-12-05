@@ -10,7 +10,9 @@
 import dataclasses
 
 _FORBIDDEN_TRUNCATION_NAMES = frozenset({"crypten", "local"})
-_BUILTIN_CMP_NAMES = frozenset({"step_3r", "step_2r", "step_sum", "gmw", "fss"})
+_BUILTIN_CMP_NAMES = frozenset(
+    {"step_auto", "step_3r", "step_2r", "step_sum", "gmw", "fss"}
+)
 _BUILTIN_TRUNC_NAMES = frozenset(
     {
         "prob",
@@ -153,7 +155,7 @@ def list_comparisons(*, include_builtin=False):
     """Return sorted names of registered custom comparison backends."""
     names = set(_CMP_REGISTRY)
     if include_builtin:
-        names |= {"step_3r", "step_2r", "step_sum", "gmw"}
+        names |= {"step_auto", "step_3r", "step_2r", "step_sum", "gmw"}
     return sorted(names)
 
 

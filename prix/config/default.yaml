@@ -211,10 +211,10 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
-  cmp: "step_2r"           # non-FSS comparison protocol (>= 2 parties): step_2r (2-round Pi_Cmp, 840 B key at 48b, default) | step_sum (2-round Pi^sum weighted chunk sums, 553.75 B key at 48b) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
-  cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_3r / step_2r / step_sum (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
-  cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_3r / step_2r / step_sum (0 = DP-balanced optimum; 1..16 = fixed width)
-  gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w) under mpc.cmp: step_3r / step_2r / step_sum: comparisons exact only for |x| < 2^gate_input_bits (width gate_input_bits + precision + 2, capped at cmp_bits); null = cmp_bits
+  cmp: "step_auto"         # non-FSS comparison protocol (>= 2 parties): step_auto (default: 2-round Pi^sum for >= 32-bit comparisons such as 553.75 B ltz / 809.75 B relu at 48b, and 2-round Pi_Cmp for narrowed < 32-bit tail gates) | step_2r (always 2-round Pi_Cmp, 840 B key at 48b) | step_sum (always 2-round Pi^sum) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
+  cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_auto / step_3r / step_2r / step_sum (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
+  cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_auto / step_3r / step_2r / step_sum (0 = DP-balanced optimum; 1..16 = fixed width)
+  gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w) under mpc.cmp: step_auto / step_3r / step_2r / step_sum: comparisons exact only for |x| < 2^gate_input_bits (width gate_input_bits + precision + 2, capped at cmp_bits; under step_auto, widths < 32 route to step_2r); null = cmp_bits
   masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
   fss_bits: 48             # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic

@@ -327,7 +327,9 @@ class OnlineDealerServer:
                 .view(np.uint64)
                 .reshape(rows, lay.n_blocks, lay.l_max)
             )
-            arith_part = np.ascontiguousarray(mat[:, cdf_w:])
+            arith_part = np.array(
+                mat[:, cdf_w:], dtype=np.int64, copy=True, order="C"
+            )
             word_off = np.uint64(row0 * width)
             with np.errstate(over="ignore"):
                 for key, off0 in prss_gens:

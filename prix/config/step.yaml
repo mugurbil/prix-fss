@@ -1,7 +1,8 @@
 # Preset step: PriX's N-party non-FSS preset (any N >= 2), built from the Step
-# protocols (prix/step/): 2-round Step comparisons (Pi_Cmp; variant step_3r
-# selects compact-key 3-round Pi_Cmp^(3)), deterministic Step-ARS
-# truncation (the standard functionality) and exact Step-ARS LUT indexing, with
+# protocols (prix/step/): 2-round hybrid Step comparisons (mpc.cmp: "step_auto"
+# from default.yaml: weighted-sum Pi^sum on >=32-bit comparisons and ring-monomial
+# Pi_Cmp on narrowed <32-bit tail gates; variant step_3r selects compact-key
+# 3-round Pi_Cmp^(3)), deterministic Step-ARS truncation (the standard functionality) and exact Step-ARS LUT indexing, with
 # continuous first-order PyWavelets bior(5,3) tables (bior: knot values are
 # local weighted averages, so the error is unbiased, unlike the per-bin
 # Chebyshev-node minimax lines of spline_lut whose mean error is -f''h^2/48)

@@ -275,7 +275,7 @@ class TestPresetConfigs(unittest.TestCase):
             _, cfg = _load(mode)
             self.assertEqual(cfg.encoder.truncation, "step_ars", mode)
             self.assertEqual(cfg.encoder.lut_indexing, "exact", mode)
-            self.assertEqual(cfg.mpc.cmp, "step_2r", mode)
+            self.assertEqual(cfg.mpc.cmp, "step_auto", mode)
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")

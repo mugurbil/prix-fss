@@ -11,16 +11,16 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics.breakdown import cost_scope
 
-CMP_MODES = ("step_2r", "step_3r", "step_sum", "gmw")
-_STEP_MODES = ("step_3r", "step_2r", "step_sum")
+CMP_MODES = ("step_auto", "step_2r", "step_3r", "step_sum", "gmw")
+_STEP_MODES = ("step_auto", "step_3r", "step_2r", "step_sum")
 
 
 def cmp_method() -> str:
-    """Return `mpc.cmp`: 'step_2r', 'step_3r', 'step_sum', 'gmw', or custom."""
+    """Return the configured `mpc.cmp` comparison mode."""
     from prix.protocol_registry import get_comparison
     from prix.protocol_registry import list_comparisons
 
-    m = str(getattr(cfg.mpc, "cmp", "step_2r") or "step_2r").strip().lower()
+    m = str(getattr(cfg.mpc, "cmp", "step_auto") or "step_auto").strip().lower()
     if m not in CMP_MODES and get_comparison(m) is None:
         valid = (*CMP_MODES, *list_comparisons())
         raise ValueError(f"mpc.cmp must be one of {valid}, got {m!r}")
@@ -28,7 +28,7 @@ def cmp_method() -> str:
 
 
 def active_backend() -> str:
-    """Return 'fss', 'step_3r', 'step_2r', 'step_sum', 'gmw', or custom."""
+    """Return active backend ('fss', 'step_*', 'gmw', or custom)."""
     from prix.protocol_registry import get_comparison
 
     m = cmp_method()
@@ -89,7 +89,9 @@ def ltz(x, nbits=None, widen: bool = False):
                 nbits=nbits,
                 widen=widen,
                 f2_monos=(backend == "step_3r"),
-                sum_mode=(backend == "step_sum"),
+                sum_mode=(
+                    None if backend == "step_auto" else (backend == "step_sum")
+                ),
             )
         from prix import circuit
 
@@ -122,7 +124,9 @@ def eqz(x, nbits=None, widen: bool = False):
                 nbits=nbits,
                 widen=widen,
                 f2_monos=(backend == "step_3r"),
-                sum_mode=(backend == "step_sum"),
+                sum_mode=(
+                    None if backend == "step_auto" else (backend == "step_sum")
+                ),
             )
         from prix import circuit
 
@@ -167,7 +171,9 @@ def relu(x, return_ltz: bool = False):
                 x,
                 return_ltz=return_ltz,
                 f2_monos=(backend == "step_3r"),
-                sum_mode=(backend == "step_sum"),
+                sum_mode=(
+                    None if backend == "step_auto" else (backend == "step_sum")
+                ),
             )
         from prix import circuit
 
@@ -251,7 +257,9 @@ def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
                 return_neg_part=return_neg_part,
                 f2_monos=(backend == "step_3r"),
                 nbits=gate_cmp_bits(x),
-                sum_mode=(backend == "step_sum"),
+                sum_mode=(
+                    None if backend == "step_auto" else (backend == "step_sum")
+                ),
             )
         from prix import circuit
 
@@ -317,7 +325,9 @@ def lt_multi(
                 nbits=nbits,
                 widen=widen,
                 f2_monos=(backend == "step_3r"),
-                sum_mode=(backend == "step_sum"),
+                sum_mode=(
+                    None if backend == "step_auto" else (backend == "step_sum")
+                ),
             )
         from prix import circuit
 
@@ -347,7 +357,9 @@ def max_pairwise(x, y):
             return y + step.step_relu(
                 x - y,
                 f2_monos=(backend == "step_3r"),
-                sum_mode=(backend == "step_sum"),
+                sum_mode=(
+                    None if backend == "step_auto" else (backend == "step_sum")
+                ),
             )
         from prix import circuit
 

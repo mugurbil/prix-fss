@@ -1035,6 +1035,37 @@ def _party_step_sum_offline(kind):
     )
 
 
+def _step_auto_workload(x):
+    ltz = x < 0
+    eqz = x == 0
+    relu = x.relu()
+    scalar_ltz = x[4:5] < 0
+    scalar_relu = x[4:5].relu()
+    g_ltz, g_abs, g_neg = comparisons.ltz_and_abs_lt(
+        x, 4.0, return_neg_part=True
+    )
+    gelu = x.gelu()
+    return ltz, eqz, relu, scalar_ltz, scalar_relu, g_ltz, g_abs, g_neg, gelu
+
+
+def _party_step_auto_ops():
+    x = prix.array(_gate_values(), src=0)
+    comm.get().reset_communication_stats()
+    live = _step_auto_workload(x)
+    live_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+    pre = bundle_replay.record(_step_auto_workload, x)
+    comm.get().reset_communication_stats()
+    with bundle_replay.replay(pre):
+        rep = _step_auto_workload(x)
+    rep_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+    return {
+        "live": [np.asarray(t.reconstruct()) for t in live],
+        "rep": [np.asarray(t.reconstruct()) for t in rep],
+        "live_stats": live_stats,
+        "rep_stats": rep_stats,
+    }
+
+
 class TestStepSum(unittest.TestCase):
     def test_sum_layouts_and_plane_math(self):
         expected = (
@@ -1437,6 +1468,76 @@ class TestStepSum(unittest.TestCase):
         self.assertEqual(rep_ars.rounds, 2)
         self.assertAlmostEqual(rep_ars.online_bytes / 64, 8.5)
         self.assertAlmostEqual(rep_ars.preproc_bytes / 64, 104.5)
+
+    def test_step_auto_width_routing(self):
+        # Default step_auto routes >=32-bit comparisons to step_sum and narrowed
+        # <32-bit gates to step_2r, while keeping step_ars for m=16 truncation.
+        auto_ltz = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)) < 0, mode="step"
+        )
+        auto_eqz = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)) == 0, mode="step"
+        )
+        auto_relu = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)).relu(), mode="step"
+        )
+        auto_gate_narrow = cost_model.estimate_cost(
+            lambda: comparisons.ltz_and_abs_lt(
+                cost_model.meta_array((64,)), 4.0, return_neg_part=True
+            ),
+            mode="step",
+        )
+        auto_gate_wide = cost_model.estimate_cost(
+            lambda: comparisons.ltz_and_abs_lt(
+                cost_model.meta_array((64,)), 4.0, return_neg_part=True
+            ),
+            mode="step",
+            overrides={"mpc.gate_input_bits": None},
+        )
+        auto_ars = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)).trunc_pr(62, 16), mode="step"
+        )
+        self.assertAlmostEqual(auto_ltz.preproc_bytes / 64, 553.75)
+        self.assertAlmostEqual(auto_eqz.preproc_bytes / 64, 224.5)
+        self.assertAlmostEqual(auto_relu.preproc_bytes / 64, 809.75)
+        self.assertAlmostEqual(auto_gate_narrow.preproc_bytes / 64, 848.0)
+        self.assertAlmostEqual(auto_gate_wide.preproc_bytes / 64, 1309.25)
+        self.assertAlmostEqual(auto_ars.preproc_bytes / 64, 128.0)
+
+        # Explicit modes remain unaffected.
+        explicit_2r = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)) < 0,
+            mode="step",
+            overrides={"mpc.cmp": "step_2r"},
+        )
+        explicit_sum_gate = cost_model.estimate_cost(
+            lambda: comparisons.ltz_and_abs_lt(
+                cost_model.meta_array((64,)), 4.0, return_neg_part=True
+            ),
+            mode="step",
+            overrides={"mpc.cmp": "step_sum"},
+        )
+        self.assertAlmostEqual(explicit_2r.preproc_bytes / 64, 840.0)
+        self.assertAlmostEqual(explicit_sum_gate.preproc_bytes / 64, 691.0)
+
+        # 2PC and 3PC runtime + bundle_replay parity against explicit step_2r.
+        for ws in (2, 3):
+            res_auto = _run_step(_party_step_auto_ops, world_size=ws)
+            res_2r = _run_step(
+                _party_step_auto_ops,
+                world_size=ws,
+                overrides={"mpc.cmp": "step_2r"},
+            )
+            self.assertEqual(res_auto["live_stats"], res_auto["rep_stats"])
+            self.assertEqual(res_2r["live_stats"], res_2r["rep_stats"])
+            for a_live, a_rep, b_live in zip(
+                res_auto["live"],
+                res_auto["rep"],
+                res_2r["live"],
+                strict=True,
+            ):
+                np.testing.assert_allclose(a_live, a_rep, atol=1e-6)
+                np.testing.assert_allclose(a_live, b_live, atol=1e-6)
 
 
 if __name__ == "__main__":
