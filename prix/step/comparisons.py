@@ -62,7 +62,11 @@ def _step_setup(
     else:
         eff_bits = min(cfg_bits, int(nbits))
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
-    use_sum = _resolve_sum_mode(sum_mode, eff_bits)
+    use_sum = (
+        False
+        if (sum_mode is None and f2_monos)
+        else _resolve_sum_mode(sum_mode, eff_bits)
+    )
     use_f2 = (
         False if (f2_monos is None and use_sum) else _resolve_f2_monos(f2_monos)
     )

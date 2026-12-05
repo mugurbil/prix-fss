@@ -45,12 +45,12 @@ Groups:
         configurations the upstream baselines are compared against);
         step_prob keeps exact LUT indexing;
   * comparison axis (non-FSS): `step_3r` and `curl_3r` select compact-key
-    3-round F_2+daBit Pi_Cmp^(3) comparisons in place of the 2-round
-    ring-monomial Pi_Cmp default; `curl_gmw` is curl_prob with 8-round GMW
-    carry-lookahead comparisons in place of 2-round Pi_Cmp (matching
-    upstream jimouris/curl for pure compiler-isolation decomposition:
-    curl_gmw -> curl_prob -> curl -> curl_3r changes one component per
-    step);
+    3-round F_2+daBit Pi_Cmp^(3) comparisons in place of the 2-round Step
+    default (`step_auto`: Pi^sum on >=32-bit widths, Pi_Cmp on narrow gates);
+    `curl_gmw` is curl_prob with 8-round GMW carry-lookahead comparisons in
+    place of 2-round Step (matching upstream jimouris/curl for pure
+    compiler-isolation decomposition: curl_gmw -> curl_prob -> curl -> curl_3r
+    changes one component per step);
   * paper configurations: sigma_paper (SIGMA's published settings) and puma
     (PUMA / BumbleBee's approximations and probabilistic truncation on top
     of `poly`).
@@ -385,13 +385,13 @@ ABLATION_VARIANTS = {
         "step",
         {"mpc.cmp": "step_3r"},
         "step with 3-round F_2+daBit Pi_Cmp^(3) comparisons instead of "
-        "2-round ring-monomial Pi_Cmp (compact keys, +1 round per comparison)",
+        "2-round Step (compact keys, +1 round per comparison)",
     ),
     "curl_gmw": (
         "curl",
         {**_PROB, "mpc.cmp": "gmw"},
         "curl_prob with 8-round GMW carry-lookahead comparisons instead of "
-        "2-round Pi_Cmp (same nonlinearities, GMW comparisons, and "
+        "2-round Step (same nonlinearities, GMW comparisons, and "
         "TruncPr as upstream jimouris/curl; keeps PriX masked-weight linear "
         "layers)",
     ),
@@ -399,7 +399,7 @@ ABLATION_VARIANTS = {
         "curl",
         {"mpc.cmp": "step_3r"},
         "curl with 3-round F_2+daBit Pi_Cmp^(3) comparisons instead of "
-        "2-round ring-monomial Pi_Cmp (compact keys, +1 round per comparison)",
+        "2-round Step (compact keys, +1 round per comparison)",
     ),
     # ---------------- paper-configuration presets ----------------
     "sigma_paper": (

@@ -11,11 +11,11 @@ import jax
 import jax.numpy as jnp
 
 import prix.communicator as comm
-from prix.communicator.bits import bits_to_summed_mod
 from prix.communicator.bits import mod_shares_to_bits
 from prix.communicator.bits import pack_bits
+from prix.communicator.bits import pack_mod_shares
 from prix.communicator.bits import reveal_packed_bits
-from prix.communicator.bits import unpack_bits
+from prix.communicator.bits import unpack_summed_mod_from_packed
 from prix.config import cfg
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
@@ -269,8 +269,8 @@ def step_ars_batch_gen(
 
     c_list = []
     r2_parts = []
+    r2_sum_items = []
     r1_off = 0
-    total_r2_bits = 0
     for kind, _, info in meta:
         if kind == "noop":
             c_list.append(None)
@@ -283,8 +283,7 @@ def step_ars_batch_gen(
             s_i = sum_kernels.sum_masked_sums(
                 c_i, blk.share, m_sh.share, lay, is_rank0
             )
-            r2_parts.append(mod_shares_to_bits(s_i, lay.l_ks).reshape(-1))
-            total_r2_bits += n_i * lay.r2_bits
+            r2_sum_items.append((s_i, lay.l_ks))
         else:
             r2_parts.append(
                 step_kernels.cdf_masked_bits(
@@ -293,11 +292,20 @@ def step_ars_batch_gen(
             )
 
     if use_sum:
-        packed_r2 = pack_bits(jnp.concatenate(r2_parts, axis=0))
+        if len(r2_sum_items) == 1:
+            packed_r2 = pack_mod_shares(*r2_sum_items[0])
+        else:
+            packed_r2 = pack_bits(
+                jnp.concatenate(
+                    [
+                        mod_shares_to_bits(s_i, l_ks).reshape(-1)
+                        for s_i, l_ks in r2_sum_items
+                    ],
+                    axis=0,
+                )
+            )
         gathered = yield comm.get().all_gather(packed_r2, async_op=True)
-        party_flat = jnp.stack(
-            [unpack_bits(g, (total_r2_bits,)) for g in gathered], axis=0
-        )
+        stacked_packed = jnp.stack(gathered, axis=0)
         outs = []
         r2_off = 0
         for (kind, x, info), c_i in zip(meta, c_list, strict=True):
@@ -306,8 +314,8 @@ def step_ars_batch_gen(
                 continue
             m_i, n_i, lay, _, blk = info
             nb = n_i * lay.r2_bits
-            s_i = bits_to_summed_mod(
-                party_flat[:, r2_off : r2_off + nb], (n_i,), lay.l_ks
+            s_i = unpack_summed_mod_from_packed(
+                stacked_packed, r2_off, (n_i,), lay.l_ks
             )
             r2_off += nb
             b_lo = sum_kernels.sum_output_share(

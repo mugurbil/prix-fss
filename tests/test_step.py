@@ -1539,6 +1539,143 @@ class TestStepSum(unittest.TestCase):
                 np.testing.assert_allclose(a_live, a_rep, atol=1e-6)
                 np.testing.assert_allclose(a_live, b_live, atol=1e-6)
 
+    def test_step_explicit_f2_monos_and_sum_mode_precedence(self):
+        from prix import step
+
+        # Explicit f2_monos=True overrides default step_auto / step_sum,
+        # explicit sum_mode=True overrides step_3r, and both True raises.
+        for cmp_mode in ("step_auto", "step_sum"):
+            rep_3r = cost_model.estimate_cost(
+                lambda: step.step_cmp(
+                    cost_model.meta_array((64,)), "ltz", f2_monos=True
+                ),
+                mode="step",
+                overrides={"mpc.cmp": cmp_mode},
+            )
+            self.assertEqual(rep_3r.rounds, 3)
+            self.assertAlmostEqual(rep_3r.preproc_bytes / 64, 120.125)
+
+        rep_sum = cost_model.estimate_cost(
+            lambda: step.step_cmp(
+                cost_model.meta_array((64,)), "ltz", sum_mode=True
+            ),
+            mode="step",
+            overrides={"mpc.cmp": "step_3r"},
+        )
+        self.assertEqual(rep_sum.rounds, 2)
+        self.assertAlmostEqual(rep_sum.preproc_bytes / 64, 553.75)
+
+        with self.assertRaisesRegex(ValueError, "cannot both be True"):
+            cost_model.estimate_cost(
+                lambda: step.step_cmp(
+                    cost_model.meta_array((4,)),
+                    "ltz",
+                    f2_monos=True,
+                    sum_mode=True,
+                ),
+                mode="step",
+            )
+
+    def test_pack_and_unpack_summed_mod_fused(self):
+        from prix.communicator import bits as comm_bits
+
+        rng = np.random.default_rng(2026)
+        cases = (
+            ((1,), (1,), 2),
+            ((7,), (3, 3, 3, 3, 2), 3),
+            ((3, 64), (3, 3, 3, 3, 2), 3),
+            ((comm_bits._MOD_CHUNK_ROWS + 37,), (3, 3, 3, 3, 2), 3),
+            ((19,), (1, 17, 63), 3),
+        )
+        for prefix, l_ks, ws in cases:
+            mods = np.asarray([1 << lk for lk in l_ks], dtype=np.uint64)
+            shares = [
+                np.stack(
+                    [
+                        rng.integers(0, int(mod), size=prefix, dtype=np.uint64)
+                        for mod in mods
+                    ],
+                    axis=-1,
+                ).astype(np.int64)
+                for _ in range(ws)
+            ]
+            packed = [
+                comm_bits.pack_mod_shares(jnp.asarray(sh), l_ks)
+                for sh in shares
+            ]
+            for sh, p in zip(shares, packed, strict=True):
+                ref_p = comm_bits.pack_bits(
+                    comm_bits.mod_shares_to_bits(jnp.asarray(sh), l_ks)
+                )
+                np.testing.assert_array_equal(np.asarray(p), np.asarray(ref_p))
+
+            got = comm_bits.unpack_summed_mod_from_packed(
+                packed, 0, prefix, l_ks
+            )
+            ref = (
+                sum(sh.astype(np.uint64) for sh in shares)
+                & (mods - np.uint64(1))
+            ).astype(np.int64)
+            np.testing.assert_array_equal(np.asarray(got), ref)
+
+        # Non-word-aligned bit_offset slice (mixed-batch Step-ARS pattern).
+        l_ks_a = (2, 2)
+        l_ks_b = (3, 3, 2)
+        na, nb = 13, 29
+        shares_a = [
+            np.stack(
+                [
+                    rng.integers(0, 1 << lk, size=(na,), dtype=np.uint64)
+                    for lk in l_ks_a
+                ],
+                axis=-1,
+            ).astype(np.int64)
+            for _ in range(3)
+        ]
+        shares_b = [
+            np.stack(
+                [
+                    rng.integers(0, 1 << lk, size=(nb,), dtype=np.uint64)
+                    for lk in l_ks_b
+                ],
+                axis=-1,
+            ).astype(np.int64)
+            for _ in range(3)
+        ]
+        cat_packed = [
+            comm_bits.pack_bits(
+                jnp.concatenate(
+                    [
+                        comm_bits.mod_shares_to_bits(
+                            jnp.asarray(sa), l_ks_a
+                        ).reshape(-1),
+                        comm_bits.mod_shares_to_bits(
+                            jnp.asarray(sb), l_ks_b
+                        ).reshape(-1),
+                    ],
+                    axis=0,
+                )
+            )
+            for sa, sb in zip(shares_a, shares_b, strict=True)
+        ]
+        off_b = na * sum(l_ks_a)  # 52 bits (non-word-aligned)
+        got_a = comm_bits.unpack_summed_mod_from_packed(
+            cat_packed, 0, (na,), l_ks_a
+        )
+        got_b = comm_bits.unpack_summed_mod_from_packed(
+            cat_packed, off_b, (nb,), l_ks_b
+        )
+        ref_a = (
+            sum(sa.astype(np.uint64) for sa in shares_a)
+            & np.asarray([(1 << lk) - 1 for lk in l_ks_a], dtype=np.uint64)
+        ).astype(np.int64)
+        ref_b = (
+            sum(sb.astype(np.uint64) for sb in shares_b)
+            & np.asarray([(1 << lk) - 1 for lk in l_ks_b], dtype=np.uint64)
+        ).astype(np.int64)
+        np.testing.assert_array_equal(np.asarray(got_a), ref_a)
+        np.testing.assert_array_equal(np.asarray(got_b), ref_b)
+
 
 if __name__ == "__main__":
     unittest.main()
