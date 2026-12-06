@@ -18,12 +18,19 @@ from prix.encoder import to_jax
 from prix.fss import wave as _wave
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
+from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_grotto_window_parities_jax
+from prix.fss.primitives import _bit_at_u32
+from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _prg2
 from prix.fss.primitives import _smask
+from prix.fss.primitives import _u64
+from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
@@ -70,64 +77,141 @@ def _grotto_window_parities_aes_jit(
 def _grotto_window_parities_xla_jit(
     e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
 ):
-    """XLA implementation of `grotto_window_parities_jit` for ChaCha / GPU."""
+    """XLA implementation of `grotto_window_parities_jit` for ChaCha / TPU."""
+    zero = jnp.uint64(0)
     one = jnp.uint64(1)
+    zero32 = jnp.uint32(0)
+    one32 = jnp.uint32(1)
+    rounds = _chacha_rounds()
     up = int(nbits) - int(J) - int(j_depth)
     n = e_val.shape[0]
     e = jax.lax.bitcast_convert_type(e_val, jnp.uint64) & _u64_mask(nbits)
     e_lo = e & _u64_mask(j_depth) if j_depth > 0 else jnp.zeros_like(e)
     e_hi = e >> jnp.uint64(j_depth) if j_depth > 0 else e
     off = (e_hi & _u64_mask(J)).astype(jnp.int32)
-    # Both block roots descend together (width 2), one traced PRG per loop.
-    s = jnp.broadcast_to(_smask(s_init, True)[..., None, :], (2, 2, n))
-    t = jnp.full((2, n), jnp.uint64(int(party_id) & 1))
+
+    # Both block roots descend together (width 2) with control bit `t` packed
+    # into bit 0 of `st[0]` (matching `_grotto_segment_parities_xla_jit`).
+    s_masked = _smask(s_init, True)
+    t_init = jnp.uint64(int(party_id) & 1)
     if up > 0:
         blk0 = e_hi >> jnp.uint64(J)
         blks = jnp.stack([blk0, blk0 + one]) & _u64_mask(up)  # (2, n)
+        blks_lo32, blks_hi32 = _u64_to_u32_pair(blks)
+        st = _lane_select(
+            jnp.broadcast_to((s_masked[0] | t_init)[None, :], (2, n)),
+            jnp.broadcast_to(s_masked[1][None, :], (2, n)),
+        )
 
-        def down(k, st):
-            s_k, t_k = st
-            sh = (jnp.uint64(up - 1) - k.astype(jnp.uint64)) & jnp.uint64(63)
-            go_r = ((blks >> sh) & one) == one
-            cw = jax.lax.dynamic_index_in_dim(cw_all, k, 0, keepdims=False)
-            sL, tL, sR, tR = _dpf_children(s_k, t_k, cw)
-            return jnp.where(go_r[None], sR, sL), jnp.where(go_r, tR, tL)
-
-        s, t = jax.lax.fori_loop(0, up, down, (s, t))
-    for k in range(J):  # node m's children go to 2m, 2m + 1
-        sL, tL, sR, tR = _dpf_children(s, t, cw_all[up + k])
-        w = 2 << (k + 1)
-        s = jnp.stack([sL, sR], axis=2).reshape(2, w, -1)
-        t = jnp.stack([tL, tR], axis=1).reshape(w, -1)
-    P = t  # (2^(J + 1), n): block 0 then block 1
-    beta = jnp.zeros_like(t)
-    if j_depth > 0:
-
-        def low(k, st):
-            s_k, t_k, b_k = st
-            sh = (jnp.uint64(j_depth - 1) - k.astype(jnp.uint64)) & jnp.uint64(
+        def down(k, st_k):
+            lo = st_k[0]
+            t32 = lo.astype(jnp.uint32) & one32
+            t_mask = zero - t32.astype(jnp.uint64)
+            shift32 = (jnp.uint32(up - 1) - k.astype(jnp.uint32)) & jnp.uint32(
                 63
             )
-            go_r = (((e_lo >> sh) & one) == one)[None]
+            go_r32 = _bit_at_u32(blks_lo32, blks_hi32, shift32)
+            r_m32 = zero32 - go_r32
+            l_m32 = ~r_m32
+
+            w = _chacha_block(st_k, 0x50524734, rounds)
+            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+            w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+            s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+            t_nr32 = w_t & one32
+
+            cw = jax.lax.dynamic_index_in_dim(cw_all, k, 0, keepdims=False)
+            cw_lo = cw[0][None, :]
+            cw_hi = cw[1][None, :]
+            t_cw32 = (cw_lo.astype(jnp.uint32) >> go_r32) & one32
+
+            s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+            t_next32 = t_nr32 ^ (t32 & t_cw32)
+            return _lane_select(
+                s_next_lo | t_next32.astype(jnp.uint64), s_next_hi
+            )
+
+        st = jax.lax.fori_loop(0, up, down, st)
+        s = _lane_select(st[0] & _SEED_MASK, st[1])
+        t = st[0] & one
+    else:
+        s = jnp.broadcast_to(s_masked[..., None, :], (2, 2, n))
+        t = jnp.full((2, n), t_init)
+
+    for k in range(J):  # node m's children go to 2m, 2m + 1
+        sL, tL, sR, tR = _dpf_children(s, t, cw_all[up + k])
+        w_sz = 2 << (k + 1)
+        s = jnp.stack([sL, sR], axis=2).reshape(2, w_sz, -1)
+        t = jnp.stack([tL, tR], axis=1).reshape(w_sz, -1)
+
+    P32 = t.astype(jnp.uint32) & one32  # (2^(J + 1), n): block 0 then block 1
+    if j_depth > 0:
+        e_lo32, e_hi32 = _u64_to_u32_pair(e_lo)
+        # Pack `t` in bit 0 and `beta` (initially 0) in bit 1 of `st[0]`.
+        st_lo = _lane_select((s[0] & _SEED_MASK) | t, s[1])
+
+        def low(k, st_k):
+            lo = st_k[0]
+            lo32 = lo.astype(jnp.uint32)
+            t32 = lo32 & one32
+            beta_b1 = lo32 & jnp.uint32(2)
+            t_mask = zero - t32.astype(jnp.uint64)
+            shift32 = (
+                jnp.uint32(j_depth - 1) - k.astype(jnp.uint32)
+            ) & jnp.uint32(63)
+            go_r32 = _bit_at_u32(e_lo32, e_hi32, shift32)[None, :]
+            r_m32 = zero32 - go_r32
+            l_m32 = ~r_m32
+
+            w = _chacha_block(st_k, 0x50524734, rounds)
+            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+            w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+            s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+            t_nr32 = w_t & one32
+
             cw = jax.lax.dynamic_index_in_dim(
                 cw_all, up + J + k, 0, keepdims=False
             )
-            sL, tL, sR, tR = _dpf_children(s_k, t_k, cw)
-            return (
-                jnp.where(go_r[None], sR, sL),
-                jnp.where(go_r, tR, tL),
-                b_k ^ jnp.where(go_r, jnp.uint64(0), tR),
-            )
+            cw_lo = cw[0][None, :]
+            cw_hi = cw[1][None, :]
+            cw_lo32 = cw_lo.astype(jnp.uint32)
+            t_cw32 = (cw_lo32 >> go_r32) & one32
+            t_cw_r32 = (cw_lo32 >> one32) & one32
 
-        s, t, beta = jax.lax.fori_loop(0, j_depth, low, (s, t, beta))
-    B = beta ^ t
+            s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+            t_next32 = t_nr32 ^ (t32 & t_cw32)
+            t_r32 = (w[9] & one32) ^ (t32 & t_cw_r32)
+            beta_next_b1 = beta_b1 ^ (((one32 - go_r32) & t_r32) << one32)
+            st_next_lo = s_next_lo | (beta_next_b1 | t_next32).astype(
+                jnp.uint64
+            )
+            return _lane_select(st_next_lo, s_next_hi)
+
+        st_end = jax.lax.fori_loop(0, j_depth, low, st_lo)
+        lo32_end = st_end[0].astype(jnp.uint32)
+        B32 = ((lo32_end >> one32) ^ lo32_end) & one32
+    else:
+        B32 = P32
+
     idx = off[None, :] + jnp.arange(1 << J, dtype=jnp.int32)[:, None]
-    out = (
-        jnp.take_along_axis(B, idx, axis=0)
-        ^ jnp.take_along_axis(P, idx + 1, axis=0)
-        ^ jnp.take_along_axis(B, idx + 1, axis=0)
+    out32 = (
+        jnp.take_along_axis(B32, idx, axis=0)
+        ^ jnp.take_along_axis(P32, idx + 1, axis=0)
+        ^ jnp.take_along_axis(B32, idx + 1, axis=0)
     )
-    return out.astype(jnp.bool_) if J > 5 else out
+    return out32.astype(jnp.bool_) if J > 5 else out32.astype(jnp.uint64)
 
 
 def grotto_window_parities_jit(
@@ -279,7 +363,7 @@ def _wave_full_r1_tail_jit(
         if linear:
             w_rows.append(d_aug)
         W = jnp.stack(w_rows, axis=0)
-        res = _i64_binary_matmul(W, p.astype(jnp.float64), pid)
+        res = _i64_binary_matmul(W, p, pid)
         u_sh, a_sh, b_sh = res[0], res[1], res[2]
         d_sh = res[3] if linear else None
 

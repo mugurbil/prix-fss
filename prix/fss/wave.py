@@ -34,6 +34,8 @@ from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
 from prix.fss.truncation import dcf_eval_arith_jit
+from prix.ring import _int8_digits
+from prix.ring import _use_int8_matmul
 
 _MAX_DPF_BITS = 64
 
@@ -200,15 +202,39 @@ def _split_wave_open_jit(x_open: jnp.ndarray, J: int, j_depth_i32: jnp.ndarray):
     return x_J, x_lo, z_lo
 
 
-def _i64_binary_matmul(W: jnp.ndarray, p_f64: jnp.ndarray, pid: jnp.ndarray):
-    """Exact Z_{2^64} matmul of int64 `W` with 0/1 float64 `p_f64` (J <= 20)."""
-    # Split each int64 entry into unsigned 32-bit low and signed 32-bit high
-    # limbs: max partial sum <= 2^32 * 2^J <= 2^52 < 2^53 (exact in float64).
-    W_lo = (W & jnp.int64(0xFFFFFFFF)).astype(jnp.float64)
-    W_hi = (W >> jnp.int64(32)).astype(jnp.float64)
-    lo = jnp.matmul(W_lo, p_f64).astype(DATATYPE)
-    hi = jnp.matmul(W_hi, p_f64).astype(DATATYPE)
-    res = lo + (hi << jnp.int64(32))
+def _i64_binary_matmul(W: jnp.ndarray, p: jnp.ndarray, pid: jnp.ndarray):
+    """Exact Z_{2^64} matmul of int64 `W` with 0/1 `p` (J <= 20)."""
+    if _use_int8_matmul():
+        # Split int64 `W` (..., M, S) into 8 balanced int8 digits in
+        # [-128, 127]; since `p` (..., S, N) is binary {0, 1}, one
+        # int8 x int8 -> int32 GEMM accumulates sums bounded by
+        # 128 * S < 2^31 for all S < 2^24 (exact for J <= 20, zero FP64).
+        m_rows = int(W.shape[-2])
+        W_d = jnp.concatenate(_int8_digits(W), axis=-2)
+        p_i8 = p.astype(jnp.int8)
+        batch_dims = tuple(range(W.ndim - 2))
+        acc = jax.lax.dot_general(
+            W_d,
+            p_i8,
+            (((W.ndim - 1,), (p.ndim - 2,)), (batch_dims, batch_dims)),
+            preferred_element_type=jnp.int32,
+        )
+        acc = acc.reshape(W.shape[:-2] + (8, m_rows, int(p.shape[-1])))
+        acc_u = jax.lax.bitcast_convert_type(acc.astype(jnp.int64), jnp.uint64)
+        res_u = acc_u[..., 0, :, :]
+        for i in range(1, 8):
+            res_u = res_u + (acc_u[..., i, :, :] << jnp.uint64(8 * i))
+        res = jax.lax.bitcast_convert_type(res_u, DATATYPE)
+    else:
+        # Split each int64 entry into unsigned 32-bit low and signed 32-bit
+        # high limbs: max partial sum <= 2^32 * 2^J <= 2^52 < 2^53 (exact
+        # in float64).
+        p_f64 = p.astype(jnp.float64)
+        W_lo = (W & jnp.int64(0xFFFFFFFF)).astype(jnp.float64)
+        W_hi = (W >> jnp.int64(32)).astype(jnp.float64)
+        lo = jnp.matmul(W_lo, p_f64).astype(DATATYPE)
+        hi = jnp.matmul(W_hi, p_f64).astype(DATATYPE)
+        res = lo + (hi << jnp.int64(32))
     return jnp.where(pid == 1, -res, res)
 
 
@@ -224,7 +250,7 @@ def _haar_r1_tail_jit(
     if lut.ndim == 2:
         K = int(lut.shape[0])
         W = jnp.stack([jnp.ones_like(lut), lut], axis=1)
-        p_k = p.reshape(1 << J, K, -1).transpose(1, 0, 2).astype(jnp.float64)
+        p_k = p.reshape(1 << J, K, -1).transpose(1, 0, 2)
         u_ip = _i64_binary_matmul(W, p_k, pid).transpose(1, 0, 2).reshape(2, -1)
         u_sh, ip_sh = u_ip[0], u_ip[1]
     elif J <= 5:
@@ -234,7 +260,7 @@ def _haar_r1_tail_jit(
         ip_sh = jnp.sum(v * lut[:, None], axis=0)
     else:
         W = jnp.stack([jnp.ones_like(lut), lut], axis=0)
-        u_ip = _i64_binary_matmul(W, p.astype(jnp.float64), pid)
+        u_ip = _i64_binary_matmul(W, p, pid)
         u_sh, ip_sh = u_ip[0], u_ip[1]
     return jnp.stack([u_sh + bvr_sh[0], ip_sh + bvr_sh[1]], axis=0)
 
@@ -351,7 +377,7 @@ def _bior_matmul_from_coeffs(p, c0, c1, party_id: int, J: int):
     if c0.ndim == 2:
         K = int(c0.shape[0])
         W = jnp.stack([jnp.ones_like(c1), c1, c0], axis=1)
-        p_k = p.reshape(1 << J, K, -1).transpose(1, 0, 2).astype(jnp.float64)
+        p_k = p.reshape(1 << J, K, -1).transpose(1, 0, 2)
         u_a_b = (
             _i64_binary_matmul(W, p_k, pid).transpose(1, 0, 2).reshape(3, -1)
         )
@@ -364,7 +390,7 @@ def _bior_matmul_from_coeffs(p, c0, c1, party_id: int, J: int):
         b_ip_sh = jnp.sum(v * c0[:, None], axis=0)
         return u_sh, a_ip_sh, b_ip_sh
     W = jnp.stack([jnp.ones_like(c1), c1, c0], axis=0)
-    u_a_b = _i64_binary_matmul(W, p.astype(jnp.float64), pid)
+    u_a_b = _i64_binary_matmul(W, p, pid)
     return u_a_b[0], u_a_b[1], u_a_b[2]
 
 

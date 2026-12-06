@@ -663,3 +663,153 @@ class TestGrottoPreset(unittest.TestCase):
             self.assertEqual(
                 runs["online"][name][:2], runs["simulated"][name][:2], name
             )
+
+
+def _wave_int8_chacha_party():
+    """Worker: `wave` GeLU (`wave_full`) and `inv_sqrt` (`bior_scaled`)."""
+    x_g = prix.array(_GROTTO_X[:32], src=0)
+    y_g = x_g.gelu().reconstruct()
+    x_p = prix.array(_GROTTO_P[:32], src=0)
+    y_p = x_p.inv_sqrt().reconstruct()
+    return np.asarray(y_g), np.asarray(y_p)
+
+
+class TestWaveTpuPaths(unittest.TestCase):
+    """TPU paths: int8 `_i64_binary_matmul` and packed ChaCha wave_full."""
+
+    def test_i64_binary_matmul_int8_exact(self):
+        import jax
+        import jax.numpy as jnp
+
+        from prix.fss.wave import _i64_binary_matmul
+
+        rng = np.random.default_rng(12345)
+        cases = [
+            ((4, 130), (130, 32)),  # wave_full GeLU (J=7 + 2 tails)
+            ((3, 4096), (4096, 16)),  # wave inv_sqrt (J=12)
+            ((4, 3, 256), (4, 256, 24)),  # batched multi-window (K=4, J=8)
+        ]
+        prev = os.environ.get("PRIX_MATMUL_IMPL")
+        try:
+            for w_shape, p_shape in cases:
+                w_np = rng.integers(
+                    -(1 << 63), (1 << 63) - 1, size=w_shape, dtype=np.int64
+                )
+                # Inject extreme signed int64 boundaries into every case.
+                w_np.reshape(-1)[:6] = np.array(
+                    [0, 1, -1, (1 << 63) - 1, -(1 << 63), -(1 << 62)],
+                    dtype=np.int64,
+                )
+                p_np = rng.integers(0, 2, size=p_shape, dtype=np.int8).astype(
+                    np.bool_
+                )
+                ref = np.matmul(w_np, p_np.astype(np.int64))
+
+                w_j = jnp.asarray(w_np, dtype=jnp.int64)
+                p_j = jnp.asarray(p_np, dtype=jnp.bool_)
+                for pid in (0, 1):
+                    expected = -ref if pid == 1 else ref
+                    for impl in ("int8", "f64"):
+                        os.environ["PRIX_MATMUL_IMPL"] = impl
+                        fn = jax.jit(
+                            lambda w, p, pid_=pid: _i64_binary_matmul(
+                                w, p, jnp.asarray(pid_, dtype=jnp.int32)
+                            )
+                        )
+                        got = np.asarray(fn(w_j, p_j))
+                        np.testing.assert_array_equal(
+                            got,
+                            expected,
+                            err_msg=f"impl={impl} pid={pid} shape={w_shape}",
+                        )
+        finally:
+            if prev is None:
+                os.environ.pop("PRIX_MATMUL_IMPL", None)
+            else:
+                os.environ["PRIX_MATMUL_IMPL"] = prev
+
+    def test_grotto_window_parities_xla_packed_chacha(self):
+        import jax.numpy as jnp
+
+        from prix.fss.comparisons import dpf_gen_jit
+        from prix.fss.wave_full import _grotto_window_parities_xla_jit
+
+        rng = np.random.default_rng(2026)
+        n = 64
+        configs = [
+            (64, 7, 11),  # up > 0, J > 5 (bool out), j_depth > 0
+            (20, 4, 8),  # up > 0, J <= 5 (uint64 out), j_depth > 0
+            (12, 4, 8),  # up == 0, j_depth > 0
+            (16, 6, 0),  # up > 0, j_depth == 0
+        ]
+        with prix.cfg.temp_override({"mpc.fss_prg": "chacha"}):
+            for nbits, j_bits, j_depth in configs:
+                mask = (1 << nbits) - 1 if nbits < 64 else (1 << 64) - 1
+                alpha = rng.integers(
+                    0, 1 << 63, size=(n,), dtype=np.uint64
+                ) & np.uint64(mask)
+                # Ensure some inputs fall inside the window [E, E + 2^(J+j)).
+                offset = rng.integers(
+                    0, 1 << (j_bits + j_depth), size=(n,), dtype=np.uint64
+                )
+                e_u = (alpha - offset) & np.uint64(mask)
+                # Mix half outside the window too.
+                e_u[n // 2 :] = rng.integers(
+                    0, 1 << 63, size=(n - n // 2,), dtype=np.uint64
+                ) & np.uint64(mask)
+                k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+
+                cw = dpf_gen_jit(
+                    jnp.asarray(alpha),
+                    jnp.asarray(k0),
+                    jnp.asarray(k1),
+                    nbits,
+                )
+                e_i64 = jnp.asarray(e_u.view(np.int64))
+                p0 = np.asarray(
+                    _grotto_window_parities_xla_jit(
+                        e_i64, jnp.asarray(k0), cw, 0, nbits, j_bits, j_depth
+                    )
+                )
+                p1 = np.asarray(
+                    _grotto_window_parities_xla_jit(
+                        e_i64, jnp.asarray(k1), cw, 1, nbits, j_bits, j_depth
+                    )
+                )
+                got = (p0.astype(np.uint8) ^ p1.astype(np.uint8)) & 1
+                # Exact segment indicator for i in [0, 2^J):
+                # (alpha - E) mod 2^nbits in [i*2^j, (i+1)*2^j).
+                diff = ((alpha - e_u) & np.uint64(mask)) >> np.uint64(j_depth)
+                seg_idx = np.arange(1 << j_bits, dtype=np.uint64)[:, None]
+                expected = (diff[None, :] == seg_idx).astype(np.uint8)
+                np.testing.assert_array_equal(
+                    got,
+                    expected,
+                    err_msg=f"nbits={nbits} J={j_bits} j_depth={j_depth}",
+                )
+
+    def test_wave_preset_int8_chacha_end_to_end(self):
+        prev = os.environ.get("PRIX_MATMUL_IMPL")
+        os.environ["PRIX_MATMUL_IMPL"] = "int8"
+        try:
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("wave")
+                prix.cfg.mpc.fss_prg = "chacha"
+                got_g, got_p = prix.run(
+                    _wave_int8_chacha_party, world_size=2, timeout=900
+                )
+        finally:
+            if prev is None:
+                os.environ.pop("PRIX_MATMUL_IMPL", None)
+            else:
+                os.environ["PRIX_MATMUL_IMPL"] = prev
+
+        x = _GROTTO_X[:32].astype(np.float64)
+        p = _GROTTO_P[:32].astype(np.float64)
+        ref_g = 0.5 * x * (1.0 + erf(x / np.sqrt(2.0)))
+        ref_p = p**-0.5
+        np.testing.assert_array_less(np.abs(got_g - ref_g), 5e-3)
+        np.testing.assert_array_less(
+            np.abs(got_p - ref_p), 5e-3 * np.abs(ref_p) + 1e-4
+        )
