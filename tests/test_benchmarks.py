@@ -1433,8 +1433,8 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
 
     p, td = _run_make_tables(tmp_path, {"throughput_cpu_test.json": d})
     assert p.returncode == 0, p.stderr
-    assert (td / "throughput_prefill.tex").exists()
-    assert (td / "throughput_decode.tex").exists()
+    assert not (td / "throughput_prefill.tex").exists()
+    assert not (td / "throughput_decode.tex").exists()
     assert not (td / "prix_throughput_prefill.tex").exists()
     assert not (td / "prix_throughput_decode.tex").exists()
 
@@ -1443,6 +1443,8 @@ def test_throughput_tables_and_provenance_guard(tmp_path):
     with_step.mkdir()
     p2, td2 = _run_make_tables(with_step, {"throughput_cpu_test.json": d_both})
     assert p2.returncode == 0, p2.stderr
+    assert not (td2 / "throughput_prefill.tex").exists()
+    assert not (td2 / "throughput_decode.tex").exists()
     prix_pre = (td2 / "prix_throughput_prefill.tex").read_text()
     prix_dec = (td2 / "prix_throughput_decode.tex").read_text()
     assert "PriX Step" in prix_pre and "SplineX" not in prix_pre
@@ -4788,10 +4790,12 @@ def test_hardware_and_compile_tables(tmp_path):
     hw_tex = (td / "hardware.tex").read_text()
     assert "CPU" in hw_tex and "TPU v5e" in hw_tex and "TPU v5e + CPU" in hw_tex
     assert r"\texttt{int8}" in hw_tex and r"\texttt{f64}" in hw_tex
-    comp_tex = (td / "compile.tex").read_text()
-    assert r"\texttt{spline}" in comp_tex and r"\texttt{bert\_base}" in comp_tex
+    assert not (td / "compile.tex").exists()
     prix_comp_tex = (td / "prix_compile.tex").read_text()
-    assert r"\texttt{step}" in prix_comp_tex
+    assert (
+        r"\texttt{step}" in prix_comp_tex
+        and r"\texttt{bert\_base}" in prix_comp_tex
+    )
     assert r"\texttt{spline}" not in prix_comp_tex
     nums = (td / "numbers.tex").read_text()
     assert r"\resdef{HwTpuBlockS}{0.14}" in nums
@@ -4856,7 +4860,17 @@ def test_hardware_and_compile_tables_multi_backend_and_multi_gpu(tmp_path):
                     "cache_speedup_x": cold / warm,
                     "cache_mb": 32.0,
                     "_env": env,
-                }
+                },
+                "step/bert_base": {
+                    "mode": "step",
+                    "model": "bert_base",
+                    "cold_s": cold,
+                    "warm_cache_s": warm,
+                    "steady_s": 0.5,
+                    "cache_speedup_x": cold / warm,
+                    "cache_mb": 32.0,
+                    "_env": env,
+                },
             },
             "_env": env,
         }
@@ -4875,7 +4889,8 @@ def test_hardware_and_compile_tables_multi_backend_and_multi_gpu(tmp_path):
     assert p.returncode == 0, p.stderr
     hw_tex = (td / "hardware.tex").read_text()
     assert "NVIDIA L4" in hw_tex and "NVIDIA A100" in hw_tex
-    comp_tex = (td / "compile.tex").read_text()
+    assert not (td / "compile.tex").exists()
+    comp_tex = (td / "prix_compile.tex").read_text()
     assert r"\textbf{Backend}" in comp_tex
     assert "CPU" in comp_tex and "NVIDIA L4" in comp_tex
     nums = (td / "numbers.tex").read_text()
@@ -4963,7 +4978,7 @@ def test_hardware_and_compile_tables_per_backend_provenance(tmp_path):
     assert p.returncode == 0, p.stderr
     assert "CPU" in (td / "hardware.tex").read_text()
     assert "TPU v5e" in (td / "hardware.tex").read_text()
-    assert "TPU v5e" in (td / "compile.tex").read_text()
+    assert "TPU v5e" in (td / "prix_compile.tex").read_text()
 
     bad_dir = tmp_path / "bad"
     bad_dir.mkdir()
@@ -5466,8 +5481,8 @@ def test_fss_tables_supports_crypten_preset(tmp_path, monkeypatch):
     assert "`crypten`" in md
     assert "CrypTen" in (tmp_path / "fss_bert_base.tex").read_text()
 
-    # With valid real_weights_cpu.json, prix_bert_base.tex gains Real NMAE
-    # and drops empty GPU (s), while fss_bert_base.tex stays unchanged.
+    # Both fss_bert_base.tex and prix_bert_base.tex drop empty GPU (s);
+    # with valid real_weights_cpu.json, prix_bert_base.tex gains Real NMAE.
     rw_env = {
         **env,
         "cfg_hash": "h1",
@@ -5492,6 +5507,7 @@ def test_fss_tables_supports_crypten_preset(tmp_path, monkeypatch):
     fss_tex = (tmp_path / "fss_bert_base.tex").read_text()
     prix_tex = (tmp_path / "prix_bert_base.tex").read_text()
     assert "Real NMAE" not in fss_tex
+    assert "GPU (s)" not in fss_tex
     assert "Real NMAE" in prix_tex
     assert "GPU (s)" not in prix_tex
     assert r"\textbf{0.45}" in prix_tex
@@ -6058,10 +6074,12 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(plot_paper, "_save", _capture)
 
-    # 1) CPU-only -> 1x1 combined 10-preset panel with figure legend.
+    # 1) CPU-only -> 1x1 combined 10-preset panel with figure legend
+    # (TPU modes do NOT add a TPU panel to fig_pareto).
     files_cpu = {
         "fss_pareto_cpu.json": cpu_pareto,
         "fss_modes_cpu.json": cpu_modes,
+        "fss_modes_tpu.json": tpu_modes,
     }
     monkeypatch.setattr(
         plot_paper, "load_json", lambda name: files_cpu.get(name)
@@ -6086,28 +6104,7 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     ]
     plt.close(fig)
 
-    assert plot_paper.plot_fig_prix_pareto() is True
-    pname, pfig = saved[-1]
-    assert pname == "fig_prix_pareto.pdf"
-    assert len(pfig.axes) == 1
-    pall_labels = [t.get_text() for t in pfig.legends[0].get_texts()]
-    assert "SplineX" not in pall_labels
-    assert len(pall_labels) == 9
-    plt.close(pfig)
-
-    # 2) CPU + TPU modes -> 1x2 layout (combined CPU sweep + CPU vs TPU bars).
-    files_tpu = dict(files_cpu, **{"fss_modes_tpu.json": tpu_modes})
-    monkeypatch.setattr(
-        plot_paper, "load_json", lambda name: files_tpu.get(name)
-    )
-    assert plot_paper.plot_fig_pareto() is True
-    _, fig_tpu = saved[-1]
-    assert len(fig_tpu.axes) == 2
-    assert "TPU" in fig_tpu.axes[1].get_title(loc="left")
-    assert len(fig_tpu.axes[1].get_yticklabels()) == 10
-    plt.close(fig_tpu)
-
-    # 3) CPU + GPU -> 1x2 combined layout (CPU left, GPU online right).
+    # 2) CPU + GPU -> 1x2 combined layout (CPU left, GPU online right).
     files_both = dict(files_cpu, **{"fss_pareto_gpu_online.json": gpu_pareto})
     monkeypatch.setattr(
         plot_paper, "load_json", lambda name: files_both.get(name)
@@ -6121,8 +6118,8 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     assert len(fig2.legends[0].get_texts()) == 10
     plt.close(fig2)
 
-    # 4) With real_weights_pareto_cpu.json, fig_prix_pareto combines all 9
-    # PriX presets across (a) synthetic BERT-base and (b) real Qwen3-0.6B L6.
+    # 3) With real_weights_pareto_cpu.json, fig_pareto combines all 10 presets
+    # (incl. SplineX) across (a) synthetic BERT-base and (b) real Qwen3 L6.
     rw_pareto = {
         "qwen3_06b": {
             "6": {
@@ -6138,12 +6135,12 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
             }
         }
     }
-    fss_keys = ("grotto", "wave", "sigma", "fusefss")
+    fss_keys = ("spline", "grotto", "wave", "sigma", "fusefss")
     rw_defaults = {
         "qwen3_06b": {
             "6": {
                 "variants": {
-                    k: {"time_s": 4.0 + i, "nmae": 0.002 * (i + 1)}
+                    k: {"time_s": 3.5 + i, "nmae": 0.0008 * (i + 1)}
                     for i, k in enumerate(fss_keys)
                 }
             }
@@ -6159,21 +6156,16 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     monkeypatch.setattr(
         plot_paper, "load_json", lambda name: files_rw.get(name)
     )
-    assert plot_paper.plot_fig_prix_pareto() is True
-    pname2, pfig2 = saved[-1]
-    assert pname2 == "fig_prix_pareto.pdf"
-    assert len(pfig2.axes) == 2
-    assert len(pfig2.legends) == 1
-    leg_labs = [t.get_text() for t in pfig2.legends[0].get_texts()]
-    assert "SplineX" not in leg_labs
-    assert len(leg_labs) == 9
-    assert "PriX Step" in leg_labs and "Grotto" in leg_labs
-    assert "Qwen3-0.6B" in pfig2.axes[1].get_title(loc="left")
-    plt.close(pfig2)
-
     assert plot_paper.plot_fig_pareto() is True
-    _, fig3 = saved[-1]
+    pname2, fig3 = saved[-1]
+    assert pname2 == "fig_pareto.pdf"
     assert len(fig3.axes) == 2
+    assert len(fig3.legends) == 1
+    leg_labs = [t.get_text() for t in fig3.legends[0].get_texts()]
+    assert "SplineX" in leg_labs
+    assert len(leg_labs) == 10
+    assert "PriX Step" in leg_labs and "Grotto" in leg_labs
+    assert "Qwen3-0.6B" in fig3.axes[1].get_title(loc="left")
     plt.close(fig3)
 
 
@@ -6627,15 +6619,6 @@ def test_plot_fig_tradeoff_prob_cpu_and_gpu_layouts(tmp_path, monkeypatch):
         "(d) Online WAN (CPU)",
     ]
     plt.close(fig)
-
-    assert plot_paper.plot_fig_prix_tradeoff_prob() is True
-    pname, pfig = saved[-1]
-    assert pname == "fig_prix_tradeoff_prob.pdf"
-    assert len(pfig.axes) == 4
-    assert all(
-        "SplineX" not in t.get_text() for ax in pfig.axes for t in ax.texts
-    )
-    plt.close(pfig)
 
     # 2) CPU + GPU -> 2x3: CPU LAN/WAN top row, key-size + GPU LAN/WAN bottom.
     files_both = dict(

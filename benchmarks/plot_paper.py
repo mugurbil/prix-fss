@@ -23,9 +23,8 @@ Figures produced (paper/figures/):
 - fig_prix_tradeoff.pdf: 9-preset counterpart (without SplineX) for PriX
 - fig_tradeoff_prob.pdf: block error vs rounds, key size, and online link
   latency under cutoff-revealing TruncPr (*_prob) on BERT-base
-- fig_prix_tradeoff_prob.pdf: 9-preset counterpart (without SplineX) for PriX
-- fig_pareto.pdf: Block MAE vs compute time along 2^r resolution sweeps
-- fig_prix_pareto.pdf: 9-preset counterpart (without SplineX) for PriX
+- fig_pareto.pdf: 10-preset (incl. SplineX) resolution sweeps on synthetic
+  BERT-base vs real checkpoint (Qwen3-0.6B layer 6)
 - fig_trunc_prob.pdf: standard vs cutoff-revealing TruncPr (*_prob) dumbbell
   comparison (key size, rounds, online LAN/WAN latency) on BERT-base
 - fig_prix_trunc_prob.pdf: 9-preset counterpart (without SplineX) for PriX
@@ -97,7 +96,6 @@ PRESETS_NO_SPLINE = [p for p in PRESETS if p[0] != "spline"]
 PROB_PRESETS = [
     (f"{k}_prob", lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS
 ]
-PROB_PRESETS_NO_SPLINE = [p for p in PROB_PRESETS if p[0] != "spline_prob"]
 # Controls drawn in the depth figure only, in their base preset's colour.
 DEPTH_CONTROLS = [
     ("sigma_mid", "SIGMA, midpoint tables", "#1baf7a", "^", ":"),
@@ -1178,7 +1176,6 @@ def _plot_tradeoff_presets(
             "fig_tradeoff.pdf",
             "fig_tradeoff_prob.pdf",
             "fig_prix_tradeoff.pdf",
-            "fig_prix_tradeoff_prob.pdf",
         )
 
     net_backends = []
@@ -1390,19 +1387,6 @@ def plot_fig_tradeoff_prob():
     return _plot_tradeoff_presets(
         PROB_PRESETS,
         "fig_tradeoff_prob.pdf",
-        source_json="fss_ablation_cpu.json",
-        include_net=True,
-        require_net=True,
-        rounds_offsets=_PROB_ROUNDS_OFFSETS,
-        key_offsets=_PROB_KEY_OFFSETS,
-    )
-
-
-def plot_fig_prix_tradeoff_prob():
-    """Block MAE vs rounds, key size, and LAN/WAN for PriX 9 *_prob presets."""
-    return _plot_tradeoff_presets(
-        PROB_PRESETS_NO_SPLINE,
-        "fig_prix_tradeoff_prob.pdf",
         source_json="fss_ablation_cpu.json",
         include_net=True,
         require_net=True,
@@ -1641,14 +1625,53 @@ def _draw_cpu_vs_tpu_bars(ax, pairs, title, bold_key=None):
     )
 
 
-def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
-    """Block MAE vs block time along each preset's resolution sweep (BERT-base).
+def _load_real_weights_pareto(
+    pareto_file="real_weights_pareto_cpu.json",
+    rw_file="real_weights_cpu.json",
+    model="qwen3_06b",
+    layer="6",
+):
+    """Load real-checkpoint Pareto curves plus FSS/non-FSS defaults."""
+    import variants_sweep
 
-    Combines FSS and non-FSS presets onto one resolution-sweep axis (matching
-    `fig_prix_pareto.pdf`). When GPU sweep results exist, renders side-by-side
-    CPU and GPU sweeps; when TPU block timings (`fss_modes_tpu.json`) exist,
-    pairs the combined CPU sweep with a CPU-vs.-TPU default block-time panel;
-    otherwise renders a single combined CPU panel.
+    d = load_json(pareto_file)
+    variants = ((d or {}).get(model) or {}).get(str(layer), {}).get("variants")
+    if not isinstance(variants, dict):
+        return None
+    style_keys = {k for k, *_ in PRESETS}
+    curves = {}
+    for name, r in variants.items():
+        if not isinstance(r, dict):
+            continue
+        if not r.get("time_s") or not r.get("nmae"):
+            continue
+        preset, lvl = variants_sweep.sweep_level(name)
+        if preset not in style_keys:
+            continue
+        curves.setdefault(preset, []).append(
+            (lvl, float(r["time_s"]), float(r["nmae"]))
+        )
+    if not any(len(v) >= 2 for v in curves.values()):
+        return None
+    rw = load_json(rw_file)
+    rw_vars = ((rw or {}).get(model) or {}).get(str(layer), {}).get("variants")
+    if isinstance(rw_vars, dict):
+        for preset in ("spline", "grotto", "wave", "sigma", "fusefss"):
+            if preset in curves:
+                continue
+            r = rw_vars.get(preset)
+            if isinstance(r, dict) and r.get("time_s") and r.get("nmae"):
+                curves[preset] = [(0.0, float(r["time_s"]), float(r["nmae"]))]
+    return curves
+
+
+def plot_fig_pareto():
+    """Combined 10-preset Pareto sweeps (incl. SplineX): BERT-base vs Qwen3.
+
+    When real-checkpoint sweep data (`real_weights_pareto_cpu.json`) exists,
+    pairs synthetic BERT-base resolution sweeps with Qwen3-0.6B layer-6 sweeps.
+    Otherwise renders side-by-side CPU and GPU BERT-base sweeps (or a single
+    CPU panel if GPU sweep results are absent).
     """
     cpu = _load_pareto_backend(
         "fss_pareto_cpu.json", "fss_modes_cpu.json", "CPU"
@@ -1658,48 +1681,73 @@ def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
     ) or _load_pareto_backend(
         "fss_pareto_gpu.json", "fss_modes_gpu.json", "GPU"
     )
-    backends = [b for b in (cpu, gpu) if b is not None]
-    if not backends:
-        return False
     style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
-    fss_keys = (
-        PARETO_FSS
-        if include_spline
-        else tuple(k for k in PARETO_FSS if k != "spline")
-    )
-    all_keys = fss_keys + PARETO_NONFSS
-    bold_key = "spline" if include_spline else None
+    all_keys = PARETO_FSS + PARETO_NONFSS
 
-    tpu_pairs = _load_cpu_tpu_pairs(all_keys)
-    if len(backends) == 2 and tpu_pairs:
+    rw_curves = _load_real_weights_pareto()
+    if rw_curves is not None and cpu is not None:
+        _, _, cpu_curves = cpu
         fig, axes = plt.subplots(
-            1,
-            3,
-            figsize=(7.2, 2.85),
-            dpi=300,
-            gridspec_kw={"width_ratios": [1.0, 1.0, 1.05]},
-            squeeze=False,
+            1, 2, figsize=(7.2, 2.85), dpi=300, squeeze=False
         )
         axes_row = axes[0]
-        tags = ("(a)", "(b)")
-        for c, (hw_lbl, xlbl, curves) in enumerate(backends):
-            ax = axes_row[c]
-            _draw_pareto_panel(ax, all_keys, curves, style)
-            ax.set_title(
-                f"{tags[c]} Sweeps ({hw_lbl})",
-                fontsize=8.3,
-                fontweight="bold",
-                loc="left",
-            )
-            ax.set_xlabel(xlbl, fontsize=7.8)
-            if c == 0:
-                ax.set_ylabel("Block MAE", fontsize=7.8)
-        _draw_cpu_vs_tpu_bars(
-            axes_row[2],
-            tpu_pairs,
-            "(c) CPU vs. TPU",
-            bold_key=bold_key,
+
+        _draw_pareto_panel(axes_row[0], all_keys, cpu_curves, style)
+        axes_row[0].set_title(
+            r"(a) Synthetic BERT-base ($N(0,1)$ inputs)",
+            fontsize=8.5,
+            fontweight="bold",
+            loc="left",
         )
+        axes_row[0].set_xlabel("CPU time per block (s)", fontsize=8.0)
+        axes_row[0].set_ylabel("Block MAE", fontsize=8.0)
+
+        _draw_pareto_panel(axes_row[1], all_keys, rw_curves, style)
+        axes_row[1].set_title(
+            "(b) Real checkpoint (Qwen3-0.6B, layer 6)",
+            fontsize=8.5,
+            fontweight="bold",
+            loc="left",
+        )
+        axes_row[1].set_xlabel("CPU time per layer (s)", fontsize=8.0)
+        axes_row[1].set_ylabel("Layer-6 NMAE", fontsize=8.0)
+        ylo, yhi = axes_row[1].get_ylim()
+        yhi = max(yhi, 0.9)
+        axes_row[1].set_ylim(min(ylo, 1.5e-4), yhi)
+        axes_row[1].axhspan(0.05, yhi, color="#fdf0f0", zorder=0)
+        axes_row[1].axhline(
+            0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
+        )
+        axes_row[1].text(
+            0.98,
+            0.056,
+            "0.05 (fail)",
+            transform=axes_row[1].get_yaxis_transform(),
+            ha="right",
+            va="bottom",
+            fontsize=6.5,
+            color="#c0392b",
+        )
+        curl_pts = sorted(rw_curves.get("curl", []))
+        if curl_pts:
+            tx, ty = curl_pts[-1][1], curl_pts[-1][2]
+            axes_row[1].annotate(
+                "Curl (16x LUT sweep):\ndomain clipped",
+                xy=(tx, ty),
+                xytext=(5.1, 0.115),
+                fontsize=6.5,
+                color="#9e3059",
+                ha="left",
+                va="center",
+                arrowprops={
+                    "arrowstyle": "->",
+                    "color": "#9e3059",
+                    "lw": 0.75,
+                    "shrinkA": 2,
+                    "shrinkB": 4,
+                },
+            )
+
         handles, labels = axes_row[0].get_legend_handles_labels()
         fig.legend(
             handles,
@@ -1708,12 +1756,18 @@ def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
             bbox_to_anchor=(0.5, 0.995),
             ncol=5,
             frameon=False,
-            fontsize=7.3,
-            columnspacing=0.9,
+            fontsize=7.4,
+            columnspacing=0.95,
             handletextpad=0.35,
         )
-        fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=0.95)
-    elif len(backends) == 2:
+        fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.2)
+        _save(fig, "fig_pareto.pdf")
+        return True
+
+    backends = [b for b in (cpu, gpu) if b is not None]
+    if not backends:
+        return False
+    if len(backends) == 2:
         fig, axes = plt.subplots(
             1,
             2,
@@ -1751,218 +1805,33 @@ def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
         fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.1)
     else:
         hw_lbl, xlbl, curves = backends[0]
-        if tpu_pairs:
-            fig, axes = plt.subplots(
-                1,
-                2,
-                figsize=(7.2, 3.05),
-                dpi=300,
-                gridspec_kw={"width_ratios": [1.08, 1.0]},
-                squeeze=False,
-            )
-            ax0, ax1 = axes[0]
-            _draw_pareto_panel(ax0, all_keys, curves, style)
-            ax0.set_title(
-                f"(a) Resolution sweeps ({hw_lbl})",
-                fontsize=8.5,
-                fontweight="bold",
-                loc="left",
-            )
-            ax0.set_xlabel(xlbl, fontsize=8.0)
-            ax0.set_ylabel("Block MAE", fontsize=8.0)
-            _draw_cpu_vs_tpu_bars(
-                ax1,
-                tpu_pairs,
-                "(b) CPU vs. TPU block time",
-                bold_key=bold_key,
-            )
-            handles, labels = ax0.get_legend_handles_labels()
-            fig.legend(
-                handles,
-                labels,
-                loc="upper center",
-                bbox_to_anchor=(0.5, 0.995),
-                ncol=5,
-                frameon=False,
-                fontsize=7.4,
-                columnspacing=0.95,
-                handletextpad=0.35,
-            )
-            fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.2)
-        else:
-            fig, axes = plt.subplots(
-                1, 1, figsize=(4.8, 3.05), dpi=300, squeeze=False
-            )
-            ax0 = axes[0, 0]
-            _draw_pareto_panel(ax0, all_keys, curves, style)
-            ax0.set_title(
-                f"Resolution sweeps ({hw_lbl})",
-                fontsize=8.5,
-                fontweight="bold",
-                loc="left",
-            )
-            ax0.set_xlabel(xlbl, fontsize=8.0)
-            ax0.set_ylabel("Block MAE", fontsize=8.0)
-            handles, labels = ax0.get_legend_handles_labels()
-            fig.legend(
-                handles,
-                labels,
-                loc="upper center",
-                bbox_to_anchor=(0.5, 0.995),
-                ncol=5,
-                frameon=False,
-                fontsize=7.0,
-                columnspacing=0.75,
-                handletextpad=0.3,
-            )
-            fig.tight_layout(rect=[0, 0, 1, 0.84])
-    _save(fig, filename)
-    return True
-
-
-def plot_fig_pareto():
-    """Block MAE vs block time along 2^r sweeps (10 presets incl. SplineX)."""
-    return _plot_pareto(include_spline=True, filename="fig_pareto.pdf")
-
-
-def _load_real_weights_pareto(
-    pareto_file="real_weights_pareto_cpu.json",
-    rw_file="real_weights_cpu.json",
-    model="qwen3_06b",
-    layer="6",
-):
-    """Load real-checkpoint Pareto curves plus FSS/non-FSS defaults."""
-    import variants_sweep
-
-    d = load_json(pareto_file)
-    variants = ((d or {}).get(model) or {}).get(str(layer), {}).get("variants")
-    if not isinstance(variants, dict):
-        return None
-    style_keys = {k for k, *_ in PRESETS if k != "spline"}
-    curves = {}
-    for name, r in variants.items():
-        if not isinstance(r, dict):
-            continue
-        if not r.get("time_s") or not r.get("nmae"):
-            continue
-        preset, lvl = variants_sweep.sweep_level(name)
-        if preset not in style_keys:
-            continue
-        curves.setdefault(preset, []).append(
-            (lvl, float(r["time_s"]), float(r["nmae"]))
+        fig, axes = plt.subplots(
+            1, 1, figsize=(4.8, 3.05), dpi=300, squeeze=False
         )
-    if not any(len(v) >= 2 for v in curves.values()):
-        return None
-    rw = load_json(rw_file)
-    rw_vars = ((rw or {}).get(model) or {}).get(str(layer), {}).get("variants")
-    if isinstance(rw_vars, dict):
-        for preset in ("grotto", "wave", "sigma", "fusefss"):
-            if preset in curves:
-                continue
-            r = rw_vars.get(preset)
-            if isinstance(r, dict) and r.get("time_s") and r.get("nmae"):
-                curves[preset] = [(0.0, float(r["time_s"]), float(r["nmae"]))]
-    return curves
-
-
-def plot_fig_prix_pareto():
-    """Combined 9-preset Pareto sweeps on synthetic BERT-base vs real Qwen3."""
-    rw_curves = _load_real_weights_pareto()
-    if rw_curves is None:
-        return _plot_pareto(
-            include_spline=False, filename="fig_prix_pareto.pdf"
+        ax0 = axes[0, 0]
+        _draw_pareto_panel(ax0, all_keys, curves, style)
+        ax0.set_title(
+            f"Resolution sweeps ({hw_lbl})",
+            fontsize=8.5,
+            fontweight="bold",
+            loc="left",
         )
-    cpu = _load_pareto_backend(
-        "fss_pareto_cpu.json", "fss_modes_cpu.json", "CPU"
-    )
-    if cpu is None:
-        return False
-    _, _, cpu_curves = cpu
-    all_keys = (
-        "grotto",
-        "wave",
-        "sigma",
-        "fusefss",
-        "step",
-        "curl",
-        "shaft",
-        "poly",
-        "crypten",
-    )
-    style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.75), dpi=300, squeeze=False)
-    axes_row = axes[0]
-
-    _draw_pareto_panel(axes_row[0], all_keys, cpu_curves, style)
-    axes_row[0].set_title(
-        r"(a) Synthetic BERT-base ($N(0,1)$ inputs)",
-        fontsize=8.5,
-        fontweight="bold",
-        loc="left",
-    )
-    axes_row[0].set_xlabel("CPU time per block (s)", fontsize=8.0)
-    axes_row[0].set_ylabel("Block MAE", fontsize=8.0)
-
-    _draw_pareto_panel(axes_row[1], all_keys, rw_curves, style)
-    axes_row[1].set_title(
-        "(b) Real checkpoint (Qwen3-0.6B, layer 6)",
-        fontsize=8.5,
-        fontweight="bold",
-        loc="left",
-    )
-    axes_row[1].set_xlabel("CPU time per layer (s)", fontsize=8.0)
-    axes_row[1].set_ylabel("Layer-6 NMAE", fontsize=8.0)
-    ylo, yhi = axes_row[1].get_ylim()
-    yhi = max(yhi, 0.9)
-    axes_row[1].set_ylim(min(ylo, 1.5e-4), yhi)
-    axes_row[1].axhspan(0.05, yhi, color="#fdf0f0", zorder=0)
-    axes_row[1].axhline(
-        0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
-    )
-    axes_row[1].text(
-        0.98,
-        0.056,
-        "0.05 (fail)",
-        transform=axes_row[1].get_yaxis_transform(),
-        ha="right",
-        va="bottom",
-        fontsize=6.5,
-        color="#c0392b",
-    )
-    curl_pts = sorted(rw_curves.get("curl", []))
-    if curl_pts:
-        tx, ty = curl_pts[-1][1], curl_pts[-1][2]
-        axes_row[1].annotate(
-            "Curl (16x LUT sweep):\ndomain clipped",
-            xy=(tx, ty),
-            xytext=(5.1, 0.115),
-            fontsize=6.5,
-            color="#9e3059",
-            ha="left",
-            va="center",
-            arrowprops={
-                "arrowstyle": "->",
-                "color": "#9e3059",
-                "lw": 0.75,
-                "shrinkA": 2,
-                "shrinkB": 4,
-            },
+        ax0.set_xlabel(xlbl, fontsize=8.0)
+        ax0.set_ylabel("Block MAE", fontsize=8.0)
+        handles, labels = ax0.get_legend_handles_labels()
+        fig.legend(
+            handles,
+            labels,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.995),
+            ncol=5,
+            frameon=False,
+            fontsize=7.0,
+            columnspacing=0.75,
+            handletextpad=0.3,
         )
-
-    handles, labels = axes_row[0].get_legend_handles_labels()
-    fig.legend(
-        handles,
-        labels,
-        loc="upper center",
-        bbox_to_anchor=(0.5, 0.995),
-        ncol=5,
-        frameon=False,
-        fontsize=7.5,
-        columnspacing=1.0,
-        handletextpad=0.4,
-    )
-    fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.2)
-    _save(fig, "fig_prix_pareto.pdf")
+        fig.tight_layout(rect=[0, 0, 1, 0.84])
+    _save(fig, "fig_pareto.pdf")
     return True
 
 
@@ -2895,9 +2764,7 @@ FIGURES = {
     "fig_tradeoff.pdf": plot_fig_tradeoff,
     "fig_prix_tradeoff.pdf": plot_fig_prix_tradeoff,
     "fig_tradeoff_prob.pdf": plot_fig_tradeoff_prob,
-    "fig_prix_tradeoff_prob.pdf": plot_fig_prix_tradeoff_prob,
     "fig_pareto.pdf": plot_fig_pareto,
-    "fig_prix_pareto.pdf": plot_fig_prix_pareto,
     "fig_trunc_prob.pdf": plot_fig_trunc_prob,
     "fig_prix_trunc_prob.pdf": plot_fig_prix_trunc_prob,
     "fig_prix_systems.pdf": plot_fig_prix_systems,

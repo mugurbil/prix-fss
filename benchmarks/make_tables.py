@@ -1308,7 +1308,6 @@ def fss_tables(d, d_online=None, net_runs=None):
         accel_cols.append(("gpu", f"\\textbf{{{gpu_label(gpu_on)} (s)}}"))
     if has_tpu:
         accel_cols.append(("tpu", f"\\textbf{{{gpu_label(tpu_on)} (s)}}"))
-    fss_accel_cols = accel_cols or [("gpu", r"\textbf{GPU (s)}")]
 
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
@@ -1374,21 +1373,16 @@ def fss_tables(d, d_online=None, net_runs=None):
             net_cols = f"{lan_s} & {wan_s} & "
         else:
             net_cols = ""
-        fss_accel_str = "".join(
-            f"{accel_vals[tag]} & " for tag, _ in fss_accel_cols
-        )
+        accel_str = "".join(f"{accel_vals[tag]} & " for tag, _ in accel_cols)
         row_s = (
             f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
-            f"{net_cols}{fss_accel_str}{mae:.5f} \\\\"
+            f"{net_cols}{accel_str}{mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
         if k != "spline":
-            prix_accel_str = "".join(
-                f"{accel_vals[tag]} & " for tag, _ in accel_cols
-            )
             prix_row = (
                 f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
-                f"{net_cols}{prix_accel_str}{mae:.5f}"
+                f"{net_cols}{accel_str}{mae:.5f}"
             )
             if rw_max:
                 if k in rw_max:
@@ -1428,18 +1422,18 @@ def fss_tables(d, d_online=None, net_runs=None):
     net_hdr = (
         r"\textbf{CPU LAN (s)} & \textbf{CPU WAN (s)} & " if has_net else ""
     )
-    online_span = (4 if has_net else 2) + len(fss_accel_cols)
+    online_span = (4 if has_net else 2) + len(accel_cols)
     online_end = 3 + online_span
     fss_n_r = 2 + online_span + 1
     fss_colspec = "@{}l" + "r" * fss_n_r + "@{}"
-    fss_accel_hdr = "".join(f"{hdr} & " for _, hdr in fss_accel_cols)
+    accel_hdr = "".join(f"{hdr} & " for _, hdr in accel_cols)
     fss_header = (
         r" & \multicolumn{2}{c}{\textbf{Offline}} & "
         f"\\multicolumn{{{online_span}}}{{c}}{{\\textbf{{Online}}}} & \\\\\n"
         f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{online_end}}}\n"
         r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
         r"\textbf{Rounds} & \textbf{Comm (MB)} & "
-        f"{net_hdr}{fss_accel_hdr}"
+        f"{net_hdr}{accel_hdr}"
         "\\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
@@ -1448,10 +1442,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         tabular(fss_colspec, fss_header + "\n".join(tex_rows) + "\n"),
     )
     if prix_tex_rows:
-        prix_online_span = (4 if has_net else 2) + len(accel_cols)
-        prix_online_end = 3 + prix_online_span
-        prix_accel_hdr = "".join(f"{hdr} & " for _, hdr in accel_cols)
-        n_r = 2 + prix_online_span + (2 if rw_max else 1)
+        n_r = 2 + online_span + (2 if rw_max else 1)
         prix_colspec = "@{}l" + "r" * n_r + "@{}"
         tail_top = "& & \\\\" if rw_max else "& \\\\"
         mae_hdr = (
@@ -1461,12 +1452,12 @@ def fss_tables(d, d_online=None, net_runs=None):
         )
         prix_header = (
             r" & \multicolumn{2}{c}{\textbf{Offline}} & "
-            f"\\multicolumn{{{prix_online_span}}}{{c}}{{\\textbf{{Online}}}} "
+            f"\\multicolumn{{{online_span}}}{{c}}{{\\textbf{{Online}}}} "
             f"{tail_top}\n"
-            f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{prix_online_end}}}\n"
+            f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{online_end}}}\n"
             r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
             r"\textbf{Rounds} & \textbf{Comm (MB)} & "
-            f"{net_hdr}{prix_accel_hdr}{mae_hdr}\n\\midrule\n"
+            f"{net_hdr}{accel_hdr}{mae_hdr}\n\\midrule\n"
         )
         write(
             os.path.join(TABLES, "prix_bert_base.tex"),
@@ -1991,7 +1982,7 @@ def md_crypten(d):
 
 
 def dealer_tables(d):
-    """Build docs/dealer.md table and paper/tables/dealer.tex."""
+    """Build docs/dealer.md table and paper/tables/prix_dealer.tex."""
     if not d:
         return None
     env = d.get("_env", {})
@@ -2018,7 +2009,6 @@ def dealer_tables(d):
             f"{r['setup_mb_1p']:.0f} MB | {r['recv_s']:.2f} s | "
             f"{r['prepare_s']:.2f} s | {r['online_s']:.2f} s | {r['rounds']} |"
         )
-    tex_rows = []
     prix_tex_rows = []
     for key, v in d.items():
         if key.startswith("_") or "secure" not in v:
@@ -2039,7 +2029,6 @@ def dealer_tables(d):
             f"{r['recv_s']:.2f} & {r['online_s']:.2f} & "
             f"{int(r['rounds'])} \\\\"
         )
-        tex_rows.append(row_s)
         if mode_label != "spline":
             prix_tex_rows.append(row_s)
     dealer_hdr = (
@@ -2047,10 +2036,6 @@ def dealer_tables(d):
         "\\textbf{Shipped (MB)} & \\textbf{Setup (MB)} & "
         "\\textbf{Receive (s)} & \\textbf{Online (s)} & "
         "\\textbf{Rounds} \\\\\n\\midrule\n"
-    )
-    write(
-        os.path.join(TABLES, "dealer.tex"),
-        tabular("llrrrrrr", dealer_hdr + "\n".join(tex_rows)),
     )
     if prix_tex_rows:
         write(
@@ -2451,7 +2436,7 @@ NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
 
 def net_tables():
-    """Write net.tex and return docs §2.6 markdown table."""
+    """Emit Net* macros and return docs §2.6 markdown table."""
     _accel_net_provenance_and_macros()
     runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
     if not all(runs.values()):
@@ -2471,7 +2456,6 @@ def net_tables():
         "Block MAE |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
-    tex = []
     times = {}
     for v, label in NET_VARIANTS:
         if any(v not in runs[p] for p, _ in NET_PROFILES):
@@ -2501,19 +2485,6 @@ def net_tables():
             + [f"{m['mae']:.2g}"]
         )
         md.append(f"| {label} | " + " | ".join(row) + " |")
-        tex.append((v, label, row, ts))
-    best = [min(t[i] for t in times.values()) for i in range(3)]
-    lines = []
-    for _, label, row, ts in tex:
-        cells = (
-            row[:3]
-            + [
-                (f"\\textbf{{{c}}}" if abs(t - b) < 1e-9 else c)
-                for c, t, b in zip(row[3:6], ts, best, strict=True)
-            ]
-            + [row[6]]
-        )
-        lines.append(f"{label} & " + " & ".join(cells) + r" \\")
     if "spline" in times and "shaft" in times:
         macro(
             "NetWanShaftOverSpline",
@@ -2539,14 +2510,6 @@ def net_tables():
             "NetWanCurlOverWave",
             f"{times['curl'][2] / times['wave'][2]:.1f}",
         )
-    net_hdr = (
-        "Variant & Rounds & Online MB & Key GB & Local s & LAN s & WAN s & "
-        "MAE \\\\\n\\midrule\n"
-    )
-    write(
-        os.path.join(TABLES, "net.tex"),
-        tabular("lrrrrrrr", net_hdr + "\n".join(lines) + "\n"),
-    )
     return "\n".join(md)
 
 
@@ -3282,18 +3245,6 @@ def throughput_tables(d, name="throughput_cpu.json", extra_backends=None):
         if multi
         else tables_throughput.DECODE_COLSPEC
     )
-    pre_rows = tables_throughput.render_prefill_multi(valid_backends)
-    dec_rows = tables_throughput.render_decode_multi(valid_backends)
-    if pre_rows:
-        write(
-            os.path.join(TABLES, "throughput_prefill.tex"),
-            tabular(pre_spec, pre_rows),
-        )
-    if dec_rows:
-        write(
-            os.path.join(TABLES, "throughput_decode.tex"),
-            tabular(dec_spec, dec_rows),
-        )
     prix_pre = tables_throughput.render_prefill_multi(
         valid_backends, exclude_modes=("spline",)
     )
@@ -3670,7 +3621,7 @@ def hardware_tables(docs=None):
 
 
 def compile_tables(docs=None):
-    """Write `compile.tex` and `Compile*` macros from `compile_*.json`."""
+    """Write `prix_compile.tex` and `Compile*` macros from `compile_*.json`."""
     if docs is None:
         raw_items = _load_prefix_files("compile_")
     elif isinstance(docs, dict):
@@ -3794,10 +3745,6 @@ def compile_tables(docs=None):
         "\n\\midrule\n"
     )
     colspec = "@{}lllrrrrr@{}" if multi else "@{}llrrrrr@{}"
-    write(
-        os.path.join(TABLES, "compile.tex"),
-        tabular(colspec, hdr + "\n".join(rows) + "\n"),
-    )
     if prix_rows:
         write(
             os.path.join(TABLES, "prix_compile.tex"),
@@ -4560,6 +4507,28 @@ def main(argv=None):
                     macro(
                         "RwParetoQwenCurlMaxResVsStepX",
                         f"{c3['nmae'] / st0['nmae']:.0f}",
+                    )
+            sp0 = q6.get("spline")
+            if not isinstance(sp0, dict):
+                rw_cpu = load("real_weights_cpu.json")
+                sp0 = (
+                    ((rw_cpu or {}).get("qwen3_06b") or {})
+                    .get("6", {})
+                    .get("variants", {})
+                    .get("spline")
+                )
+            if isinstance(sp0, dict):
+                if sp0.get("time_s") is not None:
+                    macro("RwParetoQwenSplineDefaultS", f"{sp0['time_s']:.1f}")
+                if sp0.get("nmae") is not None:
+                    macro(
+                        "RwParetoQwenSplineDefaultNmae",
+                        f"{sp0['nmae']:.4f}",
+                    )
+                if sp0.get("nmae") and isinstance(c3, dict) and c3.get("nmae"):
+                    macro(
+                        "RwParetoQwenCurlMaxResVsSplineX",
+                        f"{c3['nmae'] / sp0['nmae']:.0f}",
                     )
     audit_macros()
     write_macros()

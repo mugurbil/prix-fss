@@ -396,7 +396,7 @@ PriX~\cite{ugurbil2026prix} compiles each local XLA span between rounds and comp
 
 \paragraph{Setup.}
 Two parties on one host communicate over loopback TCP; network experiments add emulated LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s) links.
-Unless stated otherwise, we report the median of 10 timed runs ($3 \times 5$ in Table~\ref{tab:ablation}) after one untimed compilation run, each with fresh correlated randomness: primitive, ablation, throughput, and fine-tuning runs include inline PRG key expansion under the simulated dealer, while Table~\ref{tab:cost} splits each BERT-base block into offline generation/staging (\texttt{dealer.record}) and pre-recorded online replay over emulated LAN/WAN and GPU (matching Figure~\ref{fig:tradeoff}, dealer experiments, and the online phases of Tables~\ref{tab:decomp} and~\ref{tab:baselines_fss}).
+Unless stated otherwise, we report the median of 10 timed runs ($3 \times 5$ in Table~\ref{tab:ablation}) after one untimed compilation run, each with fresh correlated randomness: primitive, ablation, throughput, and fine-tuning runs include inline PRG key expansion under the simulated dealer, while Table~\ref{tab:cost} splits each BERT-base block into offline generation/staging (\texttt{dealer.record}) and pre-recorded online replay over emulated LAN and WAN (matching Figure~\ref{fig:tradeoff}, dealer experiments, and the online phases of Tables~\ref{tab:decomp} and~\ref{tab:baselines_fss}).
 Errors are against fp32 plaintext.
 Probabilistic truncation makes every MPC run a random variable; accuracy tables give the mean over three runs with independent correlated randomness where stated.
 Network links are emulated on one host, so they model latency and bandwidth but not a second machine's memory or CPU contention.
@@ -485,31 +485,32 @@ Changing one config group at a time repairs every checkpoint failure (Table~\ref
 
 \subsection{Cost}
 \label{sec:eval_cost}
-Adding \textbf{SplineX} to PriX's nine existing presets~\cite{ugurbil2026prix}, Table~\ref{tab:cost} and Figure~\ref{fig:tradeoff} compare all ten presets on one BERT-base block across CPU, LAN, WAN, and GPU (Figures~\ref{fig:trunc_prob} and~\ref{fig:tradeoff_prob} in Appendix~\ref{app:extra} show the matching standard-vs.-$\mathsf{TruncPr}$ truncation shifts and \texttt{\_prob} Pareto frontier).
+Adding \textbf{SplineX} to PriX's nine existing presets~\cite{ugurbil2026prix}, Table~\ref{tab:cost} and Figure~\ref{fig:tradeoff} compare all ten presets on one BERT-base block across CPU, LAN, and WAN (Figures~\ref{fig:trunc_prob} and~\ref{fig:tradeoff_prob} in Appendix~\ref{app:extra} show the matching standard-vs.-$\mathsf{TruncPr}$ truncation shifts and \texttt{\_prob} Pareto frontier).
 Against SIGMA, SplineX cuts rounds by \res{SplineVsSigmaRoundsPct}\%, online traffic by \res{SplineVsSigmaOnlinePct}\%, and keys (\res{SplineVsSigmaKeyCmp}), runs \res{SplineVsSigmaOfflineTimeX}$\times$ faster offline and \res{SplineVsSigmaLanTimeX}$\times$/\res{SplineVsSigmaWanTimeX}$\times$ faster online on CPU LAN/WAN, and achieves \res{SplineVsSigmaMaeX}$\times$ lower block error under identical $\Pi^{\text{ARS}}$ truncation (\texttt{spline\_prob} vs.\ \texttt{sigma\_prob} compares under $\mathsf{TruncPr}$, Table~\ref{tab:ablation}).
 Although FuseFSS~\cite{fusefss2026} reports smaller Table~1 GPU keys at $f{=}12$ by lowering operators to 8--10-bit point-sampled LUTs without $\Pi^{\text{ARS}}$, instantiating its degree-2 $M$-cutpoint DMPF spline gate at $f{=}16$ on $\Zring$ takes \res{PrimGeluFusefssKeyB}~B/elem on GeLU (\res{BertBaseFusefssBlockKeyGB}~GB/block) vs.\ \res{PrimGeluSplineKeyB}~B/elem in SplineX (\res{BertBaseSplineBlockKeyGB}~GB/block; Appendix~\ref{app:fss_artifacts}).
 
-\paragraph{Whole-model key delivery and online scaling.}
+\paragraph{Whole-model key delivery and private fine-tuning.}
 Across 12 BERT-base blocks ($L{=}128$), SplineX transfers \res{BertBaseSplineOnlineGB}~GB online and \res{BertBaseSplineKeyGB}~GB of single-use keys per party in \res{BertBaseSplineRounds} rounds (\texttt{sigma}: \res{BertBaseSigmaRounds} rds, \res{BertBaseSigmaOnlineGB}~GB, \res{BertBaseSigmaKeyGB}~GB); dealer generation takes \res{BertBaseSplineBlockOfflineS}~s/blk (\texttt{sigma}: \res{BertBaseSigmaBlockOfflineS}~s) and key shipment takes \res{BertBaseSplineKeyShipLanS}~s over 10~GbE or \res{BertBaseSplineKeyShipWanMin}~min over 100~Mbps (\texttt{sigma}: \res{BertBaseSigmaKeyShipLanS}~s, \res{BertBaseSigmaKeyShipWanMin}~min), making WAN key delivery and online round trips the main bottlenecks SplineX reduces.
-Sustained prefill throughput, KV-cached autoregressive decoding, private LoRA/full fine-tuning, and intra-party GSPMD sharding across hardware backends are evaluated in the PriX framework paper~\cite{ugurbil2026prix}.
+SplineX also composes directly with PriX's reverse-mode autograd for private LoRA and full fine-tuning (Table~\ref{tab:training_finetune}, Appendix~\ref{app:extra}): on \res{FtModel} over \res{FtNet}, SplineX matches plaintext identically on both LoRA (\res{FtSplineLoraAcc}\%) and full fine-tuning (\res{FtSplineFullAcc}\%)---whereas \texttt{sigma}'s coarser point-sampled tables drop to \res{FtSigmaFullAcc}\% under full-model SGD momentum---while cutting full-training rounds (\res{FtSplineFullRounds} vs.\ \res{FtSigmaFullRounds}), keys (\res{FtSplineFullKeyGB} vs.\ \res{FtSigmaFullKeyGB}~GB/step), and step latency (\res{FtSplineFullTokMin} vs.\ \res{FtSigmaFullTokMin}~tok/min).
+Sustained prefill/decode throughput, cross-hardware TPU/GPU scaling, and intra-party GSPMD sharding are evaluated in the PriX framework paper~\cite{ugurbil2026prix}.
 
-\paragraph{Resolution sweeps and TPU scaling.}
+\paragraph{Resolution sweeps: synthetic vs.\ real checkpoints.}
 Table sizes and piece counts set each preset's error, so one configuration per preset can misplace it on the cost--accuracy trade-off.
-Figure~\ref{fig:pareto}(a) combines all five FSS and five non-FSS presets onto one BERT-base ($L = 128$) resolution-sweep axis, extending PriX's 9-preset sweep~\cite{ugurbil2026prix} across $2^r\times$ each preset's bins or pieces by adding SplineX while keeping domains, degrees, truncation, and comparisons fixed (\texttt{benchmarks/variants\_sweep.py}); the fixed-polynomial and iterative non-FSS baselines (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) appear as single markers at their defaults because they have no constant-round resolution knob.
-Rounds and online bytes stay fixed along each sweep, so the curves trade block error against per-block compute time (and key size: a SplineX or \texttt{grotto} gate's key does not depend on the number of pieces, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with their table size; defaults in Table~\ref{tab:cost}).
-SplineX shifts the entire 10-preset Pareto frontier down and to the left, while PriX's \texttt{step}~\cite{ugurbil2026comparison} applies the same accuracy rules to non-FSS one-hot lookups (\res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} in \res{StepVsCurlRoundsX}$\times$ its rounds).
-Figure~\ref{fig:pareto}(b) compares the same inline BERT-base block across CPU (\texttt{f64} limbs, AES-NI) and Google TPU (\texttt{int8} MXU limbs, ChaCha12): TPU accelerates 7 of 10 presets and SplineX remains fastest on both backends, whereas DPF-heavy \texttt{wave} and \texttt{sigma} spend more time on ChaCha12 tree expansion than on CPU AES-NI.
+Figure~\ref{fig:pareto} compares all ten presets across $2^r\times$ each table- or piece-based preset's bins or pieces while keeping domains, degrees, truncation, and comparisons fixed (\texttt{benchmarks/variants\_sweep.py}); the fixed-polynomial and iterative non-FSS baselines (\texttt{shaft}, \texttt{poly}, \texttt{crypten}) appear as single markers at their defaults because they have no constant-round resolution knob.
+Rounds and online bytes stay fixed along each sweep, so the curves trade error against compute time (and key size: a SplineX or \texttt{grotto} gate's key does not depend on piece count, whereas FuseFSS's key grows with its cutpoints and one-hot tables (\texttt{curl}, \texttt{step}) grow with table size; defaults in Table~\ref{tab:cost}).
+On synthetic unit-scale BERT-base (Figure~\ref{fig:pareto}(a)), SplineX shifts the 10-preset Pareto frontier down and to the left, while PriX's \texttt{step}~\cite{ugurbil2026comparison} applies the same accuracy rules to non-FSS one-hot lookups (\res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} in \res{StepVsCurlRoundsX}$\times$ its rounds).
+On a real released checkpoint (Qwen3-0.6B Layer~6, Figure~\ref{fig:pareto}(b)), resolution sweeps alone cannot rescue out-of-domain presets: scaling \texttt{curl}'s tables $16\times$ still leaves it flat at \res{RwParetoQwenCurlMaxResNmae} NMAE at \res{RwParetoQwenCurlMaxResS}~s (\res{RwParetoQwenCurlMaxResVsSplineX}$\times$ worse than SplineX's \res{RwParetoQwenSplineDefaultNmae} NMAE at \res{RwParetoQwenSplineDefaultS}~s and \res{RwParetoQwenCurlMaxResVsStepX}$\times$ worse than \texttt{step}'s \res{RwParetoQwenStepDefaultNmae} NMAE at \res{RwParetoQwenStepDefaultS}~s), while SplineX anchors the real-checkpoint frontier.
 
 \begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_pareto}
-\caption{BERT-base block ($L = 128$, inline dealer) across all ten presets, extending PriX's nine presets~\cite{ugurbil2026prix} with \textbf{SplineX}: (a)~combined FSS and non-FSS CPU resolution sweeps ($2^r\times$ each table- or piece-based preset's bins or pieces; large filled markers show defaults, isolated markers have no constant-round resolution knob, and rounds/online bytes stay constant along each curve); (b)~CPU (\texttt{f64}, AES-NI) vs.\ TPU (\texttt{int8} MXU, ChaCha12) default block time, ordered fastest-first on TPU and annotated with TPU time and CPU/TPU speedup.}
+\caption{Combined 10-preset resolution sweeps ($2^r\times$ each table- or piece-based preset's bins or pieces, inline CPU dealer; large filled markers show defaults, isolated markers have no constant-round resolution knob, and rounds/online bytes stay constant along each curve): (a)~synthetic unit-scale BERT-base ($L = 128$, $N(0,1)$ inputs), and (b)~real released checkpoint (Qwen3-0.6B Layer~6, $L = 128$; shaded region $> 0.05$ NMAE marks failure).}
 \label{fig:pareto}
 \end{figure}
 
 \begin{table}[t]
 \centering
-\caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties), adding \textbf{SplineX} to PriX's nine presets~\cite{ugurbil2026prix}: offline key size ($\lambda = 128$, per party) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, and loopback GPU latency.}
+\caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties), adding \textbf{SplineX} to PriX's nine presets~\cite{ugurbil2026prix}: offline key size ($\lambda = 128$, per party) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, and emulated CPU LAN/WAN latency.}
 \label{tab:cost}
 \restable{\textwidth}{fss_bert_base}
 \end{table}
@@ -753,6 +754,13 @@ All five non-FSS presets (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{
 \caption{Real-checkpoint layers (layer 6): error and cost per preset.}
 \label{tab:real_weights}
 \restable{\textwidth}{real_weights}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Private 2PC Transformer fine-tuning (LoRA vs.\ full, \res{FtModel} over \res{FtNet} with inline dealer generation) under \textbf{SplineX}, \texttt{sigma}, and \texttt{step}, using identical training code.}
+\label{tab:training_finetune}
+\restable{\textwidth}{training_finetune}
 \end{table}
 
 \subsection{Official SIGMA and FuseFSS Scalar Gates vs.\ PriX}
