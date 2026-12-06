@@ -190,14 +190,14 @@ def grotto_select_jit(
             pows.append(pows[-1] * xh_t)
         pw = jnp.stack(pows, axis=-1)  # (nt, p)
         cnt = jnp.searchsorted(starts, xk_t, side="right")
-        g0 = jnp.einsum("nj,njs->ns", pw, b_tab[cnt])
+        g0 = (pw[:, :, None] * b_tab[cnt]).sum(axis=1)
         z = (xk_t[None, :] - starts[:, None]) & mask  # (m, nt)
         if poly_shift > 0:
             below = (xk_t[None, :] < starts[:, None])[:, :, None, None]
             e = jnp.where(below, W_hi[:, None], W_lo[:, None])
-            f_i = jnp.einsum("nj,mnjs->mns", pw, e)
+            f_i = (pw[None, :, :, None] * e).sum(axis=2)
         else:
-            f_i = jnp.einsum("nj,mjs->mns", pw, W)
+            f_i = (pw[None, :, :, None] * W[:, None, :, :]).sum(axis=2)
         if _use_aes_fss():
             # One call for all m points: shared prefixes expanded once.
             b = dpf_eval_lt_jit(
@@ -228,7 +228,7 @@ def grotto_select_jit(
             axis=0,
         )
         q = (b_ext[:-1] ^ b_ext[1:]).astype(DATATYPE) * sign  # (m + 1, nt)
-        return q.sum(axis=0), jnp.einsum("cn,cns->ns", q, mats)
+        return q.sum(axis=0), (q[:, :, None] * mats).sum(axis=0)
 
     if n == 0:
         return (

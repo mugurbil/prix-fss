@@ -488,7 +488,7 @@ def spline_eval_jit(
 
     def _eval_tile(xk_s, rho_s, s_s, cw_s, vcw_s, gcw_s, xh_s):
         cnt = jnp.searchsorted(starts, xk_s, side="right")
-        e0 = jnp.einsum("njs,ns->nj", b_tab[cnt], rho_s)
+        e0 = (b_tab[cnt] * rho_s[:, None, :]).sum(axis=-1)
         z = (xk_s[None, :] - starts[:, None]) & mask
         d = vdcf_eval_jit(z, s_s, cw_s, vcw_s, gcw_s, party_id, nbits)
         if poly_shift > 0:
@@ -497,11 +497,11 @@ def spline_eval_jit(
             d_lo = jnp.where(below, jnp.int64(0), d)
             e = (
                 e0
-                + jnp.einsum("mns,mjs->nj", d_lo, w_lo)
-                + jnp.einsum("mns,mjs->nj", d_hi, w_hi)
+                + (d_lo[:, :, None, :] * w_lo[:, None, :, :]).sum(axis=(0, 3))
+                + (d_hi[:, :, None, :] * w_hi[:, None, :, :]).sum(axis=(0, 3))
             )
         else:
-            e = e0 + jnp.einsum("mns,mjs->nj", d, W)
+            e = e0 + (d[:, :, None, :] * W[:, None, :, :]).sum(axis=(0, 3))
         y = e[:, -1]
         for j in range(e.shape[-1] - 2, -1, -1):
             y = y * xh_s + e[:, j]

@@ -970,8 +970,7 @@ def _lut_dot_block(oh_block, sh_block, tbls):
     arange = jnp.arange(size, dtype=idx_dt)
     idx = (arange[None, :] + sh_block.astype(idx_dt)[:, None]) % size
     return tuple(
-        jnp.einsum("rs,rs->r", oh_block, tbls[m, idx])
-        for m in range(tbls.shape[0])
+        (oh_block * tbls[m, idx]).sum(axis=-1) for m in range(tbls.shape[0])
     )
 
 
