@@ -84,6 +84,13 @@ def reveal_packed_bits(bit_share, async_op: bool = False):
 
 
 _MOD_CHUNK_ROWS = 8192  # Exact multiple of 64 for word-aligned mod packing.
+_MOD_CHUNK_ROWS_ACCEL = 65536
+
+
+def _mod_chunk_rows() -> int:
+    if jax.default_backend() != "cpu":
+        return int(_MOD_CHUNK_ROWS_ACCEL)
+    return int(_MOD_CHUNK_ROWS)
 
 
 def _pack_mod_block(s_block, l_ks: tuple[int, ...]):
@@ -152,7 +159,9 @@ def pack_mod_shares(s_shares, l_ks: tuple[int, ...]):
         return _MetaShare((n_words,), np.int64)
     if total_n == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
-    return _pack_mod_shares_jit(s_shares.reshape(m, len(l_ks_t)), l_ks_t)
+    return _pack_mod_shares_jit(
+        s_shares.reshape(m, len(l_ks_t)), l_ks_t, _mod_chunk_rows()
+    )
 
 
 def _unpack_summed_mod_block(
@@ -170,13 +179,13 @@ def _unpack_summed_mod_block(
     slot_off = 0
     for lk in l_ks:
         g = row_base + jnp.uint64(slot_off)
-        w = g >> jnp.uint64(6)
+        w = (g >> jnp.uint64(6)).astype(jnp.int32)
         bo = g & jnp.uint64(63)
         lo = packed_pad[:, w] >> bo[None, :]
         hi = jnp.where(
             bo[None, :] == jnp.uint64(0),
             jnp.uint64(0),
-            packed_pad[:, w + jnp.uint64(1)] << (jnp.uint64(64) - bo[None, :]),
+            packed_pad[:, w + jnp.int32(1)] << (jnp.uint64(64) - bo[None, :]),
         )
         mask = jnp.uint64((1 << lk) - 1)
         vals = (lo | hi) & mask
@@ -253,7 +262,9 @@ def unpack_summed_mod_from_packed(
     total_bits = sum(l_ks_t)
     if m == 0 or total_bits == 0:
         return jnp.zeros(out_shape, dtype=DATATYPE)
-    res_2d = _unpack_summed_mod_jit(stacked, bit_offset, m, l_ks_t)
+    res_2d = _unpack_summed_mod_jit(
+        stacked, bit_offset, m, l_ks_t, _mod_chunk_rows()
+    )
     return res_2d.reshape(out_shape)
 
 

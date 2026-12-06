@@ -575,7 +575,10 @@ def _place_tuple(tensors, shape, device=None):
     mesh = dev.mesh
     base_sh = adapt_sharding(dev, shape)
     base_spec = tuple(base_sh.spec)
-    lead_ax = base_spec[0] if len(base_spec) > 0 else None
+    # Pick the first sharded mesh axis in `base_spec` (not only axis 0, so
+    # tensor-parallel `P(None, None, 'tp')` and `P(None, 'tp', None, None)`
+    # shard flattened FSS/Step keys across `'tp'` instead of replicating).
+    lead_ax = next((ax for ax in base_spec if ax is not None), None)
     n_elems = int(np.prod(shape)) if len(shape) > 0 else 1
     rep_sh = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
     out = []

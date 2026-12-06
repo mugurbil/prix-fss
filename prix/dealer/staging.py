@@ -63,11 +63,27 @@ def _host_stage_only():
     )
 
 
+def _default_bundle_ram_mb() -> int:
+    """Scale host RAM staging limit to ~25% of MemAvailable (0.5..32 GiB)."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    avail_kb = int(line.split()[1])
+                    avail_mb = avail_kb // 1024
+                    return max(512, min(32768, avail_mb // 4))
+    except (OSError, ValueError, IndexError):
+        pass
+    return 512
+
+
 def _bundle_ram_limit_bytes():
     """Return host RAM cap in bytes before spilling staged arrays to disk."""
-    raw = os.environ.get("PRIX_BUNDLE_RAM_MB", "512").strip()
+    raw = os.environ.get("PRIX_BUNDLE_RAM_MB")
+    if raw is None or not raw.strip():
+        return _default_bundle_ram_mb() * 1024 * 1024
     try:
-        mb = int(raw)
+        mb = int(raw.strip())
     except ValueError:
         mb = 512
     return max(0, mb) * 1024 * 1024
@@ -308,10 +324,35 @@ def _unstage_device(v):
 
 def _restage_to_device(pre):
     """Move host-staged bundle payloads back onto device after `step()`."""
+    import prix.communicator as comm
     from prix.communicator.communicator import _block_until_ready
 
     if not pre.items:
         return
+    # On shared accelerators (e.g., 2 parties on 1 GPU), serialize restaging
+    # across ranks so the VRAM headroom guard observes peer allocations instead
+    # of both ranks concurrently oversubscribing VRAM and crashing during fn().
+    serialize = (
+        jax.default_backend() == "gpu"
+        and comm.is_initialized()
+        and comm.get().get_world_size() > 1
+    )
+    if serialize:
+        c = comm.get()
+        old_verbose = c.is_verbose()
+        c.set_verbosity(False)
+        try:
+            for r in range(c.get_world_size()):
+                if r == c.get_rank():
+                    _restage_to_device_local(pre, _block_until_ready)
+                c.barrier()
+        finally:
+            c.set_verbosity(old_verbose)
+        return
+    _restage_to_device_local(pre, _block_until_ready)
+
+
+def _restage_to_device_local(pre, _block_until_ready):
     promoted = []
     max_item = max(_nbytes(p) for _, _, (_, p) in pre.items)
     current = None

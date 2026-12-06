@@ -778,20 +778,29 @@ def dmpf_gate(x, fn_name, params):
                     device=x.device,
                 )
             )
-            y_parts.append(
-                dmpf_eval_jit(
-                    x_hat[off : off + c_len],
-                    base_sh,
-                    s_init,
-                    cw_all,
-                    v_cw_all,
-                    g_cw,
-                    party_id,
-                    m_pieces,
-                    nbits,
-                    poly_shift,
-                )
+            xh_c = x_hat[off : off + c_len]
+            if c_len < chunk_n:
+                pad_c = chunk_n - c_len
+                pad_m = pad_c * m_pieces
+                xh_c = jnp.pad(xh_c, (0, pad_c))
+                base_sh = jnp.pad(base_sh, ((0, pad_c), (0, 0)))
+                s_init = jnp.pad(s_init, ((0, 0), (0, pad_m)))
+                cw_all = jnp.pad(cw_all, ((0, 0), (0, 0), (0, pad_m)))
+                v_cw_all = jnp.pad(v_cw_all, ((0, 0), (0, pad_m), (0, 0)))
+                g_cw = jnp.pad(g_cw, ((0, pad_m), (0, 0), (0, 0)))
+            y_c = dmpf_eval_jit(
+                xh_c,
+                base_sh,
+                s_init,
+                cw_all,
+                v_cw_all,
+                g_cw,
+                party_id,
+                m_pieces,
+                nbits,
+                poly_shift,
             )
+            y_parts.append(y_c[:c_len] if c_len < chunk_n else y_c)
             del base_sh, s_init, cw_all, v_cw_all, g_cw
         y = jnp.concatenate(y_parts, axis=0)
     out = Array.from_shares(

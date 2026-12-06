@@ -37,29 +37,30 @@ def _int8_x_int64_matmul_jit(
     radix-256 `int8` digits.
     """
     orig_shape = x_i64.shape
-    k_dim = orig_shape[-1]
-    n_dim = w_i8_t.shape[-1]
+    k_dim = int(orig_shape[-1])
+    n_dim = int(w_i8_t.shape[-1])
     x_2d = x_i64.reshape(-1, k_dim)
-    u = jax.lax.bitcast_convert_type(x_2d, jnp.uint64)
+    from prix.ring import _int8_digits
 
-    digits = []
-    carry = jnp.uint64(0)
-    for _ in range(8):
-        v = (u & jnp.uint64(0xFF)) + carry
-        carry = (v >= jnp.uint64(128)).astype(jnp.uint64)
-        d = v.astype(jnp.int16) - (carry.astype(jnp.int16) << 8)
-        digits.append(d.astype(jnp.int8))
-        u = u >> jnp.uint64(8)
+    pad_k = (-k_dim) % 4
+    if pad_k:
+        x_2d = jnp.pad(x_2d, ((0, 0), (0, pad_k)))
+        w_i8_t = jnp.pad(w_i8_t, ((0, pad_k), (0, 0)))
+    pad_n = (-n_dim) % 4 if jax.default_backend() == "gpu" else 0
+    if pad_n:
+        w_i8_t = jnp.pad(w_i8_t, ((0, 0), (0, pad_n)))
 
     # Stack all 8 int8 digits of x along batch axis:
     # (8, M, K) @ (K, N) -> (8, M, N) in int32
-    x_digits = jnp.stack(digits, axis=0)
+    x_digits = jnp.stack(_int8_digits(x_2d), axis=0)
     prods_i32 = jax.lax.dot_general(
         x_digits,
         w_i8_t,
         dimension_numbers=(((2,), (0,)), ((), ())),
         preferred_element_type=jnp.int32,
     )
+    if pad_n:
+        prods_i32 = prods_i32[..., :n_dim]
     prods_u64 = jax.lax.bitcast_convert_type(
         prods_i32.astype(jnp.int64), jnp.uint64
     )

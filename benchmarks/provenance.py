@@ -446,7 +446,12 @@ def host_info():
     try:
         import jax
 
-        out.update({"jax": jax.__version__, "backend": jax.default_backend()})
+        backend = jax.default_backend()
+        devs = jax.devices()
+        out.update({"jax": jax.__version__, "backend": backend})
+        if backend != "cpu" and devs:
+            out["device_kind"] = str(getattr(devs[0], "device_kind", backend))
+            out["n_devices"] = len(devs)
     except Exception:  # noqa: BLE001
         pass
     try:

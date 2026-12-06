@@ -36,6 +36,7 @@ import functools
 import hashlib
 import logging
 import secrets
+import sys
 import threading
 
 import jax
@@ -454,10 +455,12 @@ def _chacha_stream_words(kw, blk, xp):
         qr(3, 4, 9, 14)  # noqa: E702
         return x
 
-    if xp is np:
+    if xp is np or jax.default_backend() != "cpu":
+        # Unroll the 6 double-rounds on GPU/TPU so XLA fuses ChaCha12 in
+        # registers instead of spilling all 16 uint32 arrays to HBM per loop.
         for _ in range(_CHACHA_STREAM_ROUNDS // 2):
             x = double_round(x)
-    else:  # a loop keeps the XLA graph (and its compile time) small
+    else:  # a loop keeps the XLA:CPU graph (and its compile time) small
         x = list(
             jax.lax.fori_loop(
                 0,
@@ -470,6 +473,10 @@ def _chacha_stream_words(kw, blk, xp):
 
 
 def _chacha_words_to_u64(w, xp):
+    if xp is jnp and sys.byteorder == "little":
+        return jax.lax.bitcast_convert_type(
+            jnp.stack(w, axis=1).reshape(-1, 2), jnp.uint64
+        ).reshape(-1)
     lo = xp.stack(w[0::2], axis=1).astype(xp.uint64)
     hi = xp.stack(w[1::2], axis=1).astype(xp.uint64)
     return (lo | (hi << xp.uint64(32))).reshape(-1)
@@ -757,13 +764,15 @@ def _get_default_generator(generator=None, device=None):
     local_gen = prix.generators.get("local")
     if isinstance(local_gen, PRNGGenerator):
         return local_gen
+    dev_str = str(device).lower() if device is not None else ""
     dev_key = (
-        "cuda"
-        if (
-            device is not None
-            and any(k in str(device).lower() for k in ("cuda", "rocm", "gpu"))
+        "tpu"
+        if "tpu" in dev_str
+        else (
+            "cuda"
+            if any(k in dev_str for k in ("cuda", "rocm", "gpu"))
+            else "cpu"
         )
-        else "cpu"
     )
     if isinstance(local_gen, dict) and dev_key in local_gen:
         return local_gen[dev_key]

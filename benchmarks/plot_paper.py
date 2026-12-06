@@ -1629,7 +1629,50 @@ def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
     all_keys = fss_keys + PARETO_NONFSS
     bold_key = "spline" if include_spline else None
 
-    if len(backends) == 2:
+    tpu_pairs = _load_cpu_tpu_pairs(all_keys)
+    if len(backends) == 2 and tpu_pairs:
+        fig, axes = plt.subplots(
+            1,
+            3,
+            figsize=(7.2, 2.85),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.0, 1.0, 1.05]},
+            squeeze=False,
+        )
+        axes_row = axes[0]
+        tags = ("(a)", "(b)")
+        for c, (hw_lbl, xlbl, curves) in enumerate(backends):
+            ax = axes_row[c]
+            _draw_pareto_panel(ax, all_keys, curves, style)
+            ax.set_title(
+                f"{tags[c]} Sweeps ({hw_lbl})",
+                fontsize=8.3,
+                fontweight="bold",
+                loc="left",
+            )
+            ax.set_xlabel(xlbl, fontsize=7.8)
+            if c == 0:
+                ax.set_ylabel("Block MAE", fontsize=7.8)
+        _draw_cpu_vs_tpu_bars(
+            axes_row[2],
+            tpu_pairs,
+            "(c) CPU vs. TPU",
+            bold_key=bold_key,
+        )
+        handles, labels = axes_row[0].get_legend_handles_labels()
+        fig.legend(
+            handles,
+            labels,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.995),
+            ncol=5,
+            frameon=False,
+            fontsize=7.3,
+            columnspacing=0.9,
+            handletextpad=0.35,
+        )
+        fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=0.95)
+    elif len(backends) == 2:
         fig, axes = plt.subplots(
             1,
             2,
@@ -1667,7 +1710,6 @@ def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
         fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.1)
     else:
         hw_lbl, xlbl, curves = backends[0]
-        tpu_pairs = _load_cpu_tpu_pairs(all_keys)
         if tpu_pairs:
             fig, axes = plt.subplots(
                 1,

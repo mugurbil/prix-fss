@@ -784,12 +784,16 @@ def run_variant(
             .normal(0.0, 0.5, size=(1, L, d))
             .astype(np.float32)
         )
-        # Plaintext reference before secret-sharing.
-        blk_ref = np.asarray(blk(x_np), dtype=np.float64)
+        # Plaintext reference on CPU so TPU BF16 / GPU TF32 never skew MAE.
+        import jax
+
+        with jax.default_device(jax.devices("cpu")[0]):
+            blk_ref = np.asarray(blk(x_np), dtype=np.float64)
         blk.make_private()
         x = prix.array(x_np, src=0)
         _, st = _timed(lambda blk=blk, x=x: blk(x), repeats, c, ref=blk_ref)
         del blk, x, x_np, blk_ref
+        jax.clear_caches()
         gc.collect()
         st.update(
             {

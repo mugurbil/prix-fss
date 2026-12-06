@@ -209,9 +209,22 @@ def _i64_binary_matmul(W: jnp.ndarray, p: jnp.ndarray, pid: jnp.ndarray):
         # [-128, 127]; since `p` (..., S, N) is binary {0, 1}, one
         # int8 x int8 -> int32 GEMM accumulates sums bounded by
         # 128 * S < 2^31 for all S < 2^24 (exact for J <= 20, zero FP64).
+        # Zero-pad S (and N on GPU) to multiples of 4 so cuBLASLt IMMA
+        # accepts K = 2^J + 2 (wave_full) and arbitrary N on Ada/Ampere GPUs.
         m_rows = int(W.shape[-2])
+        s_dim = int(W.shape[-1])
+        n_dim = int(p.shape[-1])
         W_d = jnp.concatenate(_int8_digits(W), axis=-2)
         p_i8 = p.astype(jnp.int8)
+        pad_s = (-s_dim) % 4
+        if pad_s:
+            W_d = jnp.pad(W_d, [(0, 0)] * (W_d.ndim - 1) + [(0, pad_s)])
+            p_pad = [(0, 0)] * p_i8.ndim
+            p_pad[-2] = (0, pad_s)
+            p_i8 = jnp.pad(p_i8, p_pad)
+        pad_n = (-n_dim) % 4 if jax.default_backend() == "gpu" else 0
+        if pad_n:
+            p_i8 = jnp.pad(p_i8, [(0, 0)] * (p_i8.ndim - 1) + [(0, pad_n)])
         batch_dims = tuple(range(W.ndim - 2))
         acc = jax.lax.dot_general(
             W_d,
@@ -219,7 +232,9 @@ def _i64_binary_matmul(W: jnp.ndarray, p: jnp.ndarray, pid: jnp.ndarray):
             (((W.ndim - 1,), (p.ndim - 2,)), (batch_dims, batch_dims)),
             preferred_element_type=jnp.int32,
         )
-        acc = acc.reshape(W.shape[:-2] + (8, m_rows, int(p.shape[-1])))
+        acc = acc.reshape(W.shape[:-2] + (8, m_rows, n_dim + pad_n))
+        if pad_n:
+            acc = acc[..., :n_dim]
         acc_u = jax.lax.bitcast_convert_type(acc.astype(jnp.int64), jnp.uint64)
         res_u = acc_u[..., 0, :, :]
         for i in range(1, 8):
@@ -341,34 +356,44 @@ def _bior_coeffs(t0, t1, j_depth: int, s: int, base_j: int = None):
     bj = int(j_depth) if base_j is None else int(base_j)
     if s == bj:
         c0 = t0
+    elif bj > s:
+        sh0 = bj - s
+        c0 = (t0 + jnp.int64(1 << (sh0 - 1))) >> jnp.int64(sh0)
     else:
-        c0 = jnp.round(t0.astype(jnp.float64) / float(1 << (bj - s)))
-        c0 = c0.astype(DATATYPE)
+        c0 = t0 << jnp.int64(s - bj)
     if int(j_depth) == 0:
         c1 = jnp.zeros_like(c0)
     else:
-        c1 = jnp.round(
-            (t1 - t0).astype(jnp.float64) / float(1 << (bj + int(j_depth) - s))
-        ).astype(DATATYPE)
+        sh1 = bj + int(j_depth) - s
+        if sh1 > 0:
+            c1 = (t1 - t0 + jnp.int64(1 << (sh1 - 1))) >> jnp.int64(sh1)
+        elif sh1 == 0:
+            c1 = t1 - t0
+        else:
+            c1 = (t1 - t0) << jnp.int64(-sh1)
     return c0, c1
 
 
 def _bior_scale_params(j_depth: int, s: int, base_j: int = None):
-    """Returns scalar shift parameters for biorthogonal tail kernels."""
+    """Returns integer shift parameters for biorthogonal tail kernels."""
     bj = int(j_depth) if base_j is None else int(base_j)
     jd_i = int(j_depth)
     s_i = int(s)
-    exact_c0 = bool(s_i == bj)
-    zero_c1 = bool(jd_i == 0)
-    exp0 = bj - s_i
-    div0 = np.float64(
-        1.0 if s_i == bj else (float(1 << exp0) if exp0 >= 0 else 2.0**exp0)
-    )
-    exp1 = bj + jd_i - s_i
-    div1 = np.float64(
-        1.0 if jd_i == 0 else (float(1 << exp1) if exp1 >= 0 else 2.0**exp1)
-    )
-    return div0, div1, exact_c0, zero_c1
+    sh0 = np.int64(bj - s_i)
+    sh1 = np.int64(0 if jd_i == 0 else bj + jd_i - s_i)
+    zero_c1 = np.bool_(jd_i == 0)
+    return sh0, sh1, zero_c1
+
+
+def _shift_round_i64(x: jnp.ndarray, sh: jnp.ndarray) -> jnp.ndarray:
+    """Exact integer shift-and-round by traced signed shift `sh` (zero FP64)."""
+    sh_i = jnp.asarray(sh, dtype=DATATYPE)
+    rsh = jnp.clip(sh_i, 0, 62)
+    lsh = jnp.clip(-sh_i, 0, 62)
+    half = jnp.int64(1) << jnp.clip(sh_i - jnp.int64(1), 0, 62)
+    pos = (x + half) >> rsh
+    neg = x << lsh
+    return jnp.where(sh_i > 0, pos, jnp.where(sh_i < 0, neg, x))
 
 
 def _bior_matmul_from_coeffs(p, c0, c1, party_id: int, J: int):
@@ -402,9 +427,8 @@ def _bior_r1_tail_jit(
     r_lo_sh: jnp.ndarray,
     borrow_sh: jnp.ndarray,
     bvr_sh: jnp.ndarray,
-    div0: jnp.ndarray,
-    div1: jnp.ndarray,
-    exact_c0: jnp.ndarray,
+    sh0: jnp.ndarray,
+    sh1: jnp.ndarray,
     zero_c1: jnp.ndarray,
     j_depth_i32: jnp.ndarray,
     party_id: int,
@@ -412,14 +436,8 @@ def _bior_r1_tail_jit(
 ):
     t0 = table_2d[..., 0, :]
     t1 = table_2d[..., 1, :]
-    c0 = jnp.where(
-        exact_c0, t0, jnp.round(t0.astype(jnp.float64) / div0).astype(DATATYPE)
-    )
-    c1 = jnp.where(
-        zero_c1,
-        jnp.zeros_like(c0),
-        jnp.round((t1 - t0).astype(jnp.float64) / div1).astype(DATATYPE),
-    )
+    c0 = _shift_round_i64(t0, sh0)
+    c1 = jnp.where(zero_c1, jnp.zeros_like(c0), _shift_round_i64(t1 - t0, sh1))
     u_sh, a_ip_sh, b_ip_sh = _bior_matmul_from_coeffs(p, c0, c1, party_id, J)
     sh = jnp.clip(jnp.asarray(j_depth_i32, dtype=DATATYPE), 0, 63)
     x_lsb_sh = r_lo_sh + ((jnp.int64(1) << sh) * borrow_sh)
@@ -465,9 +483,7 @@ def _wave_bior_r1_jit(
     borrow_sh = dcf_eval_arith_jit(
         z_lo, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, int(party_id), int(j_depth)
     )
-    div0, div1, exact_c0, zero_c1 = _bior_scale_params(
-        j_depth, s, base_j=base_j
-    )
+    sh0, sh1, zero_c1 = _bior_scale_params(j_depth, s, base_j=base_j)
     return _bior_r1_tail_jit(
         p,
         table_2d,
@@ -475,9 +491,8 @@ def _wave_bior_r1_jit(
         r_lo_sh,
         borrow_sh,
         bvr_sh,
-        div0,
-        div1,
-        exact_c0,
+        sh0,
+        sh1,
         zero_c1,
         jd_i32,
         int(party_id),
@@ -491,23 +506,16 @@ def _bior_tr_r1_tail_jit(
     table_2d: jnp.ndarray,
     x_lsb_sh: jnp.ndarray,
     bvr_sh: jnp.ndarray,
-    div0: jnp.ndarray,
-    div1: jnp.ndarray,
-    exact_c0: jnp.ndarray,
+    sh0: jnp.ndarray,
+    sh1: jnp.ndarray,
     zero_c1: jnp.ndarray,
     party_id: int,
     J: int,
 ):
     t0 = table_2d[..., 0, :]
     t1 = table_2d[..., 1, :]
-    c0 = jnp.where(
-        exact_c0, t0, jnp.round(t0.astype(jnp.float64) / div0).astype(DATATYPE)
-    )
-    c1 = jnp.where(
-        zero_c1,
-        jnp.zeros_like(c0),
-        jnp.round((t1 - t0).astype(jnp.float64) / div1).astype(DATATYPE),
-    )
+    c0 = _shift_round_i64(t0, sh0)
+    c1 = jnp.where(zero_c1, jnp.zeros_like(c0), _shift_round_i64(t1 - t0, sh1))
     u_sh, a_ip_sh, b_ip_sh = _bior_matmul_from_coeffs(p, c0, c1, party_id, J)
     return jnp.stack(
         [
@@ -537,15 +545,14 @@ def _wave_bior_tr_r1_jit(
     p = grotto_segment_parities_jit(
         x_J, z_lo, s_dpf, cw_dpf, int(party_id), int(J), 0
     )
-    div0, div1, exact_c0, zero_c1 = _bior_scale_params(j_depth, s)
+    sh0, sh1, zero_c1 = _bior_scale_params(j_depth, s)
     return _bior_tr_r1_tail_jit(
         p,
         table_2d,
         x_lsb_sh,
         bvr_sh,
-        div0,
-        div1,
-        exact_c0,
+        sh0,
+        sh1,
         zero_c1,
         int(party_id),
         int(J),

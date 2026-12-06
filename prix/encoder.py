@@ -210,7 +210,12 @@ def encode(x, precision=None, device=None):
         if x.dtype == DATATYPE and prec == 0:
             arr = x
         elif jnp.issubdtype(x.dtype, jnp.floating):
-            arr = jnp.round(x.astype(jnp.float64) * scale).astype(DATATYPE)
+            # Scaling by a power of 2 is exact in float32 (exponent shift only),
+            # avoiding software-emulated float64 on TPU and 1:64 FP64 on L4.
+            if x.dtype == jnp.float32:
+                arr = jnp.round(x * jnp.float32(scale)).astype(DATATYPE)
+            else:
+                arr = jnp.round(x.astype(jnp.float64) * scale).astype(DATATYPE)
         elif jnp.issubdtype(x.dtype, jnp.integer) or x.dtype == jnp.bool_:
             arr = (
                 x.astype(DATATYPE) if scale == 1 else x.astype(DATATYPE) * scale

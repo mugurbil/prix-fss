@@ -48,6 +48,7 @@ if [[ "$DEVICE" == "cuda" ]]; then
     [[ -n "$_gn" ]] && HW_SLUG="$_gn"
   fi
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cuda,cpu}"
+  export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
   export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-cuda_async}"
 elif [[ "$DEVICE" == "tpu" ]]; then
   DEV_TAG="tpu"

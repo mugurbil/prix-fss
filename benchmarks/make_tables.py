@@ -325,8 +325,11 @@ def env_of(d):
 
 
 def gpu_label(d, key="gpu"):
-    """Short GPU name of a results file (e.g. `A100-SXM4-80GB`), or `GPU`."""
-    name = str(env_of(d).get(key) or "").strip()
+    """Short accelerator name of a results file (e.g. `L4`, `TPU`), or `GPU`."""
+    env = env_of(d)
+    name = str(env.get(key) or "").strip()
+    if not name and str(env.get("backend") or "").lower() == "tpu":
+        name = str(env.get("device_kind") or "TPU").strip()
     name = re.sub(r"^(NVIDIA\s+)?(Tesla\s+)?", "", name)
     return name or "GPU"
 
@@ -1195,9 +1198,16 @@ def fss_tables(d, d_online=None, net_runs=None):
     ]
     tex_rows = []
     prix_tex_rows = []
-    gpu_on = _load_matching_online(
-        d, "fss_modes_gpu_online.json", same_cpu=False
-    )
+    gpu_on = load("fss_modes_gpu_online.json")
+    if gpu_on is not None:
+        if not guard("tab:fss_bert_base_gpu", variant_entries(gpu_on)):
+            gpu_on = None
+    else:
+        tpu_on = load("fss_modes_tpu_online.json")
+        if tpu_on is not None and guard(
+            "tab:fss_bert_base_tpu", variant_entries(tpu_on)
+        ):
+            gpu_on = tpu_on
     off_src = (
         (net_runs.get("local") if net_runs else None)
         or d_online
@@ -2120,7 +2130,8 @@ def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
     cpu_name = env_of(cpu).get("cpu") or "CPU"
     out = [
         f"GPU session: `{gpu_name}`, JAX `{env.get('jax')}`, "
-        f"commit `{env.get('git_commit')}`, {env.get('repeats')} repeats, "
+        f"commit `{_env_commit(src_gpu) or env.get('git_commit')}`, "
+        f"{env.get('repeats')} repeats, "
         f"both parties on one GPU. CPU column: the session of "
         f"§2.1/§2.2.",
         "",

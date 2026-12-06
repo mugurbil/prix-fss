@@ -167,13 +167,27 @@ def _num_local_tpu_chips():
     )  # v5p, v6e
 
 
+def _tpu_bounds_for_count(n_chips: int) -> str:
+    """Return `TPU_CHIPS_PER_PROCESS_BOUNDS` for `n_chips` local chips."""
+    bounds = {1: "1,1,1", 2: "2,1,1", 4: "2,2,1", 8: "2,4,1"}
+    if n_chips in bounds:
+        return bounds[n_chips]
+    return f"{n_chips},1,1"
+
+
 def _tpu_chip_env(chip, port):
-    """Return libtpu environment variables giving exclusive use of one chip."""
+    """Return libtpu env vars giving exclusive use of one or more chips."""
+    chip_str = (
+        ",".join(str(c) for c in chip)
+        if isinstance(chip, (list, tuple))
+        else str(chip)
+    )
+    n_chips = len([c for c in chip_str.split(",") if c.strip()])
     return {
         # TPU is the default; the CPU backend stays available.
         "JAX_PLATFORMS": "tpu,cpu",
-        "TPU_VISIBLE_CHIPS": str(chip),
-        "TPU_CHIPS_PER_PROCESS_BOUNDS": "1,1,1",
+        "TPU_VISIBLE_CHIPS": chip_str,
+        "TPU_CHIPS_PER_PROCESS_BOUNDS": _tpu_bounds_for_count(n_chips),
         "TPU_PROCESS_BOUNDS": "1,1,1",
         "TPU_PROCESS_PORT": str(port),
         "TPU_PROCESS_ADDRESSES": f"localhost:{port}",
@@ -374,9 +388,28 @@ def _plan_devices(device, world_size):
     else:
         return None
 
-    used_tpu = {int(s.split(":", 1)[1]) for s in specs if s.startswith("tpu:")}
-    used_cuda = {s.split(":", 1)[1] for s in specs if s.startswith("cuda:")}
-    used_rocm = {s.split(":", 1)[1] for s in specs if s.startswith("rocm:")}
+    used_tpu = set()
+    for s in specs:
+        if s.startswith("tpu:"):
+            parts = [
+                p.strip() for p in s.split(":", 1)[1].split(",") if p.strip()
+            ]
+            if not parts:
+                raise ValueError(f"empty TPU chip id in {s!r}")
+            for p in parts:
+                used_tpu.add(int(p))
+    used_cuda = set()
+    for s in specs:
+        if s.startswith("cuda:"):
+            for p in s.split(":", 1)[1].split(","):
+                if p.strip():
+                    used_cuda.add(p.strip())
+    used_rocm = set()
+    for s in specs:
+        if s.startswith("rocm:"):
+            for p in s.split(":", 1)[1].split(","):
+                if p.strip():
+                    used_rocm.add(p.strip())
     free_cuda = None
     free_rocm = None
     has_tpu = any(s == "tpu" or s.startswith("tpu:") for s in specs)
@@ -416,9 +449,17 @@ def _plan_devices(device, world_size):
             used_rocm.add(gpu_id)
             s = f"rocm:{gpu_id}"
         if s.startswith("tpu:"):
-            plan.append(
-                ("tpu:0", _tpu_chip_env(int(s.split(":", 1)[1]), next(ports)))
+            chip_parts = [
+                int(p.strip())
+                for p in s.split(":", 1)[1].split(",")
+                if p.strip()
+            ]
+            chip_spec = (
+                chip_parts[0]
+                if len(chip_parts) == 1
+                else ",".join(str(c) for c in chip_parts)
             )
+            plan.append(("tpu:0", _tpu_chip_env(chip_spec, next(ports))))
         elif s.startswith("cuda:"):
             gpu_id = s.split(":", 1)[1]
             if not gpu_id:
@@ -445,25 +486,33 @@ def _plan_devices(device, world_size):
                 f"{s!r}"
             )
     chips = [
-        e["TPU_VISIBLE_CHIPS"] for _, e in plan if "TPU_VISIBLE_CHIPS" in e
+        c.strip()
+        for _, e in plan
+        if "TPU_VISIBLE_CHIPS" in e
+        for c in e["TPU_VISIBLE_CHIPS"].split(",")
+        if c.strip()
     ]
     if len(chips) != len(set(chips)):
         raise ValueError(
             f"two parties were assigned the same TPU chip: {specs}"
         )
     gpus = [
-        e["CUDA_VISIBLE_DEVICES"]
+        g.strip()
         for _, e in plan
         if "CUDA_VISIBLE_DEVICES" in e
+        for g in e["CUDA_VISIBLE_DEVICES"].split(",")
+        if g.strip()
     ]
     if len(gpus) != len(set(gpus)):
         raise ValueError(
             f"two parties were assigned the same CUDA GPU: {specs}"
         )
     rocm_gpus = [
-        e["ROCR_VISIBLE_DEVICES"]
+        g.strip()
         for _, e in plan
         if "ROCR_VISIBLE_DEVICES" in e
+        for g in e["ROCR_VISIBLE_DEVICES"].split(",")
+        if g.strip()
     ]
     if len(rocm_gpus) != len(set(rocm_gpus)):
         raise ValueError(
@@ -748,8 +797,15 @@ class MultiProcessLauncher:
             party_plan, helper_env = device_plan
             self.devices = [d for d, _ in party_plan]
         else:
+            fallback_env = None
+            if isinstance(device, str):
+                dl = device.lower()
+                if dl == "cuda" or dl.startswith("cuda:"):
+                    fallback_env = {"JAX_PLATFORMS": "cuda,cpu"}
+                elif dl == "rocm" or dl.startswith("rocm:"):
+                    fallback_env = {"JAX_PLATFORMS": "rocm,cpu"}
             party_plan, helper_env = (
-                [(device, None)] * world_size,
+                [(device, fallback_env)] * world_size,
                 _default_helper_env(),
             )
             self.devices = None

@@ -20,7 +20,6 @@ from prix.fss.primitives import _dpf_gen_tree_xla
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _metal_chacha_dpf_one_hot_eval_jax
 from prix.fss.primitives import _metal_chacha_dpf_one_hot_gen_jax
-from prix.fss.primitives import _pad_dpf_cw
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
@@ -146,7 +145,7 @@ def dpf_one_hot_eval_jit(
     return _dpf_one_hot_eval_xla_jit(
         x_J,
         s_init,
-        _pad_dpf_cw(cw_all, _MAX_EMBED_DPF_BITS),
+        cw_all,
         g_cw,
         pid,
         j_i,
@@ -215,11 +214,15 @@ def _sim_dpf_embed_key_jit(
 
 
 def _embed_dpf_chunk(J: int) -> int:
-    """Bounds per-chunk full-domain DPF working memory (~32-64 MB)."""
+    """Bounds per-chunk full-domain DPF working memory (~32-128 MB)."""
     # C AES-NI keeps tree scratch per-thread (16 * 2^J B), so only the `(chunk,
     # V)` int64 output buffer scales with `chunk`; XLA materializes `(2, 2^J,
-    # chunk)` intermediates across all tokens in the chunk.
-    budget = (1 << 23) if _use_aes_fss() else (1 << 20)
+    # chunk)` intermediates across all tokens in the chunk (allow larger chunks
+    # on 16-24 GB GPU/TPU to avoid excessive Python chunk dispatches).
+    if _use_aes_fss() or jax.default_backend() != "cpu":
+        budget = 1 << 23
+    else:
+        budget = 1 << 20
     return max(16, budget >> int(J))
 
 

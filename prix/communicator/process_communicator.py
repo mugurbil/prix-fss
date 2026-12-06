@@ -531,7 +531,13 @@ class InProcessCommunicator(Communicator):
             self._put_to_mailbox(dst, payload)
             return None
         else:
-            gathered = {self.rank: self._from_transport(payload, device=dev)}
+            raw = array.share if hasattr(array, "share") else array
+            my_arr = (
+                raw
+                if isinstance(raw, jax.Array)
+                else self._from_transport(payload, device=dev)
+            )
+            gathered = {self.rank: my_arr}
             for other in range(self.world_size):
                 if other == self.rank:
                     continue
@@ -544,6 +550,7 @@ class InProcessCommunicator(Communicator):
     @_logging
     def all_gather(self, array, async_op=False):
         """Gathers arrays from all parties in a list."""
+        raw = array.share if hasattr(array, "share") else array
         dev = self._get_device(array)
         payload = self._to_transport(array)
         seq_id = self._next_seq_id()
@@ -552,7 +559,12 @@ class InProcessCommunicator(Communicator):
                 self._put_to_mailbox(i, payload, tag=seq_id)
 
         def _do_wait():
-            gathered = {self.rank: self._from_transport(payload, device=dev)}
+            my_arr = (
+                raw
+                if isinstance(raw, jax.Array)
+                else self._from_transport(payload, device=dev)
+            )
+            gathered = {self.rank: my_arr}
             for other in range(self.world_size):
                 if other == self.rank:
                     continue
@@ -587,16 +599,19 @@ class InProcessCommunicator(Communicator):
             gseqs[key] = sub_seq
             tag = f"bcast:{key[0]}:{','.join(map(str, key[1]))}:{sub_seq}"
         if self.rank == src:
+            raw = array.share if hasattr(array, "share") else array
             payload = self._to_transport(array)
             for i in targets:
                 if i != self.rank:
                     self._put_to_mailbox(i, payload, tag=tag)
+            out = (
+                raw
+                if isinstance(raw, jax.Array)
+                else self._from_transport(payload, device=dev)
+            )
             if async_op:
-                return AsyncCommHandle(
-                    lambda: self._from_transport(payload, device=dev),
-                    lambda: True,
-                )
-            return self._from_transport(payload, device=dev)
+                return AsyncCommHandle(lambda: out, lambda: True)
+            return out
         else:
 
             def _do_wait():

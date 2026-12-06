@@ -602,7 +602,7 @@ def _sim_trig_triple_jit(
         # (perfect masking); the series only needs t mod P*2^f, which is
         # consistent because P*2^f divides 2^64.
         t = _prg_raw(s_loc, c_loc, shape)
-        t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
+        t_mod = (t & jnp.int64(period_scaled - 1)).astype(
             jnp.float32
         ) / jnp.float32(scale)
         ks = jnp.arange(1, terms + 1, dtype=jnp.float32) * jnp.float32(

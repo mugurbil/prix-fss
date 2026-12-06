@@ -166,6 +166,10 @@ def _bench_ring_matmuls(device, shapes, repeats):
 
 def _block_party(model_name, mode, repeats, online_only):
     """2PC worker run under `prix.run` for block timing + provenance."""
+    import gc
+
+    import jax
+
     import prix
     import prix.communicator as comm
     import prix.dealer as dealer
@@ -178,16 +182,22 @@ def _block_party(model_name, mode, repeats, online_only):
         .normal(0.0, 0.5, size=(1, L, d))
         .astype(np.float32)
     )
-    ref = np.asarray(blk(x_np), dtype=np.float64)
+    # Plaintext reference on CPU so TPU BF16 / GPU TF32 never skew MAE.
+    with jax.default_device(jax.devices("cpu")[0]):
+        ref = np.asarray(blk(x_np), dtype=np.float64)
     blk.make_private(src=0)
     blk.eval()
     x_enc = prix.array(x_np, src=1)
+    c = comm.get()
+    c.set_verbosity(True)
 
-    def _run_once():
-        return blk(x_enc).reconstruct()
+    def _run_forward():
+        out = blk(x_enc)
+        jax.block_until_ready(out.share)
+        return out
 
     # Warmup / compile pass
-    y0 = _run_once()
+    y0 = _run_forward().reconstruct()
     mae = float(np.mean(np.abs(np.asarray(y0, dtype=np.float64) - ref)))
 
     times = []
@@ -195,25 +205,33 @@ def _block_party(model_name, mode, repeats, online_only):
     online_bytes_1p = 0
     if online_only:
         bundle = dealer.record(blk, prix.zeros(*x_np.shape))
+        bundle.result = None
         with dealer.replay(bundle):
-            _run_once()
+            _run_forward()
+        del bundle
+        gc.collect()
         for _ in range(repeats):
             bundle = dealer.record(blk, prix.zeros(*x_np.shape))
-            comm.get().reset_communication_stats()
-            t0 = time.perf_counter()
+            bundle.result = None
             with dealer.replay(bundle):
-                _run_once()
-            times.append(time.perf_counter() - t0)
-            st = comm.get().get_communication_stats()
-            rounds = int(st.get("rounds", 0))
-            online_bytes_1p = int(st.get("bytes", 0))
+                c.barrier()
+                c.reset_communication_stats()
+                t0 = time.perf_counter()
+                _run_forward()
+                times.append(time.perf_counter() - t0)
+                st = c.get_communication_stats()
+                rounds = int(st.get("rounds", 0))
+                online_bytes_1p = int(st.get("bytes", 0))
+            del bundle
+            gc.collect()
     else:
         for _ in range(repeats):
-            comm.get().reset_communication_stats()
+            c.barrier()
+            c.reset_communication_stats()
             t0 = time.perf_counter()
-            _run_once()
+            _run_forward()
             times.append(time.perf_counter() - t0)
-            st = comm.get().get_communication_stats()
+            st = c.get_communication_stats()
             rounds = int(st.get("rounds", 0))
             online_bytes_1p = int(st.get("bytes", 0))
 

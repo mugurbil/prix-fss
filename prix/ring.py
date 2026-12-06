@@ -8,7 +8,9 @@
 """Bit-exact 64-bit ring matrix multiplication and convolution kernels."""
 
 import ctypes
+import functools
 import os
+import sys
 
 import jax
 import jax.numpy as jnp
@@ -425,8 +427,25 @@ def _gpu_int8_gemm_supported() -> bool:
     `PRIX_MATMUL_IMPL=int8` to opt in on RDNA 3/4 GPUs).
     """
     try:
-        cc = str(getattr(jax.devices("gpu")[0], "compute_capability", ""))
-        return int(cc.split(".")[0]) >= 8
+        dev = jax.devices("gpu")[0]
+        cc = str(getattr(dev, "compute_capability", "")).strip()
+        if cc:
+            return int(cc.split(".")[0]) >= 8
+        kind = str(getattr(dev, "device_kind", "")).upper()
+        return any(
+            tag in kind
+            for tag in (
+                "L4",
+                "L40",
+                "A10",
+                "A30",
+                "A40",
+                "RTX 30",
+                "RTX 40",
+                "RTX 50",
+                "RTX A",
+            )
+        )
     except Exception:
         return False
 
@@ -453,6 +472,13 @@ def _int8_digits(x):
     7 vanishes mod 2^64.
     """
     u = jax.lax.bitcast_convert_type(x, jnp.uint64)
+    if sys.byteorder == "little":
+        # Adding 0x80 per byte propagates carry = 1{b_i + c_i >= 128} across
+        # all 8 bytes in one uint64 add; XORing 0x80 converts each byte to its
+        # signed two's-complement balanced digit in [-128, 127].
+        m = jnp.uint64(0x8080808080808080)
+        bal = jax.lax.bitcast_convert_type((u + m) ^ m, jnp.int8)
+        return [bal[..., i] for i in range(8)]
     carry = jnp.zeros(x.shape, dtype=jnp.int32)
     digits = []
     for i in range(8):
@@ -468,16 +494,42 @@ def _int8_digits(x):
 def _int64_matmul_int8(a, b):
     """Exact mod-2^64 matmul for a single chunk using int8 GEMMs.
 
-    Uses only int8 x int8 -> int32 GEMMs (native on the TPU MXU; no float64
-    or int64 GEMMs) for chunks with K <= _MATMUL_MAX_K_INT8.
+    Uses only int8 x int8 -> int32 GEMMs (native on the TPU MXU and Ampere+
+    Tensor Cores; no float64 or int64 GEMMs) for chunks with
+    K <= _MATMUL_MAX_K_INT8.
 
     With a = sum_i A_i 256^i and b = sum_j B_j 256^j, only digit pairs with
     i + j < 8 survive mod 2^64. Diagonal s is computed as one GEMM by
     concatenating [A_0 .. A_s] along K against [B_s .. B_0], i.e. 8 GEMMs /
     36 digit products total.
     """
-    da, db = _int8_digits(a), _int8_digits(b)
+    # Fold batch dims of `a` into M whenever `b` is 2D (or broadcast batch=1)
+    # to avoid per-batch MXU padding on TPU and repeated weight reads on GPU.
+    folded_shape = None
+    if a.ndim > 2 and b.ndim >= 2 and all(d == 1 for d in b.shape[:-2]):
+        lead = (1,) * max(0, b.ndim - a.ndim)
+        folded_shape = lead + a.shape[:-1] + (b.shape[-1],)
+        a = a.reshape((-1, a.shape[-1]))
+        b = b.reshape((b.shape[-2], b.shape[-1]))
+
     b_axis = b.ndim - 2 if b.ndim >= 2 else 0
+    k = int(a.shape[-1])
+    pad_k = (-k) % 4
+    if pad_k:
+        a = jnp.pad(a, [(0, 0)] * (a.ndim - 1) + [(0, pad_k)])
+        b_pad = [(0, 0)] * b.ndim
+        b_pad[b_axis] = (0, pad_k)
+        b = jnp.pad(b, b_pad)
+
+    orig_n = None
+    if jax.default_backend() == "gpu" and b.ndim >= 2:
+        n_dim = int(b.shape[-1])
+        pad_n = (-n_dim) % 4
+        if pad_n:
+            orig_n = n_dim
+            b = jnp.pad(b, [(0, 0)] * (b.ndim - 1) + [(0, pad_n)])
+
+    da, db = _int8_digits(a), _int8_digits(b)
     res = None
     for s in range(8):
         lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=-1)
@@ -493,6 +545,10 @@ def _int64_matmul_int8(a, b):
         res = (
             term if res is None else res + term
         )  # int64 addition wraps mod 2^64
+    if orig_n is not None:
+        res = res[..., :orig_n]
+    if folded_shape is not None:
+        res = res.reshape(folded_shape)
     return res
 
 
@@ -599,15 +655,9 @@ def _ring_conv(a, b, **conv_kwargs):
     """Exact mod-2^64 `jax.lax.conv_general_dilated` on int64 shares.
 
     Uses Metal im2col + ring matmul when Metal is active, native int64
-    convolution on CPU/GPU, or int8 digit convolutions (see
-    `_int64_matmul_int8`) when `_use_int8_matmul()` (TPU has no 64-bit
-    convolution hardware).
-
-    On the int8 path a grouped convolution runs as one ungrouped convolution
-    per group (int8 grouped convolutions were observed to be inexact on TPU),
-    and the contraction K = C_in * prod(kernel spatial dims) is split over
-    input channels into chunks of at most _MATMUL_MAX_K_INT8 so the int32
-    accumulators cannot overflow.
+    convolution on CPU/GPU, or JIT-compiled int8 digit convolutions (see
+    `_int64_matmul_int8`) when `_use_int8_matmul()` (TPU and throttled-FP64
+    GPUs).
     """
     if (
         _matmul_impl() == "metal"
@@ -618,32 +668,121 @@ def _ring_conv(a, b, **conv_kwargs):
             return metal_res
     if not _use_int8_matmul():
         return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
-    groups = conv_kwargs.get("feature_group_count", 1)
+    window_strides = tuple(conv_kwargs.get("window_strides", ()))
+    raw_pad = conv_kwargs.get("padding", "VALID")
+    padding = (
+        raw_pad
+        if isinstance(raw_pad, str)
+        else tuple((int(lo), int(hi)) for lo, hi in raw_pad)
+    )
+    lhs_dilation = conv_kwargs.get("lhs_dilation")
+    if lhs_dilation is not None:
+        lhs_dilation = tuple(lhs_dilation)
+    rhs_dilation = conv_kwargs.get("rhs_dilation")
+    if rhs_dilation is not None:
+        rhs_dilation = tuple(rhs_dilation)
+    groups = int(conv_kwargs.get("feature_group_count", 1))
+    batch_groups = int(conv_kwargs.get("batch_group_count", 1))
+    dims = conv_kwargs.get("dimension_numbers")
+    if isinstance(dims, list):
+        dims = tuple(dims)
+    return _ring_conv_int8_jit(
+        a,
+        b,
+        window_strides,
+        padding,
+        lhs_dilation,
+        rhs_dilation,
+        groups,
+        batch_groups,
+        dims,
+    )
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "window_strides",
+        "padding",
+        "lhs_dilation",
+        "rhs_dilation",
+        "groups",
+        "batch_groups",
+        "dimension_numbers",
+    ),
+)
+def _ring_conv_int8_jit(
+    a,
+    b,
+    window_strides,
+    padding,
+    lhs_dilation,
+    rhs_dilation,
+    groups: int,
+    batch_groups: int,
+    dimension_numbers,
+):
+    """Compiled int8-digit ring convolution (handles groups and K chunking)."""
     if groups != 1:
-        kw = dict(conv_kwargs, feature_group_count=1)
-        cin_g, cout_g = b.shape[1], b.shape[0] // groups
+        cin_g, cout_g = int(b.shape[1]), int(b.shape[0]) // groups
         return jnp.concatenate(
             [
-                _ring_conv(
+                _ring_conv_int8_ungrouped(
                     jax.lax.slice_in_dim(a, g * cin_g, (g + 1) * cin_g, axis=1),
                     jax.lax.slice_in_dim(
                         b, g * cout_g, (g + 1) * cout_g, axis=0
                     ),
-                    **kw,
+                    window_strides,
+                    padding,
+                    lhs_dilation,
+                    rhs_dilation,
+                    batch_groups,
+                    dimension_numbers,
                 )
                 for g in range(groups)
             ],
             axis=1,
         )
+    return _ring_conv_int8_ungrouped(
+        a,
+        b,
+        window_strides,
+        padding,
+        lhs_dilation,
+        rhs_dilation,
+        batch_groups,
+        dimension_numbers,
+    )
+
+
+def _ring_conv_int8_ungrouped(
+    a,
+    b,
+    window_strides,
+    padding,
+    lhs_dilation,
+    rhs_dilation,
+    batch_groups: int,
+    dimension_numbers,
+):
+    """Chunked ungrouped int8-digit ring convolution."""
+    conv_kwargs = {
+        "window_strides": window_strides,
+        "padding": padding,
+        "lhs_dilation": lhs_dilation,
+        "rhs_dilation": rhs_dilation,
+        "feature_group_count": 1,
+        "batch_group_count": batch_groups,
+        "dimension_numbers": dimension_numbers,
+    }
     spatial = int(np.prod(b.shape[2:]))
     max_k = _MATMUL_MAX_K_INT8
-    if b.shape[1] * spatial <= max_k:
+    if int(b.shape[1]) * spatial <= max_k:
         return _int64_conv_int8(a, b, conv_kwargs)
-    # Split input channels: conv is linear in the channel sum.
     c_chunk = max(1, max_k // spatial)
     res = None
-    for start in range(0, b.shape[1], c_chunk):
-        stop = min(start + c_chunk, b.shape[1])
+    for start in range(0, int(b.shape[1]), c_chunk):
+        stop = min(start + c_chunk, int(b.shape[1]))
         part = _int64_conv_int8(
             jax.lax.slice_in_dim(a, start, stop, axis=1),
             jax.lax.slice_in_dim(b, start, stop, axis=1),
@@ -654,12 +793,53 @@ def _ring_conv(a, b, **conv_kwargs):
 
 
 def _int64_conv_int8(a, b, conv_kwargs):
-    """Single-chunk ungrouped int8-digit ring convolution.
+    """Single-chunk ungrouped int8-digit ring convolution (NHWC/NHC native)."""
+    dims = conv_kwargs.get("dimension_numbers")
+    is_nchw = dims == ("NCHW", "OIHW", "NCHW")
+    is_nch = dims == ("NCH", "OIH", "NCH")
+    if is_nchw or is_nch:
+        # Channels-last layout is native on TPU and required for cuDNN INT8.
+        if is_nchw:
+            a_cl = jnp.transpose(a, (0, 2, 3, 1))
+            b_cl = jnp.transpose(b, (2, 3, 1, 0))
+            cl_dims = ("NHWC", "HWIO", "NHWC")
+            out_perm = (0, 3, 1, 2)
+        else:
+            a_cl = jnp.transpose(a, (0, 2, 1))
+            b_cl = jnp.transpose(b, (2, 1, 0))
+            cl_dims = ("NHC", "HIO", "NHC")
+            out_perm = (0, 2, 1)
 
-    Like `_int64_matmul_int8`, diagonal s = i + j < 8 is one int8 x int8 ->
-    int32 conv over the channel-concatenation of its s + 1 digit pairs (8
-    convs total).
-    """
+        cl_kwargs = dict(conv_kwargs, dimension_numbers=cl_dims)
+        orig_cout = int(b_cl.shape[-1])
+        pad_cin = (-int(a_cl.shape[-1])) % 4
+        pad_cout = (-orig_cout) % 4 if jax.default_backend() == "gpu" else 0
+        if pad_cin:
+            a_cl = jnp.pad(a_cl, [(0, 0)] * (a_cl.ndim - 1) + [(0, pad_cin)])
+            b_pad = [(0, 0)] * b_cl.ndim
+            b_pad[-2] = (0, pad_cin)
+            b_cl = jnp.pad(b_cl, b_pad)
+        if pad_cout:
+            b_cl = jnp.pad(b_cl, [(0, 0)] * (b_cl.ndim - 1) + [(0, pad_cout)])
+
+        da, db = _int8_digits(a_cl), _int8_digits(b_cl)
+        res = None
+        for s in range(8):
+            lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=-1)
+            rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=-2)
+            c = jax.lax.conv_general_dilated(
+                lhs, rhs, preferred_element_type=jnp.int32, **cl_kwargs
+            ).astype(DATATYPE)
+            term = (
+                c
+                if s == 0
+                else jax.lax.shift_left(c, jnp.asarray(8 * s, dtype=DATATYPE))
+            )
+            res = term if res is None else res + term
+        if pad_cout:
+            res = res[..., :orig_cout]
+        return jnp.transpose(res, out_perm)
+
     da, db = _int8_digits(a), _int8_digits(b)
     res = None
     for s in range(8):

@@ -613,9 +613,12 @@ def _batch_compute(
         "time_s": time.perf_counter() - t0,
     }
     if need_hs:
-        ref_logits, ref_hs = _forward(
-            ref_mdl, kind, xb_np, amb, True
-        )  # plaintext fp32 reference
+        import jax
+
+        with jax.default_device(jax.devices("cpu")[0]):
+            ref_logits, ref_hs = _forward(
+                ref_mdl, kind, xb_np, amb, True
+            )  # plaintext fp32 reference
         ref_hs = [np.asarray(h, dtype=np.float64) for h in ref_hs]
         hf = bundle["ref_logits"][idx]
         rec["ref_model_vs_hf_rel"] = float(
@@ -823,12 +826,15 @@ def worker(job):
             bundle["calib_embeddings"],
             bundle.get("calib_attention_mask"),
         )
+        import jax
+
         args = (cx,) if bundle["kind"] == "vit" else (cx, None, cam)
-        prescale = {
-            k: v[1]
-            for k, v in nn.calibrate_norm_prescale(mdl, *args).items()
-            if v[1] > 0
-        }
+        with jax.default_device(jax.devices("cpu")[0]):
+            prescale = {
+                k: v[1]
+                for k, v in nn.calibrate_norm_prescale(mdl, *args).items()
+                if v[1] > 0
+            }
         if (
             valid
             and header.get("prescale") is not None

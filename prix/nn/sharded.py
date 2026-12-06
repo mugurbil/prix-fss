@@ -75,7 +75,8 @@ class ColumnParallelLinear(Linear):
         gather_output=False,
         mesh=None,
     ):
-        super().__init__(in_features, out_features, bias=bias)
+        with jax.default_device(jax.devices("cpu")[0]):
+            super().__init__(in_features, out_features, bias=bias)
         self.gather_output = bool(gather_output)
         self._mesh = mesh
         self.shard_parameters(mesh)
@@ -139,7 +140,8 @@ class RowParallelLinear(Linear):
         input_is_parallel=True,
         mesh=None,
     ):
-        super().__init__(in_features, out_features, bias=bias)
+        with jax.default_device(jax.devices("cpu")[0]):
+            super().__init__(in_features, out_features, bias=bias)
         self.input_is_parallel = bool(input_is_parallel)
         self._mesh = mesh
         self.shard_parameters(mesh)

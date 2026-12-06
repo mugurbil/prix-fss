@@ -338,10 +338,15 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
     rng = np.random.default_rng(args.seed + 101)
     x_pool = rng.normal(0.0, 0.4, size=(max_b, seq_len, dim)).astype(np.float32)
 
+    import gc
+
+    import jax
+
     grid = {}
     for b, m in pairs:
         x_np = x_pool[:b]
-        ref = np.asarray(plain_mod(x_np), dtype=np.float64)
+        with jax.default_device(jax.devices("cpu")[0]):
+            ref = np.asarray(plain_mod(x_np), dtype=np.float64)
         x_enc = prix.array(x_np, src=1)
         pipe = MicroBatchPipeline(num_microbatches=m, dim=0)
 
@@ -353,8 +358,11 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
         for _ in range(max(1, args.warmup)):
             _sync_share(_pass())
         if args.online_only:
-            with dealer.replay(dealer.record(_pass)):
+            pre_w = dealer.record(_pass)
+            pre_w.result = None
+            with dealer.replay(pre_w):
                 _sync_share(_pass())
+            del pre_w
 
         times = []
         rounds_list, bytes_list, key_list, key_l128_list, maes = (
@@ -368,14 +376,16 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             if args.online_only:
                 dealer.reset_preproc_stats()
                 pre = dealer.record(_pass)
+                pre.result = None
                 pre_st = dealer.get_preproc_stats()
-                c.barrier()
-                c.reset_communication_stats()
-                t0 = time.perf_counter()
                 with dealer.replay(pre):
+                    c.barrier()
+                    c.reset_communication_stats()
+                    t0 = time.perf_counter()
                     out = _pass()
                     _sync_share(out)
-                dt = time.perf_counter() - t0
+                    dt = time.perf_counter() - t0
+                del pre
             else:
                 dealer.reset_preproc_stats()
                 c.barrier()
@@ -392,6 +402,10 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             key_l128_list.append(int(pre_st.get("bytes_l128", 0)))
             got = np.asarray(out.reconstruct(), dtype=np.float64)
             maes.append(float(np.mean(np.abs(got - ref))))
+            del out
+        del x_enc, ref
+        jax.clear_caches()
+        gc.collect()
 
         med_t = float(np.median(times))
         tokens = int(b * seq_len)
@@ -475,14 +489,17 @@ def _run_decode_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
     for b, m in pairs:
         p_ids = prompt_ids_pool[:b]
         p_emb_np = embed_plain(p_ids)
-        # Reference greedy tokens in float32 plaintext using KVCache:
-        ref_toks, _ = nn.generate_cached(
-            plain_lm,
-            p_emb_np,
-            new_tokens=new_tokens + 1,
-            embed_fn=embed_plain,
-            last_only=True,
-        )
+        # Reference greedy tokens in float32 plaintext on CPU using KVCache:
+        import jax
+
+        with jax.default_device(jax.devices("cpu")[0]):
+            ref_toks, _ = nn.generate_cached(
+                plain_lm,
+                p_emb_np,
+                new_tokens=new_tokens + 1,
+                embed_fn=embed_plain,
+                last_only=True,
+            )
 
         p_emb = prix.array(p_emb_np, src=1)
         pipe = MicroBatchPipeline(num_microbatches=m, dim=0)
@@ -596,6 +613,10 @@ def _run_decode_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             f"({dec_spt:.3f} s/tok), prefill {pre_tpm:,.1f} tok/min, "
             f"agree={cell['token_agree'] * 100:.1f}%"
         )
+        import gc
+
+        jax.clear_caches()
+        gc.collect()
 
     peak = _annotate_scaling(grid, "decode_tokens_per_min")
     return {

@@ -878,6 +878,7 @@ def main(argv=None):
         )
         if not all_loopback:
             os.environ.setdefault("PRIX_BIND_HOST", "0.0.0.0")
+            os.environ.setdefault("PRIX_DEDICATED_HOST", "1")
         prix.init(
             rank=args.rank,
             world_size=args.world_size,

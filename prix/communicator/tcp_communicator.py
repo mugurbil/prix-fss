@@ -1063,7 +1063,14 @@ class TCPCommunicator(PeerCommunicator):
     def _host_payload(self, array, batched):
         if batched:
             raw = [a.share if hasattr(a, "share") else a for a in array]
-            return [np.asarray(x) for x in jax.device_get(raw)]
+            non_cpu = jax.default_backend() != "cpu"
+            out = []
+            for x in jax.device_get(raw):
+                arr = np.asarray(x)
+                if non_cpu and arr.flags.owndata:
+                    arr.flags.writeable = False
+                out.append(arr)
+            return out
         return self._to_transport(array)
 
     @_logging
@@ -1231,6 +1238,7 @@ class TCPCommunicator(PeerCommunicator):
             self._group_seq_ids[key] = sub_seq
             tag = f"bcast:{key[0]}:{','.join(map(str, key[1]))}:{sub_seq}"
         if self.rank == src:
+            raw = array.share if hasattr(array, "share") else array
             payload = self._host_payload(array, batched=False)
             wire_payload = (
                 wrap_trace_envelope(op_name, payload, cs)
@@ -1240,7 +1248,11 @@ class TCPCommunicator(PeerCommunicator):
             for dst in targets:
                 if dst != self.rank:
                     self._send_msg(self.rank, dst, wire_payload, tag=tag)
-            out = self._device_put(payload, device)
+            out = (
+                raw
+                if isinstance(raw, jax.Array)
+                else self._device_put(payload, device)
+            )
             if async_op:
                 return AsyncCommHandle(lambda: out, lambda: True)
             return out
@@ -1279,13 +1291,18 @@ class TCPCommunicator(PeerCommunicator):
             if dst != self.rank:
                 self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
 
+        raw = array.share if hasattr(array, "share") else array
         device = self._get_device(array)
 
         def _do_wait():
             result = []
             for r in range(self.world_size):
                 if r == self.rank:
-                    result.append(self._device_put(payload, device))
+                    result.append(
+                        raw
+                        if isinstance(raw, jax.Array)
+                        else self._device_put(payload, device)
+                    )
                 else:
                     got = self._recv_msg(r, self.rank, tag=seq_id)
                     if tracing:

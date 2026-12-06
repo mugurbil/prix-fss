@@ -834,6 +834,14 @@ def main(argv=None):
                     ring="Z_2^50 (Z_2^37 for bert-tiny) in uint64",
                     frac_bits=12,
                     provider="SIGMAKeygen (in-process dealer pass)",
+                    clean_paths=(
+                        "GPU-MPC/experiments/sigma/sigma.cu",
+                        "GPU-MPC/experiments/sigma/Makefile",
+                        "GPU-MPC/src",
+                        "GPU-MPC/fss",
+                        "GPU-MPC/nn",
+                        "GPU-MPC/utils",
+                    ),
                 )
                 _write_json_atomic(sigma_json, sdoc)
 
@@ -892,6 +900,8 @@ def main(argv=None):
                     ]
                     if args.single_gpu:
                         cmd.append("--single-gpu")
+                    if run_sigma:
+                        cmd.extend(["--variants", "fusefss"])
                     if idx > 0 or args.smoke:
                         cmd.append("--skip-gate-bench")
                     subprocess.run(cmd, env=child_env, check=True)

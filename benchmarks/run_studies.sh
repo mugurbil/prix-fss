@@ -153,7 +153,7 @@ if [[ "$DEVICE" == "cuda" ]]; then
   HW_SLUG="$GPU_SLUG"
 elif [[ "$DEVICE" == "tpu" ]]; then
   DEV_TAG="tpu"
-  HW_SLUG="tpu"
+  HW_SLUG="${TPU_SLUG:-tpu}"
 elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
   DEV_TAG="metal"
   HW_SLUG="metal"
@@ -357,27 +357,47 @@ stage_dealer() {
     --out "$OUT/dealer_cpu_${CPU}.json"
 }
 
+_hw_label() {
+  if [[ "$DEVICE" == "cuda" ]]; then
+    local g=""
+    if command -v nvidia-smi >/dev/null 2>&1; then
+      g="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 | sed -E 's/^NVIDIA //; s/^Tesla //')"
+    fi
+    echo "${g:-CUDA GPU}"
+  elif [[ "$DEVICE" == "tpu" ]]; then
+    echo "${TPU_LABEL:-TPU}"
+  elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
+    echo "Metal"
+  elif [[ "$DEVICE" == "rocm" ]]; then
+    echo "ROCm GPU"
+  else
+    echo "CPU"
+  fi
+}
+
 stage_hardware() {
   local -a extra=()
+  local lbl; lbl="$(_hw_label)"
   [[ "$DEVICE" != "cpu" ]] && extra+=(--hetero-cpu)
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" --smoke \
+    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" --label "$lbl" --smoke \
       --repeats 2 --matmul-repeats 3 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
       --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" \
+  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" --label "$lbl" \
     --repeats 5 --matmul-repeats 10 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
     --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
 }
 
 stage_compile() {
+  local lbl; lbl="$(_hw_label)"
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" --smoke \
+    "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" --label "$lbl" --smoke \
       $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" \
+  "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" --label "$lbl" \
     $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
 }
 

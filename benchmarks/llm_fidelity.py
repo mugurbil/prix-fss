@@ -190,7 +190,12 @@ def worker(args):
         extra={"variant": variant, "model": name, "probe": "hidden states"}
     )
     lm = build_lm(name, layers, head)
-    _, plain_logits = lm(refs[0]["x"])
+    # Plaintext reference & calibration on CPU so TPU BF16 / GPU TF32 never
+    # trigger false loader mismatches.
+    import jax
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        _, plain_logits = lm(refs[0]["x"])
     ref = refs[0]["logits"][0]
     plain_rel = float(
         np.abs(np.asarray(plain_logits, np.float64)[0] - ref).max()
@@ -203,9 +208,12 @@ def worker(args):
         }
     import prix.nn as nn
 
-    prescale = {
-        k: v[1] for k, v in nn.calibrate_norm_prescale(lm, cal).items() if v[1]
-    }
+    with jax.default_device(jax.devices("cpu")[0]):
+        prescale = {
+            k: v[1]
+            for k, v in nn.calibrate_norm_prescale(lm, cal).items()
+            if v[1]
+        }
     lm.make_private()
     c = prix.comm.get()
     c.set_verbosity(True)

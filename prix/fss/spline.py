@@ -492,14 +492,9 @@ def spline_eval_jit(
         z = (xk_s[None, :] - starts[:, None]) & mask
         d = vdcf_eval_jit(z, s_s, cw_s, vcw_s, gcw_s, party_id, nbits)
         if poly_shift > 0:
-            below = (xk_s[None, :] < starts[:, None])[:, :, None]
-            d_hi = jnp.where(below, d, jnp.int64(0))
-            d_lo = jnp.where(below, jnp.int64(0), d)
-            e = (
-                e0
-                + (d_lo[:, :, None, :] * w_lo[:, None, :, :]).sum(axis=(0, 3))
-                + (d_hi[:, :, None, :] * w_hi[:, None, :, :]).sum(axis=(0, 3))
-            )
+            below = (xk_s[None, :] < starts[:, None])[:, :, None, None]
+            w_eff = jnp.where(below, w_hi[:, None, :, :], w_lo[:, None, :, :])
+            e = e0 + (d[:, :, None, :] * w_eff).sum(axis=(0, 3))
         else:
             e = e0 + (d[:, :, None, :] * W[:, None, :, :]).sum(axis=(0, 3))
         y = e[:, -1]

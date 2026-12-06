@@ -276,15 +276,18 @@ def model_worker(args):
     title = _party_setup(
         variant, fss_prg=opts.get("fss_prg"), prng=opts.get("prng")
     )
+    import jax
+
     blk = set_weights(build_block(name, meta), weights)
-    plain_rel = float(
-        np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max()
-    )
-    prescale = {
-        k: v[1]
-        for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
-        if v[1] > 0
-    }
+    with jax.default_device(jax.devices("cpu")[0]):
+        plain_rel = float(
+            np.abs(np.asarray(blk(x), np.float64) - y).max() / np.abs(y).max()
+        )
+        prescale = {
+            k: v[1]
+            for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
+            if v[1] > 0
+        }
     blk.make_private()
     ringprobe.reset()
     res = {"plaintext_rel_err": plain_rel, "norm_prescale_bits": prescale}

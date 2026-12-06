@@ -150,7 +150,10 @@ def worker(args):
     np.random.seed(123)
     blk = TransformerBlock(768, 12, 3072)
     x_np = rng.normal(0.0, 0.5, size=(1, seq, 768)).astype(np.float32)
-    ref = np.asarray(blk(x_np), dtype=np.float64)
+    import jax
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        ref = np.asarray(blk(x_np), dtype=np.float64)
     blk.make_private()
     k, v = _measure(
         "bert_base_block", lambda: blk(prix.array(x_np, src=0)), ref

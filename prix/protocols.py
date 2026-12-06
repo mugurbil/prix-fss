@@ -405,11 +405,10 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
             c.share, epsilon, delta, a.share, b.share, is_rank0
         )
     else:
-        z = _eval_ring_op(
-            op, epsilon, b.share, *args, **kwargs
-        ) + _eval_ring_op(op, a.share, delta, *args, **kwargs)
-        if is_rank0:
-            z = z + _eval_ring_op(op, epsilon, delta, *args, **kwargs)
+        b_eff = b.share + delta if is_rank0 else b.share
+        z = _eval_ring_op(op, epsilon, b_eff, *args, **kwargs) + _eval_ring_op(
+            op, a.share, delta, *args, **kwargs
+        )
         c.share = c.share + z
     if isinstance(dev_c, jax.sharding.NamedSharding):
         c.share = to_jax(c.share, device=dev_c, dtype=DATATYPE)
@@ -564,8 +563,9 @@ def _prob_trunc_post_reveal(
         v_share = v_share + c_pl
     base = (jnp.int64(1) << (ring_bits - m)) * v_share - r_share
     if is_rank0:
+        mask_l = two_to_l - jnp.int64(1)
         pub_offset = -(jnp.int64(1) << (ring_bits - m - 1)) + (
-            (c_p % two_to_l) >> m
+            (c_p & mask_l) >> m
         )
         return base + pub_offset
     return base
@@ -968,7 +968,12 @@ def _lut_dot_block(oh_block, sh_block, tbls):
     size = int(tbls.shape[-1])
     idx_dt = jnp.int32 if size < (1 << 30) else DATATYPE
     arange = jnp.arange(size, dtype=idx_dt)
-    idx = (arange[None, :] + sh_block.astype(idx_dt)[:, None]) % size
+    if (size & (size - 1)) == 0:
+        idx = (arange[None, :] + sh_block.astype(idx_dt)[:, None]) & idx_dt(
+            size - 1
+        )
+    else:
+        idx = (arange[None, :] + sh_block.astype(idx_dt)[:, None]) % size
     return tuple(
         (oh_block * tbls[m, idx]).sum(axis=-1) for m in range(tbls.shape[0])
     )
@@ -1036,8 +1041,12 @@ def _lut_dot_multi(oh, sh, tbls):
 
 @jax.jit
 def _lut_gather_dot(one_hot_share, z_revealed, lut):
-    size = lut.shape[-1]
-    sh = z_revealed % size
+    size = int(lut.shape[-1])
+    sh = (
+        z_revealed & jnp.int64(size - 1)
+        if (size & (size - 1)) == 0
+        else z_revealed % size
+    )
     if lut.ndim == 1:
         return _lut_dot_1win(one_hot_share, sh, lut[None, :])[0]
     return _lut_dot_multi(one_hot_share, sh, lut[:, None, :])[0]
@@ -1046,8 +1055,12 @@ def _lut_gather_dot(one_hot_share, z_revealed, lut):
 @jax.jit
 def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
     """`luts` is (2, size), or (K, 2, size) for K stacked windows."""
-    size = luts.shape[-1]
-    sh = z_revealed % size
+    size = int(luts.shape[-1])
+    sh = (
+        z_revealed & jnp.int64(size - 1)
+        if (size & (size - 1)) == 0
+        else z_revealed % size
+    )
     if luts.ndim == 2:
         return _lut_dot_1win(one_hot_share, sh, luts)
     return _lut_dot_multi(one_hot_share, sh, luts)
@@ -1111,7 +1124,11 @@ def _evaluate_lut(x, lut):
             res_share, precision=one_hot_r.precision, device=x.device
         )
     else:
-        shift_amount = z_revealed % size
+        shift_amount = (
+            z_revealed & jnp.int64(size - 1)
+            if (size & (size - 1)) == 0
+            else z_revealed % size
+        )
         one_hot_r = one_hot_r.roll(int(shift_amount.item()))
         lookup = one_hot_r * lut
         result = lookup.sum()
@@ -1132,16 +1149,21 @@ def _bior_lut_scaled_tables(x, luts, bias):
         s_out = _lut_scale_bits(bias) if bias > 0 else 0
         if bias == s_out:
             c0s = l0
+        elif bias > s_out:
+            sh0 = bias - s_out
+            c0s = (l0 + jnp.int64(1 << (sh0 - 1))) >> jnp.int64(sh0)
         else:
-            c0s = jnp.round(
-                l0.astype(jnp.float64) / float(1 << (bias - s_out))
-            ).astype(DATATYPE)
+            c0s = l0 << jnp.int64(s_out - bias)
         if bias == 0:
             ds = jnp.zeros_like(c0s)
         else:
-            ds = jnp.round(
-                (l1 - l0).astype(jnp.float64) / float(1 << (2 * bias - s_out))
-            ).astype(DATATYPE)
+            sh1 = 2 * bias - s_out
+            if sh1 > 0:
+                ds = (l1 - l0 + jnp.int64(1 << (sh1 - 1))) >> jnp.int64(sh1)
+            elif sh1 == 0:
+                ds = l1 - l0
+            else:
+                ds = (l1 - l0) << jnp.int64(-sh1)
     elif bias > 0:
         half = jnp.int64(1 << (bias - 1))
         c0s = (l0 + half) >> jnp.int64(bias)
@@ -1193,7 +1215,11 @@ def _bior_lut_open_gen(x, luts_scaled):
             s1, precision=one_hot_r.precision, device=x.device
         )
     else:
-        shift_amount = z_revealed % size
+        shift_amount = (
+            z_revealed & jnp.int64(size - 1)
+            if (size & (size - 1)) == 0
+            else z_revealed % size
+        )
         one_hot_r = one_hot_r.roll(int(shift_amount.item()))
         lut0 = (one_hot_r * luts_scaled[0]).sum()
         dlut = (one_hot_r * luts_scaled[1]).sum()
@@ -1285,9 +1311,17 @@ def _unscale_embed_indices(x, use_fss: bool):
 
 @jax.jit
 def _shift_one_hot_rows(one_hot_share, shift_amount):
-    size = one_hot_share.shape[1]
-    arange = jnp.arange(size, dtype=DATATYPE)
-    indices = (arange[None, :] - shift_amount[:, None]) % size
+    size = int(one_hot_share.shape[1])
+    arange = jnp.arange(size, dtype=jnp.int32)
+    sh = (
+        (shift_amount & jnp.int64(size - 1)).astype(jnp.int32)
+        if (size & (size - 1)) == 0
+        else (shift_amount % size).astype(jnp.int32)
+    )
+    if (size & (size - 1)) == 0:
+        indices = (arange[None, :] - sh[:, None]) & jnp.int32(size - 1)
+    else:
+        indices = (arange[None, :] - sh[:, None]) % size
     return jnp.take_along_axis(one_hot_share, indices, axis=1)
 
 
@@ -1561,7 +1595,12 @@ def _evaluate_embed(
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
-        shift_flat = (z.reveal() % size).reshape(-1)
+        z_rev = z.reveal()
+        shift_flat = (
+            z_rev & jnp.int64(size - 1)
+            if (size & (size - 1)) == 0
+            else z_rev % size
+        ).reshape(-1)
 
     chunk = max(16, _EMBED_ARITH_CHUNK_ELEMS // max(1, size))
     oh_r_sh = one_hot_r.share

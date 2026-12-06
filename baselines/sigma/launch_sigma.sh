@@ -90,4 +90,4 @@ done
 PY="${PYTHON:-python3}"
 run "$PY '$HERE/parse_sigma_logs.py' --run-dir '$OUT' --model '$MODEL' --seq-len $SEQ --netem '${NETEM:-none}' \
   --gpu \"\$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)\" \
-  --out '$BASELINES/results/sigma_latency.json'"
+  --out '$OUT/sigma_latency.json'"

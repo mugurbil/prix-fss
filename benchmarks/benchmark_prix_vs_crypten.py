@@ -1038,10 +1038,11 @@ def _run_workload(
                         import jax
                         import jax.numpy as jnp
 
-                        ref_x = raw_m(jnp.asarray(x_np))
-                        jax.block_until_ready(ref_x)
-                        ref_np = np.asarray(ref_x, dtype=np.float64)
-                        del ref_x
+                        with jax.default_device(jax.devices("cpu")[0]):
+                            ref_x = raw_m(jnp.asarray(x_np))
+                            jax.block_until_ready(ref_x)
+                            ref_np = np.asarray(ref_x, dtype=np.float64)
+                            del ref_x
                     else:
                         import torch
 
@@ -1209,6 +1210,7 @@ def _prix_worker(a):
             def _prep():
                 reset_preproc_stats()
                 pre = dealer.record(fn)
+                pre.result = None
                 last_ks[0] = get_preproc_stats()
                 return dealer.replay(pre)
 
@@ -1303,6 +1305,7 @@ def run_prix(
                 cfg_file=cfg_path,
                 # 'gloo' patches the shared-memory all_reduce (ablation only).
                 transport="tcp" if transport == "tcp" else "shm",
+                device=device,
             )
             launcher.start()
             try:
@@ -1513,6 +1516,14 @@ def _run_baseline_worker(a):
 
         cfg.load_config(a["config_path"])
         crypten.init()
+        if cuda and hasattr(crypten, "generators"):
+            for gen_map in crypten.generators.values():
+                gen = gen_map.get(torch.device(device)) or gen_map.get(
+                    torch.device("cuda", 0)
+                )
+                if gen is not None:
+                    gen_map[torch.device("cuda")] = gen
+                    gen_map[torch.device("cuda", 0)] = gen
         from crypten.mpc import MPCTensor
 
         if not hasattr(MPCTensor, "chunk"):

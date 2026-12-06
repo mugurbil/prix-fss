@@ -193,7 +193,12 @@ def worker(args):
             "online_only": bool(opts.get("online_only")),
         }
     )
-    plain_out = blk(x, block_states=bs) if name in INKLING_REPOS else blk(x)
+    # Plaintext reference & calibration on CPU so TPU BF16 / GPU TF32 never
+    # trigger false loader mismatches or skew prescale calibration.
+    import jax
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        plain_out = blk(x, block_states=bs) if name in INKLING_REPOS else blk(x)
     plain_rel = float(
         np.abs(np.asarray(plain_out, np.float64) - y).max() / np.abs(y).max()
     )
@@ -215,11 +220,12 @@ def worker(args):
     if x_cal is None:
         raise ValueError("real_weights.worker needs opts['x_cal']")
     cal_args = (x_cal, bs_cal) if name in INKLING_REPOS else (x_cal,)
-    prescale = {
-        k: v[1]
-        for k, v in nn.calibrate_norm_prescale(blk, *cal_args).items()
-        if v[1] > 0
-    }
+    with jax.default_device(jax.devices("cpu")[0]):
+        prescale = {
+            k: v[1]
+            for k, v in nn.calibrate_norm_prescale(blk, *cal_args).items()
+            if v[1] > 0
+        }
     blk.make_private()
     c = prix.comm.get()
     c.set_verbosity(True)

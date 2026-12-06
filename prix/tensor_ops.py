@@ -13,7 +13,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from prix.encoder import encode
 from prix.protocols import _dealer_mod
 
 
@@ -344,7 +343,7 @@ class TensorOpsMixin:
 
     def index_select(self, dim, index):
         """Select entries along `dim` at `index`."""
-        idx = jnp.asarray(index, dtype=jnp.int64).reshape(-1)
+        idx = jnp.asarray(index, dtype=jnp.int32).reshape(-1)
         result = self.clone()
         if not isinstance(self.share, (jnp.ndarray, np.ndarray)):
             from prix.diagnostics.cost_model import _MetaShare
@@ -365,14 +364,14 @@ class TensorOpsMixin:
                 "Array.gather does not support secret-shared indices; use "
                 "Array.evaluate_embed for oblivious lookup"
             )
-        idx = jnp.asarray(index, dtype=jnp.int64)
+        idx = jnp.asarray(index, dtype=jnp.int32)
         result = self.clone()
         result.share = jnp.take_along_axis(self.share, idx, axis=dim)
         return result
 
     def take(self, index, dimension=None):
         """Take elements from `self` at `index`."""
-        idx = jnp.asarray(index, dtype=jnp.int64)
+        idx = jnp.asarray(index, dtype=jnp.int32)
         result = self.clone()
         if dimension is None or self.dim() == 0:
             result.share = jnp.take(self.share, idx)
@@ -398,7 +397,7 @@ class TensorOpsMixin:
 
         if isinstance(value, (int, float)):
             enc_val = (
-                int(encode(value, precision=self.precision).item())
+                int(round(value * (1 << self.precision)))
                 if self.rank == 0
                 else 0
             )

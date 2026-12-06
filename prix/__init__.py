@@ -32,21 +32,25 @@ def _default_xla_allocator(device=None):
         if isinstance(device, (list, tuple))
         else ([str(device).lower()] if device is not None else [])
     )
-    if any(s == "rocm" or s.startswith("rocm:") for s in dev_specs):
+    if any(
+        s in ("rocm", "tpu") or s.startswith(("rocm:", "tpu:"))
+        for s in dev_specs
+    ):
         return "default"
     platforms = [
         p.strip().lower()
         for p in os.environ.get("JAX_PLATFORMS", "").split(",")
         if p.strip()
     ]
-    if "rocm" in platforms and "cuda" not in platforms:
-        return "default"
-    if os.environ.get("PRIX_ROCM_DEVICES") and not os.environ.get(
-        "PRIX_CUDA_DEVICES"
-    ):
+    if ("rocm" in platforms or "tpu" in platforms) and "cuda" not in platforms:
         return "default"
     if (
-        os.path.exists("/dev/kfd")
+        os.environ.get("PRIX_ROCM_DEVICES")
+        or int(os.environ.get("PRIX_TPU_CHIPS", "0") or "0") > 0
+    ) and not os.environ.get("PRIX_CUDA_DEVICES"):
+        return "default"
+    if (
+        (os.path.exists("/dev/kfd") or glob.glob("/dev/accel[0-9]*"))
         and not glob.glob("/dev/nvidia[0-9]*")
         and not os.environ.get("PRIX_CUDA_DEVICES")
     ):

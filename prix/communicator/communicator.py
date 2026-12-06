@@ -212,8 +212,16 @@ class Communicator:
             return tuple(Communicator._to_transport(x) for x in array)
         if hasattr(array, "share"):
             array = array.share
-        if isinstance(array, (np.ndarray, jnp.ndarray)):
-            return np.asarray(array)
+        if isinstance(array, jnp.ndarray):
+            out = np.asarray(array)
+            # Fresh D2H copies from accelerators are not aliased to caller
+            # buffers; marking them read-only lets TCP `_send_msg` send them
+            # zero-copy without allocating a duplicate `bytes(mv)`.
+            if jax.default_backend() != "cpu" and out.flags.owndata:
+                out.flags.writeable = False
+            return out
+        if isinstance(array, np.ndarray):
+            return array
         return array
 
     def reset_communication_stats(self):

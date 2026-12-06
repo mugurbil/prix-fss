@@ -566,11 +566,17 @@ class SimulatedDealer(Dealer):
                 n0 + n2, n0 if is_rank0 else 0
             )
             w_arg = (
-                _w_plain
-                if (is_rank0 and _w_plain is not None)
-                else to_jax(
-                    jnp.zeros(s1, dtype=DATATYPE), device=dev_b, dtype=DATATYPE
+                (
+                    _w_plain
+                    if _w_plain is not None
+                    else to_jax(
+                        jnp.zeros(s1, dtype=DATATYPE),
+                        device=dev_b,
+                        dtype=DATATYPE,
+                    )
                 )
+                if is_rank0
+                else jnp.zeros((1,), dtype=DATATYPE)
             )
             shares = _sim_linear_matmul_jit(
                 w_arg, c_loc, c0, c1, s_loc, sd0, sd1, s0, c_shape, is_rank0
@@ -588,11 +594,17 @@ class SimulatedDealer(Dealer):
                 n0 + n2, n0 if is_rank0 else 0
             )
             w_arg = (
-                _w_plain
-                if (is_rank0 and _w_plain is not None)
-                else to_jax(
-                    jnp.zeros(s1, dtype=DATATYPE), device=dev_b, dtype=DATATYPE
+                (
+                    _w_plain
+                    if _w_plain is not None
+                    else to_jax(
+                        jnp.zeros(s1, dtype=DATATYPE),
+                        device=dev_b,
+                        dtype=DATATYPE,
+                    )
                 )
+                if is_rank0
+                else jnp.zeros((1,), dtype=DATATYPE)
             )
             shares = _sim_linear_mul_jit(
                 w_arg, c_loc, c0, c1, s_loc, sd0, sd1, s0, c_shape, is_rank0

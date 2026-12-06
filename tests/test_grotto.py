@@ -813,3 +813,137 @@ class TestWaveTpuPaths(unittest.TestCase):
         np.testing.assert_array_less(
             np.abs(got_p - ref_p), 5e-3 * np.abs(ref_p) + 1e-4
         )
+
+    def test_ring_int8_digits_matmul_and_conv_unaligned(self):
+        import jax
+        import jax.numpy as jnp
+
+        from prix.ring import _int8_digits
+        from prix.ring import _int64_matmul_int8
+        from prix.ring import _ring_conv
+
+        rng = np.random.default_rng(77)
+        # Verify branchless _int8_digits on tricky carry-propagation edge cases.
+        edge = np.array(
+            [
+                0,
+                1,
+                -1,
+                127,
+                128,
+                255,
+                0x7F80,
+                0xFF80,
+                (1 << 63) - 1,
+                -(1 << 63),
+                *rng.integers(
+                    -(1 << 63), (1 << 63) - 1, size=32, dtype=np.int64
+                ),
+            ],
+            dtype=np.int64,
+        )
+        digits = [
+            np.asarray(d, dtype=np.int64)
+            for d in _int8_digits(jnp.asarray(edge))
+        ]
+        recon = np.zeros_like(edge, dtype=np.uint64)
+        for i, d in enumerate(digits):
+            self.assertTrue(np.all((d >= -128) & (d <= 127)))
+            recon = recon + (d.astype(np.uint64) << np.uint64(8 * i))
+        np.testing.assert_array_equal(recon.view(np.int64), edge)
+
+        # Unaligned K & N + batch folding (B=3, S=5, K=13) @ (1, 13, 7) and
+        # higher-rank broadcast RHS (3, 5, 13) @ (1, 1, 13, 7).
+        a_np = rng.integers(
+            -(1 << 62), 1 << 62, size=(3, 5, 13), dtype=np.int64
+        )
+        b_np = rng.integers(
+            -(1 << 62), 1 << 62, size=(1, 13, 7), dtype=np.int64
+        )
+        ref_mm = np.matmul(a_np, b_np)
+        got_mm = np.asarray(
+            jax.jit(_int64_matmul_int8)(jnp.asarray(a_np), jnp.asarray(b_np))
+        )
+        np.testing.assert_array_equal(got_mm, ref_mm)
+
+        b4_np = b_np[None, ...]
+        ref_mm4 = np.matmul(a_np, b4_np)
+        got_mm4 = np.asarray(
+            jax.jit(_int64_matmul_int8)(jnp.asarray(a_np), jnp.asarray(b4_np))
+        )
+        self.assertEqual(got_mm4.shape, ref_mm4.shape)
+        np.testing.assert_array_equal(got_mm4, ref_mm4)
+
+        # Unaligned RGB C_in=3, C_out=5 int8 NHWC conv + grouped + lhs_dilation.
+        prev = os.environ.get("PRIX_MATMUL_IMPL")
+        try:
+            x_np = rng.integers(
+                -(1 << 60), 1 << 60, size=(2, 3, 6, 6), dtype=np.int64
+            )
+            w_np = rng.integers(
+                -(1 << 60), 1 << 60, size=(5, 3, 3, 3), dtype=np.int64
+            )
+            kw = dict(
+                window_strides=(1, 1),
+                padding=[(1, 1), (1, 1)],
+                rhs_dilation=(1, 1),
+                feature_group_count=1,
+                dimension_numbers=("NCHW", "OIHW", "NCHW"),
+            )
+            os.environ["PRIX_MATMUL_IMPL"] = "f64"
+            ref_conv = np.asarray(
+                _ring_conv(jnp.asarray(x_np), jnp.asarray(w_np), **kw)
+            )
+            os.environ["PRIX_MATMUL_IMPL"] = "int8"
+            got_conv = np.asarray(
+                _ring_conv(jnp.asarray(x_np), jnp.asarray(w_np), **kw)
+            )
+            np.testing.assert_array_equal(got_conv, ref_conv)
+
+            kw_dil = dict(kw, lhs_dilation=(2, 2))
+            os.environ["PRIX_MATMUL_IMPL"] = "f64"
+            ref_dil = np.asarray(
+                _ring_conv(jnp.asarray(x_np), jnp.asarray(w_np), **kw_dil)
+            )
+            os.environ["PRIX_MATMUL_IMPL"] = "int8"
+            got_dil = np.asarray(
+                _ring_conv(jnp.asarray(x_np), jnp.asarray(w_np), **kw_dil)
+            )
+            np.testing.assert_array_equal(got_dil, ref_dil)
+
+            xg_np = rng.integers(
+                -(1 << 60), 1 << 60, size=(2, 6, 5, 5), dtype=np.int64
+            )
+            wg_np = rng.integers(
+                -(1 << 60), 1 << 60, size=(4, 3, 3, 3), dtype=np.int64
+            )
+            kw_grp = dict(kw, feature_group_count=2)
+            os.environ["PRIX_MATMUL_IMPL"] = "f64"
+            ref_grp = np.asarray(
+                _ring_conv(jnp.asarray(xg_np), jnp.asarray(wg_np), **kw_grp)
+            )
+            os.environ["PRIX_MATMUL_IMPL"] = "int8"
+            got_grp = np.asarray(
+                _ring_conv(jnp.asarray(xg_np), jnp.asarray(wg_np), **kw_grp)
+            )
+            np.testing.assert_array_equal(got_grp, ref_grp)
+        finally:
+            if prev is None:
+                os.environ.pop("PRIX_MATMUL_IMPL", None)
+            else:
+                os.environ["PRIX_MATMUL_IMPL"] = prev
+
+        from prix.fss.wave import _shift_round_i64
+
+        vals = jnp.asarray([-100, -5, -4, -3, 0, 3, 4, 5, 100], dtype=jnp.int64)
+        np.testing.assert_array_equal(
+            np.asarray(_shift_round_i64(vals, np.int64(0))), np.asarray(vals)
+        )
+        np.testing.assert_array_equal(
+            np.asarray(_shift_round_i64(vals, np.int64(-3))),
+            np.asarray(vals) << 3,
+        )
+        np.testing.assert_array_equal(
+            np.asarray(_shift_round_i64(vals, np.int64(2))),
+            (np.asarray(vals) + 2) >> 2,
+        )

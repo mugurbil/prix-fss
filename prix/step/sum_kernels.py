@@ -20,8 +20,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from prix.step.kernels import _STEP_EVAL_CHUNK
 from prix.step.kernels import DATATYPE
+from prix.step.kernels import _step_eval_chunk
 from prix.step.kernels import ars_finish
 from prix.step.kernels import mode_k_and_neg
 
@@ -548,13 +548,13 @@ def dealer_material(r, rho, lay: SumLayout, mode: str = "cmp"):
     return jnp.concatenate(cols, axis=1)
 
 
-def _lookup_cdf_planes(cdf_planes_u64, idx_u64, l_max: int):
+def _lookup_cdf_planes(cdf_planes_u64, idx_u32, l_max: int):
     """Look up `(n, R)` table indices in `(n, n_blocks, l_max)` planes."""
-    blk_idx = idx_u64 >> jnp.uint64(6)
-    bit_off = idx_u64 & jnp.uint64(63)
+    blk_idx = (idx_u32 >> jnp.uint32(6)).astype(jnp.int32)
+    bit_off = (idx_u32 & jnp.uint32(63)).astype(jnp.uint64)
     words = jnp.take_along_axis(cdf_planes_u64, blk_idx[:, :, None], axis=1)
-    bits = (words >> bit_off[:, :, None]) & jnp.uint64(1)
-    shifts = jnp.arange(l_max, dtype=jnp.uint64)[None, None, :]
+    bits = ((words >> bit_off[:, :, None]) & jnp.uint64(1)).astype(jnp.uint32)
+    shifts = jnp.arange(l_max, dtype=jnp.uint32)[None, None, :]
     return jnp.sum(bits << shifts, axis=-1)
 
 
@@ -565,29 +565,31 @@ def _sum_masked_sums_block(
     """Compute Round-1 masked block sums `s_k` mod ``2^{l_k}``."""
     n = c.shape[0]
     rho_2d = rho_share if rho_share.ndim == 2 else rho_share[:, 0, :]
-    rho_slots = unpack_rho_jax(rho_2d, lay)
+    rho_slots = unpack_rho_jax(rho_2d, lay).astype(jnp.uint32)
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     cdf_planes = jax.lax.bitcast_convert_type(
         cdf_share[:, : lay.cdf_words], jnp.uint64
     ).reshape(n, lay.n_blocks, lay.l_max)
 
     c_chunks = [
-        (c_u >> jnp.uint64(lay.chunk_shifts[h])) & jnp.uint64((1 << w) - 1)
+        (
+            (c_u >> jnp.uint64(lay.chunk_shifts[h])) & jnp.uint64((1 << w) - 1)
+        ).astype(jnp.uint32)
         for h, w in enumerate(lay.chunks)
     ]
     c_chunks_n = len(lay.chunks)
     idx_main = [
-        jnp.full((n,), jnp.uint64(lay.chunk_offsets[h]), dtype=jnp.uint64)
+        jnp.full((n,), jnp.uint32(lay.chunk_offsets[h]), dtype=jnp.uint32)
         if lay.chunks[h] == 1
-        else jnp.uint64(lay.chunk_offsets[h]) + c_chunks[h]
+        else jnp.uint32(lay.chunk_offsets[h]) + c_chunks[h]
         for h in range(c_chunks_n)
     ]
     if lay.kind == "eqz":
         all_idx = jnp.stack(idx_main, axis=1)
         vals = _lookup_cdf_planes(cdf_planes, all_idx, lay.l_max)
-        r0 = jnp.uint64(1 if is_rank0 else 0)
-        mask_0 = jnp.uint64((1 << lay.l_ks[0]) - 1)
-        w0 = jnp.zeros((n,), dtype=jnp.uint64)
+        r0 = jnp.uint32(1 if is_rank0 else 0)
+        mask_0 = jnp.uint32((1 << lay.l_ks[0]) - 1)
+        w0 = jnp.zeros((n,), dtype=jnp.uint32)
         for h, w in enumerate(lay.chunks):
             v = vals[:, h]
             if w == 1:
@@ -599,23 +601,23 @@ def _sum_masked_sums_block(
         return s0[:, None].astype(DATATYPE)
 
     idx_prev = [
-        jnp.full((n,), jnp.uint64(lay.chunk_offsets[h]), dtype=jnp.uint64)
+        jnp.full((n,), jnp.uint32(lay.chunk_offsets[h]), dtype=jnp.uint32)
         if lay.chunks[h] == 1
-        else jnp.uint64(lay.chunk_offsets[h])
-        + jnp.where(c_chunks[h] > 0, c_chunks[h] - jnp.uint64(1), jnp.uint64(0))
+        else jnp.uint32(lay.chunk_offsets[h])
+        + jnp.where(c_chunks[h] > 0, c_chunks[h] - jnp.uint32(1), jnp.uint32(0))
         for h in range(1, c_chunks_n)
     ]
     all_idx = jnp.stack(idx_main + idx_prev, axis=1)
     vals = _lookup_cdf_planes(cdf_planes, all_idx, lay.l_max)
 
-    r0 = jnp.uint64(1 if is_rank0 else 0)
-    mask_max = jnp.uint64((1 << lay.l_max) - 1)
+    r0 = jnp.uint32(1 if is_rank0 else 0)
+    mask_max = jnp.uint32((1 << lay.l_max) - 1)
     lts = []
-    eqs = [jnp.zeros((n,), dtype=jnp.uint64)]
+    eqs = [jnp.zeros((n,), dtype=jnp.uint32)]
     for h, w in enumerate(lay.chunks):
         v = vals[:, h]
         if w == 1:
-            lt_h = jnp.where(c_chunks[h] == 0, v, jnp.uint64(0))
+            lt_h = jnp.where(c_chunks[h] == 0, v, jnp.uint32(0))
         else:
             lt_h = v
         lts.append(lt_h)
@@ -631,15 +633,15 @@ def _sum_masked_sums_block(
     for k, (a_k, b_k, lk) in enumerate(
         zip(lay.a_ks, lay.b_ks, lay.l_ks, strict=True)
     ):
-        ext_eq = jnp.zeros((n,), dtype=jnp.uint64)
+        ext_eq = jnp.zeros((n,), dtype=jnp.uint32)
         for j in range(b_k + 1, c_chunks_n):
             ext_eq = ext_eq + eqs[j]
-        wk = ext_eq << jnp.uint64(b_k - a_k)
+        wk = ext_eq << jnp.uint32(b_k - a_k)
         for m in range(b_k - a_k + 1):
-            wk = wk + (lts[a_k + m] << jnp.uint64(m))
+            wk = wk + (lts[a_k + m] << jnp.uint32(m))
         for m in range(1, b_k - a_k + 1):
-            wk = wk + (eqs[a_k + m] << jnp.uint64(m - 1))
-        mask_k = jnp.uint64((1 << lk) - 1)
+            wk = wk + (eqs[a_k + m] << jnp.uint32(m - 1))
+        mask_k = jnp.uint32((1 << lk) - 1)
         sks.append((wk + rho_slots[:, k]) & mask_k)
 
     return jnp.stack(sks, axis=1).astype(DATATYPE)
@@ -678,7 +680,7 @@ def sum_masked_sums(c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool):
     """Local Round-1 step: ``s_k = (W_k + rho_k) mod 2^{L_k}`` shares."""
     if c.shape[0] == 0:
         return jnp.zeros((0, len(lay.l_ks)), dtype=DATATYPE)
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_masked_sums_block(c, cdf_share, rho_share, lay, is_rank0)
     return _sum_masked_sums_chunked(
@@ -721,11 +723,11 @@ def _eval_lut_sum(s, blk_share, lay: SumLayout, lut_offset: int, zero_terms):
     for k, lk in enumerate(lay.l_ks):
         width_k = (1 << lk) - 1
         tbl_k = blk_share[:, off : off + width_k]
-        sk = s[:, k]
-        idx = jnp.maximum(sk - jnp.int64(1), jnp.int64(0))[:, None]
+        sk = s[:, k].astype(jnp.int32)
+        idx = jnp.maximum(sk - jnp.int32(1), jnp.int32(0))[:, None]
         val_nz = jnp.take_along_axis(tbl_k, idx, axis=1)[:, 0]
         val_0 = zero_terms[k] - jnp.sum(tbl_k, axis=1)
-        acc = acc + jnp.where(sk == jnp.int64(0), val_0, val_nz)
+        acc = acc + jnp.where(sk == jnp.int32(0), val_0, val_nz)
         off += width_k
     return acc
 
@@ -835,7 +837,7 @@ def sum_output_share(
     else:
         q = q_share
         off = lay.cdf_words if lut_offset is None else lut_offset
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_output_share_block(
             c, s, blk_share, lay, is_rank0, lut_offset=off, q_share=q
@@ -886,6 +888,67 @@ def _sum_relu_output_block(
     return z, base_x - xz
 
 
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "chunk_size", "has_x")
+)
+def _sum_relu_output_chunked(
+    c,
+    s,
+    blk_share,
+    r_share,
+    x_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    chunk_size: int,
+    has_x: bool,
+):
+    n = c.shape[0]
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    z_out = jnp.zeros((n,), dtype=DATATYPE)
+    r_out = jnp.zeros((n,), dtype=DATATYPE)
+
+    def body(i, acc):
+        z_a, r_a = acc
+        start = i * chunk_size
+        xb = (
+            jax.lax.dynamic_slice_in_dim(x_share, start, chunk_size, axis=0)
+            if has_x
+            else None
+        )
+        zb, rb = _sum_relu_output_block(
+            jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0),
+            jax.lax.dynamic_slice_in_dim(s, start, chunk_size, axis=0),
+            jax.lax.dynamic_slice_in_dim(blk_share, start, chunk_size, axis=0),
+            jax.lax.dynamic_slice_in_dim(r_share, start, chunk_size, axis=0),
+            lay,
+            is_rank0,
+            x_share=xb,
+        )
+        return (
+            jax.lax.dynamic_update_slice_in_dim(z_a, zb, start, axis=0),
+            jax.lax.dynamic_update_slice_in_dim(r_a, rb, start, axis=0),
+        )
+
+    if n_full > 0:
+        z_out, r_out = jax.lax.fori_loop(0, n_full, body, (z_out, r_out))
+    if tail > 0:
+        start = n_full * chunk_size
+        xb = x_share[start:] if has_x else None
+        zb, rb = _sum_relu_output_block(
+            c[start:],
+            s[start:],
+            blk_share[start:],
+            r_share[start:],
+            lay,
+            is_rank0,
+            x_share=xb,
+        )
+        z_out = z_out.at[start:].set(zb)
+        r_out = r_out.at[start:].set(rb)
+    return z_out, r_out
+
+
 def sum_relu_output_shares(
     c,
     s,
@@ -898,29 +961,16 @@ def sum_relu_output_shares(
     """Local Round-2 Beaver-free ReLU `(z, x - x*z)` for `Pi^sum_ReLU`."""
     if c.shape[0] == 0:
         return jnp.zeros((0,), dtype=DATATYPE), jnp.zeros((0,), dtype=DATATYPE)
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_relu_output_block(
             c, s, blk_share, r_share, lay, is_rank0, x_share=x_share
         )
-    n = c.shape[0]
-    zs = []
-    relus = []
-    for start in range(0, n, chunk_size):
-        end = min(start + chunk_size, n)
-        xb = None if x_share is None else x_share[start:end]
-        zb, rb = _sum_relu_output_block(
-            c[start:end],
-            s[start:end],
-            blk_share[start:end],
-            r_share[start:end],
-            lay,
-            is_rank0,
-            x_share=xb,
-        )
-        zs.append(zb)
-        relus.append(rb)
-    return jnp.concatenate(zs, axis=0), jnp.concatenate(relus, axis=0)
+    has_x = x_share is not None
+    x_arg = x_share if has_x else c
+    return _sum_relu_output_chunked(
+        c, s, blk_share, r_share, x_arg, lay, is_rank0, chunk_size, has_x
+    )
 
 
 def sum_multi_output_shares(
@@ -1005,6 +1055,60 @@ def _sum_ltz_abs_lt_output_block(
     return z0, check, neg_part
 
 
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "with_neg", "chunk_size")
+)
+def _sum_ltz_abs_lt_output_chunked(
+    c,
+    w_int,
+    s_3,
+    blk_share,
+    r_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    with_neg: bool,
+    chunk_size: int,
+):
+    n = c.shape[0]
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_out = 3 if with_neg else 2
+    init = tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(n_out))
+
+    def body(i, acc):
+        start = i * chunk_size
+        res = _sum_ltz_abs_lt_output_block(
+            jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0),
+            w_int,
+            jax.lax.dynamic_slice_in_dim(s_3, start, chunk_size, axis=1),
+            jax.lax.dynamic_slice_in_dim(blk_share, start, chunk_size, axis=0),
+            jax.lax.dynamic_slice_in_dim(r_share, start, chunk_size, axis=0),
+            lay,
+            is_rank0,
+            with_neg,
+        )
+        return tuple(
+            jax.lax.dynamic_update_slice_in_dim(a, b, start, axis=0)
+            for a, b in zip(acc, res, strict=True)
+        )
+
+    out = jax.lax.fori_loop(0, n_full, body, init) if n_full > 0 else init
+    if tail > 0:
+        start = n_full * chunk_size
+        res = _sum_ltz_abs_lt_output_block(
+            c[start:],
+            w_int,
+            s_3[:, start:],
+            blk_share[start:],
+            r_share[start:],
+            lay,
+            is_rank0,
+            with_neg,
+        )
+        out = tuple(a.at[start:].set(b) for a, b in zip(out, res, strict=True))
+    return out
+
+
 def sum_ltz_abs_lt_output_shares(
     c,
     w_int: int,
@@ -1019,25 +1123,11 @@ def sum_ltz_abs_lt_output_shares(
     if c.shape[0] == 0:
         z = jnp.zeros((0,), dtype=DATATYPE)
         return (z, z, z) if with_neg else (z, z)
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_ltz_abs_lt_output_block(
             c, w_int, s_3, blk_share, r_share, lay, is_rank0, with_neg
         )
-    n = c.shape[0]
-    parts = [[], [], []] if with_neg else [[], []]
-    for start in range(0, n, chunk_size):
-        end = min(start + chunk_size, n)
-        res = _sum_ltz_abs_lt_output_block(
-            c[start:end],
-            w_int,
-            s_3[:, start:end],
-            blk_share[start:end],
-            r_share[start:end],
-            lay,
-            is_rank0,
-            with_neg,
-        )
-        for idx, item in enumerate(res):
-            parts[idx].append(item)
-    return tuple(jnp.concatenate(p, axis=0) for p in parts)
+    return _sum_ltz_abs_lt_output_chunked(
+        c, w_int, s_3, blk_share, r_share, lay, is_rank0, with_neg, chunk_size
+    )

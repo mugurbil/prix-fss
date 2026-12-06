@@ -376,6 +376,32 @@ class TestHelperPlacement(unittest.TestCase):
                 finally:
                     _close_launcher_pipes(mpc_launcher)
 
+    def test_multichip_tpu_and_cuda_slices_and_tpu_allocator(self):
+        import prix
+
+        self.assertEqual(prix._default_xla_allocator("tpu"), "default")
+        self.assertEqual(
+            prix._default_xla_allocator(["tpu:0", "cpu"]), "default"
+        )
+
+        plan_tpu, _ = launcher._plan_devices(["tpu:0,1", "tpu:2,3"], 2)
+        self.assertEqual(
+            [e["TPU_VISIBLE_CHIPS"] for _, e in plan_tpu], ["0,1", "2,3"]
+        )
+        self.assertEqual(
+            [e["TPU_CHIPS_PER_PROCESS_BOUNDS"] for _, e in plan_tpu],
+            ["2,1,1", "2,1,1"],
+        )
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["tpu:0,1", "tpu:1,2"], 2)
+
+        plan_gpu, _ = launcher._plan_devices(["cuda:0,1", "cuda:2,3"], 2)
+        self.assertEqual(
+            [e["CUDA_VISIBLE_DEVICES"] for _, e in plan_gpu], ["0,1", "2,3"]
+        )
+        with self.assertRaises(ValueError):
+            launcher._plan_devices(["cuda:0,1", "cuda:1,2"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

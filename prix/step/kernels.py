@@ -42,6 +42,14 @@ import numpy as np
 
 DATATYPE = jnp.int64
 _STEP_EVAL_CHUNK = 1 << 15
+_STEP_EVAL_CHUNK_ACCEL = 1 << 18
+
+
+def _step_eval_chunk() -> int:
+    """Chunk size for Step kernels (larger on GPU/TPU to saturate SMs/VPU)."""
+    if jax.default_backend() != "cpu":
+        return int(_STEP_EVAL_CHUNK_ACCEL)
+    return int(_STEP_EVAL_CHUNK)
 
 
 class Layout(NamedTuple):
@@ -463,13 +471,13 @@ def _cdf_masked_bits_block(c, cdf_share, m_share, lay: Layout):
         offset += w_i
 
         c_val = cv[:, i]
-        w_idx = (c_val >> jnp.uint64(6))[:, None]
+        w_idx = (c_val >> jnp.uint64(6)).astype(jnp.int32)[:, None]
         b_idx = c_val & jnp.uint64(63)
         sel = jnp.take_along_axis(chunk_words, w_idx, axis=1)[:, 0]
         lt = (sel >> b_idx) & jnp.uint64(1)
 
         prev_idx = jnp.where(c_val > 0, c_val - jnp.uint64(1), jnp.uint64(0))
-        w_prev_idx = (prev_idx >> jnp.uint64(6))[:, None]
+        w_prev_idx = (prev_idx >> jnp.uint64(6)).astype(jnp.int32)[:, None]
         b_prev_idx = prev_idx & jnp.uint64(63)
         sel_prev = jnp.take_along_axis(chunk_words, w_prev_idx, axis=1)[:, 0]
         prev_bit = (sel_prev >> b_prev_idx) & jnp.uint64(1)
@@ -523,7 +531,7 @@ def _cdf_masked_bits_chunked(
 
 def cdf_masked_bits(c, cdf_share, m_share, lay: Layout):
     """Local round-1 step: XOR shares of e_k = y_k ^ m_k using CDF."""
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_masked_bits_block(c, cdf_share, m_share, lay)
     return _cdf_masked_bits_chunked(c, cdf_share, m_share, lay, chunk_size)
@@ -585,7 +593,7 @@ def cdf_multi_masked_bits(c_list, cdf_share, m_multi_share, lay: Layout):
     """Shared-r round-1 step with independent masks per threshold."""
     if not c_list:
         return jnp.zeros((0, cdf_share.shape[0], lay.nvars), dtype=DATATYPE)
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c_list[0].shape[0] <= chunk_size:
         return _cdf_multi_masked_bits_block(
             c_list, cdf_share, m_multi_share, lay
@@ -618,8 +626,8 @@ def _adjust_cdf_e(c, e, lay: Layout):
 
 def _coeffs_arith(e, lay: Layout):
     """Horner expansion of public polynomial coefficients in Z_{2^64}."""
-    a = e & jnp.int64(1)
-    b = 1 - 2 * a
+    a = (e & jnp.int64(1)).astype(jnp.int32)
+    b = jnp.int32(1) - jnp.int32(2) * a
     if lay.kind in ("ltz", "ars"):
         k0 = lay.lt_var[0]
         c = jnp.stack([a[:, k0], b[:, k0]], axis=1)
@@ -634,11 +642,11 @@ def _coeffs_arith(e, lay: Layout):
                 axis=1,
             )
             c = c.at[:, 0].add(a[:, kl])
-        return c
-    c = jnp.ones((e.shape[0], 1), dtype=DATATYPE)
+        return c.astype(DATATYPE)
+    c = jnp.ones((e.shape[0], 1), dtype=jnp.int32)
     for ke in lay.eq_var:
         c = jnp.concatenate([c * a[:, ke : ke + 1], c * b[:, ke : ke + 1]], 1)
-    return c
+    return c.astype(DATATYPE)
 
 
 # ------------------------------------------------------------------------------
@@ -754,7 +762,7 @@ def f2_output_xor_share(
     c, e, blk_share, lay: Layout, is_rank0: bool, col_offset: int = 0
 ):
     """Local round-2 step for 3-round F_2 variant: XOR share of [x<0]/[x==0]."""
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _f2_output_xor_block(
             c, e, blk_share, lay, is_rank0, col_offset=col_offset
@@ -902,7 +910,7 @@ def cdf_output_share(
     c, e, g_share, lay: Layout, is_rank0: bool, col_offset: int = 0
 ):
     """Local round-2 step: arithmetic share of [x < 0] or [x == 0]."""
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_output_share_block(
             c, e, g_share, lay, is_rank0, col_offset=col_offset
@@ -1051,7 +1059,7 @@ def cdf_relu_output_shares(
     g_col_offset: int = 0,
 ):
     """Local round-2 step for fused 2-round ReLU without Beaver mul."""
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_relu_output_block(
             c,
@@ -1167,7 +1175,7 @@ def cdf_multi_output_shares(
     """Evaluate 2-round arithmetic output shares for K thresholds."""
     if not c_list:
         return jnp.zeros((0, g_concat_share.shape[0]), dtype=DATATYPE)
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c_list[0].shape[0] <= chunk_size:
         return _cdf_multi_output_block(
             c_list,
@@ -1378,7 +1386,7 @@ def cdf_ltz_abs_lt_output_shares(
     col_offset: int = 0,
 ):
     """Reconstruct 2-round output shares for (ltz, check[, neg_part])."""
-    chunk_size = int(_STEP_EVAL_CHUNK)
+    chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _cdf_ltz_abs_lt_output_block(
             c,

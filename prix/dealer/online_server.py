@@ -367,7 +367,7 @@ class OnlineDealerServer:
         period_scaled = int(round(float(period) * scale))
         _check_trig_period(period_scaled)
         t = generate_random_ring_element(size, generator=self._local_gen)
-        t_mod = jnp.mod(t, jnp.int64(period_scaled)).astype(
+        t_mod = (t & jnp.int64(period_scaled - 1)).astype(
             jnp.float32
         ) / jnp.float32(scale)
         ks = jnp.arange(1, int(terms) + 1, dtype=jnp.float32) * jnp.float32(
