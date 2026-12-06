@@ -1365,22 +1365,22 @@ _PROB_ROUNDS_OFFSETS = {
     "grotto_prob": (7, -3),
     "wave_prob": (-6, 8),
     "step_prob": (7, -3),
-    "sigma_prob": (-26, -12),
+    "sigma_prob": (7, -3),
     "curl_prob": (7, -3),
     "poly_prob": (-18, 7),
     "shaft_prob": (-18, -12),
     "crypten_prob": (-26, 7),
 }
 _PROB_KEY_OFFSETS = {
-    "spline_prob": (-28, -13),
+    "spline_prob": (-6, 8),
     "grotto_prob": (7, -3),
     "fusefss_prob": (-42, -2),
     "step_prob": (7, 4),
     "wave_prob": (7, -10),
-    "sigma_prob": (7, -3),
+    "sigma_prob": (-34, -8),
     "curl_prob": (7, -3),
     "poly_prob": (-6, 7),
-    "shaft_prob": (-34, -3),
+    "shaft_prob": (7, -3),
     "crypten_prob": (-14, 7),
 }
 

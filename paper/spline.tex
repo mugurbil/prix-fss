@@ -1,6 +1,11 @@
 \PassOptionsToPackage{hyphens}{url}
-\documentclass[letterpaper,twocolumn,10pt]{article}
-\usepackage{usenix2019_v3}
+\documentclass[10pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
 \usepackage{amsmath,amssymb,amsfonts,amsthm}
 \usepackage{booktabs}
 \usepackage{multirow}
@@ -9,46 +14,38 @@
 \usepackage{url}
 \usepackage{hyperref}
 \usepackage{listings}
+\usepackage{enumitem}
 \usepackage{tikz}
 \usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, calc}
 
 \makeatletter
 \g@addto@macro{\UrlBreaks}{\UrlOrds\do\/\do-\do.\do_}
-\setlength{\@fptop}{0pt}
 \makeatother
 
 \newif\ifanon
 \anonfalse % Set \anontrue for double-blind submission; \anonfalse for camera-ready/ePrint
 
+\definecolor{linkblue}{rgb}{0.08,0.28,0.62}
+\definecolor{boxbg}{rgb}{0.985,0.988,0.995}
+\definecolor{boxframe}{rgb}{0.72,0.77,0.86}
+\definecolor{codebg}{rgb}{0.97,0.975,0.985}
+\definecolor{codekw}{rgb}{0.10,0.22,0.68}
+\definecolor{codecom}{rgb}{0.32,0.45,0.34}
+\definecolor{codestr}{rgb}{0.64,0.16,0.16}
+
 \hypersetup{
     colorlinks=true,
-    linkcolor=blue!70!black,
-    citecolor=blue!70!black,
-    urlcolor=blue!70!black,
+    linkcolor=linkblue,
+    citecolor=linkblue,
+    urlcolor=linkblue,
     pdftitle={SplineX: Accurate Private Transformers with Piece-Independent Spline Gates},
-    pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi}
+    pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi},
+    pdfkeywords={Secure multi-party computation (MPC), function secret sharing (FSS), distributed comparison function, private Transformers, spline gates, lookup tables}
 }
-
-\definecolor{codebg}{rgb}{0.97,0.97,0.98}
 
 \newtheorem{lemma}{Lemma}
 \newtheorem{theorem}{Theorem}
 \newtheorem{proposition}{Proposition}
-
-\setlength{\textfloatsep}{4pt plus 1pt minus 1pt}
-\setlength{\floatsep}{4pt plus 1pt minus 1pt}
-\setlength{\intextsep}{4pt plus 1pt minus 1pt}
-\setlength{\dbltextfloatsep}{4pt plus 1pt minus 1pt}
-\setlength{\dblfloatsep}{4pt plus 1pt minus 1pt}
-\renewcommand{\topfraction}{0.95}
-\renewcommand{\bottomfraction}{0.95}
-\renewcommand{\textfraction}{0.05}
-\renewcommand{\floatpagefraction}{0.9}
-\renewcommand{\dbltopfraction}{0.95}
-\renewcommand{\dblfloatpagefraction}{0.9}
-\definecolor{codekw}{rgb}{0.1,0.2,0.7}
-\definecolor{codecom}{rgb}{0.35,0.45,0.35}
-\definecolor{codestr}{rgb}{0.65,0.15,0.15}
 
 \lstdefinestyle{pythonstyle}{
     language=Python,
@@ -66,10 +63,10 @@
     frame=single,
     rulecolor=\color{black!15},
     numbers=none,
-    xleftmargin=3pt,
-    xrightmargin=3pt,
-    aboveskip=3pt,
-    belowskip=3pt
+    xleftmargin=4pt,
+    xrightmargin=4pt,
+    aboveskip=4pt,
+    belowskip=4pt
 }
 
 \newcommand{\share}[1]{\langle #1 \rangle}
@@ -78,14 +75,16 @@
 
 \newcounter{protocol}
 \newcommand{\protocolbox}[3]{%
-  \begin{figure}[t]
+  \begin{figure}[t!]
     \centering
     \refstepcounter{protocol}%
-    \fbox{%
-      \begin{minipage}{0.96\columnwidth}
-        \footnotesize
-        \textbf{#1}\label{#2}\par\vspace{2pt}\hrule\vspace{4pt}
+    \fcolorbox{boxframe}{boxbg}{%
+      \begin{minipage}{0.955\textwidth}
+        \vspace{3pt}
+        \small
+        \textbf{#1}\label{#2}\par\vspace{3pt}\hrule\vspace{5pt}
         #3
+        \vspace{2pt}
       \end{minipage}%
     }
   \end{figure}
@@ -97,7 +96,7 @@
 \author{Anonymous Submission}
 \else
 \author{
-  Mehmet Ugurbil \\
+  Mehmet Ugurbil\\[3pt]
   \small \texttt{mugurbil@gmail.com}
 }
 \fi
@@ -112,14 +111,14 @@
 \newcommand{\resdef}[2]{\expandafter\def\csname res@#1\endcsname{#2}}
 \newcommand{\res}[1]{\ifcsname res@#1\endcsname\csname res@#1\endcsname\else\TBD{#1}\fi}
 \makeatother
-\newcommand{\restable}[2]{\IfFileExists{tables/#2.tex}{\resizebox{#1}{!}{\input{tables/#2}}}{\fbox{\parbox{#1}{\centering\TBD{}~\texttt{\detokenize{tables/#2.tex}}: no current results}}}}
+\newcommand{\restable}[2]{\IfFileExists{tables/#2.tex}{\resizebox{#1}{!}{\input{tables/#2}}}{\fbox{\parbox{\dimexpr #1-2\fboxsep-2\fboxrule\relax}{\centering\TBD{}~\texttt{\detokenize{tables/#2.tex}}: no current results}}}}
 \newcommand{\resrows}[2]{\IfFileExists{tables/#1.tex}{\input{tables/#1}}{\TBD{}~\texttt{\detokenize{tables/#1.tex}}}}
-\newcommand{\resfig}[2]{\IfFileExists{figures/#2.pdf}{\includegraphics[width=#1]{figures/#2.pdf}}{\fbox{\parbox{#1}{\centering\vspace{1.5cm}\TBD{}~\texttt{\detokenize{figures/#2.pdf}}: no current results\vspace{1.5cm}}}}}
+\newcommand{\resfig}[2]{\IfFileExists{figures/#2.pdf}{\includegraphics[width=#1]{figures/#2.pdf}}{\fbox{\parbox{\dimexpr #1-2\fboxsep-2\fboxrule\relax}{\centering\vspace{1.5cm}\TBD{}~\texttt{\detokenize{figures/#2.pdf}}: no current results\vspace{1.5cm}}}}}
 
 \IfFileExists{tables/numbers.tex}{\input{tables/numbers}}{}
 
 \begin{document}
-\emergencystretch=3em
+\emergencystretch=2em
 
 \maketitle
 
@@ -226,17 +225,17 @@ In the accuracy experiments every preset, not only SplineX, runs with a prescale
 
 \begin{figure}[t]
 \centering
-\resfig{\columnwidth}{fig_range}
+\resfig{0.62\textwidth}{fig_range}
 \caption{(a)~Distribution and $[\min, p_1\text{--}p_{99}, \max]$ span of the inverse square root's argument (per-row variance or mean square of the norm input) across six released checkpoints. (b)~Inputs on which each preset's $x^{-1/2}$ is within 1\% of exact under MPC.}
 \label{fig:range}
 \end{figure}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Inputs seen by normalization and activation layers of released checkpoints (plaintext, real data), and the fraction of them outside the domains of SplineX's gates: activation inputs with $|x| \ge 2^{12}$, and normalization inputs $\ge 2^{16}$ without and with the public prescale (calibrated on disjoint data).}
 \label{tab:range_stats}
 \restable{\textwidth}{range_stats}
-\end{table*}
+\end{table}
 
 \subsection{Table Error and Its Bias}
 \label{sec:bias}
@@ -366,12 +365,12 @@ To decouple protocol families from truncation functionality, every preset defaul
 \paragraph{Execution, dealer, and API.}
 PriX~\cite{ugurbil2026prix} compiles each local XLA span between rounds and computes bit-exact $\Zring$ matrix products via limb pruning: 6 \texttt{float64} GEMMs ($K \le 512$), 10 ($K > 512$, vs.\ 16 in CryptGPU~\cite{tan2021cryptgpu}), and 8 balanced-digit $\text{int8}$ MXU/Tensor Core GEMMs on TPU/FP64-throttled GPU. Trees expand with AES-128 MMO (OpenMP AES-NI/VAES; software ChaCha12 fallback) on CPU and ChaCha12 on GPU using 128-bit OS-entropy seeds. The dealer runs online, offline (single-use bundles), or simulated (cost-only opt-in), with mTLS over TCP and masked-weight correlations hiding weights from the dealer; PyTorch/JAX models run via one \texttt{mode=} switch~\cite{ugurbil2026prix}.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Protocol presets evaluated on PriX's common substrate ($\Zring$, $f = 16$, shared dealer and model code; costs measured in \S\ref{sec:eval_cost}).}
 \label{tab:presets}
 {\footnotesize
-\begin{tabular}{@{}p{0.20\textwidth}p{0.52\textwidth}p{0.23\textwidth}@{}}
+\begin{tabular}{@{}p{0.20\textwidth}p{0.51\textwidth}p{0.23\textwidth}@{}}
 \toprule
 \textbf{Preset} & \textbf{Nonlinearities} & \textbf{Truncation / comparison} \\
 \midrule
@@ -388,7 +387,7 @@ PriX~\cite{ugurbil2026prix} compiles each local XLA span between rounds and comp
 \bottomrule
 \end{tabular}%
 }
-\end{table*}
+\end{table}
 
 %======================================================================
 \section{Evaluation}
@@ -417,12 +416,12 @@ Table~\ref{tab:baselines} (Appendix~\ref{app:extra}) confirms example-by-example
 \label{sec:eval_range}
 Figure~\ref{fig:sweep} and Table~\ref{tab:range_domains} (Appendix~\ref{app:extra}) sweep each nonlinearity from $2^{-16}$ to $2^{24}$ under MPC: SHAFT's Newton $x^{-1/2}$ holds only in a narrow variance band and its ODE softmax degrades on peaked rows ($L{=}\res{RangeSoftmaxL}$), whereas \texttt{spline}'s gates cover up to $2^{16}$ (power) and $|x| < 2^{12}$ (activations).
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_sweep}
 \caption{Worst relative error per octave of input magnitude under MPC ($2^{-16}$ to $2^{24}$ for $x^{-1/2}$, $2^{-4}$ to $2^{14}$ across both signs for GeLU): (a,~b)~FSS presets; (c,~d)~non-FSS presets with \texttt{spline} for reference. Shaded band marks $<1\%$ error.}
 \label{fig:sweep}
-\end{figure*}
+\end{figure}
 
 \subsection{Accuracy at Depth}
 \label{sec:eval_depth}
@@ -433,30 +432,30 @@ The controls \texttt{sigma\_mid}, \texttt{sigma\_big} and \texttt{spline\_prob} 
 With SplineX, SmolLM2's predictions agree with plaintext on \res{LlmSmolSplineAgree}\% of positions (perplexity \res{LlmSmolSplinePpl} vs.\ \res{LlmSmolPplPlain} in plaintext); with \texttt{sigma}, on \res{LlmSmolSigmaAgree}\%, with midpoint-sampled tables (\texttt{sigma\_mid}), on \res{LlmSmolSigmaMidAgree}\%, and with $8\times$ tables (\texttt{sigma\_big}, \res{SigmaBigBlockKeyGB}~GB vs.\ \res{BertBaseSplineBlockKeyGB}~GB key per BERT-base block), on \res{LlmSmolSigmaBigAgree}\%.
 The error of \texttt{sigma} grows with exponent $\gamma = \res{LlmSmolSigmaGrowth}$ and a systematic share of \res{LlmSmolSigmaBiasShare}\%; that of \texttt{sigma\_mid} with $\gamma = \res{LlmSmolSigmaMidGrowth}$ and \res{LlmSmolSigmaMidBiasShare}\%; that of \texttt{spline} with $\gamma = \res{LlmSmolSplineGrowth}$ and \res{LlmSmolSplineBiasShare}\%, while non-FSS presets with bounded approximations diverge at depth (Table~\ref{tab:llm}).
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_depth}
 \caption{Hidden-state NMAE across layers on WikiText-2 ($L = 128$): (a,~b)~all ten presets on SmolLM2-135M and Qwen3-0.6B (shaded: $\text{NMAE} > 0.05$); (c)~zoomed SmolLM2-135M table-bias and resolution controls (\S\ref{sec:bias}).}
 \label{fig:depth}
-\end{figure*}
+\end{figure}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Next-token fidelity of whole decoder models: top-1 agreement with plaintext, mean KL$(p_{\text{plain}} \,\|\, p_{\text{MPC}})$, perplexity, last-layer NMAE ($\text{NMAE}_L$), depth growth exponent $\gamma$, and systematic error share. ``div.'' denotes diverging logits ($\text{KL} > 100$ or $\text{PPL} > 10^5$).}
 \label{tab:llm}
 \restable{\textwidth}{llm_fidelity}
-\end{table*}
+\end{table}
 
 \paragraph{GLUE.}
 Table~\ref{tab:glue} reports accuracy and agreement with the plaintext prediction of 12-layer BERT-base under SplineX (\texttt{spline}) and \texttt{step} on the full RTE, MRPC, SST-2, and MNLI-matched validation sets, with Wilson 95\% intervals and exact McNemar tests against plaintext.
 Across all four tasks, SplineX matches the plaintext model's predictions (\res{GlueRteSplineAgree}\% agreement on RTE, \res{GlueMrpcSplineAgree}\% on MRPC, \res{GlueSsttwoSplineAgree}\% on SST-2, and \res{GlueMnliSplineAgree}\% on MNLI-m, all with McNemar $p = 1$), and \texttt{step} reaches \res{GlueRteStepAgree}\%, \res{GlueMrpcStepAgree}\%, \res{GlueSsttwoStepAgree}\%, and \res{GlueMnliStepAgree}\% agreement, respectively.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{12-layer BERT-base ($L = 128$) on the full GLUE validation sets (RTE, MRPC, SST-2, and MNLI-matched): accuracy and agreement with the plaintext prediction (95\% Wilson intervals), McNemar $p$ against plaintext, and NMAE of the last hidden state ($\text{NMAE}_L$).}
 \label{tab:glue}
 \restable{\textwidth}{glue_full}
-\end{table*}
+\end{table}
 
 \subsection{What Matters: Ablation and Attribution}
 \label{sec:eval_ablation}
@@ -471,18 +470,18 @@ Enlarging SIGMA's tables $8\times$ (\texttt{sigma\_big}: \res{SigmaBigBlockRound
 \centering
 \caption{Ablation on BERT-base ($L = 128$): primary single-change axes; full variant grid in Table~\ref{tab:ablation_full} (Appendix~\ref{app:extra}).}
 \label{tab:ablation}
-\restable{\columnwidth}{fss_ablation}
+\restable{\textwidth}{fss_ablation}
 \end{table}
 
 \paragraph{Attribution on released checkpoints.}
 Changing one config group at a time repairs every checkpoint failure (Table~\ref{tab:attr}, Appendix~\ref{app:extra}): range-extended $x^{-1/2}$ for Curl, SHAFT and CrypTen on Qwen3 (SIGMA's \texttt{float\_lut} already covers positive variances); tail-safe GeLU/SiLU on ViT/SmolLM2; tail-safe $\tanh$ on Gemma~2 ($c\tanh(x/c)$); and 64-bit comparisons on Gemma~3 (\texttt{spline} and \texttt{table}). Figure~\ref{fig:rw} summarizes layer-6 NMAE across all five checkpoints.
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{0.84\textwidth}{fig6_real_weights}
 \caption{Layer-6 NMAE across released checkpoints (real inputs, disjoint prescales; raw MAE/$\max|x|$ in Table~\ref{tab:real_weights}). Bold: $\text{NMAE} < 0.02$; dashed colorbar mark at $0.05$ marks out-of-domain failures.}
 \label{fig:rw}
-\end{figure*}
+\end{figure}
 
 \subsection{Cost}
 \label{sec:eval_cost}
@@ -501,26 +500,26 @@ Rounds and online bytes stay fixed along each sweep, so the curves trade block e
 SplineX shifts the entire 10-preset Pareto frontier down and to the left, while PriX's \texttt{step}~\cite{ugurbil2026comparison} applies the same accuracy rules to non-FSS one-hot lookups (\res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} in \res{StepVsCurlRoundsX}$\times$ its rounds).
 Figure~\ref{fig:pareto}(b) compares the same inline BERT-base block across CPU (\texttt{f64} limbs, AES-NI) and Google TPU (\texttt{int8} MXU limbs, ChaCha12): TPU accelerates 7 of 10 presets and SplineX remains fastest on both backends, whereas DPF-heavy \texttt{wave} and \texttt{sigma} spend more time on ChaCha12 tree expansion than on CPU AES-NI.
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_pareto}
 \caption{BERT-base block ($L = 128$, inline dealer) across all ten presets, extending PriX's nine presets~\cite{ugurbil2026prix} with \textbf{SplineX}: (a)~combined FSS and non-FSS CPU resolution sweeps ($2^r\times$ each table- or piece-based preset's bins or pieces; large filled markers show defaults, isolated markers have no constant-round resolution knob, and rounds/online bytes stay constant along each curve); (b)~CPU (\texttt{f64}, AES-NI) vs.\ TPU (\texttt{int8} MXU, ChaCha12) default block time, ordered fastest-first on TPU and annotated with TPU time and CPU/TPU speedup.}
 \label{fig:pareto}
-\end{figure*}
+\end{figure}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{One BERT-base block ($d = 768$, $L = 128$, 2 parties), adding \textbf{SplineX} to PriX's nine presets~\cite{ugurbil2026prix}: offline key size ($\lambda = 128$, per party) and CPU generation/staging time (\texttt{dealer.record}), alongside pre-recorded online rounds, per-party traffic, emulated CPU LAN/WAN latency, and loopback GPU latency.}
 \label{tab:cost}
 \restable{\textwidth}{fss_bert_base}
-\end{table*}
+\end{table}
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_tradeoff}
 \caption{BERT-base block ($L = 128$), showing how \textbf{SplineX} advances the Pareto frontier over PriX's nine existing presets~\cite{ugurbil2026prix}: block error against rounds (top left) and key size per party at $\lambda = 128$ (bottom left), alongside pre-recorded online latency over LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s), ordered fastest-first per link.}
 \label{fig:tradeoff}
-\end{figure*}
+\end{figure}
 
 \subsection{External Implementations: Implementation vs.\ Protocol Gains}
 \label{sec:eval_decomp}
@@ -534,12 +533,12 @@ PriX's offline part is the time its dealer takes to generate and stage the rando
 The Curl and SHAFT artifacts generate randomness inline (\texttt{TFP}) and have no online phase to time alone, so only their whole run is given.
 Where a system of a block has no offline time, the column gives the online phase for every system of that block.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Implementation $\Delta$ ($\text{Artifact}(X)/\text{PriX}(x)$) vs.\ Protocol $\Delta$ ($\text{PriX}(x)/\text{SplineX}$) against unmodified external 2PC artifacts ($>1\times$ favors the right; totals = offline + online). $^\dagger$Direct 65{,}536-entry LUT with 1-mask reuse; $^\ddagger$32-bit DMPF without $\Pi^{\text{ARS}}$; $^\S$unreused gate keys (\res{DecompFuseUnreusedKeyKB}\,KB); $^\P$includes protocol differences (per-element masks, interactive truncation, masked weights); $^*$interior MAE; $^\parallel$0-round local truncation.}
 \label{tab:decomp}
 \restable{\textwidth}{decomp_external}
-\end{table*}
+\end{table}
 
 \paragraph{SIGMA and FuseFSS (C++/CUDA vs.\ JAX/XLA).}
 On 12-layer BERT-base, batching SIGMA CPU (\texttt{sytorch})'s 12 sequential attention heads into 4D tensor ops gives \res{DecompSigmaImplRoundsX}$\times$ rounds, \res{DecompSigmaImplOnlineX}$\times$ online traffic, and \res{DecompSigmaImplCpuX}$\times$ total CPU time (\res{DecompSigmaImplCpuOfflineX}$\times$ offline, \res{DecompSigmaImplCpuOnlineX}$\times$ online) at SIGMA's published settings (\texttt{sigma\_paper}; SIGMA's CUDA \texttt{gpuMHA} kernel already batches heads to $\approx 804$ rounds, matching \texttt{sigma\_paper} and leaving the \res{DecompSigmaProtRoundsX}$\times$ protocol round factor, though \texttt{sigma.cu} logs no round counter).
@@ -565,7 +564,7 @@ In FuseFSS~\cite{fusefss2026} (\texttt{ponyyuhan/FuseFSS} @ \texttt{6f8dbbe}), f
 Additionally, \texttt{keygen\_dcf\_lt} signs leaf word $g$ inconsistently with \texttt{s\_keep.lo}, corrupting $x{=}\alpha$ cutpoints by $\approx 2^{63}$ in \res{AuditFusefssLeafCorruptPct}\% of \res{AuditFusefssLeafTrials} trials across \res{AuditFusefssLeafConfigs} widths (\res{AuditFusefssLeafFixedFailures} failures once negated). PriX shares deltas (\texttt{fusefss}) and monomials (\texttt{spline}) per element inside vector DCFs.
 
 \paragraph{SHAFT: unmasked Fourier period.}
-In SHAFT~\cite{kei2025shaft} (\texttt{andeskyl/SHAFT} @ \texttt{e7536c9}), \texttt{generate\_trig\_triple} draws $t \in [0, P)$ without reduction mod~$P$, so opening $\delta = x - t$ reveals $x$ within one period under any dealer and exactly under the default TFP provider (\res{AuditShaftAllRecovered} one of \res{AuditShaftTrials} trials on all \res{AuditShaftFunctions} activations); PriX's \texttt{shaft} samples and opens mod $P\cdot 2^f$.
+In SHAFT~\cite{kei2025shaft} (\texttt{andeskyl/SHAFT} @ \texttt{e7536c9}), the helper \texttt{generate\_trig\_triple} draws $t \in [0, P)$ without reduction mod~$P$, so opening $\delta = x - t$ reveals $x$ within one period under any dealer and exactly under the default TFP provider (\res{AuditShaftAllRecovered} one of \res{AuditShaftTrials} trials on all \res{AuditShaftFunctions} activations); PriX's \texttt{shaft} samples and opens mod $P\cdot 2^f$.
 Reproducers and patches for both issues are included in \texttt{baselines/\{fusefss,shaft\}/}, and PriX implements only the repaired constructions.
 
 %======================================================================
@@ -575,7 +574,7 @@ Reproducers and patches for both issues are included in \texttt{baselines/\{fuse
 \begin{itemize}
     \item \textbf{Semi-honest (2+1)-PC.} Protocols require a non-colluding dealer and semi-honest parties; active security~\cite{shark2025,lightshark2026} and dealer-free HE linear/nonlinear stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} are left outside SplineX (\texttt{mpc.he\_linear} covers linear layers only).
     \item \textbf{Calibrated input bounds.} Activation gates fail above $2^{12}$ ($14\times$ above Qwen3's $\res{RangeActQwenMax}$, checked on calibration data by \texttt{calibrate\_activation\_range}) and power gates saturate above $2^{16}$; outlier inputs outside the calibrated prescale bound degrade accuracy without leaking private inputs, and each prescale reveals one integer bound per layer.
-    \item \textbf{Cutoff-revealing shifts.} The \texttt{\_prob} variants use $\mathsf{TruncPr}$ (and local $\hat{x}$ shifts in \texttt{spline\_prob}/\texttt{fusefss\_prob}), revealing a random carry cutoff~\cite{santos2024curl,li2023efficient}; every preset avoids all local shifts via $\Pi^{\text{ARS}}$ (FSS) or $\Pi_{\mathsf{Trunc}}$ (non-FSS).
+    \item \textbf{Cutoff-revealing shifts.} The \texttt{\_prob} variants use $\mathsf{TruncPr}$ (and local $\hat{x}$ shifts in \texttt{spline\_prob}\slash\texttt{fusefss\_prob}), revealing a random carry cutoff~\cite{santos2024curl,li2023efficient}; every preset avoids all local shifts via $\Pi^{\text{ARS}}$ (FSS) or $\Pi_{\mathsf{Trunc}}$ (non-FSS).
     \item \textbf{Evaluation scope.} End-to-end decoder runs stop at 0.6B parameters with teacher-forced next-token metrics; multi-preset ablations and LAN/WAN links use single-host loopback emulation, and 3PC PUMA is evaluated on GLUE fidelity only.
 \end{itemize}
 
@@ -617,13 +616,14 @@ Code, drivers, and audit patches are MIT-licensed in PriX (\url{https://github.c
 \label{app:proofs}
 %======================================================================
 
-\begin{figure}[h]
+\begin{figure}[ht]
 \centering
-\fbox{%
-\begin{minipage}{0.96\columnwidth}
-\footnotesize
+\fcolorbox{boxframe}{boxbg}{%
+\begin{minipage}{0.955\textwidth}
+\vspace{3pt}
+\small
 \textbf{Functionality $\mathcal{F}_{\text{dealer}}$}
-\par\vspace{2pt}\hrule\vspace{4pt}
+\par\vspace{3pt}\hrule\vspace{5pt}
 On a command from both parties, $\mathcal{F}_{\text{dealer}}$ samples fresh randomness and sends each party its share:
 \begin{itemize}
     \item \texttt{(Triple, shape)}: $A, B \leftarrow \Zring^{\text{shape}}$, $C = AB$; shares of $A, B, C$.
@@ -631,6 +631,7 @@ On a command from both parties, $\mathcal{F}_{\text{dealer}}$ samples fresh rand
     \item \texttt{(DCF, $n$, $\beta$)}: $r \leftarrow \Zring$; shares of $r$ and $\mathsf{DCF.Gen}(r \bmod 2^n, \beta)$.
     \item \texttt{(Gate, $k$, $s_{\text{idx}}$, $s_{\text{poly}}$)}: $r \leftarrow \Zring$, $\rho = ((-r_p)^j)_{j \le d}$; shares of $r$, $\rho$ and $\mathsf{vDCF.Gen}(r_k, \rho, k)$.
 \end{itemize}
+\vspace{2pt}
 \end{minipage}%
 }
 \caption{The preprocessing functionality.}
@@ -691,68 +692,68 @@ All five non-FSS presets (\texttt{step}, \texttt{curl}, \texttt{shaft}, \texttt{
 \label{app:extra}
 %======================================================================
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Nonlinearities on 4{,}096 elements (CPU, 2 parties): rounds / online bytes per element, key bytes per element, time and MAE.}
 \label{tab:fss_primitives}
 \restable{\textwidth}{fss_primitives}
-\end{table*}
+\end{table}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Key size per layer across model configurations ($\lambda = 128$).}
 \label{tab:keysize}
 \restable{\textwidth}{fss_keysize}
-\end{table*}
+\end{table}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Full BERT-base ($L = 128$) ablation across all 36 single-change and cutoff-revealing (\texttt{\_prob}) variants.}
 \label{tab:ablation_full}
 \restable{\textwidth}{fss_ablation_full}
-\end{table*}
+\end{table}
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_trunc_prob}
 \caption{Cost of the standard truncation functionality vs.\ cutoff-revealing $\mathsf{TruncPr}$ (\texttt{\_prob}) on one BERT-base block ($L = 128$, 2 parties; Table~\ref{tab:ablation_full}): key size per party, online rounds, and pre-recorded online latency over LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s). Filled markers show each preset under standard $\Pi^{\text{ARS}}$ (FSS) or $\Pi_{\mathsf{Trunc}}$ (non-FSS), open markers its \texttt{\_prob} variant, and right-hand labels show the reduction factor or percent change. $^*$\texttt{spline\_prob} and \texttt{fusefss\_prob} also enable cutoff-revealing local shifts (\texttt{matmul\_defer\_shift}, plus coarse gate indexing in \texttt{spline\_prob}). $^\dagger$Also switches LUT indexing to $\mathsf{TruncPr}$ (\texttt{step\_prob} keeps exact indexing).}
 \label{fig:trunc_prob}
-\end{figure*}
+\end{figure}
 
-\begin{figure*}[t]
+\begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_tradeoff_prob}
 \caption{BERT-base block ($L = 128$) under cutoff-revealing $\mathsf{TruncPr}$ (\texttt{\_prob} variants of all ten presets; counterpart to Figure~\ref{fig:tradeoff}): block error against rounds and key size per party at $\lambda = 128$, alongside pre-recorded online latency over LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s), ordered fastest-first per link.}
 \label{fig:tradeoff_prob}
-\end{figure*}
+\end{figure}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Interval of input magnitudes within 1\% of exact under MPC (4 points/octave); LN cov.: min fraction over six checkpoints inside unscaled $x^{-1/2}$; softmax: max probability error $\times L$ on peaked ($\mathcal{N}(0, 3^2)$) and flat logits.}
 \label{tab:range_domains}
 \restable{\textwidth}{range_domains}
-\end{table*}
+\end{table}
 
 \begin{table}[t]
 \centering
 \caption{Official artifacts and PriX's presets on identical GLUE examples (BERT-base, $L = 64$; agreement vs.\ own plaintext prediction).}
 \label{tab:baselines}
-\restable{\columnwidth}{baselines_glue}
+\restable{0.85\textwidth}{baselines_glue}
 \end{table}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{One-change attribution on layer 6 of released checkpoints.}
 \label{tab:attr}
 \restable{\textwidth}{attribution}
-\end{table*}
+\end{table}
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Real-checkpoint layers (layer 6): error and cost per preset.}
 \label{tab:real_weights}
 \restable{\textwidth}{real_weights}
-\end{table*}
+\end{table}
 
 \subsection{Official SIGMA and FuseFSS Scalar Gates vs.\ PriX}
 \label{app:fss_artifacts}
@@ -766,11 +767,11 @@ Three design choices explain why official FuseFSS's raw scalar-gate counters loo
 
 Against official SIGMA CPU (\texttt{sytorch}) on 12-layer BERT-base ($L = 128$), \texttt{sytorch} loops sequentially over the 12 attention heads (paying per-head matmul and softmax rounds), whereas SIGMA's CUDA \texttt{gpuMHA} backend and PriX batch all heads in 4D tensor rounds.
 
-\begin{table*}[t]
+\begin{table}[t]
 \centering
 \caption{Official SIGMA C++ ($\mathbb{Z}_{2^{50}}, f{=}12$) and FuseFSS C++ scalar-gate artifacts vs.\ PriX ($\mathbb{Z}_{2^{64}}, f{=}16$) on CPU. $^\dagger$Direct 65{,}536-entry table with single-mask batch amortization. $^\ddagger$32-bit degree-2 DMPF without ARS truncation; $^*$interior MAE excluding exact piece boundaries.}
 \label{tab:baselines_fss}
 \restable{\textwidth}{baselines_fss}
-\end{table*}
+\end{table}
 
 \end{document}
