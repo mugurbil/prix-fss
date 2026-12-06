@@ -237,12 +237,14 @@ def _acct_fss_key(n, dpf_levels=0, dcf_levels=0, ring_elems=0, bit_elems=0):
     """Account for one party's FSS key size for `n` elements.
 
     - DPF: `dpf_levels` seed correction words (128 bits at lambda=128).
-    - Arithmetic DCF: `dcf_levels` seed CWs + `dcf_levels` 64-bit value CWs + 1
-      final 64-bit CW.
+    - Arithmetic DCF (3-bit early-terminated leaf):
+      `cw = max(0, dcf_levels - 3)` seed CWs + `cw` 64-bit value CWs + 8 final
+      64-bit leaf CWs.
     - `ring_elems` 64-bit shares and `bit_elems` 1-bit shares.
     """
-    seed_bits = dpf_levels + dcf_levels
-    value_bits = (dcf_levels + (1 if dcf_levels > 0 else 0)) * 64
+    dcf_cw = max(0, dcf_levels - 3) if dcf_levels > 0 else 0
+    seed_bits = dpf_levels + dcf_cw
+    value_bits = ((dcf_cw + 8) if dcf_levels > 0 else 0) * 64
     share_bits = ring_elems * 64 + bit_elems
     bits_l128 = n * (seed_bits * 128 + value_bits + share_bits)
     _acct_preproc(bits_l128, bits_l128)

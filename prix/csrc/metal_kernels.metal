@@ -374,6 +374,7 @@ kernel void chacha12_ctr_u64(
 
 constant constexpr uint32_t NONCE_PRG4 = 0x50524734u;  // "PRG4"
 constant constexpr uint32_t NONCE_LEAF = 0x4641454Cu;  // "LEAF"
+constant constexpr uint32_t NONCE_DCFL = 0x4443464Cu;  // "DCFL"
 constant constexpr uint32_t NONCE_VCF0 = 0x56434630u;  // "VCF0"
 
 struct DpfGenParams {
@@ -554,8 +555,12 @@ kernel void dcf_gen_arith_chacha(
     uint64_t t1 = 1ull;
     uint64_t V = 0ull;
 
+    uint cw_lvls = (p.nbits > 3u) ? (p.nbits - 3u) : 0u;
+    uint leaf_bits = p.nbits - cw_lvls;
+    uint64_t leaf_mask = (1ull << leaf_bits) - 1ull;
+
     uint32_t w0[16], w1[16];
-    for (uint lvl = 0; lvl < p.nbits; ++lvl) {
+    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
         uint shift = p.nbits - 1u - lvl;
         uint64_t ai = (a >> shift) & 1ull;
         chacha_fss_block(s0_lo, s0_hi, NONCE_PRG4, p.rounds, w0);
@@ -607,8 +612,15 @@ kernel void dcf_gen_arith_chacha(
         t0 = sel64(ai, t0R, t0L) ^ (t0 & t_cw_keep);
         t1 = sel64(ai, t1R, t1L) ^ (t1 & t_cw_keep);
     }
-    uint64_t neg_V = 0ull - V;
-    g_cw_out[j] = int64_t(sel64(t1, 0ull - neg_V, neg_V));
+    // 3-bit early-terminated leaf: 1 ChaCha block yields all 8 int64 words.
+    chacha_fss_block(s0_lo, s0_hi, NONCE_DCFL, p.rounds, w0);
+    chacha_fss_block(s1_lo, s1_hi, NONCE_DCFL, p.rounds, w1);
+    uint64_t a_lo = a & leaf_mask;
+    for (uint b = 0; b < 8u; ++b) {
+        uint64_t d_b = pack_u64(w0[2 * b], w0[2 * b + 1]) - pack_u64(w1[2 * b], w1[2 * b + 1]);
+        uint64_t raw_b = (uint64_t(b) < a_lo ? 1ull : 0ull) - V - d_b;
+        g_cw_out[uint64_t(b) * uint64_t(p.n) + j] = int64_t(sel64(t1, 0ull - raw_b, raw_b));
+    }
 }
 
 kernel void dcf_eval_arith_chacha(
@@ -628,8 +640,12 @@ kernel void dcf_eval_arith_chacha(
     uint64_t t = uint64_t(p.party_id & 1u);
     uint64_t acc = 0ull;
 
+    uint cw_lvls = (p.nbits > 3u) ? (p.nbits - 3u) : 0u;
+    uint leaf_bits = p.nbits - cw_lvls;
+    uint64_t leaf_mask = (1ull << leaf_bits) - 1ull;
+
     uint32_t w[16];
-    for (uint lvl = 0; lvl < p.nbits; ++lvl) {
+    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
         uint shift = p.nbits - 1u - lvl;
         uint64_t xi = (xv >> shift) & 1ull;
         chacha_fss_block(s_lo, s_hi, NONCE_PRG4, p.rounds, w);
@@ -651,7 +667,10 @@ kernel void dcf_eval_arith_chacha(
         s_hi = s_nr_hi ^ (cw_hi & m);
         t = t_nr ^ (t & t_cw);
     }
-    acc += uint64_t(g_cw[j]) & (0ull - t);
+    chacha_fss_block(s_lo, s_hi, NONCE_DCFL, p.rounds, w);
+    uint x_lo = uint(xv & leaf_mask);
+    uint64_t v_leaf = pack_u64(w[2 * x_lo], w[2 * x_lo + 1]);
+    acc += v_leaf + (uint64_t(g_cw[uint64_t(x_lo) * uint64_t(p.n) + j]) & (0ull - t));
     out[j] = int64_t((p.party_id == 1u) ? (0ull - acc) : acc);
 }
 
@@ -689,8 +708,13 @@ kernel void vdcf_gen_chacha(
         b_u[c] = uint64_t(beta[uint64_t(j) * p.p_width + c]);
     }
 
+    uint leaf_bits = (p.nbits >= 2u) ? 2u : 1u;
+    uint cw_lvls = p.nbits - leaf_bits;
+    uint n_leaves = 1u << leaf_bits;
+    uint64_t leaf_mask = uint64_t(n_leaves - 1u);
+
     uint32_t w0L[16], w0R[16], w1L[16], w1R[16];
-    for (uint lvl = 0; lvl + 1u < p.nbits; ++lvl) {
+    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
         uint shift = p.nbits - 1u - lvl;
         uint64_t ai = (a >> shift) & 1ull;
 
@@ -749,20 +773,20 @@ kernel void vdcf_gen_chacha(
         t1 = sel64(ai, t1R, t1L) ^ (t1 & t_cw_keep);
     }
 
-    // Leaf level (shift = 0)
-    chacha_fss_block(s0_lo, s0_hi, NONCE_VCF0 + 0u, p.rounds, w0L);
-    chacha_fss_block(s0_lo, s0_hi, NONCE_VCF0 + 1u, p.rounds, w0R);
-    chacha_fss_block(s1_lo, s1_hi, NONCE_VCF0 + 0u, p.rounds, w1L);
-    chacha_fss_block(s1_lo, s1_hi, NONCE_VCF0 + 1u, p.rounds, w1R);
-    uint64_t a0 = a & 1ull;
-    uint64_t g_base = uint64_t(j) * 2ull * uint64_t(p.p_width);
-    for (uint c = 0; c < p.p_width; ++c) {
-        uint64_t dL = pack_u64(w0L[6 + 2 * c], w0L[7 + 2 * c]) - pack_u64(w1L[6 + 2 * c], w1L[7 + 2 * c]);
-        uint64_t dR = pack_u64(w0R[6 + 2 * c], w0R[7 + 2 * c]) - pack_u64(w1R[6 + 2 * c], w1R[7 + 2 * c]);
-        uint64_t raw0 = ((0ull - a0) & b_u[c]) - V[c] - dL;
-        uint64_t raw1 = 0ull - V[c] - dR;
-        g_cw_out[g_base + c] = int64_t(sel64(t1, 0ull - raw0, raw0));
-        g_cw_out[g_base + p.p_width + c] = int64_t(sel64(t1, 0ull - raw1, raw1));
+    // Leaf level (2-bit / 4-way for nbits >= 2, 1-bit / 2-way for nbits == 1)
+    uint64_t a_lo = a & leaf_mask;
+    uint64_t g_base = uint64_t(j) * uint64_t(n_leaves) * uint64_t(p.p_width);
+    for (uint lb = 0; lb < n_leaves; ++lb) {
+        chacha_fss_block(s0_lo, s0_hi, NONCE_VCF0 + lb, p.rounds, w0L);
+        chacha_fss_block(s1_lo, s1_hi, NONCE_VCF0 + lb, p.rounds, w1L);
+        uint64_t lt_mask = (uint64_t(lb) < a_lo) ? ~0ull : 0ull;
+        for (uint c = 0; c < p.p_width; ++c) {
+            uint64_t d_lb = pack_u64(w0L[6 + 2 * c], w0L[7 + 2 * c]) -
+                            pack_u64(w1L[6 + 2 * c], w1L[7 + 2 * c]);
+            uint64_t raw = (lt_mask & b_u[c]) - V[c] - d_lb;
+            g_cw_out[g_base + uint64_t(lb) * uint64_t(p.p_width) + c] =
+                int64_t(sel64(t1, 0ull - raw, raw));
+        }
     }
 }
 
@@ -785,8 +809,12 @@ kernel void vdcf_eval_chacha(
     uint64_t t = uint64_t(p.party_id & 1u);
     uint64_t acc[3] = {0ull, 0ull, 0ull};
 
+    uint leaf_bits = (p.nbits >= 2u) ? 2u : 1u;
+    uint cw_lvls = p.nbits - leaf_bits;
+    uint n_leaves = 1u << leaf_bits;
+
     uint32_t w[16];
-    for (uint lvl = 0; lvl + 1u < p.nbits; ++lvl) {
+    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
         uint shift = p.nbits - 1u - lvl;
         uint32_t bi = uint32_t((xv >> shift) & 1ull);
         chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + bi, p.rounds, w);
@@ -812,10 +840,10 @@ kernel void vdcf_eval_chacha(
         t = t_ch ^ (t & t_cw);
     }
 
-    uint32_t b0 = uint32_t(xv & 1ull);
-    chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + b0, p.rounds, w);
+    uint32_t lb = uint32_t(xv & uint64_t(n_leaves - 1u));
+    chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + lb, p.rounds, w);
     uint64_t m = 0ull - t;
-    uint64_t g_off = (uint64_t(j) * 2ull + uint64_t(b0)) * uint64_t(p.p_width);
+    uint64_t g_off = (uint64_t(j) * uint64_t(n_leaves) + uint64_t(lb)) * uint64_t(p.p_width);
     uint64_t out_off = uint64_t(gid) * uint64_t(p.p_width);
     for (uint c = 0; c < p.p_width; ++c) {
         uint64_t v_leaf = pack_u64(w[6 + 2 * c], w[7 + 2 * c]);
@@ -885,8 +913,12 @@ kernel void spline_vdcf_stage(
     uint64_t t = uint64_t(p.party_id & 1u);
     uint64_t acc[3] = {0ull, 0ull, 0ull};
 
+    uint leaf_bits = (p.nbits >= 2u) ? 2u : 1u;
+    uint cw_lvls = p.nbits - leaf_bits;
+    uint n_leaves = 1u << leaf_bits;
+
     uint32_t w[16];
-    for (uint lvl = 0; lvl + 1u < p.nbits; ++lvl) {
+    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
         uint shift = p.nbits - 1u - lvl;
         uint32_t bi = uint32_t((xv >> shift) & 1ull);
         chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + bi, p.rounds, w);
@@ -912,10 +944,10 @@ kernel void spline_vdcf_stage(
         t = t_ch ^ (t & t_cw);
     }
 
-    uint32_t b0 = uint32_t(xv & 1ull);
-    chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + b0, p.rounds, w);
+    uint32_t lb = uint32_t(xv & uint64_t(n_leaves - 1u));
+    chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + lb, p.rounds, w);
     uint64_t m = 0ull - t;
-    uint64_t g_off = (uint64_t(j) * 2ull + uint64_t(b0)) * uint64_t(p.p_width);
+    uint64_t g_off = (uint64_t(j) * uint64_t(n_leaves) + uint64_t(lb)) * uint64_t(p.p_width);
     uint64_t out_off = uint64_t(gid) * uint64_t(p.p_width);
     for (uint c = 0; c < p.p_width; ++c) {
         uint64_t v_leaf = pack_u64(w[6 + 2 * c], w[7 + 2 * c]);

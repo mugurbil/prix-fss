@@ -36,6 +36,33 @@ from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
 
 _MAX_DCF_BITS = 64
+_DCF_ARITH_LEAF_BITS = 3
+_DCF_ARITH_N_LEAVES = 1 << _DCF_ARITH_LEAF_BITS
+_DCF_ARITH_LEAF_NONCE = 0x4443464C  # "DCFL"
+
+
+def dcf_arith_cw_levels(nbits: int) -> int:
+    """Number of internal tree CW levels in an arithmetic DCF key.
+
+    The bottom `min(3, nbits)` bits are folded into an 8-word leaf correction
+    table `g_cw` (1 ChaCha block / 4 AES blocks offline, 1 block online),
+    saving 3 tree levels and 16 B/elem when `nbits >= 3`.
+    """
+    return max(0, int(nbits) - _DCF_ARITH_LEAF_BITS)
+
+
+def _select8_xla(vals, idx_u32):
+    """Selects `vals[idx_u32]` from shape `(8, *rest)` without gather."""
+    b0 = (idx_u32 & jnp.uint32(1)) != jnp.uint32(0)
+    b1 = (idx_u32 & jnp.uint32(2)) != jnp.uint32(0)
+    b2 = (idx_u32 & jnp.uint32(4)) != jnp.uint32(0)
+    v01 = jnp.where(b0, vals[1], vals[0])
+    v23 = jnp.where(b0, vals[3], vals[2])
+    v45 = jnp.where(b0, vals[5], vals[4])
+    v67 = jnp.where(b0, vals[7], vals[6])
+    v03 = jnp.where(b1, v23, v01)
+    v47 = jnp.where(b1, v67, v45)
+    return jnp.where(b2, v47, v03)
 
 
 @_fss_jit(eager_aes=False)
@@ -51,6 +78,7 @@ def _dcf_gen_arith_xla_jit(
     t1 = jnp.ones_like(alpha)
     V = jnp.zeros(alpha.shape, dtype=DATATYPE)
     nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
+    d_lvls = jnp.maximum(jnp.int32(0), nb - jnp.int32(_DCF_ARITH_LEAF_BITS))
     cw_buf = jnp.zeros((_MAX_DCF_BITS, 2) + alpha.shape, dtype=jnp.uint64)
     vcw_buf = jnp.zeros((_MAX_DCF_BITS,) + alpha.shape, dtype=DATATYPE)
 
@@ -103,13 +131,33 @@ def _dcf_gen_arith_xla_jit(
         vcw_buf = vcw_buf.at[i].set(v_cw)
         return s0_next, t0_next, s1_next, t1_next, V_next, cw_buf, vcw_buf
 
-    _, _, _, t1_end, V_end, cw_buf, vcw_buf = jax.lax.fori_loop(
-        jnp.int32(0), nb, body, (s0, t0, s1, t1, V, cw_buf, vcw_buf)
+    s0_end, _, s1_end, t1_end, V_end, cw_buf, vcw_buf = jax.lax.fori_loop(
+        jnp.int32(0), d_lvls, body, (s0, t0, s1, t1, V, cw_buf, vcw_buf)
     )
+    # 3-bit early-terminated leaf: 1 ChaCha block yields all 8 int64 words.
+    s01_end = jnp.stack([_smask(s0_end, True), _smask(s1_end, True)], axis=1)
+    w = _chacha_block(
+        s01_end, _DCF_ARITH_LEAF_NONCE, _chacha_rounds(), barrier=True
+    )
+    w01 = jnp.stack(
+        [
+            jax.lax.bitcast_convert_type(_u64(w[2 * b], w[2 * b + 1]), DATATYPE)
+            for b in range(_DCF_ARITH_N_LEAVES)
+        ],
+        axis=0,
+    )
+    d_leaf = w01[:, 0] - w01[:, 1]
+    rem = (nb - d_lvls).astype(jnp.uint64)
+    leaf_mask = (jnp.uint64(1) << rem) - jnp.uint64(1)
+    a_lo = alpha & leaf_mask
+    b_idx = jnp.arange(_DCF_ARITH_N_LEAVES, dtype=jnp.uint64).reshape(
+        (_DCF_ARITH_N_LEAVES,) + (1,) * alpha.ndim
+    )
+    target = (b_idx < a_lo[None, ...]).astype(DATATYPE)
     sign_t1_end = jnp.where(
         t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1)
     )
-    g_cw = sign_t1_end * (-V_end)
+    g_cw = sign_t1_end[None, ...] * (target - V_end[None, ...] - d_leaf)
     return cw_buf, vcw_buf, g_cw
 
 
@@ -118,8 +166,8 @@ def dcf_gen_arith_jit(
 ):
     """Generates Boyle et al. (2021) arithmetic-output DCF keys for `< alpha`.
 
-    Uses payload `beta = 1` in Z_{2^64}
-    (`WaveHelloToPrivacy/experiments/include/dcf.hpp`). Returns
+    Uses payload `beta = 1` in Z_{2^64} with a 3-bit early-terminated leaf
+    (`cw_lvls = max(0, nbits - 3)`, 8-word `g_cw`). Returns
     `(cw_all, v_cw_all, g_cw)`.
     """
     nbits_i = int(nbits)
@@ -132,7 +180,7 @@ def dcf_gen_arith_jit(
         return (
             jnp.zeros((0, 2) + alpha.shape, dtype=jnp.uint64),
             jnp.zeros((0,) + alpha.shape, dtype=DATATYPE),
-            jnp.zeros(alpha.shape, dtype=DATATYPE),
+            jnp.zeros((_DCF_ARITH_N_LEAVES,) + alpha.shape, dtype=DATATYPE),
         )
     if _use_aes_fss():
         return _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits_i)
@@ -141,7 +189,8 @@ def dcf_gen_arith_jit(
     cw_buf, vcw_buf, g_cw = _dcf_gen_arith_xla_jit(
         alpha, k0_0, k1_0, np.int32(nbits_i)
     )
-    return cw_buf[:nbits_i], vcw_buf[:nbits_i], g_cw
+    cw_lvls = dcf_arith_cw_levels(nbits_i)
+    return cw_buf[:cw_lvls], vcw_buf[:cw_lvls], g_cw
 
 
 def _pad_dcf_cw(cw_all: jnp.ndarray, v_cw_all: jnp.ndarray):
@@ -238,9 +287,26 @@ def _dcf_eval_arith_xla_jit(
         )
         return st_next, acc
 
-    st_end, acc = jax.lax.fori_loop(jnp.int32(0), nb, body, (st, acc))
+    d_lvls = jnp.maximum(jnp.int32(0), nb - jnp.int32(_DCF_ARITH_LEAF_BITS))
+    st_end, acc = jax.lax.fori_loop(jnp.int32(0), d_lvls, body, (st, acc))
     t_end = st_end[0] & one
-    acc = acc + jnp.where(t_end == one, g_cw, jnp.int64(0))
+    s_end = _lane_select(st_end[0] & _SEED_MASK, st_end[1])
+    w_leaf = _chacha_block(s_end, _DCF_ARITH_LEAF_NONCE, rounds, barrier=True)
+    v_leaf_all = jnp.stack(
+        [
+            jax.lax.bitcast_convert_type(
+                _u64(w_leaf[2 * b], w_leaf[2 * b + 1]), DATATYPE
+            )
+            for b in range(_DCF_ARITH_N_LEAVES)
+        ],
+        axis=0,
+    )
+    rem32 = (nb - d_lvls).astype(jnp.uint32)
+    leaf_mask32 = (one32 << rem32) - one32
+    x_lo32_leaf = x_lo32 & leaf_mask32
+    v_leaf = _select8_xla(v_leaf_all, x_lo32_leaf)
+    g_sel = _select8_xla(g_cw, x_lo32_leaf)
+    acc = acc + v_leaf + jnp.where(t_end == one, g_sel, jnp.int64(0))
     return jnp.where(pid == 1, -acc, acc)
 
 
@@ -258,13 +324,16 @@ def dcf_eval_arith_jit(
     Returns an additive share in Z_{2^64} such that
     `share_0 + share_1 = 1{x < alpha} (mod 2^64)`.
     """
+    nbits_i = int(nbits)
+    if nbits_i == 0:
+        return jnp.zeros(x.shape, dtype=DATATYPE)
     if _use_aes_fss():
         return _dcf_eval_arith_aes_jit(
-            x, s_init, cw_all, v_cw_all, g_cw, int(party_id), int(nbits)
+            x, s_init, cw_all, v_cw_all, g_cw, int(party_id), nbits_i
         )
     if _use_metal_fss() and x.size >= metal_min_elems():
         return _metal_chacha_dcf_eval_arith_jax(
-            x, s_init, cw_all, v_cw_all, g_cw, int(party_id), int(nbits)
+            x, s_init, cw_all, v_cw_all, g_cw, int(party_id), nbits_i
         )
     cw_pad, v_cw_pad = _pad_dcf_cw(cw_all, v_cw_all)
     return _dcf_eval_arith_xla_jit(
@@ -274,7 +343,7 @@ def dcf_eval_arith_jit(
         v_cw_pad,
         g_cw,
         int(party_id),
-        np.int32(nbits),
+        np.int32(nbits_i),
     )
 
 

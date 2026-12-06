@@ -43,7 +43,10 @@ import prix.communicator as comm
 from prix.fss.fusefss import _VCF_BASE_NONCE
 from prix.fss.fusefss import VDCF_MAX_PAYLOAD
 from prix.fss.fusefss import _chacha_vdcf_child  # noqa: F401
+from prix.fss.fusefss import vdcf_cw_levels
 from prix.fss.fusefss import vdcf_gen_jit
+from prix.fss.fusefss import vdcf_leaf_bits
+from prix.fss.fusefss import vdcf_n_leaves
 from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_spline_eval_jax
@@ -104,7 +107,7 @@ def _vdcf_chacha_step(st, acc, lvl, b_i32, cw_all, v_cw_all, p: int, rounds):
     return st_next, acc_next
 
 
-def _vdcf_chacha_leaf(st, acc, x_0_32, g_cw, pid, p: int, rounds):
+def _vdcf_chacha_leaf(st, acc, x_lo_32, g_cw, pid, p: int, rounds):
     """Evaluates the leaf level of a ChaCha vDCF and applies party sign."""
     one32 = jnp.uint32(1)
     bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
@@ -112,7 +115,7 @@ def _vdcf_chacha_leaf(st, acc, x_0_32, g_cw, pid, p: int, rounds):
     t_end32 = st[0].astype(jnp.uint32) & one32
     w_leaf = _chacha_block(
         s_end,
-        jnp.uint32(_VCF_BASE_NONCE) + x_0_32,
+        jnp.uint32(_VCF_BASE_NONCE) + x_lo_32,
         rounds,
         barrier=True,
         word_slice=slice(6, 6 + 2 * p),
@@ -121,11 +124,18 @@ def _vdcf_chacha_leaf(st, acc, x_0_32, g_cw, pid, p: int, rounds):
         [bc(_u64(w_leaf[2 * j], w_leaf[2 * j + 1])) for j in range(p)],
         axis=-1,
     )
-    g_b = jnp.where(
-        (x_0_32 == one32)[:, :, None],
-        g_cw[None, :, 1, :],
-        g_cw[None, :, 0, :],
-    )
+    if int(g_cw.shape[1]) == 4:
+        b0 = ((x_lo_32 & one32) == one32)[:, :, None]
+        b1 = ((x_lo_32 & jnp.uint32(2)) != jnp.uint32(0))[:, :, None]
+        g01 = jnp.where(b0, g_cw[None, :, 1, :], g_cw[None, :, 0, :])
+        g23 = jnp.where(b0, g_cw[None, :, 3, :], g_cw[None, :, 2, :])
+        g_b = jnp.where(b1, g23, g01)
+    else:
+        g_b = jnp.where(
+            (x_lo_32 == one32)[:, :, None],
+            g_cw[None, :, 1, :],
+            g_cw[None, :, 0, :],
+        )
     on = (t_end32 == one32)[:, :, None]
     out = acc + (v_leaf + jnp.where(on, g_b, jnp.int64(0)))
     return jnp.where(pid == 1, -out, out)
@@ -152,15 +162,16 @@ def spline_prefix_plan(
     arrays `(v0_lo, rest_stages, (q_rem, q_noborrow, q_borrow))` or `None`.
     """
     nb = int(nbits)
+    cw_lvls = vdcf_cw_levels(nb)
     starts_np = np.asarray(starts, dtype=np.uint64)
     if nb < 64:
         starts_np = starts_np & np.uint64((1 << nb) - 1)
     m = int(starts_np.shape[0])
-    if nb < 4 or m < 4 or max_stages < 1:
+    if cw_lvls < 3 or m < 4 or max_stages < 1:
         return (), None
 
     v_by_l = {}
-    for lvl in range(1, nb):
+    for lvl in range(1, cw_lvls + 1):
         shift = nb - lvl
         mask_l = np.uint64((1 << lvl) - 1)
         mask_s = np.uint64((1 << shift) - 1)
@@ -179,7 +190,7 @@ def spline_prefix_plan(
         return (), None
 
     cand_ls = sorted(v_by_l)
-    best_cost = float(m * nb)
+    best_cost = float(m * (cw_lvls + 1))
     best_ls = ()
     dp = {0: (0.0, ())}
     for _ in range(int(max_stages)):
@@ -200,7 +211,7 @@ def spline_prefix_plan(
                     best_here = (cand_c, path + (lvl,))
             if best_here is not None:
                 new_dp[lvl] = best_here
-                total = best_here[0] + (nb - lvl) * m + gather_cost * m
+                total = best_here[0] + (cw_lvls + 1 - lvl) * m + gather_cost * m
                 if total < best_cost:
                     best_cost = total
                     best_ls = best_here[1]
@@ -332,10 +343,15 @@ def _vdcf_eval_prefix(
 
     mask_all = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
     z = (xk[None, :] - starts[:, None]) & mask_all
-    if l_prev < nbits - 1:
-        st, acc = _walk_bits(st, acc, l_prev, nbits - 1, z >> one)
+    leaf_bits = vdcf_leaf_bits(nbits)
+    cw_lvls = nbits - leaf_bits
+    leaf_mask32 = jnp.uint32((1 << leaf_bits) - 1)
+    if l_prev < cw_lvls:
+        st, acc = _walk_bits(
+            st, acc, l_prev, cw_lvls, z >> jnp.uint64(leaf_bits)
+        )
     return _vdcf_chacha_leaf(
-        st, acc, z.astype(jnp.uint32) & one32, g_cw, pid, p, rounds
+        st, acc, z.astype(jnp.uint32) & leaf_mask32, g_cw, pid, p, rounds
     )
 
 
@@ -386,9 +402,12 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
             carry[0], carry[1], lvl, b_i32, cw_all, v_cw_all, p, rounds
         )
 
+    leaf_bits = vdcf_leaf_bits(nbits)
+    cw_lvls = nbits - leaf_bits
+    leaf_mask32 = jnp.uint32((1 << leaf_bits) - 1)
     l_top = (
-        min(nbits - 1, min(7, (r_queries // 2).bit_length() - 1))
-        if (r_queries >= 16 and nbits >= 4)
+        min(cw_lvls, min(7, (r_queries // 2).bit_length() - 1))
+        if (r_queries >= 16 and cw_lvls >= 3)
         else 0
     )
     t0_bit = pid.astype(jnp.uint64) & one
@@ -431,16 +450,16 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         st = _lane_select(s0_lo, s0_hi)
         acc = jnp.zeros((r_queries, n_elems, p), dtype=DATATYPE)
 
-    if l_top < nbits - 1:
+    if l_top < cw_lvls:
 
         def low_body(i, carry):
             shift32 = nb_m1 - i.astype(jnp.uint32)
             x_i32 = _bit_at_u32(x_lo32, x_hi32, shift32)
             return _vdcf_step(i, carry, x_i32)
 
-        st, acc = jax.lax.fori_loop(l_top, nbits - 1, low_body, (st, acc))
+        st, acc = jax.lax.fori_loop(l_top, cw_lvls, low_body, (st, acc))
 
-    out = _vdcf_chacha_leaf(st, acc, x_lo32 & one32, g_cw, pid, p, rounds)
+    out = _vdcf_chacha_leaf(st, acc, x_lo32 & leaf_mask32, g_cw, pid, p, rounds)
     return out if is_2d else out.reshape(x.shape[0], p)
 
 
@@ -1406,11 +1425,14 @@ def valid_upper_bound(fcfg, precision_bits):
 def spline_key_bits(n, p, nbits):
     """One party's key size in bits for `n` gates (128-bit seeds).
 
-    One vector DCF of `nbits - 1` internal levels, 2 leaf value CWs,
-    plus shares of the input mask and of `rho`; independent of the
-    interval count.
+    One vector DCF of `cw_lvls = vdcf_cw_levels(nbits)` internal levels and
+    `n_leaves = vdcf_n_leaves(nbits)` leaf value CWs (2-bit / 4-way leaf for
+    `nbits >= 2`, 1-bit / 2-way for `nbits == 1`), plus shares of the input
+    mask and of `rho`; independent of the interval count.
     """
-    per_dcf = (nbits - 1) * 128 + (nbits + 1) * p * 64
+    cw_lvls = vdcf_cw_levels(nbits)
+    n_leaves = vdcf_n_leaves(nbits)
+    per_dcf = cw_lvls * 128 + (cw_lvls + n_leaves) * p * 64
     return n * (per_dcf + (1 + p) * 64)
 
 

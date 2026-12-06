@@ -631,15 +631,17 @@ def _aes128_dpf_eval_lt_jax(
 def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
+    cw_lvls = max(0, int(nbits) - 3)
+    n_leaves = 8
 
     def _cb(a_np, k0_np, k1_np):
         lib = _require_aes()
         a = _c_u64(a_np, (n,))
         k0 = _c_u64(k0_np, (2, n))
         k1 = _c_u64(k1_np, (2, n))
-        cw = np.empty((nbits, 2, n), dtype=np.uint64)
-        vcw = np.empty((nbits, n), dtype=np.int64)
-        gcw = np.empty((n,), dtype=np.int64)
+        cw = np.empty((cw_lvls, 2, n), dtype=np.uint64)
+        vcw = np.empty((cw_lvls, n), dtype=np.int64)
+        gcw = np.empty((n_leaves, n), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
         check_aes_rc(
@@ -647,8 +649,8 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
                 a.ctypes.data_as(u64_p),
                 k0.ctypes.data_as(u64_p),
                 k1.ctypes.data_as(u64_p),
-                cw.ctypes.data_as(u64_p),
-                vcw.ctypes.data_as(i64_p),
+                cw.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gcw.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
                 ctypes.c_int(nbits),
@@ -656,16 +658,16 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
             "prix_aes128_dcf_gen_arith",
         )
         return (
-            cw.reshape((nbits, 2) + rest),
-            vcw.reshape((nbits,) + rest),
-            gcw.reshape(rest),
+            cw.reshape((cw_lvls, 2) + rest),
+            vcw.reshape((cw_lvls,) + rest),
+            gcw.reshape((n_leaves,) + rest),
         )
 
     if not isinstance(alpha, jax.core.Tracer):
         return _aes_out(_cb(alpha, k0_0, k1_0), alpha)
-    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
-    sh_vcw = jax.ShapeDtypeStruct((nbits,) + rest, DATATYPE)
-    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest, DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct((n_leaves,) + rest, DATATYPE)
     return jax.pure_callback(
         _cb,
         (sh_cw, sh_vcw, sh_gcw),
@@ -681,15 +683,17 @@ def _aes128_dcf_eval_arith_jax(
 ):
     rest = x.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
+    cw_lvls = max(0, int(nbits) - 3)
+    n_leaves = 8
 
     def _cb(x_np, s_np, cw_np, vcw_np, gcw_np, pid_np):
         lib = _require_aes()
         pid_i = int(np.asarray(pid_np).item())
         xc = _c_u64(x_np, (n,))
         sc = _c_u64(s_np, (2, n))
-        cwc = _c_u64(cw_np, (nbits, 2, n))
-        vcwc = _c_i64(vcw_np, (nbits, n))
-        gcwc = _c_i64(gcw_np, (n,))
+        cwc = _c_u64(cw_np, (cw_lvls, 2, n))
+        vcwc = _c_i64(vcw_np, (cw_lvls, n))
+        gcwc = _c_i64(gcw_np, (n_leaves, n))
         out = np.empty((n,), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
@@ -697,8 +701,8 @@ def _aes128_dcf_eval_arith_jax(
             lib.prix_aes128_dcf_eval_arith(
                 xc.ctypes.data_as(u64_p),
                 sc.ctypes.data_as(u64_p),
-                cwc.ctypes.data_as(u64_p),
-                vcwc.ctypes.data_as(i64_p),
+                cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gcwc.ctypes.data_as(i64_p),
                 out.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
@@ -732,7 +736,9 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
     p = int(beta.shape[-1])
-    cw_lvls = nbits - 1
+    leaf_bits = 2 if int(nbits) >= 2 else 1
+    cw_lvls = int(nbits) - leaf_bits
+    n_leaves = 1 << leaf_bits
 
     def _cb(a_np, b_np, k0_np, k1_np):
         lib = _require_aes()
@@ -742,7 +748,7 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
         k1 = _c_u64(k1_np, (2, n))
         cw = np.empty((cw_lvls, 2, n), dtype=np.uint64)
         vcw = np.empty((cw_lvls, n, p), dtype=np.int64)
-        gcw = np.empty((n, 2, p), dtype=np.int64)
+        gcw = np.empty((n, n_leaves, p), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
         check_aes_rc(
@@ -763,14 +769,14 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
         return (
             cw.reshape((cw_lvls, 2) + rest),
             vcw.reshape((cw_lvls,) + rest + (p,)),
-            gcw.reshape(rest + (2, p)),
+            gcw.reshape(rest + (n_leaves, p)),
         )
 
     if not isinstance(alpha, jax.core.Tracer):
         return _aes_out(_cb(alpha, beta, k0_0, k1_0), alpha)
     sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
     sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest + (p,), DATATYPE)
-    sh_gcw = jax.ShapeDtypeStruct(rest + (2, p), DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest + (n_leaves, p), DATATYPE)
     return jax.pure_callback(
         _cb,
         (sh_cw, sh_vcw, sh_gcw),
@@ -786,7 +792,9 @@ def _aes128_vdcf_eval_jax(
     x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
 ):
     p = int(g_cw.shape[-1])
-    cw_lvls = nbits - 1
+    leaf_bits = 2 if int(nbits) >= 2 else 1
+    cw_lvls = int(nbits) - leaf_bits
+    n_leaves = 1 << leaf_bits
     if x.ndim == 2:
         m_queries, n_elems = int(x.shape[0]), int(x.shape[1])
         is_2d = True
@@ -806,7 +814,7 @@ def _aes128_vdcf_eval_jax(
         sc = _c_u64(s_np, (2, n_elems))
         cwc = _c_u64(cw_np, (cw_lvls, 2, n_elems))
         vcwc = _c_i64(vcw_np, (cw_lvls, n_elems, p))
-        gc = _c_i64(g_np, (n_elems, 2, p))
+        gc = _c_i64(g_np, (n_elems, n_leaves, p))
         out = np.empty((m_queries, n_elems, p), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
@@ -870,7 +878,9 @@ def _aes128_spline_eval_jax(
     n_elems = int(x_hat.shape[0])
     m_starts = int(starts.shape[0])
     p = int(rho_sh.shape[-1])
-    cw_lvls = nbits - 1
+    leaf_bits = 2 if int(nbits) >= 2 else 1
+    cw_lvls = int(nbits) - leaf_bits
+    n_leaves = 1 << leaf_bits
 
     if n_elems == 0:
         return jnp.zeros_like(x_hat)
@@ -896,7 +906,7 @@ def _aes128_spline_eval_jax(
         s = _c_u64(s_np, (2, n_elems))
         cw = _c_u64(cw_np, (cw_lvls, 2, n_elems))
         vcw = _c_i64(vcw_np, (cw_lvls, n_elems, p))
-        gc = _c_i64(g_np, (n_elems, 2, p))
+        gc = _c_i64(g_np, (n_elems, n_leaves, p))
         st = _c_u64(st_np, (m_starts,))
         w = _c_i64(w_np, (m_starts, p, p))
         w_lo = _c_i64(wlo_np, (m_starts, p, p))
@@ -1318,6 +1328,8 @@ def _metal_chacha_dpf_eval_lt_jax(
 def _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
+    cw_lvls = max(0, int(nbits) - 3)
+    n_leaves = 8
     rounds = _chacha_rounds()
 
     def _cb(a_np, k0_np, k1_np):
@@ -1325,9 +1337,9 @@ def _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
         a = _c_u64(a_np, (n,))
         k0 = _c_u64(k0_np, (2, n))
         k1 = _c_u64(k1_np, (2, n))
-        cw = np.empty((nbits, 2, n), dtype=np.uint64)
-        vcw = np.empty((nbits, n), dtype=np.int64)
-        gcw = np.empty((n,), dtype=np.int64)
+        cw = np.empty((cw_lvls, 2, n), dtype=np.uint64)
+        vcw = np.empty((cw_lvls, n), dtype=np.int64)
+        gcw = np.empty((n_leaves, n), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
         check_metal_rc(
@@ -1335,8 +1347,8 @@ def _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
                 a.ctypes.data_as(u64_p),
                 k0.ctypes.data_as(u64_p),
                 k1.ctypes.data_as(u64_p),
-                cw.ctypes.data_as(u64_p),
-                vcw.ctypes.data_as(i64_p),
+                cw.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gcw.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
                 ctypes.c_int(nbits),
@@ -1345,16 +1357,16 @@ def _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
             "prix_metal_chacha_dcf_gen_arith",
         )
         return (
-            cw.reshape((nbits, 2) + rest),
-            vcw.reshape((nbits,) + rest),
-            gcw.reshape(rest),
+            cw.reshape((cw_lvls, 2) + rest),
+            vcw.reshape((cw_lvls,) + rest),
+            gcw.reshape((n_leaves,) + rest),
         )
 
     if not any(isinstance(v, jax.core.Tracer) for v in (alpha, k0_0, k1_0)):
         return _aes_out(_cb(alpha, k0_0, k1_0), alpha)
-    sh_cw = jax.ShapeDtypeStruct((nbits, 2) + rest, jnp.uint64)
-    sh_vcw = jax.ShapeDtypeStruct((nbits,) + rest, DATATYPE)
-    sh_gcw = jax.ShapeDtypeStruct(rest, DATATYPE)
+    sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
+    sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest, DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct((n_leaves,) + rest, DATATYPE)
     return jax.pure_callback(
         _cb,
         (sh_cw, sh_vcw, sh_gcw),
@@ -1370,6 +1382,8 @@ def _metal_chacha_dcf_eval_arith_jax(
 ):
     rest = x.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
+    cw_lvls = max(0, int(nbits) - 3)
+    n_leaves = 8
     rounds = _chacha_rounds()
 
     def _cb(x_np, s_np, cw_np, vcw_np, gcw_np, pid_np):
@@ -1377,9 +1391,9 @@ def _metal_chacha_dcf_eval_arith_jax(
         pid_i = int(np.asarray(pid_np).item())
         xc = _c_u64(x_np, (n,))
         sc = _c_u64(s_np, (2, n))
-        cwc = _c_u64(cw_np, (nbits, 2, n))
-        vcwc = _c_i64(vcw_np, (nbits, n))
-        gcwc = _c_i64(gcw_np, (n,))
+        cwc = _c_u64(cw_np, (cw_lvls, 2, n))
+        vcwc = _c_i64(vcw_np, (cw_lvls, n))
+        gcwc = _c_i64(gcw_np, (n_leaves, n))
         out = np.empty((n,), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
@@ -1387,8 +1401,8 @@ def _metal_chacha_dcf_eval_arith_jax(
             lib.prix_metal_chacha_dcf_eval_arith(
                 xc.ctypes.data_as(u64_p),
                 sc.ctypes.data_as(u64_p),
-                cwc.ctypes.data_as(u64_p),
-                vcwc.ctypes.data_as(i64_p),
+                cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
+                vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gcwc.ctypes.data_as(i64_p),
                 out.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
@@ -1423,7 +1437,9 @@ def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
     p = int(beta.shape[-1])
-    cw_lvls = nbits - 1
+    leaf_bits = 2 if int(nbits) >= 2 else 1
+    cw_lvls = int(nbits) - leaf_bits
+    n_leaves = 1 << leaf_bits
     rounds = _chacha_rounds()
 
     def _cb(a_np, b_np, k0_np, k1_np):
@@ -1434,7 +1450,7 @@ def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
         k1 = _c_u64(k1_np, (2, n))
         cw = np.empty((cw_lvls, 2, n), dtype=np.uint64)
         vcw = np.empty((cw_lvls, n, p), dtype=np.int64)
-        gcw = np.empty((n, 2, p), dtype=np.int64)
+        gcw = np.empty((n, n_leaves, p), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
         check_metal_rc(
@@ -1456,7 +1472,7 @@ def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
         return (
             cw.reshape((cw_lvls, 2) + rest),
             vcw.reshape((cw_lvls,) + rest + (p,)),
-            gcw.reshape(rest + (2, p)),
+            gcw.reshape(rest + (n_leaves, p)),
         )
 
     if not any(
@@ -1465,7 +1481,7 @@ def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
         return _aes_out(_cb(alpha, beta, k0_0, k1_0), alpha)
     sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
     sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest + (p,), DATATYPE)
-    sh_gcw = jax.ShapeDtypeStruct(rest + (2, p), DATATYPE)
+    sh_gcw = jax.ShapeDtypeStruct(rest + (n_leaves, p), DATATYPE)
     return jax.pure_callback(
         _cb,
         (sh_cw, sh_vcw, sh_gcw),
@@ -1481,7 +1497,9 @@ def _metal_chacha_vdcf_eval_jax(
     x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
 ):
     p = int(g_cw.shape[-1])
-    cw_lvls = nbits - 1
+    leaf_bits = 2 if int(nbits) >= 2 else 1
+    cw_lvls = int(nbits) - leaf_bits
+    n_leaves = 1 << leaf_bits
     rounds = _chacha_rounds()
     if x.ndim == 2:
         m_queries, n_elems = int(x.shape[0]), int(x.shape[1])
@@ -1501,7 +1519,7 @@ def _metal_chacha_vdcf_eval_jax(
         sc = _c_u64(s_np, (2, n_elems))
         cwc = _c_u64(cw_np, (cw_lvls, 2, n_elems))
         vcwc = _c_i64(vcw_np, (cw_lvls, n_elems, p))
-        gc = _c_i64(g_np, (n_elems, 2, p))
+        gc = _c_i64(g_np, (n_elems, n_leaves, p))
         out = np.empty((m_queries, n_elems, p), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
@@ -1564,7 +1582,9 @@ def _metal_chacha_spline_eval_jax(
     n_elems = int(x_hat.shape[0])
     m_starts = int(starts.shape[0])
     p = int(rho_sh.shape[-1])
-    cw_lvls = nbits - 1
+    leaf_bits = 2 if int(nbits) >= 2 else 1
+    cw_lvls = int(nbits) - leaf_bits
+    n_leaves = 1 << leaf_bits
     rounds = _chacha_rounds()
 
     if n_elems == 0:
@@ -1591,7 +1611,7 @@ def _metal_chacha_spline_eval_jax(
         s = _c_u64(s_np, (2, n_elems))
         cw = _c_u64(cw_np, (cw_lvls, 2, n_elems))
         vcw = _c_i64(vcw_np, (cw_lvls, n_elems, p))
-        gc = _c_i64(g_np, (n_elems, 2, p))
+        gc = _c_i64(g_np, (n_elems, n_leaves, p))
         st = _c_u64(st_np, (m_starts,))
         w = _c_i64(w_np, (m_starts, p, p))
         w_lo = _c_i64(wlo_np, (m_starts, p, p))

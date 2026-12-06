@@ -1232,9 +1232,11 @@ class TestSplineKeyMasking(unittest.TestCase):
             r, k0, k1_alt, nbits, p
         )
         # One DCF per element, whatever the interval count.
-        self.assertEqual(cw.shape, (nbits - 1, 2, n))
-        self.assertEqual(v_cw.shape, (nbits - 1, n, p))
-        self.assertEqual(g_cw.shape, (n, 2, p))
+        cw_lvls = fss_spline.vdcf_cw_levels(nbits)
+        n_leaves = fss_spline.vdcf_n_leaves(nbits)
+        self.assertEqual(cw.shape, (cw_lvls, 2, n))
+        self.assertEqual(v_cw.shape, (cw_lvls, n, p))
+        self.assertEqual(g_cw.shape, (n, n_leaves, p))
 
         # Every 64-bit word of party 0's view other than its own seed changes
         # with party 1's seed (an accidental match has probability 2^-64).
@@ -2559,7 +2561,9 @@ class TestSplinePrefixPlan(unittest.TestCase):
                 )
                 self.assertTrue(levels)
                 if nbits == 12:
-                    self.assertEqual(levels[-1], nbits - 1)
+                    self.assertEqual(
+                        levels[-1], fss_spline.vdcf_cw_levels(nbits)
+                    )
                 tables = jax.tree.map(jnp.asarray, tables_np)
                 n = 32
                 xk = np.concatenate(
@@ -2627,6 +2631,354 @@ class TestSplinePrefixPlan(unittest.TestCase):
         np.testing.assert_allclose(
             is_out, 1.0 / np.sqrt(x_pos), rtol=1e-4, atol=1e-3
         )
+
+
+class TestEarlyTermAndVaesParity(unittest.TestCase):
+    """Regression tests for early-terminated DCF/vDCF leaves and VAES parity."""
+
+    def test_dcf_arith_early_term_all_nbits_and_vaes_parity(self):
+        from prix.fss import truncation as trunc
+        from prix.runtime import csrc_loader
+
+        rng = np.random.default_rng(77)
+        lib = csrc_loader._get_aes_lib()
+        has_vaes = bool(lib is not None and lib.prix_aes_vaes())
+        for nbits in (1, 2, 3, 4, 8, 16, 30, 48, 64):
+            mask = (1 << nbits) - 1 if nbits < 64 else (1 << 64) - 1
+            for n in (1, 7, 16, 17, 65):
+                alpha_np = rng.integers(
+                    0, 1 << 63, size=n, dtype=np.uint64
+                ) & np.uint64(mask)
+                x_np = rng.integers(
+                    0, 1 << 63, size=n, dtype=np.uint64
+                ) & np.uint64(mask)
+                if nbits == 64 and n >= 4:
+                    alpha_np[0] = np.uint64(0)
+                    x_np[0] = np.uint64(0)
+                    alpha_np[1] |= np.uint64(1 << 63)
+                    x_np[2] |= np.uint64(1 << 63)
+                elif n >= 3:
+                    x_np[0] = alpha_np[0]
+                    x_np[1] = np.uint64((int(alpha_np[1]) - 1) & mask)
+                    x_np[2] = np.uint64((int(alpha_np[2]) + 1) & mask)
+                expected = (x_np < alpha_np).astype(np.int64)
+                k0 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                )
+                k1 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                )
+                alpha_j = jnp.asarray(alpha_np)
+                x_j = jnp.asarray(x_np)
+                cw_lvls = trunc.dcf_arith_cw_levels(nbits)
+
+                for prg in ("aes128-ni", "chacha12"):
+                    with prix.cfg.temp_override({"mpc.fss_prg": prg}):
+                        cw, vcw, gcw = trunc.dcf_gen_arith_jit(
+                            alpha_j, k0, k1, nbits
+                        )
+                        self.assertEqual(cw.shape, (cw_lvls, 2, n))
+                        self.assertEqual(vcw.shape, (cw_lvls, n))
+                        self.assertEqual(gcw.shape, (8, n))
+                        y0 = trunc.dcf_eval_arith_jit(
+                            x_j, k0, cw, vcw, gcw, 0, nbits
+                        )
+                        y1 = trunc.dcf_eval_arith_jit(
+                            x_j, k1, cw, vcw, gcw, 1, nbits
+                        )
+                        got = (np.asarray(y0) + np.asarray(y1)).astype(np.int64)
+                        np.testing.assert_array_equal(
+                            got,
+                            expected,
+                            err_msg=f"{prg} dcf_arith nbits={nbits} n={n}",
+                        )
+                        if prg == "aes128-ni" and has_vaes:
+                            try:
+                                lib.prix_aes_set_vaes(0)
+                                y0_nv = trunc.dcf_eval_arith_jit(
+                                    x_j, k0, cw, vcw, gcw, 0, nbits
+                                )
+                                y1_nv = trunc.dcf_eval_arith_jit(
+                                    x_j, k1, cw, vcw, gcw, 1, nbits
+                                )
+                            finally:
+                                lib.prix_aes_set_vaes(-1)
+                            np.testing.assert_array_equal(
+                                np.asarray(y0),
+                                np.asarray(y0_nv),
+                                err_msg=f"VAES/AES-NI p0 nbits={nbits} n={n}",
+                            )
+                            np.testing.assert_array_equal(
+                                np.asarray(y1),
+                                np.asarray(y1_nv),
+                                err_msg=f"VAES/AES-NI p1 nbits={nbits} n={n}",
+                            )
+
+    def test_vdcf_early_term_and_spline_vaes_parity(self):
+        from prix.fss import fusefss
+        from prix.fss import spline as fss_spline
+        from prix.runtime import csrc_loader
+
+        rng = np.random.default_rng(88)
+        lib = csrc_loader._get_aes_lib()
+        has_vaes = bool(lib is not None and lib.prix_aes_vaes())
+
+        for nbits in (1, 2, 3, 4, 12, 29):
+            mask = (1 << nbits) - 1
+            cw_lvls = fusefss.vdcf_cw_levels(nbits)
+            n_leaves = fusefss.vdcf_n_leaves(nbits)
+            for p in (1, 2, 3):
+                n = 19
+                alpha_np = rng.integers(
+                    0, 1 << 63, size=n, dtype=np.uint64
+                ) & np.uint64(mask)
+                beta_np = rng.integers(
+                    -(1 << 50), 1 << 50, size=(n, p), dtype=np.int64
+                )
+                x_np = rng.integers(
+                    0, 1 << 63, size=(3, n), dtype=np.uint64
+                ) & np.uint64(mask)
+                x_np[0] = alpha_np
+                x_np[1] = ((alpha_np.astype(object) - 1) & mask).astype(
+                    np.uint64
+                )
+                expected = (x_np < alpha_np[None, :])[:, :, None].astype(
+                    np.int64
+                ) * beta_np[None, :, :]
+                k0 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                )
+                k1 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                )
+                for prg in ("aes128-ni", "chacha12"):
+                    with prix.cfg.temp_override({"mpc.fss_prg": prg}):
+                        cw, vcw, gcw = fusefss.vdcf_gen_jit(
+                            jnp.asarray(alpha_np),
+                            jnp.asarray(beta_np),
+                            k0,
+                            k1,
+                            nbits,
+                        )
+                        self.assertEqual(cw.shape, (cw_lvls, 2, n))
+                        self.assertEqual(vcw.shape, (cw_lvls, n, p))
+                        self.assertEqual(gcw.shape, (n, n_leaves, p))
+                        # 2D queries via spline.vdcf_eval_jit
+                        y0 = fss_spline.vdcf_eval_jit(
+                            jnp.asarray(x_np), k0, cw, vcw, gcw, 0, nbits
+                        )
+                        y1 = fss_spline.vdcf_eval_jit(
+                            jnp.asarray(x_np), k1, cw, vcw, gcw, 1, nbits
+                        )
+                        got = (np.asarray(y0) + np.asarray(y1)).astype(np.int64)
+                        np.testing.assert_array_equal(
+                            got,
+                            expected,
+                            err_msg=f"{prg} vdcf 2d nbits={nbits} p={p}",
+                        )
+                        # 1D queries via fusefss.vdcf_eval_jit
+                        y0_1d = fusefss.vdcf_eval_jit(
+                            jnp.asarray(x_np[2]), k0, cw, vcw, gcw, 0, nbits
+                        )
+                        y1_1d = fusefss.vdcf_eval_jit(
+                            jnp.asarray(x_np[2]), k1, cw, vcw, gcw, 1, nbits
+                        )
+                        got_1d = (np.asarray(y0_1d) + np.asarray(y1_1d)).astype(
+                            np.int64
+                        )
+                        np.testing.assert_array_equal(
+                            got_1d,
+                            expected[2],
+                            err_msg=f"{prg} vdcf 1d nbits={nbits} p={p}",
+                        )
+
+        if has_vaes:
+            # Verify specialized p==2 spline_eval_jit + dpf_eval_lt_et
+            # produce bit-identical shares under VAES vs AES-NI.
+            from prix.fss import comparisons as cmp_mod
+
+            with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+                # Cover both well-separated starts (ne == m_starts, hitting
+                # spline_p2_bottom_vaes across 16/12/4 SIMD tails) and
+                # duplicate/close starts (ne < m_starts fallback).
+                spline_cases = (
+                    (0, 29, 26, False),
+                    (0, 29, 26, True),
+                    (12, 16, 12, False),
+                    (12, 16, 12, True),
+                    (0, 12, 1, False),
+                    (0, 12, 5, False),
+                    (0, 12, 9, False),
+                    (0, 12, 13, False),
+                    (0, 12, 61, False),
+                    (0, 64, 64, False),
+                )
+                for poly_shift, nbits, m, dup_starts in spline_cases:
+                    mask = (1 << nbits) - 1 if nbits < 64 else (1 << 64) - 1
+                    if dup_starts:
+                        starts = np.sort(
+                            rng.integers(0, 1 << nbits, size=m, dtype=np.uint64)
+                        )
+                        starts[1] = starts[0]
+                        starts[2] = (starts[0] + np.uint64(1)) & np.uint64(mask)
+                    else:
+                        step = max(4, (1 << min(nbits, 20)) // max(m + 1, 2))
+                        starts = np.arange(m, dtype=np.uint64) * np.uint64(step)
+                    p = 2
+                    W = rng.integers(
+                        -(1 << 30), 1 << 30, size=(m, p, p), dtype=np.int64
+                    )
+                    W_lo = rng.integers(
+                        -(1 << 30), 1 << 30, size=(m, p, p), dtype=np.int64
+                    )
+                    W_hi = rng.integers(
+                        -(1 << 30), 1 << 30, size=(m, p, p), dtype=np.int64
+                    )
+                    a_last = rng.integers(
+                        -(1 << 30), 1 << 30, size=(p, p), dtype=np.int64
+                    )
+                    n_list = (1, 7, 8, 9, 65) if m == 26 else (1, 9, 17)
+                    for n in n_list:
+                        r = jnp.asarray(
+                            rng.integers(
+                                -(1 << 62), 1 << 62, size=n, dtype=np.int64
+                            )
+                        )
+                        xh = jnp.asarray(
+                            rng.integers(
+                                -(1 << 62), 1 << 62, size=n, dtype=np.int64
+                            )
+                        )
+                        k0 = jnp.asarray(
+                            rng.integers(
+                                0, 1 << 63, size=(2, n), dtype=np.uint64
+                            )
+                        )
+                        k1 = jnp.asarray(
+                            rng.integers(
+                                0, 1 << 63, size=(2, n), dtype=np.uint64
+                            )
+                        )
+                        rho, cw, vcw, gcw = fss_spline.spline_gen_jit(
+                            r, k0, k1, nbits, p
+                        )
+                        z = jnp.asarray(
+                            rng.integers(
+                                -(1 << 62),
+                                1 << 62,
+                                size=rho.shape,
+                                dtype=np.int64,
+                            )
+                        )
+                        poly_nbits = 20 if poly_shift > 0 else 64
+                        for pid, rho_p, k_p in (
+                            (0, rho - z, k0),
+                            (1, z, k1),
+                        ):
+                            y_v = fss_spline.spline_eval_jit(
+                                xh,
+                                rho_p,
+                                k_p,
+                                cw,
+                                vcw,
+                                gcw,
+                                jnp.asarray(starts),
+                                jnp.asarray(W),
+                                jnp.asarray(a_last),
+                                pid,
+                                nbits,
+                                0,
+                                jnp.asarray(W_lo),
+                                jnp.asarray(W_hi),
+                                poly_shift,
+                                poly_nbits,
+                            )
+                            try:
+                                lib.prix_aes_set_vaes(0)
+                                y_nv = fss_spline.spline_eval_jit(
+                                    xh,
+                                    rho_p,
+                                    k_p,
+                                    cw,
+                                    vcw,
+                                    gcw,
+                                    jnp.asarray(starts),
+                                    jnp.asarray(W),
+                                    jnp.asarray(a_last),
+                                    pid,
+                                    nbits,
+                                    0,
+                                    jnp.asarray(W_lo),
+                                    jnp.asarray(W_hi),
+                                    poly_shift,
+                                    poly_nbits,
+                                )
+                            finally:
+                                lib.prix_aes_set_vaes(-1)
+                            np.testing.assert_array_equal(
+                                np.asarray(y_v),
+                                np.asarray(y_nv),
+                                err_msg=(
+                                    f"spline VAES/AES-NI nbits={nbits} m={m} "
+                                    f"dup={dup_starts} ps={poly_shift} "
+                                    f"n={n} pid={pid}"
+                                ),
+                            )
+
+                for nbits in (8, 12, 29, 48, 63, 64):
+                    mask = (1 << nbits) - 1 if nbits < 64 else (1 << 64) - 1
+                    for n in (1, 15, 16, 17, 65):
+                        a_np = rng.integers(
+                            0, 1 << 63, size=n, dtype=np.uint64
+                        ) & np.uint64(mask)
+                        x_np = rng.integers(
+                            0, 1 << 63, size=(2, n), dtype=np.uint64
+                        ) & np.uint64(mask)
+                        if nbits == 64:
+                            a_np[::2] |= np.uint64(1 << 63)
+                            x_np[:, 1::2] |= np.uint64(1 << 63)
+                        k0 = jnp.asarray(
+                            rng.integers(
+                                0, 1 << 63, size=(2, n), dtype=np.uint64
+                            )
+                        )
+                        k1 = jnp.asarray(
+                            rng.integers(
+                                0, 1 << 63, size=(2, n), dtype=np.uint64
+                            )
+                        )
+                        cw_dpf = cmp_mod.dpf_gen_jit(
+                            jnp.asarray(a_np), k0, k1, nbits, early_term=True
+                        )
+                        for pid, k_p in ((0, k0), (1, k1)):
+                            y_v = cmp_mod.dpf_eval_lt_jit(
+                                jnp.asarray(x_np),
+                                k_p[:, None, :],
+                                cw_dpf[:, :, None, :],
+                                pid,
+                                nbits,
+                                early_term=True,
+                            )
+                            try:
+                                lib.prix_aes_set_vaes(0)
+                                y_nv = cmp_mod.dpf_eval_lt_jit(
+                                    jnp.asarray(x_np),
+                                    k_p[:, None, :],
+                                    cw_dpf[:, :, None, :],
+                                    pid,
+                                    nbits,
+                                    early_term=True,
+                                )
+                            finally:
+                                lib.prix_aes_set_vaes(-1)
+                            np.testing.assert_array_equal(
+                                np.asarray(y_v),
+                                np.asarray(y_nv),
+                                err_msg=(
+                                    f"dpf_et VAES/AES-NI nbits={nbits} "
+                                    f"n={n} pid={pid}"
+                                ),
+                            )
 
 
 if __name__ == "__main__":

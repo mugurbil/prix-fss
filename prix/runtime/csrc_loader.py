@@ -106,6 +106,7 @@ def _bind_aes(lib):
         "prix_aes_pthreads": ([], ci),
         "prix_aes_init": ([], None),
         "prix_aes_set_threads": ([ci], None),
+        "prix_aes_set_vaes": ([ci], None),
         "prix_aes128_ctr_u64": (
             [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz],
             None,

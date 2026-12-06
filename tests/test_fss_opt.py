@@ -601,7 +601,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             r_lo_sh = jnp.zeros((n_u,), dtype=jnp.int64)
             x_lsb_sh = jnp.zeros((n_u,), dtype=jnp.int64)
             s_seed = jnp.zeros((2, n_u), dtype=jnp.uint64)
-            g_cw = jnp.zeros((n_u,), dtype=jnp.int64)
+            g_cw = jnp.zeros((8, n_u), dtype=jnp.int64)
             tbl_2d = jnp.zeros((2, two_j), dtype=jnp.int64)
             lut_1d = jnp.zeros((two_j,), dtype=jnp.int64)
             bvr_haar = jnp.zeros((3, n_u), dtype=jnp.int64)
@@ -611,8 +611,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
 
             for jd in (20, 14, 8):
                 cw_dpf = jnp.zeros((j_top + jd, 2, n_u), dtype=jnp.uint64)
-                cw_dcf = jnp.zeros((jd, 2, n_u), dtype=jnp.uint64)
-                vcw_dcf = jnp.zeros((jd, n_u), dtype=jnp.int64)
+                dcf_lvls = trunc.dcf_arith_cw_levels(jd)
+                cw_dcf = jnp.zeros((dcf_lvls, 2, n_u), dtype=jnp.uint64)
+                vcw_dcf = jnp.zeros((dcf_lvls, n_u), dtype=jnp.int64)
                 cw_prob = jnp.zeros((j_top, 2, n_u), dtype=jnp.uint64)
                 for pid in (0, 1):
                     wave._wave_bior_r1_jit(
@@ -667,8 +668,9 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
             self.assertEqual(_csz(wave._wave_bior_r2_jit) - r2_before, 1)
 
             for jd in (16, 12, 8):
-                cw_dcf = jnp.zeros((jd, 2, n_u), dtype=jnp.uint64)
-                vcw_dcf = jnp.zeros((jd, n_u), dtype=jnp.int64)
+                dcf_lvls = trunc.dcf_arith_cw_levels(jd)
+                cw_dcf = jnp.zeros((dcf_lvls, 2, n_u), dtype=jnp.uint64)
+                vcw_dcf = jnp.zeros((dcf_lvls, n_u), dtype=jnp.int64)
                 for pid in (0, 1):
                     trunc._sigma_tr_eval_jit(
                         x_open, x_open, s_seed, cw_dcf, vcw_dcf, g_cw, pid, jd
@@ -1099,7 +1101,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                                 k0_dcf[:, :half],
                                 cw_dcf[:, :, :half],
                                 vcw_dcf[:, :half],
-                                gcw_dcf[:half],
+                                gcw_dcf[:, :half],
                                 jnp.asarray(tbl2_np[0]),
                                 bvr_0[:, :half],
                                 0,
@@ -1116,7 +1118,7 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                                 k0_dcf[:, half:],
                                 cw_dcf[:, :, half:],
                                 vcw_dcf[:, half:],
-                                gcw_dcf[half:],
+                                gcw_dcf[:, half:],
                                 jnp.asarray(tbl2_np[1]),
                                 bvr_0[:, half:],
                                 0,
@@ -1373,7 +1375,10 @@ class TestDefaultFSSOptimizations(unittest.TestCase):
                         err_msg=f"{prg}/gw_mask_share w={wk}",
                     )
                     self.assertEqual(wins0[wk][2].shape, (6 + jd_w, 2, n_el))
-                    self.assertEqual(wins0[wk][4].shape, (jd_w, 2, n_el))
+                    self.assertEqual(
+                        wins0[wk][4].shape,
+                        (trunc.dcf_arith_cw_levels(jd_w), 2, n_el),
+                    )
                     np.testing.assert_array_equal(
                         np.asarray(wins0[wk][2]),
                         np.asarray(wins1[wk][2]),
@@ -1525,9 +1530,10 @@ with prix.cfg.temp_override(
     cw_dpf = jnp.zeros(
         (cmp_mod.dpf_cw_levels(12, True), 2, n_u), dtype=jnp.uint64
     )
-    cw_dcf = jnp.zeros((8, 2, n_u), dtype=jnp.uint64)
-    vcw_dcf = jnp.zeros((8, n_u), dtype=jnp.int64)
-    gcw = jnp.zeros((n_u,), dtype=jnp.int64)
+    dcf_lvls = trunc.dcf_arith_cw_levels(8)
+    cw_dcf = jnp.zeros((dcf_lvls, 2, n_u), dtype=jnp.uint64)
+    vcw_dcf = jnp.zeros((dcf_lvls, n_u), dtype=jnp.int64)
+    gcw = jnp.zeros((8, n_u), dtype=jnp.int64)
     bvr = jnp.zeros((8, n_u), dtype=jnp.int64)
     hat = jnp.zeros((4, n_u), dtype=jnp.int64)
     m0 = jnp.zeros((n_u, n_u), dtype=jnp.int64)

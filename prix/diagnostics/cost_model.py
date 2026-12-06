@@ -1016,7 +1016,10 @@ class _SymbolicDealer(Dealer):
                 _MetaShare((J_i, 2, n), np.uint64),
                 _MetaShare((8, n), np.int64),
             )
-        _acct_compute(fss_prg_blocks=2 * n * (J_i + 2 * j_i), elem_ops=10 * n)
+        dcf_cw = max(0, j_i - 3)
+        _acct_compute(
+            fss_prg_blocks=2 * n * (J_i + j_i + dcf_cw + 1), elem_ops=10 * n
+        )
         _acct_fss_key(n, dpf_levels=J_i + j_i, dcf_levels=j_i, ring_elems=10)
         return (
             _MetaShare((n,), np.int64),
@@ -1024,9 +1027,9 @@ class _SymbolicDealer(Dealer):
             _MetaShare((2, n), np.uint64),
             _MetaShare((J_i + j_i, 2, n), np.uint64),
             _MetaShare((2, n), np.uint64),
-            _MetaShare((j_i, 2, n), np.uint64),
-            _MetaShare((j_i, n), np.int64),
-            _MetaShare((n,), np.int64),
+            _MetaShare((dcf_cw, 2, n), np.uint64),
+            _MetaShare((dcf_cw, n), np.int64),
+            _MetaShare((8, n), np.int64),
             _MetaShare((8, n), np.int64),
         )
 
@@ -1038,8 +1041,9 @@ class _SymbolicDealer(Dealer):
         s = _norm_shape(size)
         n = _prod(s)
         rows = wave_full.wave_full_tuple_rows(bool(linear))
+        dcf_cw = max(0, int(j_depth) - 3)
         _acct_compute(
-            fss_prg_blocks=2 * n * (int(nbits) + int(j_depth)),
+            fss_prg_blocks=2 * n * (int(nbits) + dcf_cw + 1),
             elem_ops=(2 + rows) * n,
         )
         _acct_fss_key(
@@ -1054,9 +1058,9 @@ class _SymbolicDealer(Dealer):
             _MetaShare((2, n), np.uint64),
             _MetaShare((int(nbits), 2, n), np.uint64),
             _MetaShare((2, n), np.uint64),
-            _MetaShare((int(j_depth), 2, n), np.uint64),
-            _MetaShare((int(j_depth), n), np.int64),
-            _MetaShare((n,), np.int64),
+            _MetaShare((dcf_cw, 2, n), np.uint64),
+            _MetaShare((dcf_cw, n), np.int64),
+            _MetaShare((8, n), np.int64),
             _MetaShare((rows, n), np.int64),
         )
 
@@ -1125,8 +1129,10 @@ class _SymbolicDealer(Dealer):
                     ]
                 )
             else:
+                dcf_cw = max(0, jk_i - 3)
                 _acct_compute(
-                    fss_prg_blocks=2 * n * (int(J) + 2 * jk_i), elem_ops=9 * n
+                    fss_prg_blocks=2 * n * (int(J) + jk_i + dcf_cw + 1),
+                    elem_ops=9 * n,
                 )
                 _acct_fss_key(
                     n, dpf_levels=int(J) + jk_i, dcf_levels=jk_i, ring_elems=9
@@ -1137,33 +1143,36 @@ class _SymbolicDealer(Dealer):
                         _MetaShare((2, n), np.uint64),
                         _MetaShare((int(J) + jk_i, 2, n), np.uint64),
                         _MetaShare((2, n), np.uint64),
-                        _MetaShare((jk_i, 2, n), np.uint64),
-                        _MetaShare((jk_i, n), np.int64),
-                        _MetaShare((n,), np.int64),
+                        _MetaShare((dcf_cw, 2, n), np.uint64),
+                        _MetaShare((dcf_cw, n), np.int64),
+                        _MetaShare((8, n), np.int64),
                         _MetaShare((8, n), np.int64),
                     ]
                 )
         return tuple(outs)
 
     def generate_spline_key(self, size, *spec, device=None):
+        from prix.fss import fusefss
         from prix.fss import spline as fss_spline
 
         _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
         s = _norm_shape(size)
         n = _prod(s)
         p = int(coeffs.shape[1])
+        cw_lvls = fusefss.vdcf_cw_levels(nbits)
+        n_leaves = fusefss.vdcf_n_leaves(nbits)
         bits = fss_spline.spline_key_bits(n, p, nbits)
         _acct_compute(
-            fss_prg_blocks=2 * n * max(1, nbits - 1), elem_ops=4 * n * p
+            fss_prg_blocks=2 * n * max(1, cw_lvls + 1), elem_ops=4 * n * p
         )
         _acct_preproc(bits, bits)
         return (
             _MetaShare(s, np.int64),
             _MetaShare((n, p), np.int64),
             _MetaShare((2, n), np.uint64),
-            _MetaShare((max(0, nbits - 1), 2, n), np.uint64),
-            _MetaShare((max(0, nbits - 1), n, p), np.int64),
-            _MetaShare((n, 2, p), np.int64),
+            _MetaShare((cw_lvls, 2, n), np.uint64),
+            _MetaShare((cw_lvls, n, p), np.int64),
+            _MetaShare((n, n_leaves, p), np.int64),
         )
 
     def generate_grotto_key(self, size, *spec, device=None):
@@ -1192,26 +1201,28 @@ class _SymbolicDealer(Dealer):
         n = _prod(s)
         m_pieces = int(starts.shape[0])
         p = int(coeffs.shape[1])
+        cw_lvls = fusefss.vdcf_cw_levels(nbits)
+        n_leaves = fusefss.vdcf_n_leaves(nbits)
         if step == "mask":
             _acct_preproc(n * 64, n * 64)
             return _MetaShare(s, np.int64)
         if isinstance(step, (tuple, list)) and step and step[0] == "chunk":
             bits = fusefss.fusefss_key_bits(n, m_pieces, p, nbits) - n * 64
             _acct_compute(
-                fss_prg_blocks=2 * n * m_pieces * max(1, nbits - 1),
+                fss_prg_blocks=2 * n * m_pieces * max(1, cw_lvls + 1),
                 elem_ops=4 * n * m_pieces * p,
             )
             _acct_preproc(bits, bits)
             return (
                 _MetaShare((n, p), np.int64),
                 _MetaShare((2, n * m_pieces), np.uint64),
-                _MetaShare((max(0, nbits - 1), 2, n * m_pieces), np.uint64),
-                _MetaShare((max(0, nbits - 1), n * m_pieces, p), np.int64),
-                _MetaShare((n * m_pieces, 2, p), np.int64),
+                _MetaShare((cw_lvls, 2, n * m_pieces), np.uint64),
+                _MetaShare((cw_lvls, n * m_pieces, p), np.int64),
+                _MetaShare((n * m_pieces, n_leaves, p), np.int64),
             )
         bits = fusefss.fusefss_key_bits(n, m_pieces, p, nbits)
         _acct_compute(
-            fss_prg_blocks=2 * n * m_pieces * max(1, nbits - 1),
+            fss_prg_blocks=2 * n * m_pieces * max(1, cw_lvls + 1),
             elem_ops=4 * n * m_pieces * p,
         )
         _acct_preproc(bits, bits)
@@ -1219,9 +1230,9 @@ class _SymbolicDealer(Dealer):
             _MetaShare(s, np.int64),
             _MetaShare((n, p), np.int64),
             _MetaShare((2, n * m_pieces), np.uint64),
-            _MetaShare((max(0, nbits - 1), 2, n * m_pieces), np.uint64),
-            _MetaShare((max(0, nbits - 1), n * m_pieces, p), np.int64),
-            _MetaShare((n * m_pieces, 2, p), np.int64),
+            _MetaShare((cw_lvls, 2, n * m_pieces), np.uint64),
+            _MetaShare((cw_lvls, n * m_pieces, p), np.int64),
+            _MetaShare((n * m_pieces, n_leaves, p), np.int64),
         )
 
     def generate_sigma_tr_key(
@@ -1230,16 +1241,17 @@ class _SymbolicDealer(Dealer):
         s = _norm_shape(size)
         n = _prod(s)
         j_i = int(j_depth)
+        dcf_cw = max(0, j_i - 3)
         k = 3 if with_msb else 2
-        _acct_compute(fss_prg_blocks=2 * n * j_i, elem_ops=4 * n)
+        _acct_compute(fss_prg_blocks=2 * n * (dcf_cw + 1), elem_ops=4 * n)
         _acct_fss_key(n, dcf_levels=j_i, ring_elems=k)
         base = (
             _MetaShare((n,), np.int64),
             _MetaShare((n,), np.int64),
             _MetaShare((2, n), np.uint64),
-            _MetaShare((j_i, 2, n), np.uint64),
-            _MetaShare((j_i, n), np.int64),
-            _MetaShare((n,), np.int64),
+            _MetaShare((dcf_cw, 2, n), np.uint64),
+            _MetaShare((dcf_cw, n), np.int64),
+            _MetaShare((8, n), np.int64),
         )
         return (*base, _MetaShare((n,), np.int64)) if with_msb else base
 

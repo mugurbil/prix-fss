@@ -1020,13 +1020,16 @@ int prix_metal_chacha_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in
                                     size_t n, int nbits, int rounds) {
     if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
     if (n == 0) return 0;
-    if (!alpha || !k0_in || !k1_in || !cw_out || !v_cw_out || !g_cw_out) return -2;
-    size_t cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0, k_bytes = 0;
+    const size_t cw_lvls = (nbits > 3) ? size_t(nbits - 3) : 0;
+    if (!alpha || !k0_in || !k1_in || !g_cw_out) return -2;
+    if (cw_lvls > 0 && (!cw_out || !v_cw_out)) return -2;
+    size_t a_bytes = 0, cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0, k_bytes = 0;
     if (!fits_u32(n) ||
-        !checked_mul(n, sizeof(int64_t), gcw_bytes) ||
+        !checked_mul(n, sizeof(uint64_t), a_bytes) ||
+        !checked_mul3(8, n, sizeof(int64_t), gcw_bytes) ||
         !checked_mul3(2, n, sizeof(uint64_t), k_bytes) ||
-        !checked_mul4(size_t(nbits), 2, n, sizeof(uint64_t), cw_bytes) ||
-        !checked_mul3(size_t(nbits), n, sizeof(int64_t), vcw_bytes)) {
+        !checked_mul4(cw_lvls, 2, n, sizeof(uint64_t), cw_bytes) ||
+        !checked_mul3(cw_lvls, n, sizeof(int64_t), vcw_bytes)) {
         return -3;
     }
     try {
@@ -1037,7 +1040,7 @@ int prix_metal_chacha_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in
         id<MTLComputePipelineState> pso = c.pipeline("dcf_gen_arith_chacha");
         if (!pso) return -5;
 
-        id<MTLBuffer> bA = c.upload("fss_a", alpha, gcw_bytes);
+        id<MTLBuffer> bA = c.upload("fss_a", alpha, a_bytes);
         id<MTLBuffer> bK0 = c.upload("fss_k0", k0_in, k_bytes);
         id<MTLBuffer> bK1 = c.upload("fss_k1", k1_in, k_bytes);
         BufferWiper wipe_k0{bK0, k_bytes}, wipe_k1{bK1, k_bytes};
@@ -1062,8 +1065,8 @@ int prix_metal_chacha_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in
         [enc endEncoding];
         int rc = commit_and_wait(cmd);
         if (rc != 0) return rc;
-        memcpy(cw_out, [bCW contents], cw_bytes);
-        memcpy(v_cw_out, [bVCW contents], vcw_bytes);
+        if (cw_bytes) memcpy(cw_out, [bCW contents], cw_bytes);
+        if (vcw_bytes) memcpy(v_cw_out, [bVCW contents], vcw_bytes);
         memcpy(g_cw_out, [bGCW contents], gcw_bytes);
         return 0;
     }
@@ -1078,13 +1081,16 @@ int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
                                      size_t n_elems, int party_id, int nbits, int rounds) {
     if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
     if (n_elems == 0) return 0;
-    if (!x || !s_init || !cw_all || !v_cw_all || !g_cw || !out) return -2;
-    size_t out_bytes = 0, s_bytes = 0, cw_bytes = 0, vcw_bytes = 0;
+    const size_t cw_lvls = (nbits > 3) ? size_t(nbits - 3) : 0;
+    if (!x || !s_init || !g_cw || !out) return -2;
+    if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
+    size_t out_bytes = 0, s_bytes = 0, cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0;
     if (!fits_u32(n_elems) ||
         !checked_mul(n_elems, sizeof(int64_t), out_bytes) ||
         !checked_mul3(2, n_elems, sizeof(uint64_t), s_bytes) ||
-        !checked_mul4(size_t(nbits), 2, n_elems, sizeof(uint64_t), cw_bytes) ||
-        !checked_mul3(size_t(nbits), n_elems, sizeof(int64_t), vcw_bytes)) {
+        !checked_mul4(cw_lvls, 2, n_elems, sizeof(uint64_t), cw_bytes) ||
+        !checked_mul3(cw_lvls, n_elems, sizeof(int64_t), vcw_bytes) ||
+        !checked_mul3(8, n_elems, sizeof(int64_t), gcw_bytes)) {
         return -3;
     }
     try {
@@ -1100,7 +1106,7 @@ int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
         BufferWiper wipe_s{bS, s_bytes};
         id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_bytes);
         id<MTLBuffer> bVCW = c.upload("fss_vcw", v_cw_all, vcw_bytes);
-        id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, out_bytes);
+        id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, gcw_bytes);
         id<MTLBuffer> bOut = c.get_scratch("fss_out", out_bytes);
         if (!bX || !bS || !bCW || !bVCW || !bGCW || !bOut) return -3;
 
@@ -1134,9 +1140,11 @@ int prix_metal_chacha_vdcf_gen(const uint64_t* alpha, const int64_t* beta,
                                size_t n, int nbits, int p, int rounds) {
     if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || (rounds != 12 && rounds != 20)) return -1;
     if (n == 0) return 0;
+    const int leaf_bits = (nbits >= 2) ? 2 : 1;
+    const size_t cw_lvls = size_t(nbits - leaf_bits);
+    const size_t n_leaves = size_t(1) << leaf_bits;
     if (!alpha || !beta || !k0_in || !k1_in || !g_cw_out) return -2;
-    if (nbits > 1 && (!cw_out || !v_cw_out)) return -2;
-    const size_t cw_lvls = size_t(nbits - 1);
+    if (cw_lvls > 0 && (!cw_out || !v_cw_out)) return -2;
     size_t a_bytes = 0, b_bytes = 0, k_bytes = 0, cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0;
     if (!fits_u32(n) ||
         !checked_mul(n, sizeof(uint64_t), a_bytes) ||
@@ -1144,7 +1152,7 @@ int prix_metal_chacha_vdcf_gen(const uint64_t* alpha, const int64_t* beta,
         !checked_mul3(2, n, sizeof(uint64_t), k_bytes) ||
         !checked_mul4(cw_lvls, 2, n, sizeof(uint64_t), cw_bytes) ||
         !checked_mul4(cw_lvls, n, size_t(p), sizeof(int64_t), vcw_bytes) ||
-        !checked_mul4(n, 2, size_t(p), sizeof(int64_t), gcw_bytes)) {
+        !checked_mul4(n, n_leaves, size_t(p), sizeof(int64_t), gcw_bytes)) {
         return -3;
     }
     try {
@@ -1199,9 +1207,11 @@ int prix_metal_chacha_vdcf_eval(const uint64_t* x, const uint64_t* s_init,
                                 int p, int party_id, int nbits, int rounds) {
     if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || (rounds != 12 && rounds != 20)) return -1;
     if (m_queries == 0 || n_elems == 0) return 0;
+    const int leaf_bits = (nbits >= 2) ? 2 : 1;
+    const size_t cw_lvls = size_t(nbits - leaf_bits);
+    const size_t n_leaves = size_t(1) << leaf_bits;
     if (!x || !s_init || !g_cw || !out) return -2;
-    if (nbits > 1 && (!cw_all || !v_cw_all)) return -2;
-    const size_t cw_lvls = size_t(nbits - 1);
+    if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
     size_t total = 0, x_bytes = 0, s_bytes = 0, cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0, out_bytes = 0;
     if (!checked_mul(m_queries, n_elems, total) ||
         !fits_u32(m_queries) || !fits_u32(n_elems) || !fits_u32(total) ||
@@ -1209,7 +1219,7 @@ int prix_metal_chacha_vdcf_eval(const uint64_t* x, const uint64_t* s_init,
         !checked_mul3(2, n_elems, sizeof(uint64_t), s_bytes) ||
         !checked_mul4(cw_lvls, 2, n_elems, sizeof(uint64_t), cw_bytes) ||
         !checked_mul4(cw_lvls, n_elems, size_t(p), sizeof(int64_t), vcw_bytes) ||
-        !checked_mul4(n_elems, 2, size_t(p), sizeof(int64_t), gcw_bytes) ||
+        !checked_mul4(n_elems, n_leaves, size_t(p), sizeof(int64_t), gcw_bytes) ||
         !checked_mul3(total, size_t(p), sizeof(int64_t), out_bytes)) {
         return -3;
     }
@@ -1271,11 +1281,13 @@ int prix_metal_chacha_spline_eval(const int64_t* x_hat, const int64_t* rho_sh,
         (poly_shift > 0 && poly_shift + poly_nbits > 64) ||
         (rounds != 12 && rounds != 20)) return -1;
     if (n_elems == 0) return 0;
+    const int leaf_bits = (nbits >= 2) ? 2 : 1;
+    const size_t cw_lvls = size_t(nbits - leaf_bits);
+    const size_t n_leaves = size_t(1) << leaf_bits;
     if (!x_hat || !rho_sh || !s_init || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
         return -2;
-    if (nbits > 1 && (!cw_all || !v_cw_all)) return -2;
+    if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
     if (poly_shift > 0 && (!W_lo || !W_hi)) return -2;
-    const size_t cw_lvls = size_t(nbits - 1);
     size_t w_bytes = 0, al_bytes = 0, out_bytes = 0, rho_bytes = 0, s_bytes = 0;
     size_t cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0, st_bytes = 0;
     if (!fits_u32(m_starts) || !fits_u32(n_elems) ||
@@ -1286,7 +1298,7 @@ int prix_metal_chacha_spline_eval(const int64_t* x_hat, const int64_t* rho_sh,
         !checked_mul3(2, n_elems, sizeof(uint64_t), s_bytes) ||
         !checked_mul4(cw_lvls, 2, n_elems, sizeof(uint64_t), cw_bytes) ||
         !checked_mul4(cw_lvls, n_elems, size_t(p), sizeof(int64_t), vcw_bytes) ||
-        !checked_mul4(n_elems, 2, size_t(p), sizeof(int64_t), gcw_bytes) ||
+        !checked_mul4(n_elems, n_leaves, size_t(p), sizeof(int64_t), gcw_bytes) ||
         !checked_mul(m_starts, sizeof(uint64_t), st_bytes)) {
         return -3;
     }

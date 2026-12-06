@@ -164,6 +164,8 @@ int prix_aes_supported(void) {
 
 int prix_aes_vaes(void) {
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    const char* dis = getenv("PRIX_DISABLE_VAES");
+    if (dis && dis[0] == '1' && dis[1] == '\0') return 0;
     __builtin_cpu_init();
     return (__builtin_cpu_supports("vaes") && __builtin_cpu_supports("avx512f") &&
             __builtin_cpu_supports("avx512vl"))
@@ -223,6 +225,10 @@ static inline __m128i _mm_set1_epi64x(long long a) { return _mm_set_epi64x(a, a)
 static inline __m128i _mm_setzero_si128(void) { return vdupq_n_u8(0); }
 static inline __m128i _mm_xor_si128(__m128i a, __m128i b) { return veorq_u8(a, b); }
 static inline __m128i _mm_and_si128(__m128i a, __m128i b) { return vandq_u8(a, b); }
+static inline __m128i _mm_or_si128(__m128i a, __m128i b) { return vorrq_u8(a, b); }
+static inline __m128i _mm_add_epi64(__m128i a, __m128i b) {
+    return vreinterpretq_u8_u64(vaddq_u64(vreinterpretq_u64_u8(a), vreinterpretq_u64_u8(b)));
+}
 static inline __m128i _mm_loadu_si128(const __m128i* src) { return vld1q_u8((const uint8_t*)src); }
 static inline void _mm_storeu_si128(__m128i* dst, __m128i v) { vst1q_u8((uint8_t*)dst, v); }
 static inline __m128i _mm_aesenc_si128(__m128i b, __m128i k) {
@@ -390,8 +396,15 @@ static int g_fss_vaes = -1;
 static int g_fss_keys_ready = 0;
 static __m128i g_rkL[11], g_rkR[11], g_rkV[11];
 
+void prix_aes_set_vaes(int enable) {
+    int v = (enable < 0) ? prix_aes_vaes() : (enable ? prix_aes_vaes() : 0);
+    __atomic_store_n(&g_fss_vaes, v, __ATOMIC_RELAXED);
+}
+
 void prix_aes_init(void) {
-    if (g_fss_vaes < 0) g_fss_vaes = prix_aes_vaes();
+    if (__atomic_load_n(&g_fss_vaes, __ATOMIC_RELAXED) < 0) {
+        __atomic_store_n(&g_fss_vaes, prix_aes_vaes(), __ATOMIC_RELAXED);
+    }
     if (!g_fss_keys_ready) {
         aes128_expand_key(_mm_set_epi64x((long long)0x6A09E667F3BCC908ULL, (long long)0x9E3779B97F4A7C15ULL), g_rkL);
         aes128_expand_key(_mm_set_epi64x((long long)0xBB67AE8584CAA73BULL, (long long)0xBF58476D1CE4E5B9ULL), g_rkR);
@@ -448,7 +461,7 @@ static inline void aes128_mmo4_same_key(__m128i x0, __m128i x1, __m128i x2, __m1
 }
 
 static inline int fss_use_vaes(void) {
-    return g_fss_vaes > 0 ? 1 : 0;
+    return __atomic_load_n(&g_fss_vaes, __ATOMIC_RELAXED) > 0 ? 1 : 0;
 }
 
 // 8 independent blocks, one key (x and y must not alias). Written out so the 8 states stay
@@ -935,6 +948,141 @@ int prix_aes128_dpf_gen_et(const uint64_t* alpha, const uint64_t* k0_in, const u
     return 0;
 }
 
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+static const uint8_t k_dbl4[16] = {
+    0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
+    0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF
+};
+
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void init_vaes_fss_keys(const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11],
+                               __m512i KL[11], __m512i KR[11], __m512i KV[11]) {
+    for (int r = 0; r < 11; ++r) {
+        KL[r] = _mm512_broadcast_i32x4(rkL[r]);
+        KR[r] = _mm512_broadcast_i32x4(rkR[r]);
+        KV[r] = _mm512_broadcast_i32x4(rkV[r]);
+    }
+}
+
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void dpf_eval_lt_et_vaes_tile(const uint64_t* x_q, const uint64_t* s0_lo_in, const uint64_t* s0_hi_in,
+                                     const uint64_t* cw_all, uint64_t* out_q, size_t j0, size_t n_elems,
+                                     int d, int nbits, uint64_t t_init,
+                                     const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
+    __m512i KL[11], KR[11], KV[11];
+    init_vaes_fss_keys(rkL, rkR, rkV, KL, KR, KV);
+    const __m512i mask_no2 = _mm512_set_epi64(-1LL, (long long)~3ULL, -1LL, (long long)~3ULL,
+                                              -1LL, (long long)~3ULL, -1LL, (long long)~3ULL);
+    const __m512i v_or1 = _mm512_set_epi64(0LL, 1LL, 0LL, 1LL, 0LL, 1LL, 0LL, 1LL);
+
+    uint64_t xv[16];
+    size_t idx[16];
+    _Alignas(64) uint64_t s_buf[32];
+    for (int u = 0; u < 16; ++u) {
+        size_t j = clamp_idx(j0 + (size_t)u, n_elems);
+        idx[u] = j;
+        xv[u] = x_q[j];
+        s_buf[2 * u + 0] = s0_lo_in[j] & ~3ULL;
+        s_buf[2 * u + 1] = s0_hi_in[j];
+    }
+    __m512i s0 = _mm512_load_si512((const void*)&s_buf[0]);
+    __m512i s1 = _mm512_load_si512((const void*)&s_buf[8]);
+    __m512i s2 = _mm512_load_si512((const void*)&s_buf[16]);
+    __m512i s3 = _mm512_load_si512((const void*)&s_buf[24]);
+    __m512i xv0 = _mm512_loadu_si512((const void*)&xv[0]);
+    __m512i xv1 = _mm512_loadu_si512((const void*)&xv[8]);
+    uint32_t t_bits = t_init ? 0xFFFFU : 0U;
+    uint32_t acc_bits = 0U;
+
+    for (int lvl = 0; lvl < d; ++lvl) {
+        const int shift = nbits - 1 - lvl;
+        const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+        __m512i smask = _mm512_set1_epi64((long long)(1ULL << shift));
+        uint32_t bi = (uint32_t)_mm512_test_epi64_mask(xv0, smask) |
+                      ((uint32_t)_mm512_test_epi64_mask(xv1, smask) << 8);
+        __mmask8 mk0 = k_dbl4[(bi >> 0) & 0xFU];
+        __mmask8 mk1 = k_dbl4[(bi >> 4) & 0xFU];
+        __mmask8 mk2 = k_dbl4[(bi >> 8) & 0xFU];
+        __mmask8 mk3 = k_dbl4[(bi >> 12) & 0xFU];
+
+        __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+        __m512i c1 = _mm512_xor_si512(s1, _mm512_mask_blend_epi64(mk1, KL[0], KR[0]));
+        __m512i c2 = _mm512_xor_si512(s2, _mm512_mask_blend_epi64(mk2, KL[0], KR[0]));
+        __m512i c3 = _mm512_xor_si512(s3, _mm512_mask_blend_epi64(mk3, KL[0], KR[0]));
+        for (int r = 1; r < 10; ++r) {
+            __m512i kl = KL[r], kr = KR[r];
+            c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, kl, kr));
+            c1 = _mm512_aesenc_epi128(c1, _mm512_mask_blend_epi64(mk1, kl, kr));
+            c2 = _mm512_aesenc_epi128(c2, _mm512_mask_blend_epi64(mk2, kl, kr));
+            c3 = _mm512_aesenc_epi128(c3, _mm512_mask_blend_epi64(mk3, kl, kr));
+        }
+        c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+        c1 = _mm512_xor_si512(_mm512_aesenclast_epi128(c1, _mm512_mask_blend_epi64(mk1, KL[10], KR[10])), s1);
+        c2 = _mm512_xor_si512(_mm512_aesenclast_epi128(c2, _mm512_mask_blend_epi64(mk2, KL[10], KR[10])), s2);
+        c3 = _mm512_xor_si512(_mm512_aesenclast_epi128(c3, _mm512_mask_blend_epi64(mk3, KL[10], KR[10])), s3);
+
+        _Alignas(64) uint64_t cw_pack[32];
+        uint32_t tcw_bits = 0U;
+        for (int u = 0; u < 16; ++u) {
+            uint64_t clo = cw_lvl[idx[u]];
+            cw_pack[2 * u + 0] = clo & ~3ULL;
+            cw_pack[2 * u + 1] = cw_lvl[n_elems + idx[u]];
+            tcw_bits |= (uint32_t)((clo >> ((bi >> u) & 1U)) & 1ULL) << u;
+        }
+        __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+        __mmask8 l1 = _mm512_test_epi64_mask(c1, v_or1);
+        __mmask8 l2 = _mm512_test_epi64_mask(c2, v_or1);
+        __mmask8 l3 = _mm512_test_epi64_mask(c3, v_or1);
+        uint32_t y_bits = ((l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U)) |
+                          (((l1 & 1U) | ((l1 >> 1) & 2U) | ((l1 >> 2) & 4U) | ((l1 >> 3) & 8U)) << 4) |
+                          (((l2 & 1U) | ((l2 >> 1) & 2U) | ((l2 >> 2) & 4U) | ((l2 >> 3) & 8U)) << 8) |
+                          (((l3 & 1U) | ((l3 >> 1) & 2U) | ((l3 >> 2) & 4U) | ((l3 >> 3) & 8U)) << 12);
+        uint32_t tn_bits = y_bits ^ (t_bits & tcw_bits);
+        acc_bits ^= (~bi & 0xFFFFU) & (t_bits ^ tn_bits);
+
+        __mmask8 tm0 = k_dbl4[(t_bits >> 0) & 0xFU];
+        __mmask8 tm1 = k_dbl4[(t_bits >> 4) & 0xFU];
+        __mmask8 tm2 = k_dbl4[(t_bits >> 8) & 0xFU];
+        __mmask8 tm3 = k_dbl4[(t_bits >> 12) & 0xFU];
+        __m512i ns0 = _mm512_and_si512(c0, mask_no2);
+        __m512i ns1 = _mm512_and_si512(c1, mask_no2);
+        __m512i ns2 = _mm512_and_si512(c2, mask_no2);
+        __m512i ns3 = _mm512_and_si512(c3, mask_no2);
+        s0 = _mm512_mask_xor_epi64(ns0, tm0, ns0, _mm512_load_si512((const void*)&cw_pack[0]));
+        s1 = _mm512_mask_xor_epi64(ns1, tm1, ns1, _mm512_load_si512((const void*)&cw_pack[8]));
+        s2 = _mm512_mask_xor_epi64(ns2, tm2, ns2, _mm512_load_si512((const void*)&cw_pack[16]));
+        s3 = _mm512_mask_xor_epi64(ns3, tm3, ns3, _mm512_load_si512((const void*)&cw_pack[24]));
+        t_bits = tn_bits;
+    }
+
+    // Leaf level d: expand 16 seeds with KV in 4 ZMMs.
+    __m512i v0 = _mm512_xor_si512(s0, KV[0]), v1 = _mm512_xor_si512(s1, KV[0]);
+    __m512i v2 = _mm512_xor_si512(s2, KV[0]), v3 = _mm512_xor_si512(s3, KV[0]);
+    for (int r = 1; r < 10; ++r) {
+        __m512i kv = KV[r];
+        v0 = _mm512_aesenc_epi128(v0, kv); v1 = _mm512_aesenc_epi128(v1, kv);
+        v2 = _mm512_aesenc_epi128(v2, kv); v3 = _mm512_aesenc_epi128(v3, kv);
+    }
+    _Alignas(64) uint64_t yv[32];
+    _mm512_store_si512((void*)&yv[0],  _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), s0));
+    _mm512_store_si512((void*)&yv[8],  _mm512_xor_si512(_mm512_aesenclast_epi128(v1, KV[10]), s1));
+    _mm512_store_si512((void*)&yv[16], _mm512_xor_si512(_mm512_aesenclast_epi128(v2, KV[10]), s2));
+    _mm512_store_si512((void*)&yv[24], _mm512_xor_si512(_mm512_aesenclast_epi128(v3, KV[10]), s3));
+    const uint64_t* cw_leaf = cw_all + (size_t)d * 2 * n_elems;
+    for (int u = 0; u < 16; ++u) {
+        if (j0 + (size_t)u < n_elems) {
+            uint64_t x_lo = xv[u] & 127ULL;
+            uint64_t m = 0ULL - ((uint64_t)((t_bits >> u) & 1U));
+            uint64_t u_lo = yv[2 * u + 0] ^ (cw_leaf[idx[u]] & m);
+            uint64_t u_hi = yv[2 * u + 1] ^ (cw_leaf[n_elems + idx[u]] & m);
+            uint64_t u_word = (x_lo >= 64ULL) ? u_hi : u_lo;
+            uint64_t leaf_bit = (u_word >> (x_lo & 63ULL)) & 1ULL;
+            out_q[j0 + (size_t)u] = (((uint64_t)((acc_bits >> u) & 1U)) ^ leaf_bit) & 1ULL;
+        }
+    }
+}
+#endif
+
 // Early-terminated DPF evaluation for 1{x < alpha} with 128-bit CDF leaf.
 int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all, uint64_t* out,
                                size_t m_queries, size_t n_elems, int party_id, int nbits) {
@@ -948,9 +1096,24 @@ int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const 
     const uint64_t t_init = (uint64_t)(party_id & 1);
     const uint64_t* s0_lo_in = s_init;
     const uint64_t* s0_hi_in = s_init + n_elems;
+    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    if (fss_use_vaes()) {
+        const size_t nb16 = (n_elems + 15) / 16;
+        const ptrdiff_t total16 = (ptrdiff_t)(m_queries * nb16);
+        PRIX_PARALLEL_RANGE_BEGIN(_it_beg, _it_end, total16, total16 >= 16) {
+        for (ptrdiff_t it = _it_beg; it < _it_end; ++it) {
+            size_t q = (size_t)it / nb16;
+            size_t j0 = ((size_t)it % nb16) * 16;
+            dpf_eval_lt_et_vaes_tile(x + q * n_elems, s0_lo_in, s0_hi_in, cw_all, out + q * n_elems,
+                                     j0, n_elems, d, nbits, t_init, rkL_p, rkR_p, rkV_p);
+        }
+        } PRIX_PARALLEL_RANGE_END;
+        return 0;
+    }
+#endif
     const size_t nb = (n_elems + 3) / 4;
     const ptrdiff_t total = (ptrdiff_t)(m_queries * nb);
-    const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
     PRIX_PARALLEL_RANGE_BEGIN(_it_beg, _it_end, total, total >= PRIX_OMP_MIN_BATCHES) {
     for (ptrdiff_t it = _it_beg; it < _it_end; ++it) {
         size_t q = (size_t)it / nb;
@@ -1013,12 +1176,17 @@ int prix_aes128_dpf_eval_lt_et(const uint64_t* x, const uint64_t* s_init, const 
     return 0;
 }
 
-// Arithmetic-output DCF key generation (Boyle et al. 2021, beta = 1), 4 elements per iteration.
+// Arithmetic-output DCF key generation (Boyle et al. 2021, beta = 1) with 3-bit early-terminated
+// 8-word leaf `g_cw` (cw_lvls = max(0, nbits - 3)), 4 elements per iteration.
 int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, const uint64_t* k1_in, uint64_t* cw_out,
                               int64_t* v_cw_out, int64_t* g_cw_out, size_t n, int nbits) {
     if (nbits < 1 || nbits > 64) return -1;
     if (n == 0) return 0;
-    if (!alpha || !k0_in || !k1_in || !cw_out || !v_cw_out || !g_cw_out) return -2;
+    const int cw_lvls = (nbits > 3) ? (nbits - 3) : 0;
+    if (!alpha || !k0_in || !k1_in || !g_cw_out) return -2;
+    if (cw_lvls > 0 && (!cw_out || !v_cw_out)) return -2;
+    const int rem = nbits - cw_lvls;
+    const uint64_t leaf_mask = (1ULL << rem) - 1ULL;
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
@@ -1038,7 +1206,7 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
             t[2 * u + 1] = 1ULL;
             V[u] = 0ULL;
         }
-        for (int lvl = 0; lvl < nbits; ++lvl) {
+        for (int lvl = 0; lvl < cw_lvls; ++lvl) {
             int shift = nbits - 1 - lvl;
             __m128i x[8], yL[8], yR[8], yV[8];
             for (int v = 0; v < 8; ++v) x[v] = _mm_set_epi64x((long long)s_hi[v], (long long)s_lo[v]);
@@ -1079,10 +1247,28 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
                 t[q] = sel64(ai, t1R, t1L) ^ (t[q] & t_cw_keep);
             }
         }
+        // 3-bit early-terminated leaf: 4 AES blocks per seed (pair = 0..3 -> 8 uint64 words).
+        __m128i x_lf[8], y_lf[4][8];
+        for (uint64_t pair = 0; pair < 4; ++pair) {
+            for (int v = 0; v < 8; ++v) {
+                x_lf[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | pair));
+            }
+            aes128_mmo8_same_key(x_lf, rkV_p, y_lf[pair]);
+        }
         for (int u = 0; u < 4; ++u) {
             if (j0 + u < n) {
-                uint64_t neg_V = 0ULL - V[u];
-                g_cw_out[j0 + u] = (int64_t)sel64(t[2 * u + 1], 0ULL - neg_V, neg_V);
+                const int p = 2 * u, q = 2 * u + 1;
+                uint64_t a_lo = a[u] & leaf_mask;
+                size_t j = j0 + u;
+                for (uint64_t pair = 0; pair < 4; ++pair) {
+                    uint64_t d0 = lo64(y_lf[pair][p]) - lo64(y_lf[pair][q]);
+                    uint64_t d1 = hi64(y_lf[pair][p]) - hi64(y_lf[pair][q]);
+                    uint64_t b0 = 2 * pair, b1 = 2 * pair + 1;
+                    uint64_t raw0 = (b0 < a_lo ? 1ULL : 0ULL) - V[u] - d0;
+                    uint64_t raw1 = (b1 < a_lo ? 1ULL : 0ULL) - V[u] - d1;
+                    g_cw_out[(size_t)b0 * n + j] = (int64_t)sel64(t[q], 0ULL - raw0, raw0);
+                    g_cw_out[(size_t)b1 * n + j] = (int64_t)sel64(t[q], 0ULL - raw1, raw1);
+                }
             }
         }
     }
@@ -1090,68 +1276,266 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
     return 0;
 }
 
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void dcf_eval_arith_vaes_tile(const uint64_t* x, const uint64_t* s0_lo_in, const uint64_t* s0_hi_in,
+                                     const uint64_t* cw_all, const int64_t* v_cw_all, const int64_t* g_cw,
+                                     int64_t* out, size_t j0, size_t n_elems, int party_id, int nbits, int cw_lvls,
+                                     const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
+    __m512i KL[11], KR[11], KV[11];
+    init_vaes_fss_keys(rkL, rkR, rkV, KL, KR, KV);
+    const __m512i mask_no2 = _mm512_set_epi64(-1LL, (long long)~3ULL, -1LL, (long long)~3ULL,
+                                              -1LL, (long long)~3ULL, -1LL, (long long)~3ULL);
+    const __m512i v_or1 = _mm512_set_epi64(0LL, 1LL, 0LL, 1LL, 0LL, 1LL, 0LL, 1LL);
+    const uint64_t leaf_mask = (1ULL << (nbits - cw_lvls)) - 1ULL;
+
+    uint64_t xv[16];
+    size_t idx[16];
+    _Alignas(64) uint64_t s_buf[32];
+    for (int u = 0; u < 16; ++u) {
+        size_t j = clamp_idx(j0 + (size_t)u, n_elems);
+        idx[u] = j;
+        xv[u] = x[j];
+        s_buf[2 * u + 0] = s0_lo_in[j] & ~3ULL;
+        s_buf[2 * u + 1] = s0_hi_in[j];
+    }
+    __m512i s0 = _mm512_load_si512((const void*)&s_buf[0]);
+    __m512i s1 = _mm512_load_si512((const void*)&s_buf[8]);
+    __m512i s2 = _mm512_load_si512((const void*)&s_buf[16]);
+    __m512i s3 = _mm512_load_si512((const void*)&s_buf[24]);
+    __m512i xv0 = _mm512_loadu_si512((const void*)&xv[0]);
+    __m512i xv1 = _mm512_loadu_si512((const void*)&xv[8]);
+    __m512i acc0 = _mm512_setzero_si512(), acc1 = _mm512_setzero_si512();
+    uint32_t t_bits = (party_id & 1) ? 0xFFFFU : 0U;
+
+    for (int lvl = 0; lvl < cw_lvls; ++lvl) {
+        const int shift = nbits - 1 - lvl;
+        const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+        const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems;
+        __m512i smask = _mm512_set1_epi64((long long)(1ULL << shift));
+        uint32_t bi = (uint32_t)_mm512_test_epi64_mask(xv0, smask) |
+                      ((uint32_t)_mm512_test_epi64_mask(xv1, smask) << 8);
+        __mmask8 mk0 = k_dbl4[(bi >> 0) & 0xFU];
+        __mmask8 mk1 = k_dbl4[(bi >> 4) & 0xFU];
+        __mmask8 mk2 = k_dbl4[(bi >> 8) & 0xFU];
+        __mmask8 mk3 = k_dbl4[(bi >> 12) & 0xFU];
+
+        __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+        __m512i c1 = _mm512_xor_si512(s1, _mm512_mask_blend_epi64(mk1, KL[0], KR[0]));
+        __m512i c2 = _mm512_xor_si512(s2, _mm512_mask_blend_epi64(mk2, KL[0], KR[0]));
+        __m512i c3 = _mm512_xor_si512(s3, _mm512_mask_blend_epi64(mk3, KL[0], KR[0]));
+        __m512i v0 = _mm512_xor_si512(s0, KV[0]);
+        __m512i v1 = _mm512_xor_si512(s1, KV[0]);
+        __m512i v2 = _mm512_xor_si512(s2, KV[0]);
+        __m512i v3 = _mm512_xor_si512(s3, KV[0]);
+        for (int r = 1; r < 10; ++r) {
+            __m512i kl = KL[r], kr = KR[r], kv = KV[r];
+            c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, kl, kr));
+            c1 = _mm512_aesenc_epi128(c1, _mm512_mask_blend_epi64(mk1, kl, kr));
+            c2 = _mm512_aesenc_epi128(c2, _mm512_mask_blend_epi64(mk2, kl, kr));
+            c3 = _mm512_aesenc_epi128(c3, _mm512_mask_blend_epi64(mk3, kl, kr));
+            v0 = _mm512_aesenc_epi128(v0, kv);
+            v1 = _mm512_aesenc_epi128(v1, kv);
+            v2 = _mm512_aesenc_epi128(v2, kv);
+            v3 = _mm512_aesenc_epi128(v3, kv);
+        }
+        c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+        c1 = _mm512_xor_si512(_mm512_aesenclast_epi128(c1, _mm512_mask_blend_epi64(mk1, KL[10], KR[10])), s1);
+        c2 = _mm512_xor_si512(_mm512_aesenclast_epi128(c2, _mm512_mask_blend_epi64(mk2, KL[10], KR[10])), s2);
+        c3 = _mm512_xor_si512(_mm512_aesenclast_epi128(c3, _mm512_mask_blend_epi64(mk3, KL[10], KR[10])), s3);
+        v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), s0);
+        v1 = _mm512_xor_si512(_mm512_aesenclast_epi128(v1, KV[10]), s1);
+        v2 = _mm512_xor_si512(_mm512_aesenclast_epi128(v2, KV[10]), s2);
+        v3 = _mm512_xor_si512(_mm512_aesenclast_epi128(v3, KV[10]), s3);
+
+        // Select v_raw = bi ? hi64(v) : lo64(v) for each of the 16 elements into two 8x64-bit vectors.
+        __m512i p0 = _mm512_set_epi64(14, 12, 10, 8, 6, 4, 2, 0);
+        __m512i p1 = _mm512_set_epi64(15, 13, 11, 9, 7, 5, 3, 1);
+        __m512i vlo0 = _mm512_permutex2var_epi64(v0, p0, v1);
+        __m512i vhi0 = _mm512_permutex2var_epi64(v0, p1, v1);
+        __m512i vlo1 = _mm512_permutex2var_epi64(v2, p0, v3);
+        __m512i vhi1 = _mm512_permutex2var_epi64(v2, p1, v3);
+        __m512i vr0 = _mm512_mask_blend_epi64((__mmask8)(bi & 0xFFU), vlo0, vhi0);
+        __m512i vr1 = _mm512_mask_blend_epi64((__mmask8)(bi >> 8), vlo1, vhi1);
+
+        _Alignas(64) uint64_t cw_pack[32];
+        _Alignas(64) int64_t vcw_pack[16];
+        uint32_t tcw_bits = 0U;
+        for (int u = 0; u < 16; ++u) {
+            size_t j = idx[u];
+            uint64_t clo = cw_lvl[j];
+            cw_pack[2 * u + 0] = clo & ~3ULL;
+            cw_pack[2 * u + 1] = cw_lvl[n_elems + j];
+            vcw_pack[u] = vcw_lvl[j];
+            tcw_bits |= (uint32_t)((clo >> ((bi >> u) & 1U)) & 1ULL) << u;
+        }
+        acc0 = _mm512_add_epi64(acc0, _mm512_mask_add_epi64(vr0, (__mmask8)(t_bits & 0xFFU), vr0, _mm512_load_si512((const void*)&vcw_pack[0])));
+        acc1 = _mm512_add_epi64(acc1, _mm512_mask_add_epi64(vr1, (__mmask8)(t_bits >> 8), vr1, _mm512_load_si512((const void*)&vcw_pack[8])));
+
+        __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+        __mmask8 l1 = _mm512_test_epi64_mask(c1, v_or1);
+        __mmask8 l2 = _mm512_test_epi64_mask(c2, v_or1);
+        __mmask8 l3 = _mm512_test_epi64_mask(c3, v_or1);
+        uint32_t y_bits = ((l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U)) |
+                          (((l1 & 1U) | ((l1 >> 1) & 2U) | ((l1 >> 2) & 4U) | ((l1 >> 3) & 8U)) << 4) |
+                          (((l2 & 1U) | ((l2 >> 1) & 2U) | ((l2 >> 2) & 4U) | ((l2 >> 3) & 8U)) << 8) |
+                          (((l3 & 1U) | ((l3 >> 1) & 2U) | ((l3 >> 2) & 4U) | ((l3 >> 3) & 8U)) << 12);
+
+        __mmask8 tm0 = k_dbl4[(t_bits >> 0) & 0xFU];
+        __mmask8 tm1 = k_dbl4[(t_bits >> 4) & 0xFU];
+        __mmask8 tm2 = k_dbl4[(t_bits >> 8) & 0xFU];
+        __mmask8 tm3 = k_dbl4[(t_bits >> 12) & 0xFU];
+        __m512i ns0 = _mm512_and_si512(c0, mask_no2);
+        __m512i ns1 = _mm512_and_si512(c1, mask_no2);
+        __m512i ns2 = _mm512_and_si512(c2, mask_no2);
+        __m512i ns3 = _mm512_and_si512(c3, mask_no2);
+        s0 = _mm512_mask_xor_epi64(ns0, tm0, ns0, _mm512_load_si512((const void*)&cw_pack[0]));
+        s1 = _mm512_mask_xor_epi64(ns1, tm1, ns1, _mm512_load_si512((const void*)&cw_pack[8]));
+        s2 = _mm512_mask_xor_epi64(ns2, tm2, ns2, _mm512_load_si512((const void*)&cw_pack[16]));
+        s3 = _mm512_mask_xor_epi64(ns3, tm3, ns3, _mm512_load_si512((const void*)&cw_pack[24]));
+        t_bits = y_bits ^ (t_bits & tcw_bits);
+    }
+
+    // 3-bit leaf: 1 VAES pass over (s_lo | (x_lo >> 1), s_hi) with KV.
+    _Alignas(64) uint64_t xlf_or[32];
+    uint64_t xlo_v[16];
+    for (int u = 0; u < 16; ++u) {
+        xlo_v[u] = xv[u] & leaf_mask;
+        xlf_or[2 * u + 0] = xlo_v[u] >> 1;
+        xlf_or[2 * u + 1] = 0ULL;
+    }
+    __m512i lx0 = _mm512_or_si512(s0, _mm512_load_si512((const void*)&xlf_or[0]));
+    __m512i lx1 = _mm512_or_si512(s1, _mm512_load_si512((const void*)&xlf_or[8]));
+    __m512i lx2 = _mm512_or_si512(s2, _mm512_load_si512((const void*)&xlf_or[16]));
+    __m512i lx3 = _mm512_or_si512(s3, _mm512_load_si512((const void*)&xlf_or[24]));
+    __m512i lv0 = _mm512_xor_si512(lx0, KV[0]), lv1 = _mm512_xor_si512(lx1, KV[0]);
+    __m512i lv2 = _mm512_xor_si512(lx2, KV[0]), lv3 = _mm512_xor_si512(lx3, KV[0]);
+    for (int r = 1; r < 10; ++r) {
+        __m512i kv = KV[r];
+        lv0 = _mm512_aesenc_epi128(lv0, kv); lv1 = _mm512_aesenc_epi128(lv1, kv);
+        lv2 = _mm512_aesenc_epi128(lv2, kv); lv3 = _mm512_aesenc_epi128(lv3, kv);
+    }
+    _Alignas(64) uint64_t yv[32], acc_arr[16];
+    _mm512_store_si512((void*)&yv[0],  _mm512_xor_si512(_mm512_aesenclast_epi128(lv0, KV[10]), lx0));
+    _mm512_store_si512((void*)&yv[8],  _mm512_xor_si512(_mm512_aesenclast_epi128(lv1, KV[10]), lx1));
+    _mm512_store_si512((void*)&yv[16], _mm512_xor_si512(_mm512_aesenclast_epi128(lv2, KV[10]), lx2));
+    _mm512_store_si512((void*)&yv[24], _mm512_xor_si512(_mm512_aesenclast_epi128(lv3, KV[10]), lx3));
+    _mm512_store_si512((void*)&acc_arr[0], acc0);
+    _mm512_store_si512((void*)&acc_arr[8], acc1);
+    for (int u = 0; u < 16; ++u) {
+        if (j0 + (size_t)u < n_elems) {
+            uint64_t xl = xlo_v[u];
+            uint64_t v_leaf = yv[2 * u + (xl & 1ULL)];
+            uint64_t g_term = ((uint64_t)g_cw[(size_t)xl * n_elems + idx[u]]) & (0ULL - (uint64_t)((t_bits >> u) & 1U));
+            uint64_t val = acc_arr[u] + v_leaf + g_term;
+            out[j0 + (size_t)u] = (int64_t)((party_id == 1) ? (0ULL - val) : val);
+        }
+    }
+}
+#endif
+
 int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
                                const int64_t* v_cw_all, const int64_t* g_cw, int64_t* out, size_t n_elems,
                                int party_id, int nbits) {
     if (nbits < 1 || nbits > 64) return -1;
     if (n_elems == 0) return 0;
-    if (!x || !s_init || !cw_all || !v_cw_all || !g_cw || !out) return -2;
+    const int cw_lvls = (nbits > 3) ? (nbits - 3) : 0;
+    if (!x || !s_init || !g_cw || !out) return -2;
+    if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
+    const uint64_t leaf_mask = (1ULL << (nbits - cw_lvls)) - 1ULL;
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const uint64_t t_init = (uint64_t)(party_id & 1);
     const uint64_t* s0_lo_in = s_init;
     const uint64_t* s0_hi_in = s_init + n_elems;
-    const ptrdiff_t nb = (ptrdiff_t)((n_elems + 3) / 4);
     const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    if (fss_use_vaes()) {
+        const ptrdiff_t nb16 = (ptrdiff_t)((n_elems + 15) / 16);
+        PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb16, nb16 >= 16) {
+        for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
+            dcf_eval_arith_vaes_tile(x, s0_lo_in, s0_hi_in, cw_all, v_cw_all, g_cw, out,
+                                     (size_t)b * 16, n_elems, party_id, nbits, cw_lvls, rkL_p, rkR_p, rkV_p);
+        }
+        } PRIX_PARALLEL_RANGE_END;
+        return 0;
+    }
+#endif
+    const ptrdiff_t nb = (ptrdiff_t)((n_elems + 3) / 4);
     PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
     for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
         size_t j0 = (size_t)b * 4;
-        uint64_t xv[4], s_lo[4], s_hi[4], t[4], acc[4];
+        uint64_t xv[4], t[4], acc[4];
+        __m128i s[4];
         size_t idx[4];
         for (int u = 0; u < 4; ++u) {
             size_t j = clamp_idx(j0 + u, n_elems);
             idx[u] = j;
             xv[u] = x[j];
-            s_lo[u] = s0_lo_in[j] & ~3ULL;
-            s_hi[u] = s0_hi_in[j];
+            s[u] = _mm_set_epi64x((long long)s0_hi_in[j], (long long)(s0_lo_in[j] & ~3ULL));
             t[u] = t_init;
             acc[u] = 0ULL;
         }
-        for (int lvl = 0; lvl < nbits; ++lvl) {
+        const __m128i mask_no2 = _mm_set_epi64x(-1LL, (long long)~3ULL);
+        for (int lvl = 0; lvl < cw_lvls; ++lvl) {
             int shift = nbits - 1 - lvl;
             const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
             const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems;
-            uint64_t bi[4];
-            __m128i xin[8], y[8];
-            const __m128i* ks[8];
-            for (int u = 0; u < 4; ++u) {
-                bi[u] = (xv[u] >> shift) & 1ULL;
-                __m128i v = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
-                xin[2 * u] = v;      // seed PRG (left / right key by the input bit)
-                xin[2 * u + 1] = v;  // payload PRG
-                ks[2 * u] = bi[u] ? rkR_p : rkL_p;
-                ks[2 * u + 1] = rkV_p;
+            uint64_t b0 = (xv[0] >> shift) & 1ULL;
+            uint64_t b1 = (xv[1] >> shift) & 1ULL;
+            uint64_t b2 = (xv[2] >> shift) & 1ULL;
+            uint64_t b3 = (xv[3] >> shift) & 1ULL;
+            const __m128i* k0 = b0 ? rkR_p : rkL_p;
+            const __m128i* k1 = b1 ? rkR_p : rkL_p;
+            const __m128i* k2 = b2 ? rkR_p : rkL_p;
+            const __m128i* k3 = b3 ? rkR_p : rkL_p;
+            __m128i c0 = _mm_xor_si128(s[0], k0[0]), c1 = _mm_xor_si128(s[1], k1[0]);
+            __m128i c2 = _mm_xor_si128(s[2], k2[0]), c3 = _mm_xor_si128(s[3], k3[0]);
+            __m128i v0 = _mm_xor_si128(s[0], rkV_p[0]), v1 = _mm_xor_si128(s[1], rkV_p[0]);
+            __m128i v2 = _mm_xor_si128(s[2], rkV_p[0]), v3 = _mm_xor_si128(s[3], rkV_p[0]);
+            for (int r = 1; r < 10; ++r) {
+                __m128i kv = rkV_p[r];
+                c0 = _mm_aesenc_si128(c0, k0[r]); c1 = _mm_aesenc_si128(c1, k1[r]);
+                c2 = _mm_aesenc_si128(c2, k2[r]); c3 = _mm_aesenc_si128(c3, k3[r]);
+                v0 = _mm_aesenc_si128(v0, kv);    v1 = _mm_aesenc_si128(v1, kv);
+                v2 = _mm_aesenc_si128(v2, kv);    v3 = _mm_aesenc_si128(v3, kv);
             }
-            aes128_mmo8_keys(xin, ks, y);
+            __m128i kv10 = rkV_p[10];
+            __m128i yc[4], yv[4];
+            yc[0] = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s[0]);
+            yc[1] = _mm_xor_si128(_mm_aesenclast_si128(c1, k1[10]), s[1]);
+            yc[2] = _mm_xor_si128(_mm_aesenclast_si128(c2, k2[10]), s[2]);
+            yc[3] = _mm_xor_si128(_mm_aesenclast_si128(c3, k3[10]), s[3]);
+            yv[0] = _mm_xor_si128(_mm_aesenclast_si128(v0, kv10), s[0]);
+            yv[1] = _mm_xor_si128(_mm_aesenclast_si128(v1, kv10), s[1]);
+            yv[2] = _mm_xor_si128(_mm_aesenclast_si128(v2, kv10), s[2]);
+            yv[3] = _mm_xor_si128(_mm_aesenclast_si128(v3, kv10), s[3]);
+            uint64_t bi[4] = {b0, b1, b2, b3};
             for (int u = 0; u < 4; ++u) {
-                __m128i y_s = y[2 * u], y_v = y[2 * u + 1];
-                uint64_t y_lo = lo64(y_s);
-                uint64_t v_raw = bi[u] ? hi64(y_v) : lo64(y_v);
+                uint64_t y_lo = lo64(yc[u]);
+                uint64_t v_raw = bi[u] ? hi64(yv[u]) : lo64(yv[u]);
                 uint64_t cw_lo = cw_lvl[idx[u]], cw_hi = cw_lvl[n_elems + idx[u]];
-                uint64_t v_cw_u = (uint64_t)vcw_lvl[idx[u]];
                 uint64_t m = 0ULL - t[u];
-                uint64_t step_val = v_raw + (v_cw_u & m);
-                acc[u] += (party_id == 1) ? (0ULL - step_val) : step_val;
-                s_lo[u] = (y_lo & ~3ULL) ^ ((cw_lo & ~3ULL) & m);
-                s_hi[u] = hi64(y_s) ^ (cw_hi & m);
+                acc[u] += v_raw + (((uint64_t)vcw_lvl[idx[u]]) & m);
+                __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
+                s[u] = _mm_xor_si128(_mm_and_si128(yc[u], mask_no2), _mm_and_si128(cw_vec, _mm_set1_epi64x((long long)m)));
                 t[u] = (y_lo & 1ULL) ^ (t[u] & ((cw_lo >> bi[u]) & 1ULL));
             }
         }
+        // 3-bit leaf: 1 AES block per element with rkV.
+        uint64_t x_lo[4];
+        __m128i lx[4], ly[4];
+        for (int u = 0; u < 4; ++u) {
+            x_lo[u] = xv[u] & leaf_mask;
+            lx[u] = _mm_or_si128(s[u], _mm_set_epi64x(0LL, (long long)(x_lo[u] >> 1)));
+        }
+        aes128_mmo4_same_key(lx[0], lx[1], lx[2], lx[3], rkV_p, &ly[0], &ly[1], &ly[2], &ly[3]);
         for (int u = 0; u < 4; ++u) {
             if (j0 + u < n_elems) {
-                uint64_t g_term = ((uint64_t)g_cw[idx[u]]) & (0ULL - t[u]);
-                acc[u] += (party_id == 1) ? (0ULL - g_term) : g_term;
-                out[j0 + u] = (int64_t)acc[u];
+                uint64_t v_leaf = (x_lo[u] & 1ULL) ? hi64(ly[u]) : lo64(ly[u]);
+                uint64_t g_term = ((uint64_t)g_cw[(size_t)x_lo[u] * n_elems + idx[u]]) & (0ULL - t[u]);
+                uint64_t val = acc[u] + v_leaf + g_term;
+                out[j0 + u] = (int64_t)((party_id == 1) ? (0ULL - val) : val);
             }
         }
     }
@@ -1634,12 +2018,19 @@ int prix_aes128_grotto_window_parities(const uint64_t* e_val, const uint64_t* s_
 // Vector-payload DCF (Boyle et al. 2021, beta in Z_{2^64}^p, 1 <= p <= 3) & Spline Evaluation
 // ------------------------------------------------------------------------------------------
 
+#define PRIX_VDCF_P3_LEAF_TAG 0x56434633ULL
+
+static inline int vdcf_leaf_bits_c(int nbits) { return (nbits >= 2) ? 2 : 1; }
+
 int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint64_t* k0_in, const uint64_t* k1_in,
                          uint64_t* cw_out, int64_t* v_cw_out, int64_t* g_cw_out, size_t n, int nbits, int p) {
     if (nbits < 1 || nbits > 64 || p < 1 || p > 3) return -1;
     if (n == 0) return 0;
+    const int leaf_bits = vdcf_leaf_bits_c(nbits);
+    const int cw_lvls = nbits - leaf_bits;
+    const int n_leaves = 1 << leaf_bits;
     if (!alpha || !beta || !k0_in || !k1_in || !g_cw_out) return -2;
-    if (nbits > 1 && (!cw_out || !v_cw_out)) return -2;
+    if (cw_lvls > 0 && (!cw_out || !v_cw_out)) return -2;
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const ptrdiff_t nb = (ptrdiff_t)((n + 3) / 4);
@@ -1663,7 +2054,7 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
                 b_u[u][c] = (c < p) ? (uint64_t)beta[j * (size_t)p + c] : 0ULL;
             }
         }
-        for (int lvl = 0; lvl < nbits - 1; ++lvl) {
+        for (int lvl = 0; lvl < cw_lvls; ++lvl) {
             int shift = nbits - 1 - lvl;
             __m128i x_tree[8], yL[8], yR[8], x_v1[8], yVL[8], x_v2[8], yVR[8], x_v3[8], yV3[8];
             for (int v = 0; v < 8; ++v) {
@@ -1724,36 +2115,44 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
                 t[p1] = sel64(ai, t1R, t1L) ^ (t[p1] & t_cw_keep);
             }
         }
-        // Leaf level (shift = 0): only rkV value evaluations for b in {0, 1}
-        __m128i x_v1[8], yVL[8], x_v2[8], yVR[8], x_v3[8], yV3[8];
-        for (int v = 0; v < 8; ++v) {
-            x_v1[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 1ULL));
-            x_v2[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 2ULL));
-            if (p == 3) {
-                x_v3[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | 3ULL));
+        // Early-terminated leaf (`n_leaves` = 4 for nbits >= 2, 2 for nbits == 1).
+        __m128i x_lf[8], y_lf[4][8], y_lf3[2][8];
+        for (int lb = 0; lb < n_leaves; ++lb) {
+            for (int v = 0; v < 8; ++v) {
+                x_lf[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | (uint64_t)lb));
             }
+            aes128_mmo8_same_key(x_lf, rkV_p, y_lf[lb]);
         }
-        aes128_mmo8_same_key(x_v1, rkV_p, yVL);
-        aes128_mmo8_same_key(x_v2, rkV_p, yVR);
         if (p == 3) {
-            aes128_mmo8_same_key(x_v3, rkV_p, yV3);
+            for (int pr = 0; pr < (n_leaves >> 1); ++pr) {
+                for (int v = 0; v < 8; ++v) {
+                    x_lf[v] = _mm_set_epi64x((long long)(s_hi[v] ^ PRIX_VDCF_P3_LEAF_TAG),
+                                             (long long)(s_lo[v] | (uint64_t)pr));
+                }
+                aes128_mmo8_same_key(x_lf, rkV_p, y_lf3[pr]);
+            }
         }
         for (int u = 0; u < 4; ++u) {
             if (j0 + u < n) {
                 const int p0 = 2 * u, p1 = 2 * u + 1;
-                uint64_t a0 = a[u] & 1ULL;
-                int64_t* g_u = g_cw_out + (j0 + u) * 2 * (size_t)p;
-                for (int c = 0; c < p; ++c) {
-                    uint64_t w0L = (c == 0) ? lo64(yVL[p0]) : ((c == 1) ? hi64(yVL[p0]) : lo64(yV3[p0]));
-                    uint64_t w1L = (c == 0) ? lo64(yVL[p1]) : ((c == 1) ? hi64(yVL[p1]) : lo64(yV3[p1]));
-                    uint64_t w0R = (c == 0) ? lo64(yVR[p0]) : ((c == 1) ? hi64(yVR[p0]) : hi64(yV3[p0]));
-                    uint64_t w1R = (c == 0) ? lo64(yVR[p1]) : ((c == 1) ? hi64(yVR[p1]) : hi64(yV3[p1]));
-                    uint64_t dL = w0L - w1L;
-                    uint64_t dR = w0R - w1R;
-                    uint64_t raw0 = ((0ULL - a0) & b_u[u][c]) - V[u][c] - dL;
-                    uint64_t raw1 = 0ULL - V[u][c] - dR;
-                    g_u[c]     = (int64_t)sel64(t[p1], 0ULL - raw0, raw0);
-                    g_u[p + c] = (int64_t)sel64(t[p1], 0ULL - raw1, raw1);
+                uint64_t a_lo = a[u] & (uint64_t)(n_leaves - 1);
+                int64_t* g_u = g_cw_out + (j0 + u) * (size_t)n_leaves * (size_t)p;
+                for (int lb = 0; lb < n_leaves; ++lb) {
+                    uint64_t lt_m = ((uint64_t)lb < a_lo) ? ~0ULL : 0ULL;
+                    for (int c = 0; c < p; ++c) {
+                        uint64_t w0, w1;
+                        if (c == 0) {
+                            w0 = lo64(y_lf[lb][p0]); w1 = lo64(y_lf[lb][p1]);
+                        } else if (c == 1) {
+                            w0 = hi64(y_lf[lb][p0]); w1 = hi64(y_lf[lb][p1]);
+                        } else {
+                            int pr = lb >> 1;
+                            w0 = (lb & 1) ? hi64(y_lf3[pr][p0]) : lo64(y_lf3[pr][p0]);
+                            w1 = (lb & 1) ? hi64(y_lf3[pr][p1]) : lo64(y_lf3[pr][p1]);
+                        }
+                        uint64_t raw = (lt_m & b_u[u][c]) - V[u][c] - (w0 - w1);
+                        g_u[(size_t)lb * (size_t)p + (size_t)c] = (int64_t)sel64(t[p1], 0ULL - raw, raw);
+                    }
                 }
             }
         }
@@ -1773,14 +2172,14 @@ typedef struct {
     uint8_t e_nd[64], e_bi[64];
     uint16_t e_si[64];
     uint64_t slo[2][64], shi[2][64], t[2][64], acc[2][64][3];
-    uint64_t split_lvls;  // bit `l` set: some query starts a new node at level `l`
+    uint64_t split_lvls;  // bit `l` set: some query starts a new node at level `l` (< cw_lvls)
     int n_edges;
 } vdcf_frontier_t;
 
 // Sorts `m_q <= 64` queries ascending. Spline queries `x - start_i mod 2^k` arrive as a rotated
 // descending sequence, so reverse and rotate to the minimum first; the insertion sort is then one
 // pass for them and still sorts any other input.
-static inline void vdcf_frontier_sort(vdcf_frontier_t* F, const uint64_t* zv, size_t m_q, int nbits) {
+static inline void vdcf_frontier_sort(vdcf_frontier_t* F, const uint64_t* zv, size_t m_q, int nbits, int cw_lvls) {
     size_t k_min = 0;
     for (size_t i = 1; i < m_q; ++i) {
         if (zv[m_q - 1 - i] < zv[m_q - 1 - k_min]) k_min = i;
@@ -1805,15 +2204,21 @@ static inline void vdcf_frontier_sort(vdcf_frontier_t* F, const uint64_t* zv, si
     }
     F->split[0] = 0;
     F->node[0] = 0;
-    F->split_lvls = 1ULL;
+    F->split_lvls = (cw_lvls > 0) ? 1ULL : 0ULL;
+    F->n_edges = 1;
+    F->rep[0] = 0;
     for (size_t i = 1; i < m_q; ++i) {
         const uint64_t d = F->uz[i - 1] ^ F->uz[i];
-        // Equal queries never split (255 exceeds every level).
+        // Equal queries (or queries differing only in leaf bits) never split in internal levels.
         if (d) {
             int sp = nbits - 64 + __builtin_clzll(d);
             if (sp < 0) sp = 0;
-            F->split[i] = (uint8_t)sp;
-            F->split_lvls |= 1ULL << sp;
+            if (sp < cw_lvls) {
+                F->split[i] = (uint8_t)sp;
+                F->split_lvls |= 1ULL << sp;
+            } else {
+                F->split[i] = (uint8_t)255;
+            }
         } else {
             F->split[i] = (uint8_t)255;
         }
@@ -1822,11 +2227,8 @@ static inline void vdcf_frontier_sort(vdcf_frontier_t* F, const uint64_t* zv, si
 }
 
 // Evaluates up to 8 elements' vector DCFs at `m_q <= 64` queries each (`zv[u]`), sharing every
-// tree node that several queries of an element pass through. The elements advance one level at
-// a time together, so each level's PRG calls (all elements, all live nodes) run as three
-// single-key AES batches: left children, right children, values. The per-node bookkeeping
-// selects by index arithmetic, not by branches on the (secret-independent but unpredictable)
-// query bits.
+// internal tree node that several queries of an element pass through, then evaluating the
+// early-terminated `n_leaves`-way leaf (`n_leaves` = 4 for nbits >= 2, 2 for nbits == 1).
 static void vdcf_eval_frontier_tile(
     uint64_t zv[8][64], size_t m_q, size_t tile_len,
     const uint64_t* s0_lo, const uint64_t* s0_hi, uint64_t t_init,
@@ -1836,30 +2238,29 @@ static void vdcf_eval_frontier_tile(
     uint64_t out_acc[8][64][3]) {
     enum { CAP = 8 * 64 + 8 };
     vdcf_frontier_t fr[8];
-    // AES blocks as (lo, hi) word pairs: children by branch bit, then values.
     _Alignas(16) uint64_t xC[2][2 * CAP], yC[2][2 * CAP], xV[4 * CAP], yV[4 * CAP];
     size_t v_base[8];
     const size_t vb = (p == 3) ? 2 : 1;
-    const uint64_t neg = (party_id == 1) ? ~0ULL : 0ULL;
+    const int leaf_bits = vdcf_leaf_bits_c(nbits);
+    const int cw_lvls = nbits - leaf_bits;
+    const int n_leaves = 1 << leaf_bits;
+    const uint64_t leaf_mask = (uint64_t)(n_leaves - 1);
 
     for (size_t u = 0; u < tile_len; ++u) {
         vdcf_frontier_t* F = &fr[u];
-        vdcf_frontier_sort(F, zv[u], m_q, nbits);
+        vdcf_frontier_sort(F, zv[u], m_q, nbits, cw_lvls);
         F->slo[0][0] = s0_lo[u] & ~3ULL;
         F->shi[0][0] = s0_hi[u];
         F->t[0][0] = t_init;
         F->acc[0][0][0] = 0ULL; F->acc[0][0][1] = 0ULL; F->acc[0][0][2] = 0ULL;
     }
 
-    for (int lvl = 0; lvl < nbits; ++lvl) {
-        const int leaf = (lvl == nbits - 1);
+    for (int lvl = 0; lvl < cw_lvls; ++lvl) {
         const int shift = nbits - 1 - lvl;
         const int cur = lvl & 1, nxt = cur ^ 1;
         size_t n_c[2] = {0, 0}, nV = 0;
         for (size_t u = 0; u < tile_len; ++u) {
             vdcf_frontier_t* F = &fr[u];
-            // Edges (child nodes) of this level: a query that does not start one rewrites its
-            // predecessor's edge with the same parent and bit.
             int ne;
             if ((F->split_lvls >> lvl) & 1ULL) {
                 ne = -1;
@@ -1873,7 +2274,6 @@ static void vdcf_eval_frontier_tile(
                 ++ne;
                 F->n_edges = ne;
             } else {
-                // No node splits here: each node has one child, on its queries' common bit.
                 ne = F->n_edges;
                 for (int e = 0; e < ne; ++e) {
                     F->e_nd[e] = (uint8_t)e;
@@ -1892,25 +2292,23 @@ static void vdcf_eval_frontier_tile(
                 nL += 1 - bi;
                 nR += bi;
                 xV[2 * nV] = slo | (1ULL + bi); xV[2 * nV + 1] = shi;
-                xV[2 * nV + 2] = slo | 3ULL; xV[2 * nV + 3] = shi;
+                if (p == 3) {
+                    xV[2 * nV + 2] = slo | 3ULL; xV[2 * nV + 3] = shi;
+                }
                 nV += vb;
             }
             n_c[0] = nL;
             n_c[1] = nR;
         }
-        if (!leaf) {
-            aes128_mmo_batch((__m128i*)xC[0], n_c[0], rkL, (__m128i*)yC[0]);
-            aes128_mmo_batch((__m128i*)xC[1], n_c[1], rkR, (__m128i*)yC[1]);
-        }
+        aes128_mmo_batch((__m128i*)xC[0], n_c[0], rkL, (__m128i*)yC[0]);
+        aes128_mmo_batch((__m128i*)xC[1], n_c[1], rkR, (__m128i*)yC[1]);
         aes128_mmo_batch((__m128i*)xV, nV, rkV, (__m128i*)yV);
 
         for (size_t u = 0; u < tile_len; ++u) {
             vdcf_frontier_t* F = &fr[u];
-            // Correction words: this level's value CW, or at the leaf the final CW of the branch.
-            const int64_t* corr0 = leaf ? (gcw + u * 2 * (size_t)p) : (vcw_tile[u] + (size_t)lvl * (size_t)p);
-            const size_t corr_step = leaf ? (size_t)p : 0;
-            const uint64_t cw_lo = leaf ? 0ULL : cw_lo_tile[u][lvl];
-            const uint64_t cw_hi = leaf ? 0ULL : cw_hi_tile[u][lvl];
+            const int64_t* corr = vcw_tile[u] + (size_t)lvl * (size_t)p;
+            const uint64_t cw_lo = cw_lo_tile[u][lvl];
+            const uint64_t cw_hi = cw_hi_tile[u][lvl];
             const uint64_t* yv = yV + 2 * v_base[u];
             const int ne = F->n_edges;
             for (int e = 0; e < ne; ++e, yv += 2 * vb) {
@@ -1918,29 +2316,944 @@ static void vdcf_eval_frontier_tile(
                 const uint64_t bi = F->e_bi[e];
                 const uint64_t t = F->t[cur][nd];
                 const uint64_t m = 0ULL - t;
-                const int64_t* corr = corr0 + bi * corr_step;
-                // Value words: block 0 holds two, the third is half of block 1 chosen by the bit.
-                const uint64_t w[3] = {yv[0], yv[1], yv[(2 + bi) * (vb - 1)]};
+                const uint64_t w[3] = {yv[0], yv[1], (p == 3) ? yv[2 + bi] : 0ULL};
                 for (int c = 0; c < p; ++c) {
-                    const uint64_t step_val = w[c] + (((uint64_t)corr[c]) & m);
-                    F->acc[nxt][e][c] = F->acc[cur][nd][c] + ((step_val ^ neg) - neg);
+                    F->acc[nxt][e][c] = F->acc[cur][nd][c] + w[c] + (((uint64_t)corr[c]) & m);
                 }
-                if (leaf) continue;
                 const uint64_t* ys = yC[bi] + 2 * (size_t)F->e_si[e];
                 const uint64_t y_lo = ys[0];
                 F->slo[nxt][e] = (y_lo & ~3ULL) ^ ((cw_lo & ~3ULL) & m);
                 F->shi[nxt][e] = ys[1] ^ (cw_hi & m);
                 F->t[nxt][e] = (y_lo & 1ULL) ^ (t & ((cw_lo >> bi) & 1ULL));
             }
-            if (leaf) {
-                for (size_t i = 0; i < m_q; ++i) {
-                    const uint64_t* a = F->acc[nxt][F->node[i]];
-                    uint64_t* o = out_acc[u][F->orig_q[i]];
-                    for (int c = 0; c < p; ++c) o[c] = a[c];
-                }
+        }
+    }
+
+    // Leaf stage: evaluate `n_leaves`-way leaf for each query `i = 0 .. m_q - 1`.
+    const int cur = cw_lvls & 1;
+    size_t nV = 0;
+    for (size_t u = 0; u < tile_len; ++u) {
+        vdcf_frontier_t* F = &fr[u];
+        v_base[u] = nV;
+        for (size_t i = 0; i < m_q; ++i) {
+            const int nd = (cw_lvls > 0) ? (int)F->node[i] : 0;
+            const uint64_t lb = F->uz[i] & leaf_mask;
+            const uint64_t slo = F->slo[cur][nd], shi = F->shi[cur][nd];
+            xV[2 * nV] = slo | lb; xV[2 * nV + 1] = shi;
+            if (p == 3) {
+                xV[2 * nV + 2] = slo | (lb >> 1); xV[2 * nV + 3] = shi ^ PRIX_VDCF_P3_LEAF_TAG;
+            }
+            nV += vb;
+        }
+    }
+    aes128_mmo_batch((__m128i*)xV, nV, rkV, (__m128i*)yV);
+    for (size_t u = 0; u < tile_len; ++u) {
+        vdcf_frontier_t* F = &fr[u];
+        const int64_t* g_u = gcw + u * (size_t)n_leaves * (size_t)p;
+        const uint64_t* yv = yV + 2 * v_base[u];
+        for (size_t i = 0; i < m_q; ++i, yv += 2 * vb) {
+            const int nd = (cw_lvls > 0) ? (int)F->node[i] : 0;
+            const uint64_t lb = F->uz[i] & leaf_mask;
+            const uint64_t m = 0ULL - F->t[cur][nd];
+            const int64_t* corr = g_u + lb * (size_t)p;
+            const uint64_t w[3] = {yv[0], yv[1], (p == 3) ? yv[2 + (lb & 1ULL)] : 0ULL};
+            uint64_t* o = out_acc[u][F->orig_q[i]];
+            for (int c = 0; c < p; ++c) {
+                uint64_t val = F->acc[cur][nd][c] + w[c] + (((uint64_t)corr[c]) & m);
+                o[c] = (party_id == 1) ? (0ULL - val) : val;
             }
         }
     }
+}
+
+// ==========================================================================================
+// Specialized L1-resident, zero-scatter/gather p == 2 spline evaluation (VAES + AES-NI)
+// ==========================================================================================
+
+typedef struct {
+    uint64_t uz[64];
+    uint8_t orig_q[64], split[64], node[64], rep[64];
+    uint8_t e_nd[64], e_bi[64];
+    uint64_t split_lvls;
+    int n_edges;
+    int last_split;
+} spline_p2_fr_t;
+
+static inline void spline_p2_sort(spline_p2_fr_t* F, const uint64_t* zv, size_t m_q, int nbits, int cw_lvls) {
+    size_t k_min = 0;
+    for (size_t i = 1; i < m_q; ++i) {
+        if (zv[m_q - 1 - i] < zv[m_q - 1 - k_min]) k_min = i;
+    }
+    for (size_t i = 0; i < m_q; ++i) {
+        size_t src = k_min + i;
+        if (src >= m_q) src -= m_q;
+        F->uz[i] = zv[m_q - 1 - src];
+        F->orig_q[i] = (uint8_t)(m_q - 1 - src);
+    }
+    for (size_t i = 1; i < m_q; ++i) {
+        uint64_t key_z = F->uz[i];
+        uint8_t key_q = F->orig_q[i];
+        size_t k = i;
+        while (k > 0 && F->uz[k - 1] > key_z) {
+            F->uz[k] = F->uz[k - 1];
+            F->orig_q[k] = F->orig_q[k - 1];
+            --k;
+        }
+        F->uz[k] = key_z;
+        F->orig_q[k] = key_q;
+    }
+    const size_t m_pad = (m_q + 7ULL) & ~7ULL;
+    for (size_t i = m_q; i < m_pad; ++i) F->uz[i] = 0ULL;
+    F->split[0] = 0;
+    F->node[0] = 0;
+    F->split_lvls = (cw_lvls > 0) ? 1ULL : 0ULL;
+    F->n_edges = 1;
+    F->rep[0] = 0;
+    for (size_t i = 1; i < m_q; ++i) {
+        const uint64_t d = F->uz[i - 1] ^ F->uz[i];
+        if (d) {
+            int sp = nbits - 64 + __builtin_clzll(d);
+            if (sp < 0) sp = 0;
+            if (sp < cw_lvls) {
+                F->split[i] = (uint8_t)sp;
+                F->split_lvls |= 1ULL << sp;
+            } else {
+                F->split[i] = (uint8_t)255;
+            }
+        } else {
+            F->split[i] = (uint8_t)255;
+        }
+        F->node[i] = 0;
+    }
+    F->last_split = F->split_lvls ? (63 - __builtin_clzll(F->split_lvls)) : -1;
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+// Process a flat batch of `n_nodes` (rounded to 4) p == 2 child+value AES transitions in VAES.
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void spline_p2_vaes_step_flat(
+    __m128i* s_flat, __m128i* acc_flat, const uint8_t* bi_flat, uint8_t* t_flat,
+    const __m128i* cw_flat, const __m128i* vcw_flat, const uint8_t* tcw_flat,
+    size_t n_nodes, const __m512i KL[11], const __m512i KR[11], const __m512i KV[11]) {
+    const __m512i mask_no2 = _mm512_set_epi64(-1LL, (long long)~3ULL, -1LL, (long long)~3ULL,
+                                              -1LL, (long long)~3ULL, -1LL, (long long)~3ULL);
+    const __m512i v_or1 = _mm512_set_epi64(0LL, 1LL, 0LL, 1LL, 0LL, 1LL, 0LL, 1LL);
+    const __m512i v_or2 = _mm512_set_epi64(0LL, 2LL, 0LL, 2LL, 0LL, 2LL, 0LL, 2LL);
+
+    size_t i = 0;
+    for (; i + 16 <= n_nodes; i += 16) {
+        __m512i s0 = _mm512_loadu_si512((const void*)(s_flat + i + 0));
+        __m512i s1 = _mm512_loadu_si512((const void*)(s_flat + i + 4));
+        __m512i s2 = _mm512_loadu_si512((const void*)(s_flat + i + 8));
+        __m512i s3 = _mm512_loadu_si512((const void*)(s_flat + i + 12));
+        unsigned b0 = bi_flat[i+0] | (bi_flat[i+1]<<1) | (bi_flat[i+2]<<2) | (bi_flat[i+3]<<3);
+        unsigned b1 = bi_flat[i+4] | (bi_flat[i+5]<<1) | (bi_flat[i+6]<<2) | (bi_flat[i+7]<<3);
+        unsigned b2 = bi_flat[i+8] | (bi_flat[i+9]<<1) | (bi_flat[i+10]<<2) | (bi_flat[i+11]<<3);
+        unsigned b3 = bi_flat[i+12] | (bi_flat[i+13]<<1) | (bi_flat[i+14]<<2) | (bi_flat[i+15]<<3);
+        __mmask8 mk0 = k_dbl4[b0], mk1 = k_dbl4[b1], mk2 = k_dbl4[b2], mk3 = k_dbl4[b3];
+
+        __m512i xv0 = _mm512_or_si512(s0, _mm512_mask_blend_epi64(mk0, v_or1, v_or2));
+        __m512i xv1 = _mm512_or_si512(s1, _mm512_mask_blend_epi64(mk1, v_or1, v_or2));
+        __m512i xv2 = _mm512_or_si512(s2, _mm512_mask_blend_epi64(mk2, v_or1, v_or2));
+        __m512i xv3 = _mm512_or_si512(s3, _mm512_mask_blend_epi64(mk3, v_or1, v_or2));
+
+        __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+        __m512i c1 = _mm512_xor_si512(s1, _mm512_mask_blend_epi64(mk1, KL[0], KR[0]));
+        __m512i c2 = _mm512_xor_si512(s2, _mm512_mask_blend_epi64(mk2, KL[0], KR[0]));
+        __m512i c3 = _mm512_xor_si512(s3, _mm512_mask_blend_epi64(mk3, KL[0], KR[0]));
+        __m512i v0 = _mm512_xor_si512(xv0, KV[0]), v1 = _mm512_xor_si512(xv1, KV[0]);
+        __m512i v2 = _mm512_xor_si512(xv2, KV[0]), v3 = _mm512_xor_si512(xv3, KV[0]);
+        for (int r = 1; r < 10; ++r) {
+            __m512i kl = KL[r], kr = KR[r], kv = KV[r];
+            c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, kl, kr));
+            c1 = _mm512_aesenc_epi128(c1, _mm512_mask_blend_epi64(mk1, kl, kr));
+            c2 = _mm512_aesenc_epi128(c2, _mm512_mask_blend_epi64(mk2, kl, kr));
+            c3 = _mm512_aesenc_epi128(c3, _mm512_mask_blend_epi64(mk3, kl, kr));
+            v0 = _mm512_aesenc_epi128(v0, kv); v1 = _mm512_aesenc_epi128(v1, kv);
+            v2 = _mm512_aesenc_epi128(v2, kv); v3 = _mm512_aesenc_epi128(v3, kv);
+        }
+        c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+        c1 = _mm512_xor_si512(_mm512_aesenclast_epi128(c1, _mm512_mask_blend_epi64(mk1, KL[10], KR[10])), s1);
+        c2 = _mm512_xor_si512(_mm512_aesenclast_epi128(c2, _mm512_mask_blend_epi64(mk2, KL[10], KR[10])), s2);
+        c3 = _mm512_xor_si512(_mm512_aesenclast_epi128(c3, _mm512_mask_blend_epi64(mk3, KL[10], KR[10])), s3);
+        v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+        v1 = _mm512_xor_si512(_mm512_aesenclast_epi128(v1, KV[10]), xv1);
+        v2 = _mm512_xor_si512(_mm512_aesenclast_epi128(v2, KV[10]), xv2);
+        v3 = _mm512_xor_si512(_mm512_aesenclast_epi128(v3, KV[10]), xv3);
+
+        unsigned t0 = t_flat[i+0] | (t_flat[i+1]<<1) | (t_flat[i+2]<<2) | (t_flat[i+3]<<3);
+        unsigned t1 = t_flat[i+4] | (t_flat[i+5]<<1) | (t_flat[i+6]<<2) | (t_flat[i+7]<<3);
+        unsigned t2 = t_flat[i+8] | (t_flat[i+9]<<1) | (t_flat[i+10]<<2) | (t_flat[i+11]<<3);
+        unsigned t3 = t_flat[i+12] | (t_flat[i+13]<<1) | (t_flat[i+14]<<2) | (t_flat[i+15]<<3);
+        __mmask8 tm0 = k_dbl4[t0], tm1 = k_dbl4[t1], tm2 = k_dbl4[t2], tm3 = k_dbl4[t3];
+
+        _mm512_storeu_si512((void*)(acc_flat + i + 0),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc_flat + i + 0)),  _mm512_mask_add_epi64(v0, tm0, v0, _mm512_loadu_si512((const void*)(vcw_flat + i + 0)))));
+        _mm512_storeu_si512((void*)(acc_flat + i + 4),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc_flat + i + 4)),  _mm512_mask_add_epi64(v1, tm1, v1, _mm512_loadu_si512((const void*)(vcw_flat + i + 4)))));
+        _mm512_storeu_si512((void*)(acc_flat + i + 8),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc_flat + i + 8)),  _mm512_mask_add_epi64(v2, tm2, v2, _mm512_loadu_si512((const void*)(vcw_flat + i + 8)))));
+        _mm512_storeu_si512((void*)(acc_flat + i + 12), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc_flat + i + 12)), _mm512_mask_add_epi64(v3, tm3, v3, _mm512_loadu_si512((const void*)(vcw_flat + i + 12)))));
+
+        __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+        __mmask8 l1 = _mm512_test_epi64_mask(c1, v_or1);
+        __mmask8 l2 = _mm512_test_epi64_mask(c2, v_or1);
+        __mmask8 l3 = _mm512_test_epi64_mask(c3, v_or1);
+        unsigned y0 = (l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U);
+        unsigned y1 = (l1 & 1U) | ((l1 >> 1) & 2U) | ((l1 >> 2) & 4U) | ((l1 >> 3) & 8U);
+        unsigned y2 = (l2 & 1U) | ((l2 >> 1) & 2U) | ((l2 >> 2) & 4U) | ((l2 >> 3) & 8U);
+        unsigned y3 = (l3 & 1U) | ((l3 >> 1) & 2U) | ((l3 >> 2) & 4U) | ((l3 >> 3) & 8U);
+        unsigned ys[4] = {y0, y1, y2, y3};
+        for (int g = 0; g < 4; ++g) {
+            for (int k = 0; k < 4; ++k) {
+                size_t idx = i + (size_t)g * 4 + (size_t)k;
+                t_flat[idx] = (uint8_t)(((ys[g] >> k) & 1U) ^ (t_flat[idx] & tcw_flat[idx]));
+            }
+        }
+        __m512i ns0 = _mm512_and_si512(c0, mask_no2), ns1 = _mm512_and_si512(c1, mask_no2);
+        __m512i ns2 = _mm512_and_si512(c2, mask_no2), ns3 = _mm512_and_si512(c3, mask_no2);
+        _mm512_storeu_si512((void*)(s_flat + i + 0),  _mm512_mask_xor_epi64(ns0, tm0, ns0, _mm512_loadu_si512((const void*)(cw_flat + i + 0))));
+        _mm512_storeu_si512((void*)(s_flat + i + 4),  _mm512_mask_xor_epi64(ns1, tm1, ns1, _mm512_loadu_si512((const void*)(cw_flat + i + 4))));
+        _mm512_storeu_si512((void*)(s_flat + i + 8),  _mm512_mask_xor_epi64(ns2, tm2, ns2, _mm512_loadu_si512((const void*)(cw_flat + i + 8))));
+        _mm512_storeu_si512((void*)(s_flat + i + 12), _mm512_mask_xor_epi64(ns3, tm3, ns3, _mm512_loadu_si512((const void*)(cw_flat + i + 12))));
+    }
+    for (; i < n_nodes; i += 4) {
+        __m512i s0 = _mm512_loadu_si512((const void*)(s_flat + i));
+        unsigned b0 = bi_flat[i+0] | (bi_flat[i+1]<<1) | (bi_flat[i+2]<<2) | (bi_flat[i+3]<<3);
+        __mmask8 mk0 = k_dbl4[b0];
+        __m512i xv0 = _mm512_or_si512(s0, _mm512_mask_blend_epi64(mk0, v_or1, v_or2));
+        __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+        __m512i v0 = _mm512_xor_si512(xv0, KV[0]);
+        for (int r = 1; r < 10; ++r) {
+            c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[r], KR[r]));
+            v0 = _mm512_aesenc_epi128(v0, KV[r]);
+        }
+        c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+        v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+        unsigned t0 = t_flat[i+0] | (t_flat[i+1]<<1) | (t_flat[i+2]<<2) | (t_flat[i+3]<<3);
+        __mmask8 tm0 = k_dbl4[t0];
+        _mm512_storeu_si512((void*)(acc_flat + i), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc_flat + i)), _mm512_mask_add_epi64(v0, tm0, v0, _mm512_loadu_si512((const void*)(vcw_flat + i)))));
+        __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+        unsigned y0 = (l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U);
+        for (int k = 0; k < 4; ++k) {
+            t_flat[i + (size_t)k] = (uint8_t)(((y0 >> k) & 1U) ^ (t_flat[i + (size_t)k] & tcw_flat[i + (size_t)k]));
+        }
+        __m512i ns0 = _mm512_and_si512(c0, mask_no2);
+        _mm512_storeu_si512((void*)(s_flat + i), _mm512_mask_xor_epi64(ns0, tm0, ns0, _mm512_loadu_si512((const void*)(cw_flat + i))));
+    }
+}
+
+__attribute__((target("vaes,avx512f,avx512vl")))
+static void spline_p2_bottom_vaes(
+    __m128i* s, __m128i* acc, uint8_t* t_arr, const uint64_t* uz,
+    size_t m_q, int start_lvl, int cw_lvls, int nbits,
+    const uint64_t* cw_lo, const uint64_t* cw_hi, const int64_t* vcw,
+    const int64_t* gcw,
+    const __m512i KL[11], const __m512i KR[11], const __m512i KV[11]) {
+
+    const __m512i mask_no2 = _mm512_set_epi64(-1LL, (long long)~3ULL, -1LL, (long long)~3ULL,
+                                              -1LL, (long long)~3ULL, -1LL, (long long)~3ULL);
+    const __m512i v_or1 = _mm512_set_epi64(0LL, 1LL, 0LL, 1LL, 0LL, 1LL, 0LL, 1LL);
+    const __m512i v_or2 = _mm512_set_epi64(0LL, 2LL, 0LL, 2LL, 0LL, 2LL, 0LL, 2LL);
+
+    uint64_t t_bits = 0;
+    for (size_t i = 0; i < m_q; ++i) t_bits |= ((uint64_t)(t_arr[i] & 1U)) << i;
+
+    const size_t n_uz_z = (m_q + 7) >> 3;
+    __m512i uz_z[8];
+    for (size_t k = 0; k < n_uz_z; ++k) uz_z[k] = _mm512_loadu_si512((const void*)(uz + k * 8));
+
+    for (int lvl = start_lvl; lvl < cw_lvls; ++lvl) {
+        const int shift = nbits - 1 - lvl;
+        const uint64_t clo = cw_lo[lvl];
+        const uint64_t chi = cw_hi[lvl];
+        const uint64_t tcw_L = clo & 1ULL;
+        const uint64_t tcw_R = (clo >> 1) & 1ULL;
+        const __m512i cw_vec = _mm512_broadcast_i32x4(_mm_set_epi64x((long long)chi, (long long)(clo & ~3ULL)));
+        const __m512i vcw_vec = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(vcw + (size_t)lvl * 2)));
+
+        __m512i smask = _mm512_set1_epi64((long long)(1ULL << shift));
+        uint64_t bi_bits = 0;
+        for (size_t k = 0; k < n_uz_z; ++k) {
+            bi_bits |= ((uint64_t)_mm512_test_epi64_mask(uz_z[k], smask)) << (k * 8);
+        }
+
+        uint64_t new_t_bits = 0;
+        size_t i = 0;
+        for (; i + 16 <= m_q; i += 16) {
+            __m512i s0 = _mm512_loadu_si512((const void*)(s + i + 0));
+            __m512i s1 = _mm512_loadu_si512((const void*)(s + i + 4));
+            __m512i s2 = _mm512_loadu_si512((const void*)(s + i + 8));
+            __m512i s3 = _mm512_loadu_si512((const void*)(s + i + 12));
+            __mmask8 mk0 = k_dbl4[(bi_bits >> (i + 0)) & 0xFU];
+            __mmask8 mk1 = k_dbl4[(bi_bits >> (i + 4)) & 0xFU];
+            __mmask8 mk2 = k_dbl4[(bi_bits >> (i + 8)) & 0xFU];
+            __mmask8 mk3 = k_dbl4[(bi_bits >> (i + 12)) & 0xFU];
+
+            __m512i xv0 = _mm512_or_si512(s0, _mm512_mask_blend_epi64(mk0, v_or1, v_or2));
+            __m512i xv1 = _mm512_or_si512(s1, _mm512_mask_blend_epi64(mk1, v_or1, v_or2));
+            __m512i xv2 = _mm512_or_si512(s2, _mm512_mask_blend_epi64(mk2, v_or1, v_or2));
+            __m512i xv3 = _mm512_or_si512(s3, _mm512_mask_blend_epi64(mk3, v_or1, v_or2));
+
+            __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+            __m512i c1 = _mm512_xor_si512(s1, _mm512_mask_blend_epi64(mk1, KL[0], KR[0]));
+            __m512i c2 = _mm512_xor_si512(s2, _mm512_mask_blend_epi64(mk2, KL[0], KR[0]));
+            __m512i c3 = _mm512_xor_si512(s3, _mm512_mask_blend_epi64(mk3, KL[0], KR[0]));
+            __m512i v0 = _mm512_xor_si512(xv0, KV[0]), v1 = _mm512_xor_si512(xv1, KV[0]);
+            __m512i v2 = _mm512_xor_si512(xv2, KV[0]), v3 = _mm512_xor_si512(xv3, KV[0]);
+            for (int r = 1; r < 10; ++r) {
+                __m512i kl = KL[r], kr = KR[r], kv = KV[r];
+                c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, kl, kr));
+                c1 = _mm512_aesenc_epi128(c1, _mm512_mask_blend_epi64(mk1, kl, kr));
+                c2 = _mm512_aesenc_epi128(c2, _mm512_mask_blend_epi64(mk2, kl, kr));
+                c3 = _mm512_aesenc_epi128(c3, _mm512_mask_blend_epi64(mk3, kl, kr));
+                v0 = _mm512_aesenc_epi128(v0, kv); v1 = _mm512_aesenc_epi128(v1, kv);
+                v2 = _mm512_aesenc_epi128(v2, kv); v3 = _mm512_aesenc_epi128(v3, kv);
+            }
+            c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+            c1 = _mm512_xor_si512(_mm512_aesenclast_epi128(c1, _mm512_mask_blend_epi64(mk1, KL[10], KR[10])), s1);
+            c2 = _mm512_xor_si512(_mm512_aesenclast_epi128(c2, _mm512_mask_blend_epi64(mk2, KL[10], KR[10])), s2);
+            c3 = _mm512_xor_si512(_mm512_aesenclast_epi128(c3, _mm512_mask_blend_epi64(mk3, KL[10], KR[10])), s3);
+            v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+            v1 = _mm512_xor_si512(_mm512_aesenclast_epi128(v1, KV[10]), xv1);
+            v2 = _mm512_xor_si512(_mm512_aesenclast_epi128(v2, KV[10]), xv2);
+            v3 = _mm512_xor_si512(_mm512_aesenclast_epi128(v3, KV[10]), xv3);
+
+            __mmask8 tm0 = k_dbl4[(t_bits >> (i + 0)) & 0xFU];
+            __mmask8 tm1 = k_dbl4[(t_bits >> (i + 4)) & 0xFU];
+            __mmask8 tm2 = k_dbl4[(t_bits >> (i + 8)) & 0xFU];
+            __mmask8 tm3 = k_dbl4[(t_bits >> (i + 12)) & 0xFU];
+            _mm512_storeu_si512((void*)(acc + i + 0),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 0)),  _mm512_mask_add_epi64(v0, tm0, v0, vcw_vec)));
+            _mm512_storeu_si512((void*)(acc + i + 4),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 4)),  _mm512_mask_add_epi64(v1, tm1, v1, vcw_vec)));
+            _mm512_storeu_si512((void*)(acc + i + 8),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 8)),  _mm512_mask_add_epi64(v2, tm2, v2, vcw_vec)));
+            _mm512_storeu_si512((void*)(acc + i + 12), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 12)), _mm512_mask_add_epi64(v3, tm3, v3, vcw_vec)));
+
+            __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+            __mmask8 l1 = _mm512_test_epi64_mask(c1, v_or1);
+            __mmask8 l2 = _mm512_test_epi64_mask(c2, v_or1);
+            __mmask8 l3 = _mm512_test_epi64_mask(c3, v_or1);
+            uint64_t y16 = (uint64_t)(
+                ((l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U)) |
+                (((l1 & 1U) | ((l1 >> 1) & 2U) | ((l1 >> 2) & 4U) | ((l1 >> 3) & 8U)) << 4) |
+                (((l2 & 1U) | ((l2 >> 1) & 2U) | ((l2 >> 2) & 4U) | ((l2 >> 3) & 8U)) << 8) |
+                (((l3 & 1U) | ((l3 >> 1) & 2U) | ((l3 >> 2) & 4U) | ((l3 >> 3) & 8U)) << 12));
+            uint64_t b16 = (bi_bits >> i) & 0xFFFFULL;
+            uint64_t t16 = (t_bits >> i) & 0xFFFFULL;
+            uint64_t tcw16 = (tcw_L ? (~b16 & 0xFFFFULL) : 0ULL) | (tcw_R ? b16 : 0ULL);
+            new_t_bits |= (y16 ^ (t16 & tcw16)) << i;
+
+            __m512i ns0 = _mm512_and_si512(c0, mask_no2), ns1 = _mm512_and_si512(c1, mask_no2);
+            __m512i ns2 = _mm512_and_si512(c2, mask_no2), ns3 = _mm512_and_si512(c3, mask_no2);
+            _mm512_storeu_si512((void*)(s + i + 0),  _mm512_mask_xor_epi64(ns0, tm0, ns0, cw_vec));
+            _mm512_storeu_si512((void*)(s + i + 4),  _mm512_mask_xor_epi64(ns1, tm1, ns1, cw_vec));
+            _mm512_storeu_si512((void*)(s + i + 8),  _mm512_mask_xor_epi64(ns2, tm2, ns2, cw_vec));
+            _mm512_storeu_si512((void*)(s + i + 12), _mm512_mask_xor_epi64(ns3, tm3, ns3, cw_vec));
+        }
+        if (m_q - i > 8) {
+            __m512i s0 = _mm512_loadu_si512((const void*)(s + i + 0));
+            __m512i s1 = _mm512_loadu_si512((const void*)(s + i + 4));
+            __m512i s2 = _mm512_loadu_si512((const void*)(s + i + 8));
+            __mmask8 mk0 = k_dbl4[(bi_bits >> (i + 0)) & 0xFU];
+            __mmask8 mk1 = k_dbl4[(bi_bits >> (i + 4)) & 0xFU];
+            __mmask8 mk2 = k_dbl4[(bi_bits >> (i + 8)) & 0xFU];
+            __m512i xv0 = _mm512_or_si512(s0, _mm512_mask_blend_epi64(mk0, v_or1, v_or2));
+            __m512i xv1 = _mm512_or_si512(s1, _mm512_mask_blend_epi64(mk1, v_or1, v_or2));
+            __m512i xv2 = _mm512_or_si512(s2, _mm512_mask_blend_epi64(mk2, v_or1, v_or2));
+            __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+            __m512i c1 = _mm512_xor_si512(s1, _mm512_mask_blend_epi64(mk1, KL[0], KR[0]));
+            __m512i c2 = _mm512_xor_si512(s2, _mm512_mask_blend_epi64(mk2, KL[0], KR[0]));
+            __m512i v0 = _mm512_xor_si512(xv0, KV[0]), v1 = _mm512_xor_si512(xv1, KV[0]), v2 = _mm512_xor_si512(xv2, KV[0]);
+            for (int r = 1; r < 10; ++r) {
+                __m512i kl = KL[r], kr = KR[r], kv = KV[r];
+                c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, kl, kr));
+                c1 = _mm512_aesenc_epi128(c1, _mm512_mask_blend_epi64(mk1, kl, kr));
+                c2 = _mm512_aesenc_epi128(c2, _mm512_mask_blend_epi64(mk2, kl, kr));
+                v0 = _mm512_aesenc_epi128(v0, kv); v1 = _mm512_aesenc_epi128(v1, kv); v2 = _mm512_aesenc_epi128(v2, kv);
+            }
+            c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+            c1 = _mm512_xor_si512(_mm512_aesenclast_epi128(c1, _mm512_mask_blend_epi64(mk1, KL[10], KR[10])), s1);
+            c2 = _mm512_xor_si512(_mm512_aesenclast_epi128(c2, _mm512_mask_blend_epi64(mk2, KL[10], KR[10])), s2);
+            v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+            v1 = _mm512_xor_si512(_mm512_aesenclast_epi128(v1, KV[10]), xv1);
+            v2 = _mm512_xor_si512(_mm512_aesenclast_epi128(v2, KV[10]), xv2);
+            __mmask8 tm0 = k_dbl4[(t_bits >> (i + 0)) & 0xFU];
+            __mmask8 tm1 = k_dbl4[(t_bits >> (i + 4)) & 0xFU];
+            __mmask8 tm2 = k_dbl4[(t_bits >> (i + 8)) & 0xFU];
+            _mm512_storeu_si512((void*)(acc + i + 0), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 0)), _mm512_mask_add_epi64(v0, tm0, v0, vcw_vec)));
+            _mm512_storeu_si512((void*)(acc + i + 4), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 4)), _mm512_mask_add_epi64(v1, tm1, v1, vcw_vec)));
+            _mm512_storeu_si512((void*)(acc + i + 8), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i + 8)), _mm512_mask_add_epi64(v2, tm2, v2, vcw_vec)));
+            __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+            __mmask8 l1 = _mm512_test_epi64_mask(c1, v_or1);
+            __mmask8 l2 = _mm512_test_epi64_mask(c2, v_or1);
+            uint64_t y12 = (uint64_t)(
+                ((l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U)) |
+                (((l1 & 1U) | ((l1 >> 1) & 2U) | ((l1 >> 2) & 4U) | ((l1 >> 3) & 8U)) << 4) |
+                (((l2 & 1U) | ((l2 >> 1) & 2U) | ((l2 >> 2) & 4U) | ((l2 >> 3) & 8U)) << 8));
+            uint64_t b12 = (bi_bits >> i) & 0xFFFULL;
+            uint64_t t12 = (t_bits >> i) & 0xFFFULL;
+            uint64_t tcw12 = (tcw_L ? (~b12 & 0xFFFULL) : 0ULL) | (tcw_R ? b12 : 0ULL);
+            new_t_bits |= (y12 ^ (t12 & tcw12)) << i;
+            __m512i ns0 = _mm512_and_si512(c0, mask_no2), ns1 = _mm512_and_si512(c1, mask_no2), ns2 = _mm512_and_si512(c2, mask_no2);
+            _mm512_storeu_si512((void*)(s + i + 0), _mm512_mask_xor_epi64(ns0, tm0, ns0, cw_vec));
+            _mm512_storeu_si512((void*)(s + i + 4), _mm512_mask_xor_epi64(ns1, tm1, ns1, cw_vec));
+            _mm512_storeu_si512((void*)(s + i + 8), _mm512_mask_xor_epi64(ns2, tm2, ns2, cw_vec));
+            i += 12;
+        }
+        for (; i < m_q; i += 4) {
+            __m512i s0 = _mm512_loadu_si512((const void*)(s + i));
+            unsigned b0 = (unsigned)((bi_bits >> i) & 0xFU);
+            __mmask8 mk0 = k_dbl4[b0];
+            __m512i xv0 = _mm512_or_si512(s0, _mm512_mask_blend_epi64(mk0, v_or1, v_or2));
+            __m512i c0 = _mm512_xor_si512(s0, _mm512_mask_blend_epi64(mk0, KL[0], KR[0]));
+            __m512i v0 = _mm512_xor_si512(xv0, KV[0]);
+            for (int r = 1; r < 10; ++r) {
+                c0 = _mm512_aesenc_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[r], KR[r]));
+                v0 = _mm512_aesenc_epi128(v0, KV[r]);
+            }
+            c0 = _mm512_xor_si512(_mm512_aesenclast_epi128(c0, _mm512_mask_blend_epi64(mk0, KL[10], KR[10])), s0);
+            v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+            unsigned t0 = (unsigned)((t_bits >> i) & 0xFU);
+            __mmask8 tm0 = k_dbl4[t0];
+            _mm512_storeu_si512((void*)(acc + i), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc + i)), _mm512_mask_add_epi64(v0, tm0, v0, vcw_vec)));
+            __mmask8 l0 = _mm512_test_epi64_mask(c0, v_or1);
+            unsigned y0 = (l0 & 1U) | ((l0 >> 1) & 2U) | ((l0 >> 2) & 4U) | ((l0 >> 3) & 8U);
+            unsigned tcw0 = (tcw_L ? (~b0 & 0xFU) : 0U) | (tcw_R ? b0 : 0U);
+            new_t_bits |= ((uint64_t)(y0 ^ (t0 & tcw0))) << i;
+            __m512i ns0 = _mm512_and_si512(c0, mask_no2);
+            _mm512_storeu_si512((void*)(s + i), _mm512_mask_xor_epi64(ns0, tm0, ns0, cw_vec));
+        }
+        t_bits = new_t_bits;
+    }
+
+    // 4-way early-terminated leaf (nbits >= 2): 1 VAES pass on (s_lo | b_lo2, s_hi) with KV.
+    const __m512i g0_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 0)));
+    const __m512i g1_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 2)));
+    const __m512i g2_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 4)));
+    const __m512i g3_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 6)));
+    const __m512i v_or0 = _mm512_setzero_si512();
+    const __m512i v_or3 = _mm512_set_epi64(0LL, 3LL, 0LL, 3LL, 0LL, 3LL, 0LL, 3LL);
+    uint64_t lo0_bits = 0, lo1_bits = 0;
+    __m512i m_b0 = _mm512_set1_epi64(1LL), m_b1 = _mm512_set1_epi64(2LL);
+    for (size_t k = 0; k < n_uz_z; ++k) {
+        lo0_bits |= ((uint64_t)_mm512_test_epi64_mask(uz_z[k], m_b0)) << (k * 8);
+        lo1_bits |= ((uint64_t)_mm512_test_epi64_mask(uz_z[k], m_b1)) << (k * 8);
+    }
+    size_t i = 0;
+    for (; i + 16 <= m_q; i += 16) {
+        __mmask8 m00 = k_dbl4[(lo0_bits >> (i+0)) & 0xFU], m01 = k_dbl4[(lo1_bits >> (i+0)) & 0xFU];
+        __mmask8 m10 = k_dbl4[(lo0_bits >> (i+4)) & 0xFU], m11 = k_dbl4[(lo1_bits >> (i+4)) & 0xFU];
+        __mmask8 m20 = k_dbl4[(lo0_bits >> (i+8)) & 0xFU], m21 = k_dbl4[(lo1_bits >> (i+8)) & 0xFU];
+        __mmask8 m30 = k_dbl4[(lo0_bits >> (i+12)) & 0xFU], m31 = k_dbl4[(lo1_bits >> (i+12)) & 0xFU];
+        __m512i xv0 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+0)),  _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, v_or0, v_or1), _mm512_mask_blend_epi64(m00, v_or2, v_or3)));
+        __m512i xv1 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+4)),  _mm512_mask_blend_epi64(m11, _mm512_mask_blend_epi64(m10, v_or0, v_or1), _mm512_mask_blend_epi64(m10, v_or2, v_or3)));
+        __m512i xv2 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+8)),  _mm512_mask_blend_epi64(m21, _mm512_mask_blend_epi64(m20, v_or0, v_or1), _mm512_mask_blend_epi64(m20, v_or2, v_or3)));
+        __m512i xv3 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+12)), _mm512_mask_blend_epi64(m31, _mm512_mask_blend_epi64(m30, v_or0, v_or1), _mm512_mask_blend_epi64(m30, v_or2, v_or3)));
+        __m512i v0 = _mm512_xor_si512(xv0, KV[0]), v1 = _mm512_xor_si512(xv1, KV[0]);
+        __m512i v2 = _mm512_xor_si512(xv2, KV[0]), v3 = _mm512_xor_si512(xv3, KV[0]);
+        for (int r = 1; r < 10; ++r) {
+            __m512i kv = KV[r];
+            v0 = _mm512_aesenc_epi128(v0, kv); v1 = _mm512_aesenc_epi128(v1, kv);
+            v2 = _mm512_aesenc_epi128(v2, kv); v3 = _mm512_aesenc_epi128(v3, kv);
+        }
+        v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+        v1 = _mm512_xor_si512(_mm512_aesenclast_epi128(v1, KV[10]), xv1);
+        v2 = _mm512_xor_si512(_mm512_aesenclast_epi128(v2, KV[10]), xv2);
+        v3 = _mm512_xor_si512(_mm512_aesenclast_epi128(v3, KV[10]), xv3);
+        __mmask8 tm0 = k_dbl4[(t_bits >> (i+0)) & 0xFU], tm1 = k_dbl4[(t_bits >> (i+4)) & 0xFU];
+        __mmask8 tm2 = k_dbl4[(t_bits >> (i+8)) & 0xFU], tm3 = k_dbl4[(t_bits >> (i+12)) & 0xFU];
+        __m512i gv0 = _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, g0_v, g1_v), _mm512_mask_blend_epi64(m00, g2_v, g3_v));
+        __m512i gv1 = _mm512_mask_blend_epi64(m11, _mm512_mask_blend_epi64(m10, g0_v, g1_v), _mm512_mask_blend_epi64(m10, g2_v, g3_v));
+        __m512i gv2 = _mm512_mask_blend_epi64(m21, _mm512_mask_blend_epi64(m20, g0_v, g1_v), _mm512_mask_blend_epi64(m20, g2_v, g3_v));
+        __m512i gv3 = _mm512_mask_blend_epi64(m31, _mm512_mask_blend_epi64(m30, g0_v, g1_v), _mm512_mask_blend_epi64(m30, g2_v, g3_v));
+        _mm512_storeu_si512((void*)(acc+i+0),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+0)),  _mm512_mask_add_epi64(v0, tm0, v0, gv0)));
+        _mm512_storeu_si512((void*)(acc+i+4),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+4)),  _mm512_mask_add_epi64(v1, tm1, v1, gv1)));
+        _mm512_storeu_si512((void*)(acc+i+8),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+8)),  _mm512_mask_add_epi64(v2, tm2, v2, gv2)));
+        _mm512_storeu_si512((void*)(acc+i+12), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+12)), _mm512_mask_add_epi64(v3, tm3, v3, gv3)));
+    }
+    for (; i < m_q; i += 4) {
+        __mmask8 m00 = k_dbl4[(lo0_bits >> i) & 0xFU], m01 = k_dbl4[(lo1_bits >> i) & 0xFU];
+        __m512i xv0 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i)), _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, v_or0, v_or1), _mm512_mask_blend_epi64(m00, v_or2, v_or3)));
+        __m512i v0 = _mm512_xor_si512(xv0, KV[0]);
+        for (int r = 1; r < 10; ++r) v0 = _mm512_aesenc_epi128(v0, KV[r]);
+        v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
+        __mmask8 tm0 = k_dbl4[(t_bits >> i) & 0xFU];
+        __m512i gv0 = _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, g0_v, g1_v), _mm512_mask_blend_epi64(m00, g2_v, g3_v));
+        _mm512_storeu_si512((void*)(acc+i), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i)), _mm512_mask_add_epi64(v0, tm0, v0, gv0)));
+    }
+}
+#endif
+
+// Zero-spill AES-NI step over a flat batch of `n_nodes` p == 2 transitions (4-wide + 2-wide tail).
+static void spline_p2_aesni_step_flat(
+    __m128i* s_flat, __m128i* acc_flat, const uint8_t* bi_flat, uint8_t* t_flat,
+    const __m128i* cw_flat, const __m128i* vcw_flat, const uint8_t* tcw_flat,
+    size_t n_nodes, const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
+    const __m128i mask_no2 = _mm_set_epi64x(-1LL, (long long)~3ULL);
+    const __m128i or_tbl[2] = { _mm_set_epi64x(0LL, 1LL), _mm_set_epi64x(0LL, 2LL) };
+
+    size_t i = 0;
+    for (; i + 4 <= n_nodes; i += 4) {
+        uint64_t b0 = bi_flat[i+0], b1 = bi_flat[i+1], b2 = bi_flat[i+2], b3 = bi_flat[i+3];
+        const __m128i* k0 = b0 ? rkR : rkL;
+        const __m128i* k1 = b1 ? rkR : rkL;
+        const __m128i* k2 = b2 ? rkR : rkL;
+        const __m128i* k3 = b3 ? rkR : rkL;
+        __m128i c0 = _mm_xor_si128(s_flat[i+0], k0[0]), c1 = _mm_xor_si128(s_flat[i+1], k1[0]);
+        __m128i c2 = _mm_xor_si128(s_flat[i+2], k2[0]), c3 = _mm_xor_si128(s_flat[i+3], k3[0]);
+        __m128i v0 = _mm_xor_si128(_mm_or_si128(s_flat[i+0], or_tbl[b0]), rkV[0]);
+        __m128i v1 = _mm_xor_si128(_mm_or_si128(s_flat[i+1], or_tbl[b1]), rkV[0]);
+        __m128i v2 = _mm_xor_si128(_mm_or_si128(s_flat[i+2], or_tbl[b2]), rkV[0]);
+        __m128i v3 = _mm_xor_si128(_mm_or_si128(s_flat[i+3], or_tbl[b3]), rkV[0]);
+        for (int r = 1; r < 10; ++r) {
+            __m128i kv = rkV[r];
+            c0 = _mm_aesenc_si128(c0, k0[r]); c1 = _mm_aesenc_si128(c1, k1[r]);
+            c2 = _mm_aesenc_si128(c2, k2[r]); c3 = _mm_aesenc_si128(c3, k3[r]);
+            v0 = _mm_aesenc_si128(v0, kv);    v1 = _mm_aesenc_si128(v1, kv);
+            v2 = _mm_aesenc_si128(v2, kv);    v3 = _mm_aesenc_si128(v3, kv);
+        }
+        __m128i kv10 = rkV[10];
+        __m128i s0 = s_flat[i+0], s1 = s_flat[i+1], s2 = s_flat[i+2], s3 = s_flat[i+3];
+        c0 = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+        c1 = _mm_xor_si128(_mm_aesenclast_si128(c1, k1[10]), s1);
+        c2 = _mm_xor_si128(_mm_aesenclast_si128(c2, k2[10]), s2);
+        c3 = _mm_xor_si128(_mm_aesenclast_si128(c3, k3[10]), s3);
+        v0 = _mm_xor_si128(_mm_aesenclast_si128(v0, kv10), _mm_or_si128(s0, or_tbl[b0]));
+        v1 = _mm_xor_si128(_mm_aesenclast_si128(v1, kv10), _mm_or_si128(s1, or_tbl[b1]));
+        v2 = _mm_xor_si128(_mm_aesenclast_si128(v2, kv10), _mm_or_si128(s2, or_tbl[b2]));
+        v3 = _mm_xor_si128(_mm_aesenclast_si128(v3, kv10), _mm_or_si128(s3, or_tbl[b3]));
+        __m128i m0 = _mm_set1_epi64x(-(long long)t_flat[i+0]);
+        __m128i m1 = _mm_set1_epi64x(-(long long)t_flat[i+1]);
+        __m128i m2 = _mm_set1_epi64x(-(long long)t_flat[i+2]);
+        __m128i m3 = _mm_set1_epi64x(-(long long)t_flat[i+3]);
+        acc_flat[i+0] = _mm_add_epi64(acc_flat[i+0], _mm_add_epi64(v0, _mm_and_si128(vcw_flat[i+0], m0)));
+        acc_flat[i+1] = _mm_add_epi64(acc_flat[i+1], _mm_add_epi64(v1, _mm_and_si128(vcw_flat[i+1], m1)));
+        acc_flat[i+2] = _mm_add_epi64(acc_flat[i+2], _mm_add_epi64(v2, _mm_and_si128(vcw_flat[i+2], m2)));
+        acc_flat[i+3] = _mm_add_epi64(acc_flat[i+3], _mm_add_epi64(v3, _mm_and_si128(vcw_flat[i+3], m3)));
+        t_flat[i+0] = (uint8_t)((lo64(c0) & 1ULL) ^ (t_flat[i+0] & tcw_flat[i+0]));
+        t_flat[i+1] = (uint8_t)((lo64(c1) & 1ULL) ^ (t_flat[i+1] & tcw_flat[i+1]));
+        t_flat[i+2] = (uint8_t)((lo64(c2) & 1ULL) ^ (t_flat[i+2] & tcw_flat[i+2]));
+        t_flat[i+3] = (uint8_t)((lo64(c3) & 1ULL) ^ (t_flat[i+3] & tcw_flat[i+3]));
+        s_flat[i+0] = _mm_xor_si128(_mm_and_si128(c0, mask_no2), _mm_and_si128(cw_flat[i+0], m0));
+        s_flat[i+1] = _mm_xor_si128(_mm_and_si128(c1, mask_no2), _mm_and_si128(cw_flat[i+1], m1));
+        s_flat[i+2] = _mm_xor_si128(_mm_and_si128(c2, mask_no2), _mm_and_si128(cw_flat[i+2], m2));
+        s_flat[i+3] = _mm_xor_si128(_mm_and_si128(c3, mask_no2), _mm_and_si128(cw_flat[i+3], m3));
+    }
+    if (i + 2 <= n_nodes) {
+        uint64_t b0 = bi_flat[i+0], b1 = bi_flat[i+1];
+        const __m128i* k0 = b0 ? rkR : rkL;
+        const __m128i* k1 = b1 ? rkR : rkL;
+        __m128i s0 = s_flat[i+0], s1 = s_flat[i+1];
+        __m128i xv0 = _mm_or_si128(s0, or_tbl[b0]), xv1 = _mm_or_si128(s1, or_tbl[b1]);
+        __m128i c0 = _mm_xor_si128(s0, k0[0]), c1 = _mm_xor_si128(s1, k1[0]);
+        __m128i v0 = _mm_xor_si128(xv0, rkV[0]), v1 = _mm_xor_si128(xv1, rkV[0]);
+        for (int r = 1; r < 10; ++r) {
+            __m128i kv = rkV[r];
+            c0 = _mm_aesenc_si128(c0, k0[r]); c1 = _mm_aesenc_si128(c1, k1[r]);
+            v0 = _mm_aesenc_si128(v0, kv);    v1 = _mm_aesenc_si128(v1, kv);
+        }
+        c0 = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+        c1 = _mm_xor_si128(_mm_aesenclast_si128(c1, k1[10]), s1);
+        v0 = _mm_xor_si128(_mm_aesenclast_si128(v0, rkV[10]), xv0);
+        v1 = _mm_xor_si128(_mm_aesenclast_si128(v1, rkV[10]), xv1);
+        __m128i m0 = _mm_set1_epi64x(-(long long)t_flat[i+0]);
+        __m128i m1 = _mm_set1_epi64x(-(long long)t_flat[i+1]);
+        acc_flat[i+0] = _mm_add_epi64(acc_flat[i+0], _mm_add_epi64(v0, _mm_and_si128(vcw_flat[i+0], m0)));
+        acc_flat[i+1] = _mm_add_epi64(acc_flat[i+1], _mm_add_epi64(v1, _mm_and_si128(vcw_flat[i+1], m1)));
+        t_flat[i+0] = (uint8_t)((lo64(c0) & 1ULL) ^ (t_flat[i+0] & tcw_flat[i+0]));
+        t_flat[i+1] = (uint8_t)((lo64(c1) & 1ULL) ^ (t_flat[i+1] & tcw_flat[i+1]));
+        s_flat[i+0] = _mm_xor_si128(_mm_and_si128(c0, mask_no2), _mm_and_si128(cw_flat[i+0], m0));
+        s_flat[i+1] = _mm_xor_si128(_mm_and_si128(c1, mask_no2), _mm_and_si128(cw_flat[i+1], m1));
+        i += 2;
+    }
+    if (i < n_nodes) {
+        uint64_t b0 = bi_flat[i];
+        const __m128i* k0 = b0 ? rkR : rkL;
+        __m128i s0 = s_flat[i], xv0 = _mm_or_si128(s0, or_tbl[b0]);
+        __m128i c0 = _mm_xor_si128(s0, k0[0]), v0 = _mm_xor_si128(xv0, rkV[0]);
+        for (int r = 1; r < 10; ++r) { c0 = _mm_aesenc_si128(c0, k0[r]); v0 = _mm_aesenc_si128(v0, rkV[r]); }
+        c0 = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+        v0 = _mm_xor_si128(_mm_aesenclast_si128(v0, rkV[10]), xv0);
+        __m128i m0 = _mm_set1_epi64x(-(long long)t_flat[i]);
+        acc_flat[i] = _mm_add_epi64(acc_flat[i], _mm_add_epi64(v0, _mm_and_si128(vcw_flat[i], m0)));
+        t_flat[i] = (uint8_t)((lo64(c0) & 1ULL) ^ (t_flat[i] & tcw_flat[i]));
+        s_flat[i] = _mm_xor_si128(_mm_and_si128(c0, mask_no2), _mm_and_si128(cw_flat[i], m0));
+    }
+}
+
+// Zero-spill AES-NI bottom loop for p == 2 (4-wide + exact 2-wide tail, plus 8-wide rkV leaf).
+static void spline_p2_bottom_aesni(
+    __m128i* s, __m128i* acc, uint8_t* t_arr, const uint64_t* uz,
+    size_t m_q, int start_lvl, int cw_lvls, int nbits,
+    const uint64_t* cw_lo, const uint64_t* cw_hi, const int64_t* vcw,
+    const int64_t* gcw,
+    const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
+
+    const __m128i mask_no2 = _mm_set_epi64x(-1LL, (long long)~3ULL);
+    const __m128i or_tbl[2] = { _mm_set_epi64x(0LL, 1LL), _mm_set_epi64x(0LL, 2LL) };
+
+    for (int lvl = start_lvl; lvl < cw_lvls; ++lvl) {
+        const int shift = nbits - 1 - lvl;
+        const uint64_t clo = cw_lo[lvl];
+        const uint64_t chi = cw_hi[lvl];
+        const uint8_t tcw_L = (uint8_t)(clo & 1ULL);
+        const uint8_t tcw_R = (uint8_t)((clo >> 1) & 1ULL);
+        const __m128i cw_vec = _mm_set_epi64x((long long)chi, (long long)(clo & ~3ULL));
+        const __m128i vcw_vec = _mm_loadu_si128((const __m128i*)(vcw + (size_t)lvl * 2));
+
+        size_t i = 0;
+        for (; i + 4 <= m_q; i += 4) {
+            uint64_t b0 = (uz[i + 0] >> shift) & 1ULL;
+            uint64_t b1 = (uz[i + 1] >> shift) & 1ULL;
+            uint64_t b2 = (uz[i + 2] >> shift) & 1ULL;
+            uint64_t b3 = (uz[i + 3] >> shift) & 1ULL;
+            const __m128i* k0 = b0 ? rkR : rkL;
+            const __m128i* k1 = b1 ? rkR : rkL;
+            const __m128i* k2 = b2 ? rkR : rkL;
+            const __m128i* k3 = b3 ? rkR : rkL;
+
+            __m128i c0 = _mm_xor_si128(s[i + 0], k0[0]), c1 = _mm_xor_si128(s[i + 1], k1[0]);
+            __m128i c2 = _mm_xor_si128(s[i + 2], k2[0]), c3 = _mm_xor_si128(s[i + 3], k3[0]);
+            __m128i v0 = _mm_xor_si128(_mm_or_si128(s[i + 0], or_tbl[b0]), rkV[0]);
+            __m128i v1 = _mm_xor_si128(_mm_or_si128(s[i + 1], or_tbl[b1]), rkV[0]);
+            __m128i v2 = _mm_xor_si128(_mm_or_si128(s[i + 2], or_tbl[b2]), rkV[0]);
+            __m128i v3 = _mm_xor_si128(_mm_or_si128(s[i + 3], or_tbl[b3]), rkV[0]);
+            for (int r = 1; r < 10; ++r) {
+                __m128i kv = rkV[r];
+                c0 = _mm_aesenc_si128(c0, k0[r]); c1 = _mm_aesenc_si128(c1, k1[r]);
+                c2 = _mm_aesenc_si128(c2, k2[r]); c3 = _mm_aesenc_si128(c3, k3[r]);
+                v0 = _mm_aesenc_si128(v0, kv);    v1 = _mm_aesenc_si128(v1, kv);
+                v2 = _mm_aesenc_si128(v2, kv);    v3 = _mm_aesenc_si128(v3, kv);
+            }
+            __m128i kv10 = rkV[10];
+            __m128i s0 = s[i + 0], s1 = s[i + 1], s2 = s[i + 2], s3 = s[i + 3];
+            c0 = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+            c1 = _mm_xor_si128(_mm_aesenclast_si128(c1, k1[10]), s1);
+            c2 = _mm_xor_si128(_mm_aesenclast_si128(c2, k2[10]), s2);
+            c3 = _mm_xor_si128(_mm_aesenclast_si128(c3, k3[10]), s3);
+            v0 = _mm_xor_si128(_mm_aesenclast_si128(v0, kv10), _mm_or_si128(s0, or_tbl[b0]));
+            v1 = _mm_xor_si128(_mm_aesenclast_si128(v1, kv10), _mm_or_si128(s1, or_tbl[b1]));
+            v2 = _mm_xor_si128(_mm_aesenclast_si128(v2, kv10), _mm_or_si128(s2, or_tbl[b2]));
+            v3 = _mm_xor_si128(_mm_aesenclast_si128(v3, kv10), _mm_or_si128(s3, or_tbl[b3]));
+
+            __m128i m0 = _mm_set1_epi64x(-(long long)t_arr[i + 0]);
+            __m128i m1 = _mm_set1_epi64x(-(long long)t_arr[i + 1]);
+            __m128i m2 = _mm_set1_epi64x(-(long long)t_arr[i + 2]);
+            __m128i m3 = _mm_set1_epi64x(-(long long)t_arr[i + 3]);
+            acc[i + 0] = _mm_add_epi64(acc[i + 0], _mm_add_epi64(v0, _mm_and_si128(vcw_vec, m0)));
+            acc[i + 1] = _mm_add_epi64(acc[i + 1], _mm_add_epi64(v1, _mm_and_si128(vcw_vec, m1)));
+            acc[i + 2] = _mm_add_epi64(acc[i + 2], _mm_add_epi64(v2, _mm_and_si128(vcw_vec, m2)));
+            acc[i + 3] = _mm_add_epi64(acc[i + 3], _mm_add_epi64(v3, _mm_and_si128(vcw_vec, m3)));
+            t_arr[i + 0] = (uint8_t)((lo64(c0) & 1ULL) ^ (t_arr[i + 0] & (b0 ? tcw_R : tcw_L)));
+            t_arr[i + 1] = (uint8_t)((lo64(c1) & 1ULL) ^ (t_arr[i + 1] & (b1 ? tcw_R : tcw_L)));
+            t_arr[i + 2] = (uint8_t)((lo64(c2) & 1ULL) ^ (t_arr[i + 2] & (b2 ? tcw_R : tcw_L)));
+            t_arr[i + 3] = (uint8_t)((lo64(c3) & 1ULL) ^ (t_arr[i + 3] & (b3 ? tcw_R : tcw_L)));
+            s[i + 0] = _mm_xor_si128(_mm_and_si128(c0, mask_no2), _mm_and_si128(cw_vec, m0));
+            s[i + 1] = _mm_xor_si128(_mm_and_si128(c1, mask_no2), _mm_and_si128(cw_vec, m1));
+            s[i + 2] = _mm_xor_si128(_mm_and_si128(c2, mask_no2), _mm_and_si128(cw_vec, m2));
+            s[i + 3] = _mm_xor_si128(_mm_and_si128(c3, mask_no2), _mm_and_si128(cw_vec, m3));
+        }
+        if (i + 2 <= m_q) {
+            uint64_t b0 = (uz[i + 0] >> shift) & 1ULL, b1 = (uz[i + 1] >> shift) & 1ULL;
+            const __m128i* k0 = b0 ? rkR : rkL;
+            const __m128i* k1 = b1 ? rkR : rkL;
+            __m128i s0 = s[i + 0], s1 = s[i + 1];
+            __m128i xv0 = _mm_or_si128(s0, or_tbl[b0]), xv1 = _mm_or_si128(s1, or_tbl[b1]);
+            __m128i c0 = _mm_xor_si128(s0, k0[0]), c1 = _mm_xor_si128(s1, k1[0]);
+            __m128i v0 = _mm_xor_si128(xv0, rkV[0]), v1 = _mm_xor_si128(xv1, rkV[0]);
+            for (int r = 1; r < 10; ++r) {
+                __m128i kv = rkV[r];
+                c0 = _mm_aesenc_si128(c0, k0[r]); c1 = _mm_aesenc_si128(c1, k1[r]);
+                v0 = _mm_aesenc_si128(v0, kv);    v1 = _mm_aesenc_si128(v1, kv);
+            }
+            c0 = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+            c1 = _mm_xor_si128(_mm_aesenclast_si128(c1, k1[10]), s1);
+            v0 = _mm_xor_si128(_mm_aesenclast_si128(v0, rkV[10]), xv0);
+            v1 = _mm_xor_si128(_mm_aesenclast_si128(v1, rkV[10]), xv1);
+            __m128i m0 = _mm_set1_epi64x(-(long long)t_arr[i + 0]);
+            __m128i m1 = _mm_set1_epi64x(-(long long)t_arr[i + 1]);
+            acc[i + 0] = _mm_add_epi64(acc[i + 0], _mm_add_epi64(v0, _mm_and_si128(vcw_vec, m0)));
+            acc[i + 1] = _mm_add_epi64(acc[i + 1], _mm_add_epi64(v1, _mm_and_si128(vcw_vec, m1)));
+            t_arr[i + 0] = (uint8_t)((lo64(c0) & 1ULL) ^ (t_arr[i + 0] & (b0 ? tcw_R : tcw_L)));
+            t_arr[i + 1] = (uint8_t)((lo64(c1) & 1ULL) ^ (t_arr[i + 1] & (b1 ? tcw_R : tcw_L)));
+            s[i + 0] = _mm_xor_si128(_mm_and_si128(c0, mask_no2), _mm_and_si128(cw_vec, m0));
+            s[i + 1] = _mm_xor_si128(_mm_and_si128(c1, mask_no2), _mm_and_si128(cw_vec, m1));
+            i += 2;
+        }
+        if (i < m_q) {
+            uint64_t b0 = (uz[i] >> shift) & 1ULL;
+            const __m128i* k0 = b0 ? rkR : rkL;
+            __m128i s0 = s[i], xv0 = _mm_or_si128(s0, or_tbl[b0]);
+            __m128i c0 = _mm_xor_si128(s0, k0[0]), v0 = _mm_xor_si128(xv0, rkV[0]);
+            for (int r = 1; r < 10; ++r) { c0 = _mm_aesenc_si128(c0, k0[r]); v0 = _mm_aesenc_si128(v0, rkV[r]); }
+            c0 = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+            v0 = _mm_xor_si128(_mm_aesenclast_si128(v0, rkV[10]), xv0);
+            __m128i m0 = _mm_set1_epi64x(-(long long)t_arr[i]);
+            acc[i] = _mm_add_epi64(acc[i], _mm_add_epi64(v0, _mm_and_si128(vcw_vec, m0)));
+            t_arr[i] = (uint8_t)((lo64(c0) & 1ULL) ^ (t_arr[i] & (b0 ? tcw_R : tcw_L)));
+            s[i] = _mm_xor_si128(_mm_and_si128(c0, mask_no2), _mm_and_si128(cw_vec, m0));
+        }
+    }
+
+    // 4-way early-terminated leaf (nbits >= 2): 8-wide same-key rkV!
+    const __m128i g_tbl[4] = {
+        _mm_loadu_si128((const __m128i*)(gcw + 0)),
+        _mm_loadu_si128((const __m128i*)(gcw + 2)),
+        _mm_loadu_si128((const __m128i*)(gcw + 4)),
+        _mm_loadu_si128((const __m128i*)(gcw + 6)),
+    };
+    const __m128i lor_tbl[4] = {
+        _mm_setzero_si128(), _mm_set_epi64x(0LL, 1LL),
+        _mm_set_epi64x(0LL, 2LL), _mm_set_epi64x(0LL, 3LL),
+    };
+    for (size_t i = 0; i < m_q; i += 8) {
+        __m128i xv[8], yv[8];
+        uint64_t b[8];
+        for (int k = 0; k < 8; ++k) {
+            size_t idx = (i + (size_t)k < m_q) ? (i + (size_t)k) : i;
+            b[k] = uz[idx] & 3ULL;
+            xv[k] = _mm_or_si128(s[idx], lor_tbl[b[k]]);
+        }
+        aes128_mmo8_same_key(xv, rkV, yv);
+        for (int k = 0; k < 8 && i + (size_t)k < m_q; ++k) {
+            __m128i mk = _mm_set1_epi64x(-(long long)t_arr[i + (size_t)k]);
+            acc[i + (size_t)k] = _mm_add_epi64(acc[i + (size_t)k], _mm_add_epi64(yv[k], _mm_and_si128(g_tbl[b[k]], mk)));
+        }
+    }
+}
+
+static void spline_eval_p2_fast(
+    const int64_t* x_hat, const int64_t* rho_sh, const uint64_t* s_init,
+    const uint64_t* cw_all, const int64_t* v_cw_all, const int64_t* g_cw,
+    const uint64_t* starts, const int64_t* W, const int64_t* W_lo,
+    const int64_t* W_hi, const int64_t* a_last, int64_t* out_y,
+    size_t m_starts, size_t n_elems, int party_id, int nbits,
+    int index_shift, int poly_shift, int poly_nbits,
+    const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
+
+    const int cw_lvls = nbits - 2;  // nbits >= 3 guaranteed by caller
+    const uint64_t mask = (nbits < 64) ? ((1ULL << nbits) - 1ULL) : ~0ULL;
+    const uint64_t p_mask = (poly_nbits < 64) ? ((1ULL << poly_nbits) - 1ULL) : ~0ULL;
+    const uint64_t bias_u64 = (poly_shift > 0) ? (1ULL << (poly_shift + poly_nbits - 1)) : 0ULL;
+    const uint8_t t_init = (uint8_t)(party_id & 1);
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    const int use_vaes = fss_use_vaes();
+    __m512i KL[11], KR[11], KV[11];
+    if (use_vaes) init_vaes_fss_keys(rkL, rkR, rkV, KL, KR, KV);
+#endif
+    const ptrdiff_t n_tiles = (ptrdiff_t)((n_elems + 7) / 8);
+
+    PRIX_PARALLEL_RANGE_BEGIN(_t_beg, _t_end, n_tiles, n_tiles >= 8) {
+    for (ptrdiff_t t_idx = _t_beg; t_idx < _t_end; ++t_idx) {
+        size_t j0 = (size_t)t_idx * 8;
+        size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
+        uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
+        int64_t vcw_tile[8][64 * 2];
+        for (int lvl = 0; lvl < cw_lvls; ++lvl) {
+            const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
+            const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * 2;
+            for (size_t u = 0; u < tile_len; ++u) {
+                size_t j = j0 + u;
+                cw_lo_tile[u][lvl] = cw_lvl[j];
+                cw_hi_tile[u][lvl] = cw_lvl[n_elems + j];
+                vcw_tile[u][lvl * 2 + 0] = vcw_lvl[j * 2 + 0];
+                vcw_tile[u][lvl * 2 + 1] = vcw_lvl[j * 2 + 1];
+            }
+        }
+
+        uint64_t xk[8], xh_poly[8];
+        spline_p2_fr_t fr[8];
+        _Alignas(64) __m128i s_arr[8][72], acc_arr[8][72];
+        uint8_t t_arr[8][72];
+        int max_last_split = -1;
+
+        for (size_t u = 0; u < tile_len; ++u) {
+            size_t j = j0 + u;
+            int64_t xh_s = x_hat[j];
+            if (poly_shift > 0) {
+                uint64_t zh_u = (uint64_t)xh_s + bias_u64;
+                xk[u] = (zh_u >> index_shift) & mask;
+                xh_poly[u] = (zh_u >> poly_shift) & p_mask;
+            } else {
+                uint64_t xh_u = (uint64_t)xh_s;
+                uint64_t xh_shifted = (index_shift == 0)
+                    ? xh_u
+                    : ((xh_u >> index_shift) | (xh_s < 0 ? (~0ULL << (64 - index_shift)) : 0ULL));
+                xk[u] = xh_shifted & mask;
+                xh_poly[u] = xh_u;
+            }
+            uint64_t zv[64];
+            for (size_t k = 0; k < m_starts; ++k) zv[k] = (xk[u] - starts[k]) & mask;
+            spline_p2_sort(&fr[u], zv, m_starts, nbits, cw_lvls);
+            if (fr[u].last_split > max_last_split) max_last_split = fr[u].last_split;
+            s_arr[u][0] = _mm_set_epi64x((long long)s_init[n_elems + j], (long long)(s_init[j] & ~3ULL));
+            acc_arr[u][0] = _mm_setzero_si128();
+            t_arr[u][0] = t_init;
+        }
+
+        // Batched top levels [0 .. max_last_split]: packs live nodes of all 8 elements into one
+        // contiguous aligned array so even levels 0..9 (2 nodes/elem -> 16 nodes/tile) saturate
+        // VAES (32 blocks in flight) and zero-spill AES-NI (8 blocks in flight)!
+        enum { FLAT_CAP = 8 * 64 + 16 };
+        _Alignas(64) __m128i s_flat[FLAT_CAP], acc_flat[FLAT_CAP], cw_flat[FLAT_CAP], vcw_flat[FLAT_CAP];
+        uint8_t bi_flat[FLAT_CAP], t_flat[FLAT_CAP], tcw_flat[FLAT_CAP];
+        size_t u_off[8];
+
+        for (int lvl = 0; lvl <= max_last_split; ++lvl) {
+            const int shift = nbits - 1 - lvl;
+            size_t tot = 0;
+            for (size_t u = 0; u < tile_len; ++u) {
+                spline_p2_fr_t* F = &fr[u];
+                if (lvl > F->last_split) {
+                    u_off[u] = (size_t)-1;
+                    continue;
+                }
+                int ne;
+                if ((F->split_lvls >> lvl) & 1ULL) {
+                    ne = -1;
+                    for (size_t i = 0; i < m_starts; ++i) {
+                        ne += (F->split[i] <= lvl);
+                        F->e_nd[ne] = F->node[i];
+                        F->e_bi[ne] = (uint8_t)((F->uz[i] >> shift) & 1ULL);
+                        F->rep[ne] = (uint8_t)i;
+                        F->node[i] = (uint8_t)ne;
+                    }
+                    ++ne;
+                    F->n_edges = ne;
+                } else {
+                    ne = F->n_edges;
+                    for (int e = 0; e < ne; ++e) {
+                        F->e_nd[e] = (uint8_t)e;
+                        F->e_bi[e] = (uint8_t)((F->uz[F->rep[e]] >> shift) & 1ULL);
+                    }
+                }
+                u_off[u] = tot;
+                const uint64_t clo = cw_lo_tile[u][lvl];
+                const uint64_t chi = cw_hi_tile[u][lvl];
+                const uint8_t tcw_L = (uint8_t)(clo & 1ULL);
+                const uint8_t tcw_R = (uint8_t)((clo >> 1) & 1ULL);
+                const __m128i cw_v = _mm_set_epi64x((long long)chi, (long long)(clo & ~3ULL));
+                const __m128i vcw_v = _mm_loadu_si128((const __m128i*)(vcw_tile[u] + (size_t)lvl * 2));
+                for (int e = 0; e < ne; ++e) {
+                    int nd = F->e_nd[e];
+                    uint8_t bi = F->e_bi[e];
+                    s_flat[tot] = s_arr[u][nd];
+                    acc_flat[tot] = acc_arr[u][nd];
+                    t_flat[tot] = t_arr[u][nd];
+                    bi_flat[tot] = bi;
+                    cw_flat[tot] = cw_v;
+                    vcw_flat[tot] = vcw_v;
+                    tcw_flat[tot] = bi ? tcw_R : tcw_L;
+                    ++tot;
+                }
+            }
+            // Zero-pad up to next multiple of 4 for VAES tail
+            size_t tot4 = (tot + 3ULL) & ~3ULL;
+            for (size_t k = tot; k < tot4; ++k) {
+                s_flat[k] = _mm_setzero_si128();
+                acc_flat[k] = _mm_setzero_si128();
+                cw_flat[k] = _mm_setzero_si128();
+                vcw_flat[k] = _mm_setzero_si128();
+                bi_flat[k] = 0; t_flat[k] = 0; tcw_flat[k] = 0;
+            }
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+            if (use_vaes) {
+                spline_p2_vaes_step_flat(s_flat, acc_flat, bi_flat, t_flat, cw_flat, vcw_flat, tcw_flat, tot, KL, KR, KV);
+            } else
+#endif
+            {
+                spline_p2_aesni_step_flat(s_flat, acc_flat, bi_flat, t_flat, cw_flat, vcw_flat, tcw_flat, tot, rkL, rkR, rkV);
+            }
+            for (size_t u = 0; u < tile_len; ++u) {
+                if (u_off[u] == (size_t)-1) continue;
+                size_t off = u_off[u];
+                int ne = fr[u].n_edges;
+                for (int e = 0; e < ne; ++e) {
+                    s_arr[u][e] = s_flat[off + (size_t)e];
+                    acc_arr[u][e] = acc_flat[off + (size_t)e];
+                    t_arr[u][e] = t_flat[off + (size_t)e];
+                }
+            }
+        }
+
+        // Zero-split bottom levels + 4-way leaf + W accumulation + Horner per element!
+        for (size_t u = 0; u < tile_len; ++u) {
+            size_t j = j0 + u;
+            spline_p2_fr_t* F = &fr[u];
+            const int start_lvl = F->last_split + 1;
+            const int ne = F->n_edges;
+            const int64_t* g_u = g_cw + j * 8;  // 4 leaves * 2 words
+            const size_t pad_end = (m_starts + 7ULL) & ~7ULL;
+
+            if ((size_t)ne == m_starts) {
+                for (size_t k = m_starts; k < pad_end; ++k) {
+                    s_arr[u][k] = _mm_setzero_si128();
+                    acc_arr[u][k] = _mm_setzero_si128();
+                    t_arr[u][k] = 0;
+                }
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+                if (use_vaes) {
+                    spline_p2_bottom_vaes(s_arr[u], acc_arr[u], t_arr[u], F->uz, m_starts,
+                                          start_lvl, cw_lvls, nbits,
+                                          cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, KL, KR, KV);
+                } else
+#endif
+                {
+                    spline_p2_bottom_aesni(s_arr[u], acc_arr[u], t_arr[u], F->uz, m_starts,
+                                           start_lvl, cw_lvls, nbits,
+                                           cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, rkL, rkR, rkV);
+                }
+            } else {
+                // Rare case (duplicate queries or starts within 4 ULPs): expand node[i] -> query i.
+                uint64_t uz_node[64];
+                for (int e = 0; e < ne; ++e) uz_node[e] = F->uz[F->rep[e]];
+                // Walk remaining internal levels on the `ne` unique nodes, then expand to `m_starts` at leaf.
+                for (int lvl = start_lvl; lvl < cw_lvls; ++lvl) {
+                    const int shift = nbits - 1 - lvl;
+                    const uint64_t clo = cw_lo_tile[u][lvl], chi = cw_hi_tile[u][lvl];
+                    const uint8_t tcw_L = (uint8_t)(clo & 1ULL), tcw_R = (uint8_t)((clo >> 1) & 1ULL);
+                    const __m128i cw_v = _mm_set_epi64x((long long)chi, (long long)(clo & ~3ULL));
+                    const __m128i vcw_v = _mm_loadu_si128((const __m128i*)(vcw_tile[u] + (size_t)lvl * 2));
+                    for (int e = 0; e < ne; ++e) {
+                        uint8_t bi = (uint8_t)((uz_node[e] >> shift) & 1ULL);
+                        bi_flat[e] = bi; cw_flat[e] = cw_v; vcw_flat[e] = vcw_v; tcw_flat[e] = bi ? tcw_R : tcw_L;
+                    }
+                    spline_p2_aesni_step_flat(s_arr[u], acc_arr[u], bi_flat, t_arr[u], cw_flat, vcw_flat, tcw_flat, (size_t)ne, rkL, rkR, rkV);
+                }
+                // Expand `ne` nodes to `m_starts` queries backwards in-place and run 4-way leaf.
+                for (ptrdiff_t i = (ptrdiff_t)m_starts - 1; i >= 0; --i) {
+                    int nd = F->node[i];
+                    s_arr[u][i] = s_arr[u][nd];
+                    acc_arr[u][i] = acc_arr[u][nd];
+                    t_arr[u][i] = t_arr[u][nd];
+                }
+                spline_p2_bottom_aesni(s_arr[u], acc_arr[u], t_arr[u], F->uz, m_starts,
+                                       cw_lvls, cw_lvls, nbits,
+                                       cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, rkL, rkR, rkV);
+            }
+
+            const int64_t* rho_j = rho_sh + j * 2;
+            uint64_t e0 = (uint64_t)a_last[0] * (uint64_t)rho_j[0] + (uint64_t)a_last[1] * (uint64_t)rho_j[1];
+            uint64_t e1 = (uint64_t)a_last[2] * (uint64_t)rho_j[0] + (uint64_t)a_last[3] * (uint64_t)rho_j[1];
+            for (size_t i = 0; i < m_starts; ++i) {
+                size_t q = F->orig_q[i];
+                uint64_t a0 = lo64(acc_arr[u][i]), a1 = hi64(acc_arr[u][i]);
+                if (party_id == 1) { a0 = 0ULL - a0; a1 = 0ULL - a1; }
+                int is_below = (xk[u] < starts[q]);
+                uint64_t bm = is_below ? ~0ULL : 0ULL;
+                const int64_t* W_q = W + q * 4;
+                if (poly_shift > 0) {
+                    const int64_t* Wd_q = (is_below ? W_hi : W_lo) + q * 4;
+                    uint64_t r0 = ((uint64_t)rho_j[0]) & bm, r1 = ((uint64_t)rho_j[1]) & bm;
+                    e0 += (uint64_t)Wd_q[0] * a0 + (uint64_t)W_q[0] * r0 + (uint64_t)Wd_q[1] * a1 + (uint64_t)W_q[1] * r1;
+                    e1 += (uint64_t)Wd_q[2] * a0 + (uint64_t)W_q[2] * r0 + (uint64_t)Wd_q[3] * a1 + (uint64_t)W_q[3] * r1;
+                } else {
+                    uint64_t v0 = a0 + (((uint64_t)rho_j[0]) & bm);
+                    uint64_t v1 = a1 + (((uint64_t)rho_j[1]) & bm);
+                    e0 += (uint64_t)W_q[0] * v0 + (uint64_t)W_q[1] * v1;
+                    e1 += (uint64_t)W_q[2] * v0 + (uint64_t)W_q[3] * v1;
+                }
+            }
+            out_y[j] = (int64_t)(e1 * xh_poly[u] + e0);
+        }
+    }
+    } PRIX_PARALLEL_RANGE_END;
 }
 
 int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
@@ -1948,8 +3261,12 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                           size_t m_queries, size_t n_elems, int p, int party_id, int nbits) {
     if (nbits < 1 || nbits > 64 || p < 1 || p > 3) return -1;
     if (m_queries == 0 || n_elems == 0) return 0;
+    const int leaf_bits = vdcf_leaf_bits_c(nbits);
+    const int cw_lvls = nbits - leaf_bits;
+    const int n_leaves = 1 << leaf_bits;
+    const uint64_t leaf_mask = (uint64_t)(n_leaves - 1);
     if (!x || !s_init || !g_cw || !out) return -2;
-    if (nbits > 1 && (!cw_all || !v_cw_all)) return -2;
+    if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
     const uint64_t t_init = (uint64_t)(party_id & 1);
@@ -1973,7 +3290,7 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                 t[u] = t_init;
                 for (int c = 0; c < 3; ++c) acc[u][c] = 0ULL;
             }
-            for (int lvl = 0; lvl < nbits - 1; ++lvl) {
+            for (int lvl = 0; lvl < cw_lvls; ++lvl) {
                 int shift = nbits - 1 - lvl;
                 const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
                 const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
@@ -2008,25 +3325,25 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                     t[u] = (y_lo & 1ULL) ^ (t[u] & ((cw_lo >> bi[u]) & 1ULL));
                     for (int c = 0; c < p; ++c) {
                         uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi[u] ? hi64(yv3[u]) : lo64(yv3[u])));
-                        uint64_t step_val = w + (((uint64_t)vcw[c]) & m);
-                        acc[u][c] += (party_id == 1) ? (0ULL - step_val) : step_val;
+                        acc[u][c] += w + (((uint64_t)vcw[c]) & m);
                     }
                 }
             }
-            // Leaf level (shift = 0): only rkV value evaluations
-            uint64_t bi[4];
+            // Early-terminated leaf (`n_leaves` = 4 for nbits >= 2, 2 for nbits == 1).
+            uint64_t lb[4];
             __m128i xin[8], yout[8];
             if (p == 3) {
                 for (int u = 0; u < 4; ++u) {
-                    bi[u] = xv[u] & 1ULL;
-                    xin[2 * u + 0] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
-                    xin[2 * u + 1] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | 3ULL));
+                    lb[u] = xv[u] & leaf_mask;
+                    xin[2 * u + 0] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | lb[u]));
+                    xin[2 * u + 1] = _mm_set_epi64x((long long)(s_hi[u] ^ PRIX_VDCF_P3_LEAF_TAG),
+                                                    (long long)(s_lo[u] | (lb[u] >> 1)));
                 }
                 aes128_mmo8_same_key(xin, rkV_p, yout);
             } else {
                 for (int u = 0; u < 4; ++u) {
-                    bi[u] = xv[u] & 1ULL;
-                    xin[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
+                    lb[u] = xv[u] & leaf_mask;
+                    xin[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | lb[u]));
                 }
                 aes128_mmo4_same_key(xin[0], xin[1], xin[2], xin[3], rkV_p, &yout[0], &yout[1], &yout[2], &yout[3]);
             }
@@ -2034,13 +3351,12 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                 if (j0 + u < n_elems) {
                     __m128i y_v = (p == 3) ? yout[2 * u + 0] : yout[u];
                     __m128i y_v3 = (p == 3) ? yout[2 * u + 1] : _mm_setzero_si128();
-                    const int64_t* gcw = g_cw + (idx[u] * 2 + (size_t)bi[u]) * (size_t)p;
+                    const int64_t* gcw = g_cw + (idx[u] * (size_t)n_leaves + (size_t)lb[u]) * (size_t)p;
                     uint64_t g_m = 0ULL - t[u];
                     for (int c = 0; c < p; ++c) {
-                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi[u] ? hi64(y_v3) : lo64(y_v3)));
-                        uint64_t step_val = w + (((uint64_t)gcw[c]) & g_m);
-                        acc[u][c] += (party_id == 1) ? (0ULL - step_val) : step_val;
-                        out[(j0 + u) * (size_t)p + c] = (int64_t)acc[u][c];
+                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : ((lb[u] & 1ULL) ? hi64(y_v3) : lo64(y_v3)));
+                        uint64_t val = acc[u][c] + w + (((uint64_t)gcw[c]) & g_m);
+                        out[(j0 + u) * (size_t)p + c] = (int64_t)((party_id == 1) ? (0ULL - val) : val);
                     }
                 }
             }
@@ -2058,7 +3374,7 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
         size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
         uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
         int64_t vcw_tile[8][64 * 3];
-        for (int lvl = 0; lvl < nbits - 1; ++lvl) {
+        for (int lvl = 0; lvl < cw_lvls; ++lvl) {
             const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
             const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
             for (size_t u = 0; u < tile_len; ++u) {
@@ -2081,7 +3397,7 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
             }
             vdcf_eval_frontier_tile(
                 zv, rem, tile_len, s0_lo_in + j0, s0_hi_in + j0, t_init,
-                cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * 2 * (size_t)p,
+                cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * (size_t)n_leaves * (size_t)p,
                 p, party_id, nbits, rkL_p, rkR_p, rkV_p, out_acc);
             for (size_t u = 0; u < tile_len; ++u) {
                 for (size_t k = 0; k < rem; ++k) {
@@ -2107,12 +3423,23 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
         poly_shift < 0 || poly_shift > 63 || poly_nbits < 1 || poly_nbits > 64 ||
         (poly_shift > 0 && poly_shift + poly_nbits > 64)) return -1;
     if (n_elems == 0) return 0;
+    const int leaf_bits = vdcf_leaf_bits_c(nbits);
+    const int cw_lvls = nbits - leaf_bits;
+    const int n_leaves = 1 << leaf_bits;
     if (!x_hat || !rho_sh || !s_init || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
         return -2;
-    if (nbits > 1 && (!cw_all || !v_cw_all)) return -2;
+    if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
     if (poly_shift > 0 && (!W_lo || !W_hi)) return -2;
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
+
+    if (p == 2 && m_starts <= 64 && nbits >= 3) {
+        spline_eval_p2_fast(
+            x_hat, rho_sh, s_init, cw_all, v_cw_all, g_cw, starts, W, W_lo, W_hi, a_last, out_y,
+            m_starts, n_elems, party_id, nbits, index_shift, poly_shift, poly_nbits, rkL, rkR, rkV);
+        return 0;
+    }
+
     const uint64_t t_init = (uint64_t)(party_id & 1);
     const uint64_t* s0_lo_in = s_init;
     const uint64_t* s0_hi_in = s_init + n_elems;
@@ -2128,7 +3455,7 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
         size_t tile_len = (j0 + 8 <= n_elems) ? 8 : (n_elems - j0);
         uint64_t cw_lo_tile[8][64], cw_hi_tile[8][64];
         int64_t vcw_tile[8][64 * 3];
-        for (int lvl = 0; lvl < nbits - 1; ++lvl) {
+        for (int lvl = 0; lvl < cw_lvls; ++lvl) {
             const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
             const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
             for (size_t u = 0; u < tile_len; ++u) {
@@ -2178,7 +3505,7 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
             }
             vdcf_eval_frontier_tile(
                 zv, rem, tile_len, s0_lo_in + j0, s0_hi_in + j0, t_init,
-                cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * 2 * (size_t)p,
+                cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * (size_t)n_leaves * (size_t)p,
                 p, party_id, nbits, rkL_p, rkR_p, rkV_p, out_acc);
 
             for (size_t u = 0; u < tile_len; ++u) {

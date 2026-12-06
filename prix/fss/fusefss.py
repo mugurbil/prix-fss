@@ -51,7 +51,27 @@ from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
 
 VDCF_MAX_PAYLOAD = 3
-_VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (child 0: VCF0, child 1: VCF1)
+_VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (children 0..1, leaves 0..3)
+
+
+def vdcf_leaf_bits(nbits: int) -> int:
+    """Number of trailing bits folded into the vector-DCF leaf table `g_cw`.
+
+    Folding 2 bits (4-way leaf) when `nbits >= 2` eliminates one full internal
+    tree level at zero extra key bytes for `p = 2` (64 B vs 32 + 32 B).
+    """
+    return 2 if int(nbits) >= 2 else 1
+
+
+def vdcf_cw_levels(nbits: int) -> int:
+    """Number of internal tree CW levels in a vector-DCF key."""
+    nb = int(nbits)
+    return max(0, nb - vdcf_leaf_bits(nb))
+
+
+def vdcf_n_leaves(nbits: int) -> int:
+    """Number of leaf entries per element in `g_cw` (`2^vdcf_leaf_bits`)."""
+    return 1 << vdcf_leaf_bits(nbits)
 
 
 def _chacha_vdcf_child(seed, branch, barrier: bool = False):
@@ -86,8 +106,9 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         nbits: input bit-width.
 
     Returns:
-        `(cw_all, v_cw_all, g_cw)` of shapes `(nbits - 1, 2, M)`,
-        `(nbits - 1, M, p)`, and `(M, 2, p)`.
+        `(cw_all, v_cw_all, g_cw)` of shapes `(cw_lvls, 2, M)`,
+        `(cw_lvls, M, p)`, and `(M, n_leaves, p)` where
+        `cw_lvls = vdcf_cw_levels(nbits)` and `n_leaves = vdcf_n_leaves(nbits)`.
     """
     if _use_aes_fss():
         return _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
@@ -95,6 +116,9 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         return _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
 
     p = beta.shape[-1]
+    leaf_bits = vdcf_leaf_bits(nbits)
+    cw_lvls = nbits - leaf_bits
+    n_leaves = 1 << leaf_bits
     s0 = _smask(k0_0, True)
     s1 = _smask(k1_0, True)
     t0 = jnp.zeros_like(alpha)
@@ -154,8 +178,8 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         t1_next = t1_keep ^ (t1 & t_cw_keep)
         return (s0_next, t0_next, s1_next, t1_next, v_next), (cw_packed, v_cw)
 
-    if nbits > 1:
-        shifts = jnp.arange(nbits - 1, 0, -1, dtype=jnp.uint64)
+    if cw_lvls > 0:
+        shifts = jnp.arange(nbits - 1, leaf_bits - 1, -1, dtype=jnp.uint64)
         (s0_end, _, s1_end, t1_end, v_end_acc), (cw_all, v_cw_all) = (
             jax.lax.scan(scan_lanes, (s0, t0, s1, t1, v_acc), shifts)
         )
@@ -164,20 +188,29 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         cw_all = jnp.zeros((0, 2) + alpha.shape, dtype=jnp.uint64)
         v_cw_all = jnp.zeros((0,) + alpha.shape + (p,), dtype=DATATYPE)
 
-    s_end_4 = jnp.broadcast_to(
-        jnp.stack([s0_end, s1_end], axis=1)[:, :, None],
-        (2, 2, 2) + alpha.shape,
+    br_leaf = jnp.broadcast_to(
+        jnp.arange(n_leaves, dtype=jnp.uint32).reshape(
+            (1, n_leaves) + (1,) * alpha.ndim
+        ),
+        (2, n_leaves) + alpha.shape,
     )
-    _, _, v_end = _chacha_vdcf_child(s_end_4, br, barrier=True)
-    d_l = v_end[0, 0, ..., :p] - v_end[1, 0, ..., :p]
-    d_r = v_end[0, 1, ..., :p] - v_end[1, 1, ..., :p]
-    a0 = (alpha & jnp.uint64(1)).astype(DATATYPE)[:, None]
+    s_end_leaf = jnp.broadcast_to(
+        jnp.stack([s0_end, s1_end], axis=1)[:, :, None],
+        (2, 2, n_leaves) + alpha.shape,
+    )
+    _, _, v_end = _chacha_vdcf_child(s_end_leaf, br_leaf, barrier=True)
+    d_leaf = v_end[0, ..., :p] - v_end[1, ..., :p]
+    a_lo = alpha & jnp.uint64(n_leaves - 1)
+    b_idx = jnp.arange(n_leaves, dtype=jnp.uint64).reshape(
+        (n_leaves,) + (1,) * alpha.ndim
+    )
+    target = (b_idx < a_lo[None]).astype(DATATYPE)[..., None] * beta[None]
     sign_end = jnp.where(t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))[
         :, None
     ]
-    g0 = sign_end * (a0 * beta - v_end_acc - d_l)
-    g1 = sign_end * (-v_end_acc - d_r)
-    g_cw = jnp.stack([g0, g1], axis=1)
+    g_cw = jnp.moveaxis(
+        sign_end[None] * (target - v_end_acc[None] - d_leaf), 0, -2
+    )
     return cw_all, v_cw_all, g_cw
 
 
@@ -224,19 +257,31 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         t_next = t_ch ^ (t_cur & t_cw)
         return (s_next, t_next, acc_next), None
 
-    if nbits > 1:
-        shifts = jnp.arange(nbits - 1, 0, -1, dtype=jnp.uint64)
+    leaf_bits = vdcf_leaf_bits(nbits)
+    cw_lvls = nbits - leaf_bits
+    n_leaves = 1 << leaf_bits
+    if cw_lvls > 0:
+        shifts = jnp.arange(nbits - 1, leaf_bits - 1, -1, dtype=jnp.uint64)
         (s_end, t_end, acc), _ = jax.lax.scan(
             eval_level, (s, t, acc), (shifts, cw_all, v_cw_all)
         )
     else:
         s_end, t_end = s, t
 
-    b0 = x & jnp.uint64(1)
+    b_lo = x & jnp.uint64(n_leaves - 1)
     _, _, v_leaf = _chacha_vdcf_child(
-        s_end, b0.astype(jnp.uint32), barrier=True
+        s_end, b_lo.astype(jnp.uint32), barrier=True
     )
-    g_sel = jnp.where((b0 == jnp.uint64(1))[:, None], g_cw[:, 1], g_cw[:, 0])
+    if n_leaves == 4:
+        b0 = ((b_lo & jnp.uint64(1)) == jnp.uint64(1))[:, None]
+        b1 = ((b_lo & jnp.uint64(2)) != jnp.uint64(0))[:, None]
+        g01 = jnp.where(b0, g_cw[:, 1], g_cw[:, 0])
+        g23 = jnp.where(b0, g_cw[:, 3], g_cw[:, 2])
+        g_sel = jnp.where(b1, g23, g01)
+    else:
+        g_sel = jnp.where(
+            (b_lo == jnp.uint64(1))[:, None], g_cw[:, 1], g_cw[:, 0]
+        )
     step_leaf = v_leaf[..., :p] + jnp.where(
         (t_end == jnp.uint64(1))[:, None], g_sel, jnp.int64(0)
     )
@@ -645,7 +690,9 @@ def valid_upper_bound(fcfg, precision_bits):
 
 def fusefss_key_bits(n, m_pieces, p, nbits):
     """One party's key size in bits for `n` `m_pieces`-cutpoint DMPF gates."""
-    per_dcf = (nbits - 1) * 128 + (nbits + 1) * p * 64
+    cw_lvls = vdcf_cw_levels(nbits)
+    n_leaves = vdcf_n_leaves(nbits)
+    per_dcf = cw_lvls * 128 + (cw_lvls + n_leaves) * p * 64
     return n * (m_pieces * per_dcf + (1 + p) * 64)
 
 

@@ -1125,9 +1125,11 @@ class TestFusefssKeyMasking(unittest.TestCase):
             nbits,
             poly_shift,
         )
-        self.assertEqual(cw.shape, (nbits - 1, 2, n * m_pieces))
-        self.assertEqual(v_cw.shape, (nbits - 1, n * m_pieces, p))
-        self.assertEqual(g_cw.shape, (n * m_pieces, 2, p))
+        cw_lvls = fusefss.vdcf_cw_levels(nbits)
+        n_leaves = fusefss.vdcf_n_leaves(nbits)
+        self.assertEqual(cw.shape, (cw_lvls, 2, n * m_pieces))
+        self.assertEqual(v_cw.shape, (cw_lvls, n * m_pieces, p))
+        self.assertEqual(g_cw.shape, (n * m_pieces, n_leaves, p))
 
         # Every 64-bit word of party 0's DCF key changes when party 1's root
         # seed changes (no unshared step payloads in the key).
