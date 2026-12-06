@@ -228,7 +228,7 @@ stage_pareto() {
     $FSS --device "$DEVICE" --modes spline,spline@+1,step,step@+1,shaft --models bert_base --skip-primitives --skip-sublayers --repeats 1 --sessions 1 \
       $mode_flags $PRG_FLAGS $LOADF --out "$OUT/${stem}_${HW_SLUG}.json" || return 1
     if [[ "$DEVICE" == "cpu" ]]; then
-      "$PY" benchmarks/real_weights.py --models qwen3_06b --layers 6 --seq 16 --repeats 1 \
+      "$PY" benchmarks/real_weights.py --models qwen3_06b --layers 6 --seq 16 --repeats 1 --sessions 1 \
         --variants step,step@+1,curl,curl@+1 $PRG_FLAGS $LOADF \
         --out "$OUT/real_weights_pareto_cpu_${HW_SLUG}.json"
     fi
@@ -237,7 +237,7 @@ stage_pareto() {
   $FSS --device "$DEVICE" --modes "$V" --models bert_base --skip-primitives --skip-sublayers --repeats 5 --sessions 3 \
     $mode_flags $PRG_FLAGS $LOADF --out "$OUT/${stem}_${HW_SLUG}.json" || return 1
   if [[ "$DEVICE" == "cpu" ]]; then
-    "$PY" benchmarks/real_weights.py --models qwen3_06b --layers 6 --seq 128 --repeats 3 \
+    "$PY" benchmarks/real_weights.py --models qwen3_06b --layers 6 --seq 128 --repeats 5 --sessions 3 \
       --variants grotto@-1,grotto@-0.5,grotto,grotto@+0.5,grotto@+1,grotto@+1.5,wave@-2,wave@-1,wave,wave@+1,wave@+2,sigma@-2,sigma@-1,sigma,sigma@+1,sigma@+2,sigma@+3,fusefss@-1,fusefss@-0.5,fusefss,fusefss@+0.5,fusefss@+1,step@-2,step@-1,step,step@+1,step@+2,curl@-1,curl,curl@+1,curl@+2,curl@+3,shaft,poly,crypten \
       $PRG_FLAGS $LOADF --out "$OUT/real_weights_pareto_cpu_${HW_SLUG}.json"
   fi

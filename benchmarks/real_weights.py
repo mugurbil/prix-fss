@@ -19,9 +19,12 @@ Measurement protocol:
     image (CALIB_IMAGE_URL), never on the private input that is evaluated.
   * One untimed warm-up run (JIT compilation), then --repeats timed runs; every
     repeat's output is reconstructed and its error recorded (median / p10 / p90
-    reported). By default dealer `Gen` runs inline (time includes randomness
-    generation, simulated dealer); with --online-only each repeat's randomness
-    is recorded first and only its replay is timed.
+    reported). `--sessions S` pools S independent sessions per variant,
+    cyclically shifting variant order across sessions so transient host load
+    spikes do not bias adjacent sweep points. By default dealer `Gen` runs
+    inline (time includes randomness generation, simulated dealer); with
+    --online-only each repeat's randomness is recorded first and only its
+    replay is timed.
   * Rounds and the latency floor rounds x RTT for the LAN (1 ms) and WAN
     (40 ms) profiles.
 
@@ -94,6 +97,39 @@ def _stats(got, ref):
 def latency_floor(rounds):
     """Propagation latency of `rounds` sequential rounds per profile (s)."""
     return {k: float(rounds) * v for k, v in RTT_S.items()}
+
+
+def merge_variant_sessions(sess_runs, ref_abs_mean=None):
+    """Pool per-repeat samples for one variant across independent sessions."""
+    if len(sess_runs) == 1:
+        return sess_runs[0]
+    for r in sess_runs:
+        if r.get("error") or not r.get("time_samples"):
+            return r
+    out = json.loads(json.dumps(sess_runs[0]))
+    sess_times = [float(np.median(r["time_samples"])) for r in sess_runs]
+    for r in sess_runs[1:]:
+        for k, v in r.items():
+            if isinstance(v, list) and (
+                k.endswith("_samples") or k in ("mae_all", "max_err_all")
+            ):
+                out[k] = list(out.get(k, [])) + list(v)
+    bfm.summarize(out)
+    if ref_abs_mean and ref_abs_mean > 0 and "mae" in out:
+        out["nmae"] = float(out["mae"] / ref_abs_mean)
+    out["session_time_s"] = sess_times
+    env = out.setdefault("_env", {})
+    env["sessions"] = len(sess_runs)
+    for field, dest in (
+        ("cfg_hash", "session_cfg_hashes"),
+        ("loadavg", "session_loadavgs"),
+        ("loadavg_start", "session_loadavg_starts"),
+        ("timestamp", "session_timestamps"),
+    ):
+        vals = [(r.get("_env") or {}).get(field) for r in sess_runs]
+        if any(v is not None for v in vals):
+            env[dest] = vals
+    return out
 
 
 def worker(args):
@@ -283,6 +319,12 @@ def main(argv=None):
         help="timed repeats after one untimed warm-up run",
     )
     p.add_argument(
+        "--sessions",
+        type=int,
+        default=1,
+        help="independent sessions pooled per variant (rotates variant order)",
+    )
+    p.add_argument(
         "--online-only",
         action="store_true",
         help="time only the online phase (record + replay)",
@@ -364,23 +406,51 @@ def main(argv=None):
                 f"|y|max {entry['y_max_abs']:.0f}, rms {entry['y_rms']:.2f}",
                 flush=True,
             )
-            for v in [v for v in a.variants.split(",") if v]:
-                r = prix.run(
-                    worker,
-                    (
-                        name,
-                        v,
-                        weights,
-                        x,
-                        y,
-                        meta,
-                        {},
-                        {**opts, "x_cal": x_cal, "bs_cal": bs_cal},
-                    ),
-                    world_size=2,
-                    timeout=3600,
+            variants = [v for v in a.variants.split(",") if v]
+            n_sessions = max(1, int(a.sessions))
+            sess_map = {v: [] for v in variants}
+            sess_orders = []
+            for s in range(n_sessions):
+                if s == 0:
+                    la_s = la
+                else:
+                    la_s = provenance.check_load(
+                        a.max_load,
+                        a.ignore_load,
+                        what=f"real-weights session {s + 1}/{n_sessions}",
+                        wait_s=bfm._session_load_wait_s(s),
+                    )
+                order = bfm.session_variant_order(variants, s, n_sessions)
+                sess_orders.append(order)
+                if n_sessions > 1:
+                    print(
+                        f"  --- session {s + 1}/{n_sessions} "
+                        f"(load {la_s:.2f}) ---",
+                        flush=True,
+                    )
+                for v in order:
+                    r = prix.run(
+                        worker,
+                        (
+                            name,
+                            v,
+                            weights,
+                            x,
+                            y,
+                            meta,
+                            {},
+                            {**opts, "x_cal": x_cal, "bs_cal": bs_cal},
+                        ),
+                        world_size=2,
+                        timeout=3600,
+                    )
+                    r.setdefault("_env", {})["loadavg_start"] = la_s
+                    sess_map[v].append(r)
+            ref_abs_mean = float(np.abs(y).mean())
+            for v in variants:
+                r = merge_variant_sessions(
+                    sess_map[v], ref_abs_mean=ref_abs_mean
                 )
-                r.setdefault("_env", {})["loadavg_start"] = la
                 entry["variants"][v] = r
                 p10 = r.get("mae_p10", float("nan"))
                 p90 = r.get("mae_p90", float("nan"))
@@ -395,6 +465,15 @@ def main(argv=None):
                     f"WAN floor {r['latency_floor_s']['wan']:.1f} s]",
                     flush=True,
                 )
+                sess_times = r.get("session_time_s")
+                if sess_times:
+                    lo, hi = min(sess_times), max(sess_times)
+                    if lo > 0 and hi / lo > 1.15:
+                        fmt = ", ".join(f"{t:.2f}s" for t in sess_times)
+                        print(
+                            f"    [session-spread] {v}: {hi / lo:.2f}x [{fmt}]",
+                            flush=True,
+                        )
             res.setdefault(name, {})[str(layer)] = entry
             res["_env"] = {
                 **provenance.host_info(),
@@ -402,9 +481,12 @@ def main(argv=None):
                 "argv": sys.argv[1:] if argv is None else argv,
                 "seq": a.seq,
                 "repeats": a.repeats,
+                "sessions": n_sessions,
                 "online_only": a.online_only,
                 "transformers": __import__("transformers").__version__,
             }
+            if n_sessions > 1:
+                res["_env"]["session_variant_orders"] = sess_orders
             json.dump(res, open(out_path, "w"), indent=1)
     print(f"Saved {out_path}")
 

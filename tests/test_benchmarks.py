@@ -463,6 +463,112 @@ def test_real_weights_latency_floor_and_cli():
     )  # LAN = 0.1 ms one-way (0.2 ms RTT)
 
 
+def test_real_weights_sessions_rotate_and_pool(tmp_path, monkeypatch):
+    import json
+
+    import benchmark_fss_modes as bfm
+    import provenance
+    import real_weights as rw
+
+    import prix
+
+    y = np.full((1, 4, 4), 2.0, dtype=np.float64)
+    x = np.ones((1, 4, 4), dtype=np.float64)
+    monkeypatch.setattr(
+        rw,
+        "_load",
+        lambda name, layer, seq: ({}, x, y, {"layer": layer}, x, None),
+    )
+    monkeypatch.setattr(provenance, "use_simulated_dealer", lambda: None)
+    load_calls = []
+
+    def _fake_load(max_load, ignore_load=False, what="", wait_s=0.0):
+        load_calls.append((what, wait_s))
+        return 0.25 + 0.1 * len(load_calls)
+
+    monkeypatch.setattr(provenance, "check_load", _fake_load)
+    monkeypatch.setattr(bfm, "_session_load_wait_s", lambda s: 0.0)
+    seen = []
+
+    def _fake_run(fn, args, **kw):
+        variant = args[1]
+        seen.append(variant)
+        idx = seen.count(variant)
+        base = {"grotto": 4.0, "wave": 5.0, "sigma": 6.0}[variant]
+        samples = [base + 0.1 * idx, base + 0.2 * idx]
+        maes = [1e-3 * idx, 2e-3 * idx]
+        st = bfm.summarize(
+            {
+                "time_samples": samples,
+                "key_bytes_1p_samples": [1024.0, 1024.0],
+                "key_bytes_1p_l128_samples": [1024.0, 1024.0],
+                "mae_all": maes,
+                "max_err_all": [m * 2 for m in maes],
+                "rounds": 84,
+                "online_bytes_1p": 512.0,
+            }
+        )
+        return {
+            **st,
+            "nmae": float(st["mae"] / 2.0),
+            "mae_rest": float(st["mae"]),
+            "max_err_rest": float(st["max_err"]),
+            "mae_last": float(maes[-1]),
+            "latency_floor_s": rw.latency_floor(84),
+            "_env": {
+                "cfg_hash": f"h-{variant}",
+                "loadavg": [0.5, 0.4, 0.3],
+                "timestamp": f"2026-12-06T00:0{idx}:00+00:00",
+            },
+        }
+
+    monkeypatch.setattr(prix, "run", _fake_run)
+    out = tmp_path / "rw_sessions.json"
+    rw.main(
+        [
+            "--models",
+            "qwen3_06b",
+            "--layers",
+            "6",
+            "--seq",
+            "16",
+            "--variants",
+            "grotto,wave,sigma",
+            "--repeats",
+            "2",
+            "--sessions",
+            "3",
+            "--out",
+            str(out),
+        ]
+    )
+    doc = json.loads(out.read_text())
+    # Variant order cyclically shifts across the 3 sessions.
+    assert seen == [
+        "grotto",
+        "wave",
+        "sigma",
+        "wave",
+        "sigma",
+        "grotto",
+        "sigma",
+        "grotto",
+        "wave",
+    ]
+    assert len(load_calls) == 3
+    assert doc["_env"]["sessions"] == 3
+    assert doc["_env"]["repeats"] == 2
+    g = doc["qwen3_06b"]["6"]["variants"]["grotto"]
+    assert g["n_samples"] == 6
+    assert g["time_samples"] == [4.1, 4.2, 4.2, 4.4, 4.3, 4.6]
+    assert g["time_s"] == pytest.approx(np.median(g["time_samples"]))
+    assert g["session_time_s"] == pytest.approx([4.15, 4.3, 4.45])
+    assert g["nmae"] == pytest.approx(g["mae"] / 2.0)
+    assert g["_env"]["sessions"] == 3
+    assert len(g["_env"]["session_cfg_hashes"]) == 3
+    assert len(g["_env"]["session_loadavg_starts"]) == 3
+
+
 def _resolved(mode, overrides=None):
     import provenance
 
@@ -5753,6 +5859,10 @@ def test_pareto_sweep_variants_are_valid():
     src = open(os.path.join(BENCH, "run_studies.sh")).read()
     assert re.search(r"^stage_pareto\(\) \{", src, re.M)
     assert '"shaft", "poly", "crypten"' in src
+    assert (
+        "benchmarks/real_weights.py --models qwen3_06b --layers 6 --seq 128 "
+        "--repeats 5 --sessions 3"
+    ) in src
     stages = re.search(r'^STAGES_ALL="([^"]+)"', src, re.M).group(1).split()
     assert stages.index("pareto") == stages.index("ablation") + 1
 
