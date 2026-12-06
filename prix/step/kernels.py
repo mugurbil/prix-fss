@@ -42,13 +42,17 @@ import numpy as np
 
 DATATYPE = jnp.int64
 _STEP_EVAL_CHUNK = 1 << 15
-_STEP_EVAL_CHUNK_ACCEL = 1 << 18
+_STEP_EVAL_CHUNK_GPU = 1 << 18
+_STEP_EVAL_CHUNK_TPU = 1 << 16
 
 
 def _step_eval_chunk() -> int:
-    """Chunk size for Step kernels (larger on GPU/TPU to saturate SMs/VPU)."""
-    if jax.default_backend() != "cpu":
-        return int(_STEP_EVAL_CHUNK_ACCEL)
+    """Chunk size for Step kernels (tuned for GPU SMs and TPU 32 MB VMEM)."""
+    backend = jax.default_backend()
+    if backend == "tpu":
+        return int(_STEP_EVAL_CHUNK_TPU)
+    if backend != "cpu":
+        return int(_STEP_EVAL_CHUNK_GPU)
     return int(_STEP_EVAL_CHUNK)
 
 

@@ -1676,6 +1676,103 @@ class TestStepSum(unittest.TestCase):
         np.testing.assert_array_equal(np.asarray(got_a), ref_a)
         np.testing.assert_array_equal(np.asarray(got_b), ref_b)
 
+    def test_sum_kernels_scan_chunked_parity(self):
+        rng = np.random.default_rng(77)
+        lay = sum_kernels.resolve_sum_layout(48, 0, kind="ltz")
+        for n in (16, 19):  # exact multiple and non-zero tail for chunk=8
+            c = jnp.asarray(
+                rng.integers(-(1 << 46), 1 << 46, size=(n,), dtype=np.int64)
+            )
+            r_sh = jnp.asarray(
+                rng.integers(-(1 << 46), 1 << 46, size=(n,), dtype=np.int64)
+            )
+            x_sh = jnp.asarray(
+                rng.integers(-(1 << 46), 1 << 46, size=(n,), dtype=np.int64)
+            )
+            cdf = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(n, lay.cdf_words),
+                    dtype=np.int64,
+                )
+            )
+            rho = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(n, lay.rho_words),
+                    dtype=np.int64,
+                )
+            )
+            # 1) masked sums
+            ref_ms = sum_kernels._sum_masked_sums_block(c, cdf, rho, lay, True)
+            got_ms = sum_kernels._sum_masked_sums_chunked(
+                c, cdf, rho, lay, True, 8
+            )
+            np.testing.assert_array_equal(
+                np.asarray(got_ms), np.asarray(ref_ms)
+            )
+
+            # 2) output share
+            w_cmp = sum_kernels.block_width(lay, "cmp")
+            blk_cmp = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(n, w_cmp), dtype=np.int64
+                )
+            )
+            s = jnp.asarray(
+                np.stack(
+                    [
+                        rng.integers(0, 1 << lk, size=(n,), dtype=np.int64)
+                        for lk in lay.l_ks
+                    ],
+                    axis=1,
+                )
+            )
+            q = blk_cmp[:, lay.cdf_words]
+            off = lay.cdf_words + 1
+            ref_o = sum_kernels._sum_output_share_block(
+                c, s, blk_cmp, lay, True, lut_offset=off, q_share=q
+            )
+            got_o = sum_kernels._sum_output_share_chunked(
+                c, s, blk_cmp, lay, True, off, q, 8
+            )
+            np.testing.assert_array_equal(np.asarray(got_o), np.asarray(ref_o))
+
+            # 3) relu output shares
+            w_relu = sum_kernels.block_width(lay, "relu")
+            blk_relu = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(n, w_relu), dtype=np.int64
+                )
+            )
+            ref_r = sum_kernels._sum_relu_output_block(
+                c, s, blk_relu, r_sh, lay, True, x_share=x_sh
+            )
+            got_r = sum_kernels._sum_relu_output_chunked(
+                c, s, blk_relu, r_sh, x_sh, lay, True, 8, True
+            )
+            for g, r in zip(got_r, ref_r, strict=True):
+                np.testing.assert_array_equal(np.asarray(g), np.asarray(r))
+
+            # 4) ltz_abs_lt output shares (3-way + neg_part)
+            w_gate = sum_kernels.block_width(lay, "ltz_abs_lt_neg")
+            blk_gate = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(n, w_gate), dtype=np.int64
+                )
+            )
+            s_3 = jnp.stack([s, s, s], axis=0)
+            ref_g = sum_kernels._sum_ltz_abs_lt_output_block(
+                c, 1 << 18, s_3, blk_gate, r_sh, lay, True, True
+            )
+            got_g = sum_kernels._sum_ltz_abs_lt_output_chunked(
+                c, 1 << 18, s_3, blk_gate, r_sh, lay, True, True, 8
+            )
+            for g, r in zip(got_g, ref_g, strict=True):
+                np.testing.assert_array_equal(np.asarray(g), np.asarray(r))
+
 
 if __name__ == "__main__":
     unittest.main()

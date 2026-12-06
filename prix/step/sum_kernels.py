@@ -655,24 +655,27 @@ def _sum_masked_sums_chunked(
     m_blocks = len(lay.l_ks)
     n_full = n // chunk_size
     tail = n % chunk_size
-    out = jnp.zeros((n, m_blocks), dtype=DATATYPE)
-
-    def body(i, acc):
-        start = i * chunk_size
-        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
-        tb = jax.lax.dynamic_slice_in_dim(cdf_share, start, chunk_size, axis=0)
-        rb = jax.lax.dynamic_slice_in_dim(rho_share, start, chunk_size, axis=0)
-        res = _sum_masked_sums_block(cb, tb, rb, lay, is_rank0)
-        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=0)
-
+    n_main = n_full * chunk_size
     if n_full > 0:
-        out = jax.lax.fori_loop(0, n_full, body, out)
-    if tail > 0:
-        start = n_full * chunk_size
-        res = _sum_masked_sums_block(
-            c[start:], cdf_share[start:], rho_share[start:], lay, is_rank0
+        xs = (
+            c[:n_main].reshape((n_full, chunk_size)),
+            cdf_share[:n_main].reshape((n_full, chunk_size, -1)),
+            rho_share[:n_main].reshape((n_full, chunk_size, -1)),
         )
-        out = out.at[start:].set(res)
+
+        def step(_carry, item):
+            cb, tb, rb = item
+            return None, _sum_masked_sums_block(cb, tb, rb, lay, is_rank0)
+
+        _, ys = jax.lax.scan(step, None, xs)
+        out = ys.reshape((n_main, m_blocks))
+    else:
+        out = jnp.zeros((0, m_blocks), dtype=DATATYPE)
+    if tail > 0:
+        res = _sum_masked_sums_block(
+            c[n_main:], cdf_share[n_main:], rho_share[n_main:], lay, is_rank0
+        )
+        out = jnp.concatenate([out, res], axis=0) if n_full > 0 else res
     return out
 
 
@@ -781,41 +784,39 @@ def _sum_output_share_chunked(
     n = c.shape[0]
     n_full = n // chunk_size
     tail = n % chunk_size
-    out = jnp.zeros((n,), dtype=DATATYPE)
-
-    def body(i, acc):
-        start = i * chunk_size
-        cb = jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0)
-        sb = jax.lax.dynamic_slice_in_dim(s, start, chunk_size, axis=0)
-        lb = jax.lax.dynamic_slice(
-            blk_share, (start, lut_offset), (chunk_size, lay.lut_words)
-        )
-        qb = (
+    n_main = n_full * chunk_size
+    if n_full > 0:
+        lut_blk = blk_share[:n_main, lut_offset : lut_offset + lay.lut_words]
+        xs = (
+            c[:n_main].reshape((n_full, chunk_size)),
+            s[:n_main].reshape((n_full, chunk_size, -1)),
+            lut_blk.reshape((n_full, chunk_size, lay.lut_words)),
             None
             if q_share is None
-            else jax.lax.dynamic_slice_in_dim(
-                q_share, start, chunk_size, axis=0
-            )
+            else q_share[:n_main].reshape((n_full, chunk_size)),
         )
-        res = _sum_output_share_block(
-            cb, sb, lb, lay, is_rank0, lut_offset=0, q_share=qb
-        )
-        return jax.lax.dynamic_update_slice_in_dim(acc, res, start, axis=0)
 
-    if n_full > 0:
-        out = jax.lax.fori_loop(0, n_full, body, out)
+        def step(_carry, item):
+            cb, sb, lb, qb = item
+            return None, _sum_output_share_block(
+                cb, sb, lb, lay, is_rank0, lut_offset=0, q_share=qb
+            )
+
+        _, ys = jax.lax.scan(step, None, xs)
+        out = ys.reshape((n_main,))
+    else:
+        out = jnp.zeros((0,), dtype=DATATYPE)
     if tail > 0:
-        start = n_full * chunk_size
         res = _sum_output_share_block(
-            c[start:],
-            s[start:],
-            blk_share[start:, lut_offset : lut_offset + lay.lut_words],
+            c[n_main:],
+            s[n_main:],
+            blk_share[n_main:, lut_offset : lut_offset + lay.lut_words],
             lay,
             is_rank0,
             lut_offset=0,
-            q_share=None if q_share is None else q_share[start:],
+            q_share=None if q_share is None else q_share[n_main:],
         )
-        out = out.at[start:].set(res)
+        out = jnp.concatenate([out, res], axis=0) if n_full > 0 else res
     return out
 
 
@@ -905,47 +906,44 @@ def _sum_relu_output_chunked(
     n = c.shape[0]
     n_full = n // chunk_size
     tail = n % chunk_size
-    z_out = jnp.zeros((n,), dtype=DATATYPE)
-    r_out = jnp.zeros((n,), dtype=DATATYPE)
-
-    def body(i, acc):
-        z_a, r_a = acc
-        start = i * chunk_size
-        xb = (
-            jax.lax.dynamic_slice_in_dim(x_share, start, chunk_size, axis=0)
-            if has_x
-            else None
-        )
-        zb, rb = _sum_relu_output_block(
-            jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0),
-            jax.lax.dynamic_slice_in_dim(s, start, chunk_size, axis=0),
-            jax.lax.dynamic_slice_in_dim(blk_share, start, chunk_size, axis=0),
-            jax.lax.dynamic_slice_in_dim(r_share, start, chunk_size, axis=0),
-            lay,
-            is_rank0,
-            x_share=xb,
-        )
-        return (
-            jax.lax.dynamic_update_slice_in_dim(z_a, zb, start, axis=0),
-            jax.lax.dynamic_update_slice_in_dim(r_a, rb, start, axis=0),
-        )
-
+    n_main = n_full * chunk_size
     if n_full > 0:
-        z_out, r_out = jax.lax.fori_loop(0, n_full, body, (z_out, r_out))
+        xs = (
+            c[:n_main].reshape((n_full, chunk_size)),
+            s[:n_main].reshape((n_full, chunk_size, -1)),
+            blk_share[:n_main].reshape((n_full, chunk_size, -1)),
+            r_share[:n_main].reshape((n_full, chunk_size)),
+            x_share[:n_main].reshape((n_full, chunk_size)) if has_x else None,
+        )
+
+        def step(_carry, item):
+            cb, sb, bb, rb, xb = item
+            return None, _sum_relu_output_block(
+                cb, sb, bb, rb, lay, is_rank0, x_share=xb
+            )
+
+        _, (zs, rs) = jax.lax.scan(step, None, xs)
+        z_out = zs.reshape((n_main,))
+        r_out = rs.reshape((n_main,))
+    else:
+        z_out = jnp.zeros((0,), dtype=DATATYPE)
+        r_out = jnp.zeros((0,), dtype=DATATYPE)
     if tail > 0:
-        start = n_full * chunk_size
-        xb = x_share[start:] if has_x else None
+        xb = x_share[n_main:] if has_x else None
         zb, rb = _sum_relu_output_block(
-            c[start:],
-            s[start:],
-            blk_share[start:],
-            r_share[start:],
+            c[n_main:],
+            s[n_main:],
+            blk_share[n_main:],
+            r_share[n_main:],
             lay,
             is_rank0,
             x_share=xb,
         )
-        z_out = z_out.at[start:].set(zb)
-        r_out = r_out.at[start:].set(rb)
+        if n_full > 0:
+            z_out = jnp.concatenate([z_out, zb], axis=0)
+            r_out = jnp.concatenate([r_out, rb], axis=0)
+        else:
+            z_out, r_out = zb, rb
     return z_out, r_out
 
 
@@ -1072,40 +1070,45 @@ def _sum_ltz_abs_lt_output_chunked(
     n = c.shape[0]
     n_full = n // chunk_size
     tail = n % chunk_size
+    n_main = n_full * chunk_size
     n_out = 3 if with_neg else 2
-    init = tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(n_out))
-
-    def body(i, acc):
-        start = i * chunk_size
-        res = _sum_ltz_abs_lt_output_block(
-            jax.lax.dynamic_slice_in_dim(c, start, chunk_size, axis=0),
-            w_int,
-            jax.lax.dynamic_slice_in_dim(s_3, start, chunk_size, axis=1),
-            jax.lax.dynamic_slice_in_dim(blk_share, start, chunk_size, axis=0),
-            jax.lax.dynamic_slice_in_dim(r_share, start, chunk_size, axis=0),
-            lay,
-            is_rank0,
-            with_neg,
-        )
-        return tuple(
-            jax.lax.dynamic_update_slice_in_dim(a, b, start, axis=0)
-            for a, b in zip(acc, res, strict=True)
+    if n_full > 0:
+        xs = (
+            c[:n_main].reshape((n_full, chunk_size)),
+            s_3[:, :n_main].reshape((3, n_full, chunk_size, -1)).swapaxes(0, 1),
+            blk_share[:n_main].reshape((n_full, chunk_size, -1)),
+            r_share[:n_main].reshape((n_full, chunk_size)),
         )
 
-    out = jax.lax.fori_loop(0, n_full, body, init) if n_full > 0 else init
+        def step(_carry, item):
+            cb, sb, bb, rb = item
+            return None, _sum_ltz_abs_lt_output_block(
+                cb, w_int, sb, bb, rb, lay, is_rank0, with_neg
+            )
+
+        _, ys = jax.lax.scan(step, None, xs)
+        out = tuple(y.reshape((n_main,)) for y in ys)
+    else:
+        out = tuple(jnp.zeros((0,), dtype=DATATYPE) for _ in range(n_out))
     if tail > 0:
-        start = n_full * chunk_size
         res = _sum_ltz_abs_lt_output_block(
-            c[start:],
+            c[n_main:],
             w_int,
-            s_3[:, start:],
-            blk_share[start:],
-            r_share[start:],
+            s_3[:, n_main:],
+            blk_share[n_main:],
+            r_share[n_main:],
             lay,
             is_rank0,
             with_neg,
         )
-        out = tuple(a.at[start:].set(b) for a, b in zip(out, res, strict=True))
+        out = (
+            tuple(
+                jnp.concatenate([a, b], axis=0)
+                for a, b in zip(out, res, strict=True)
+            )
+            if n_full > 0
+            else res
+        )
     return out
 
 
