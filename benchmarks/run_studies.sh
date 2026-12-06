@@ -405,12 +405,12 @@ stage_hardware() {
   [[ "$run_dev" != "cpu" ]] && extra+=(--hetero-cpu)
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" --smoke \
-      --repeats 2 --matmul-repeats 3 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
+      --repeats 2 --matmul-repeats 3 --online-only ${extra[@]+"${extra[@]}"} ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
       --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
   "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" \
-    --repeats 5 --matmul-repeats 10 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
+    --repeats 5 --matmul-repeats 10 --online-only ${extra[@]+"${extra[@]}"} ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
     --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
 }
 
@@ -420,11 +420,11 @@ stage_compile() {
   [[ "$DEVICE" == "accelerate" ]] && run_dev="cpu"
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$run_dev" --label "$lbl" --smoke \
-      $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
+      ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
   "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$run_dev" --label "$lbl" \
-    $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
+    ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
 }
 
 stage_embedding() {

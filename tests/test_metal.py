@@ -777,6 +777,21 @@ class TestMetalRuntimeGuards(unittest.TestCase):
             )
         )
 
+    def test_accelerate_matmul_forces_spawn_start_method(self):
+        from prix.runtime.launcher import MultiProcessLauncher
+
+        def _noop():
+            return None
+
+        with mock.patch.dict(
+            os.environ,
+            {"PRIX_MATMUL_IMPL": "accelerate", "PRIX_START_METHOD": "auto"},
+        ):
+            launcher = MultiProcessLauncher(
+                2, _noop, device="cpu", transport="shm"
+            )
+            self.assertEqual(launcher.start_method, "spawn")
+
 
 if __name__ == "__main__":
     unittest.main()

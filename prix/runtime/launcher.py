@@ -816,12 +816,15 @@ class MultiProcessLauncher:
             any((e or {}).get("PRIX_DEVICE") == "metal" for _, e in party_plan)
             or (helper_env or {}).get("PRIX_DEVICE") == "metal"
             or (device is None and _metal_env_requested())
+            or os.environ.get("PRIX_MATMUL_IMPL", "").strip().lower()
+            in ("metal", "accelerate")
         )
         if uses_metal and (
             start_method in (None, "auto")
             and os.environ.get("PRIX_START_METHOD", "auto") == "auto"
         ):
-            # Apple Metal / Objective-C frameworks are not fork-safe.
+            # Apple Metal / Accelerate / Objective-C frameworks are not
+            # fork-safe on macOS.
             self.start_method = "spawn"
         else:
             self.start_method = _resolve_start_method(start_method)
