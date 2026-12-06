@@ -404,6 +404,18 @@ def cpu_model():
                     return line.split(":", 1)[1].strip()
     except Exception:  # noqa: BLE001
         pass
+    if platform.system() == "Darwin":
+        try:
+            brand = subprocess.run(
+                ["sysctl", "-n", "machdep.cpu.brand_string"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            ).stdout.strip()
+            if brand:
+                return brand
+        except Exception:  # noqa: BLE001
+            pass
     return platform.processor() or None
 
 

@@ -96,6 +96,9 @@ elif [[ "$DEVICE" == "tpu" ]]; then
 elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
   export PRIX_DEVICE="metal"
+elif [[ "$DEVICE" == "accelerate" ]]; then
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
+  export PRIX_MATMUL_IMPL="accelerate"
 else
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
   export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-}"
@@ -117,7 +120,7 @@ else
 fi
 export OUT
 mkdir -p "$OUT"
-if [[ "$DEVICE" == "cpu" ]]; then
+if [[ "$DEVICE" == "cpu" || "$DEVICE" == "accelerate" ]]; then
   PRG_FLAGS="${PRG_FLAGS:---fss-prg auto --prng aes128}"
 else
   PRG_FLAGS="${PRG_FLAGS:---fss-prg auto --prng auto}"
@@ -156,7 +159,10 @@ elif [[ "$DEVICE" == "tpu" ]]; then
   HW_SLUG="${TPU_SLUG:-tpu}"
 elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
   DEV_TAG="metal"
-  HW_SLUG="metal"
+  HW_SLUG="${METAL_SLUG:-$CPU}"
+elif [[ "$DEVICE" == "accelerate" ]]; then
+  DEV_TAG="accelerate"
+  HW_SLUG="${ACCELERATE_SLUG:-$CPU}"
 else
   DEV_TAG="cpu"
   HW_SLUG="$CPU"
@@ -191,6 +197,8 @@ stage_fss_main() {
     fss_stem="fss_modes_gpu"
   elif [[ "$DEVICE" == "tpu" ]]; then
     fss_stem="fss_modes_tpu"
+  elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
+    fss_stem="fss_modes_metal"
   fi
   if [[ "$SMOKE" == "1" ]]; then
     $FSS --device "$DEVICE" --modes spline,sigma,fusefss --models bert_base_16 --n-prim 64 --repeats 2 --skip-sublayers $PRG_FLAGS $LOADF \
@@ -357,6 +365,12 @@ stage_dealer() {
     --out "$OUT/dealer_cpu_${CPU}.json"
 }
 
+_apple_chip() {
+  if command -v sysctl >/dev/null 2>&1; then
+    sysctl -n machdep.cpu.brand_string 2>/dev/null | sed -E 's/^Apple //'
+  fi
+}
+
 _hw_label() {
   if [[ "$DEVICE" == "cuda" ]]; then
     local g=""
@@ -367,7 +381,15 @@ _hw_label() {
   elif [[ "$DEVICE" == "tpu" ]]; then
     echo "${TPU_LABEL:-TPU}"
   elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
-    echo "Metal"
+    local chip def="Metal"
+    chip="$(_apple_chip)"
+    [[ -n "$chip" ]] && def="${chip} (Metal)"
+    echo "${METAL_LABEL:-$def}"
+  elif [[ "$DEVICE" == "accelerate" ]]; then
+    local chip def="Accelerate"
+    chip="$(_apple_chip)"
+    [[ -n "$chip" ]] && def="${chip} (Accelerate)"
+    echo "${ACCELERATE_LABEL:-$def}"
   elif [[ "$DEVICE" == "rocm" ]]; then
     echo "ROCm GPU"
   else
@@ -378,26 +400,30 @@ _hw_label() {
 stage_hardware() {
   local -a extra=()
   local lbl; lbl="$(_hw_label)"
-  [[ "$DEVICE" != "cpu" ]] && extra+=(--hetero-cpu)
+  local run_dev="$DEVICE"
+  [[ "$DEVICE" == "accelerate" ]] && run_dev="cpu"
+  [[ "$run_dev" != "cpu" ]] && extra+=(--hetero-cpu)
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" --label "$lbl" --smoke \
+    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" --smoke \
       --repeats 2 --matmul-repeats 3 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
       --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$DEVICE" --label "$lbl" \
+  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" \
     --repeats 5 --matmul-repeats 10 --online-only ${extra[@]+"${extra[@]}"} $PRG_FLAGS $LOADF \
     --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
 }
 
 stage_compile() {
   local lbl; lbl="$(_hw_label)"
+  local run_dev="$DEVICE"
+  [[ "$DEVICE" == "accelerate" ]] && run_dev="cpu"
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" --label "$lbl" --smoke \
+    "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$run_dev" --label "$lbl" --smoke \
       $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$DEVICE" --label "$lbl" \
+  "$PY" benchmarks/benchmark_hardware.py --bench compile --device "$run_dev" --label "$lbl" \
     $PRG_FLAGS $LOADF --out "$OUT/compile_${DEV_TAG}_${HW_SLUG}.json"
 }
 

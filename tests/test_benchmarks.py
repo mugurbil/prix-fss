@@ -4980,6 +4980,122 @@ def test_hardware_and_compile_tables_per_backend_provenance(tmp_path):
     assert not (td_bad / "hardware.tex").exists()
 
 
+def test_hardware_tables_apple_silicon_metal_and_accelerate(
+    tmp_path, monkeypatch
+):
+    """Apple Silicon Accelerate + Metal rows preserve CPU macros and order."""
+    import types
+
+    import provenance as prov
+
+    monkeypatch.setattr(prov.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        prov.subprocess,
+        "run",
+        lambda *a, **kw: types.SimpleNamespace(stdout="Apple M2 Pro\n"),
+    )
+    orig_open = open
+
+    def _no_cpuinfo(path, *a, **kw):
+        if str(path) == "/proc/cpuinfo":
+            raise FileNotFoundError(path)
+        return orig_open(path, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", _no_cpuinfo)
+    assert prov.cpu_model() == "Apple M2 Pro"
+    assert prov.cpu_slug() == "apple_m2_pro"
+    monkeypatch.undo()
+
+    env_cpu = {
+        "git": {"commit": "aaaa1111", "diff_sha256": None, "dirty": False},
+        "cfg_hash": "hw_cpu",
+        "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
+        "cpu": "AMD EPYC 7B13",
+        "backend": "cpu",
+    }
+    env_acc = {
+        **env_cpu,
+        "git": {"commit": "cccc3333", "diff_sha256": None, "dirty": False},
+        "cfg_hash": "hw_acc",
+        "cpu": "Apple M2 Pro",
+    }
+    env_metal = {
+        **env_acc,
+        "cfg_hash": "hw_metal",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+    }
+
+    def _hw(dev, lbl, impl, bt, env):
+        return {
+            "_meta": {
+                "bench": "hardware",
+                "device": dev,
+                "label": lbl,
+                "matmul_impl": impl,
+                "all_bit_exact": True,
+            },
+            "matmuls": {
+                "ffn_up": {
+                    "ring_ms": 2.0,
+                    "f32_ms": 0.5,
+                    "overhead_x": 4.0,
+                    "bit_exact": True,
+                    "impl": impl,
+                }
+            },
+            "block": {"block_time_s": bt, "mae": 1e-4, "_env": env},
+            "_env": env,
+        }
+
+    def _comp(dev, lbl, cold, warm, env):
+        return {
+            "_meta": {"bench": "compile", "device": dev, "label": lbl},
+            "runs": {
+                "sigma/bert_base": {
+                    "mode": "sigma",
+                    "model": "bert_base",
+                    "cold_s": cold,
+                    "warm_cache_s": warm,
+                    "steady_s": 0.5,
+                    "cache_speedup_x": cold / warm,
+                    "cache_mb": 2.0,
+                    "_env": env,
+                }
+            },
+            "_env": env,
+        }
+
+    p, td = _run_make_tables(
+        tmp_path,
+        {
+            "hardware_cpu_amd.json": _hw("cpu", "cpu", "f64", 1.34, env_cpu),
+            "hardware_accelerate_apple_m2_pro.json": _hw(
+                "cpu", "M2 Pro (Accelerate)", "accelerate", 1.10, env_acc
+            ),
+            "hardware_metal_apple_m2_pro.json": _hw(
+                "metal", "M2 Pro (Metal)", "msl_u64", 0.95, env_metal
+            ),
+            "compile_cpu_amd.json": _comp("cpu", "cpu", 20.0, 10.0, env_cpu),
+            "compile_accelerate_apple_m2_pro.json": _comp(
+                "cpu", "M2 Pro (Accelerate)", 12.0, 4.0, env_acc
+            ),
+            "compile_metal_apple_m2_pro.json": _comp(
+                "metal", "M2 Pro (Metal)", 15.0, 5.0, env_metal
+            ),
+        },
+    )
+    assert p.returncode == 0, p.stderr
+    hw_tex = (td / "hardware.tex").read_text()
+    assert hw_tex.index("cpu &") < hw_tex.index("M2 Pro (Accelerate)")
+    assert hw_tex.index("M2 Pro (Accelerate)") < hw_tex.index("M2 Pro (Metal)")
+    nums = (td / "numbers.tex").read_text()
+    assert r"\resdef{HwCpuBlockS}{1.34}" in nums
+    assert r"\resdef{HwMTwoProAccelerateBlockS}{1.10}" in nums
+    assert r"\resdef{HwMetalBlockS}{0.95}" in nums
+    assert r"\resdef{CompileSigmaBertBaseSpeedupX}{2.0}" in nums
+    assert r"\resdef{CompileMetalSigmaBertBaseSpeedupX}{3.0}" in nums
+
+
 def test_benchmark_hardware_run_hardware_isolates_matmuls(monkeypatch):
     """run_hardware must probe ring matmuls in a child and set PRG pre-init."""
     import json

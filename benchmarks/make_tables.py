@@ -3546,11 +3546,33 @@ def _hw_item_ids(items, prefix):
     return out
 
 
+def _hw_sort_key(item, prefix):
+    """Order hardware/compile files: base CPU first, then accelerators."""
+    fn, d = item
+    dev = str((d.get("_meta") or {}).get("device") or "").lower()
+    if fn.startswith(f"{prefix}cpu"):
+        rank = 0
+    elif fn.startswith(f"{prefix}accelerate") or dev == "accelerate":
+        rank = 1
+    elif dev in ("metal", "mps") or fn.startswith(f"{prefix}metal"):
+        rank = 2
+    elif dev == "cuda" or fn.startswith(f"{prefix}gpu"):
+        rank = 3
+    elif dev == "rocm" or fn.startswith(f"{prefix}rocm"):
+        rank = 4
+    elif dev == "tpu" or fn.startswith(f"{prefix}tpu"):
+        rank = 5
+    else:
+        rank = 6
+    return (rank, fn)
+
+
 def hardware_tables(docs=None):
     """Write `hardware.tex` and `Hw*` macros from `hardware_*.json` files."""
     items = docs if docs is not None else _load_prefix_files("hardware_")
     if not items:
         return None
+    items = sorted(items, key=lambda it: _hw_sort_key(it, "hardware_"))
     item_ids = _hw_item_ids(items, "hardware_")
     per_doc = []
     ok = True
@@ -3663,6 +3685,7 @@ def compile_tables(docs=None):
     if not items:
         return None
 
+    items = sorted(items, key=lambda it: _hw_sort_key(it, "compile_"))
     item_ids = _hw_item_ids(items, "compile_")
     multi = len(items) > 1
     per_doc = []
@@ -3685,11 +3708,21 @@ def compile_tables(docs=None):
     unqual_idx = next(
         (
             i
-            for i, (_, d) in enumerate(items)
-            if (d.get("_meta") or {}).get("device") == "cpu"
+            for i, (fn, d) in enumerate(items)
+            if fn.startswith("compile_cpu")
+            and (d.get("_meta") or {}).get("device") == "cpu"
         ),
-        0,
+        None,
     )
+    if unqual_idx is None:
+        unqual_idx = next(
+            (
+                i
+                for i, (_, d) in enumerate(items)
+                if (d.get("_meta") or {}).get("device") == "cpu"
+            ),
+            0,
+        )
     rows = []
     prix_rows = []
     for idx, ((fn, d), (_, dev_tag)) in enumerate(
