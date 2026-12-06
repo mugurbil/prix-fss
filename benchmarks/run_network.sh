@@ -53,7 +53,7 @@ if [[ "$DEVICE" == "cuda" ]]; then
 elif [[ "$DEVICE" == "tpu" ]]; then
   DEV_TAG="tpu"
   HW_SLUG="${TPU_SLUG:-tpu}"
-  export JAX_PLATFORMS="${JAX_PLATFORMS:-tpu,cpu}"
+  unset JAX_PLATFORMS
 else
   export JAX_PLATFORMS="cpu"
 fi

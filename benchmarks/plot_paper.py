@@ -1183,7 +1183,7 @@ def _plot_tradeoff_presets(
 
     net_backends = []
     if include_net:
-        for dev_tag, hw_lbl in (("cpu", "CPU"), ("gpu", "GPU")):
+        for dev_tag, hw_lbl in (("cpu", "CPU"), ("gpu", "GPU"), ("tpu", "TPU")):
             pair = _load_net_pair(pts, dev_tag)
             if pair is not None:
                 net_backends.append((hw_lbl, pair))
@@ -1218,7 +1218,48 @@ def _plot_tradeoff_presets(
         }
 
     key_xticks = (0.25, 0.5, 1, 2, 4, 8, 16)
-    if len(net_backends) >= 2:
+    if len(net_backends) >= 3:
+        fig = plt.figure(figsize=(7.2, 6.2), dpi=300)
+        gs = fig.add_gridspec(6, 3, width_ratios=[1.35, 1.0, 1.0])
+        ax_rds = fig.add_subplot(gs[0:3, 0])
+        ax_key = fig.add_subplot(gs[3:6, 0])
+        _draw_tradeoff_scatter(
+            ax_rds,
+            pts,
+            lambda m: m["block_rounds"],
+            rounds_offsets,
+            (20, 40, 60, 80, 120, 200),
+            "Rounds per block (log)",
+            "(a) Error vs. rounds",
+        )
+        _draw_tradeoff_scatter(
+            ax_key,
+            pts,
+            lambda m: (m.get("key_bytes_1p_l128") or 0) / 1e9,
+            key_offsets,
+            key_xticks,
+            "Key / party per block (GB, log)",
+            "(b) Error vs. key size",
+        )
+        panel_letters = ("(c)", "(d)", "(e)", "(f)", "(g)", "(h)")
+        for idx, (hw, net_d) in enumerate(net_backends[:3]):
+            r0, r1 = 2 * idx, 2 * idx + 2
+            ax_lan = fig.add_subplot(gs[r0:r1, 1])
+            ax_wan = fig.add_subplot(gs[r0:r1, 2])
+            _draw_latency_bars(
+                ax_lan,
+                pts,
+                net_d["lan"],
+                f"{panel_letters[2 * idx]} Online LAN ({hw})",
+            )
+            _draw_latency_bars(
+                ax_wan,
+                pts,
+                net_d["wan"],
+                f"{panel_letters[2 * idx + 1]} Online WAN ({hw})",
+            )
+        fig.tight_layout(w_pad=0.9, h_pad=0.85)
+    elif len(net_backends) == 2:
         (hw0, net0), (hw1, net1) = net_backends[0], net_backends[1]
         fig, axes = plt.subplots(
             2,
@@ -2123,6 +2164,46 @@ def _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf"):
     if len(pairs) < 2:
         return False
 
+    # Optional accelerator LAN/WAN rows (GPU, TPU) matching the same presets.
+    extra_nets = []
+    for dev_tag, hw_lbl in (("gpu", "GPU"), ("tpu", "TPU")):
+        lan_a = load_json(f"fss_net_lan_{dev_tag}.json")
+        wan_a = load_json(f"fss_net_wan_{dev_tag}.json")
+        if not (lan_a and wan_a):
+            continue
+        ok_all = True
+        per_k = {}
+        for k, *_ in pairs:
+            kp = f"{k}_prob"
+            ls = (lan_a.get(k) or {}).get("models", {}).get("bert_base")
+            lp = (lan_a.get(kp) or {}).get("models", {}).get("bert_base")
+            ws = (wan_a.get(k) or {}).get("models", {}).get("bert_base")
+            wp = (wan_a.get(kp) or {}).get("models", {}).get("bert_base")
+            if not (
+                ls
+                and lp
+                and ws
+                and wp
+                and ls.get("block_time_s")
+                and lp.get("block_time_s")
+                and ws.get("block_time_s")
+                and wp.get("block_time_s")
+            ):
+                ok_all = False
+                break
+            per_k[k] = (
+                {
+                    "lan_time_s": ls["block_time_s"],
+                    "wan_time_s": ws["block_time_s"],
+                },
+                {
+                    "lan_time_s": lp["block_time_s"],
+                    "wan_time_s": wp["block_time_s"],
+                },
+            )
+        if ok_all:
+            extra_nets.append((hw_lbl, per_k))
+
     fss_set = set(TRUNC_PROB_FSS)
     fss_rows = [p for p in pairs if p[0] in fss_set]
     non_rows = [p for p in pairs if p[0] not in fss_set]
@@ -2147,7 +2228,11 @@ def _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf"):
         ylabels.append(lab)
         y_cur -= 1.0
 
-    fig, axes = plt.subplots(2, 2, figsize=(7.15, 5.4), dpi=300, sharey=True)
+    n_rows = 2 + len(extra_nets)
+    fig_h = 5.4 if n_rows == 2 else (7.6 if n_rows == 3 else 9.6)
+    fig, axes = plt.subplots(
+        n_rows, 2, figsize=(7.15, fig_h), dpi=300, sharey=True
+    )
 
     def _fmt_ratio(vs, vp):
         r = vs / vp
@@ -2212,7 +2297,47 @@ def _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf"):
         "Seconds per block (log)",
     )
 
-    for ax_l, ax_r in ((axes[0, 0], axes[0, 1]), (axes[1, 0], axes[1, 1])):
+    extra_letters = (("(e)", "(f)"), ("(g)", "(h)"))
+    for idx, (hw_lbl, per_k) in enumerate(extra_nets[:2]):
+        r_idx = 2 + idx
+        e_rows = [
+            (yc, k, col, per_k[k][0], per_k[k][1]) for yc, k, col, _, _ in rows
+        ]
+        el_ticks, el_xlim = _dumbbell_log_axis(
+            e_rows,
+            lambda m: m["lan_time_s"],
+            (0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
+        )
+        ew_ticks, ew_xlim = _dumbbell_log_axis(
+            e_rows,
+            lambda m: m["wan_time_s"],
+            (1, 2, 5, 10, 20, 40, 80),
+            right_pad=2.1,
+        )
+        ll, lr = extra_letters[idx]
+        _draw_dumbbell_panel(
+            axes[r_idx, 0],
+            e_rows,
+            lambda m: m["lan_time_s"],
+            _fmt_ratio,
+            el_ticks,
+            el_xlim,
+            f"{ll} Online LAN ({hw_lbl})",
+            "Seconds per block (log)",
+        )
+        _draw_dumbbell_panel(
+            axes[r_idx, 1],
+            e_rows,
+            lambda m: m["wan_time_s"],
+            _fmt_ratio,
+            ew_ticks,
+            ew_xlim,
+            f"{lr} Online WAN ({hw_lbl})",
+            "Seconds per block (log)",
+        )
+
+    for r_idx in range(n_rows):
+        ax_l, ax_r = axes[r_idx, 0], axes[r_idx, 1]
         ax_l.set_yticks(yticks)
         ax_l.set_yticklabels(ylabels, fontsize=8.0)
         for tick_lbl, (_, k, _, _, _) in zip(
@@ -2232,7 +2357,8 @@ def _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf"):
                 linewidth=0.8,
                 zorder=1,
             )
-        for ax_l in (axes[0, 0], axes[1, 0]):
+        for r_idx in range(n_rows):
+            ax_l = axes[r_idx, 0]
             ax_l.text(
                 0.02,
                 (div_y + 0.65 + 0.14) / (total_h + 1.3),
@@ -2293,7 +2419,8 @@ def _plot_trunc_prob(include_spline=True, filename="fig_trunc_prob.pdf"):
         handletextpad=0.35,
         columnspacing=1.4,
     )
-    fig.tight_layout(rect=[0, 0, 1, 0.945], w_pad=0.9, h_pad=1.0)
+    top_rect = 0.945 if n_rows == 2 else (0.962 if n_rows == 3 else 0.970)
+    fig.tight_layout(rect=[0, 0, 1, top_rect], w_pad=0.9, h_pad=1.0)
     _save(fig, filename)
     return True
 
@@ -2535,16 +2662,12 @@ def plot_fig_prix_systems():
     return True
 
 
-def plot_fig_prix_throughput():
-    """2-panel batching & micro-batch pipelining scaling for PriX Step."""
-    d = load_json("throughput_cpu.json")
-    nets = ((d or {}).get("step") or {}).get("nets")
-    if not isinstance(nets, dict) or not nets:
-        return False
-
+def _draw_throughput_row(
+    ax0, ax1, nets, pre_title, dec_title, show_xlabel=True, show_legend=True
+):
+    """Draw one backend's prefill + KV-cached decode scaling panels."""
     bs = (1, 4, 8, 16)
     xs = np.arange(len(bs))
-    fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(7.2, 2.50), dpi=300)
 
     # Panel (a): Prefill throughput (tok/min)
     pre_models = [
@@ -2615,28 +2738,25 @@ def plot_fig_prix_throughput():
     ax0.set_xticks(xs)
     ax0.set_xticklabels([str(b) for b in bs], fontsize=7.8)
     ax0.set_ylim(0, max(100.0, max_pre * 1.15))
-    ax0.set_xlabel("Batch size B", fontsize=8.2)
+    if show_xlabel:
+        ax0.set_xlabel("Batch size B", fontsize=8.2)
     ax0.set_ylabel("Prefill throughput (tok/min)", fontsize=8.2)
-    ax0.set_title(
-        "(a) Prefill scaling (PriX Step, L=64)",
-        fontsize=8.5,
-        fontweight="bold",
-        loc="left",
-    )
+    ax0.set_title(pre_title, fontsize=8.5, fontweight="bold", loc="left")
     _style(ax0)
-    ax0.legend(
-        loc="center",
-        bbox_to_anchor=(0.54, 0.43),
-        ncol=2,
-        fontsize=5.5,
-        columnspacing=0.8,
-        handlelength=1.5,
-        borderpad=0.25,
-        frameon=True,
-        facecolor="white",
-        framealpha=0.92,
-        edgecolor="none",
-    )
+    if show_legend:
+        ax0.legend(
+            loc="center",
+            bbox_to_anchor=(0.54, 0.43),
+            ncol=2,
+            fontsize=5.5,
+            columnspacing=0.8,
+            handlelength=1.5,
+            borderpad=0.25,
+            frameon=True,
+            facecolor="white",
+            framealpha=0.92,
+            edgecolor="none",
+        )
 
     # Panel (b): KV-cached decode (tok/min, log)
     dec_models = [
@@ -2693,32 +2813,77 @@ def plot_fig_prix_throughput():
 
     ax1.set_yscale("log")
     if np.isfinite(min_dec) and max_dec > 0:
-        ax1.set_ylim(max(1.0, min_dec * 0.65), max_dec * 1.85)
-    yticks = [10, 30, 100, 300, 1000]
-    ax1.set_yticks(yticks)
-    ax1.set_yticklabels([f"{t:,}" for t in yticks], fontsize=7.6)
+        lo = max(1.0, min_dec * 0.65)
+        hi = max_dec * 1.85
+        ax1.set_ylim(lo, hi)
+        cand_ticks = [10, 30, 100, 300, 1000, 3000, 10000, 30000]
+        yticks = [t for t in cand_ticks if lo * 0.8 <= t <= hi * 1.1]
+        if len(yticks) < 2:
+            yticks = [10, 30, 100, 300, 1000]
+        ax1.set_yticks(yticks)
+        ax1.set_yticklabels([f"{t:,}" for t in yticks], fontsize=7.6)
     ax1.yaxis.set_minor_locator(matplotlib.ticker.NullLocator())
     ax1.set_xticks(xs)
     ax1.set_xticklabels([str(b) for b in bs], fontsize=7.8)
-    ax1.set_xlabel("Batch size B", fontsize=8.2)
+    if show_xlabel:
+        ax1.set_xlabel("Batch size B", fontsize=8.2)
     ax1.set_ylabel("Decode throughput (tok/min, log)", fontsize=8.2)
-    ax1.set_title(
-        "(b) KV-cached decode (PriX Step)",
-        fontsize=8.5,
-        fontweight="bold",
-        loc="left",
-    )
+    ax1.set_title(dec_title, fontsize=8.5, fontweight="bold", loc="left")
     _style(ax1)
-    ax1.legend(
-        loc="lower right",
-        fontsize=6.5,
-        frameon=True,
-        facecolor="white",
-        framealpha=0.9,
-        edgecolor="none",
-    )
+    if show_legend:
+        ax1.legend(
+            loc="lower right",
+            fontsize=6.5,
+            frameon=True,
+            facecolor="white",
+            framealpha=0.9,
+            edgecolor="none",
+        )
 
-    fig.tight_layout(w_pad=1.3)
+
+def plot_fig_prix_throughput():
+    """Batching & pipelining scaling for PriX Step across backends."""
+    backends = []
+    for dev_tag, hw_lbl in (("cpu", "CPU"), ("gpu", "GPU"), ("tpu", "TPU")):
+        d = load_json(f"throughput_{dev_tag}.json")
+        nets = ((d or {}).get("step") or {}).get("nets")
+        if isinstance(nets, dict) and nets:
+            backends.append((hw_lbl, nets))
+    if not backends:
+        return False
+
+    n_rows = len(backends)
+    if n_rows == 1:
+        fig, (ax0, ax1) = plt.subplots(1, 2, figsize=(7.2, 2.50), dpi=300)
+        _draw_throughput_row(
+            ax0,
+            ax1,
+            backends[0][1],
+            "(a) Prefill scaling (PriX Step, L=64)",
+            "(b) KV-cached decode (PriX Step)",
+            show_xlabel=True,
+            show_legend=True,
+        )
+        fig.tight_layout(w_pad=1.3)
+    else:
+        fig_h = 4.75 if n_rows == 2 else 6.8
+        fig, axes = plt.subplots(
+            n_rows, 2, figsize=(7.2, fig_h), dpi=300, squeeze=False
+        )
+        letters = (("(a)", "(b)"), ("(c)", "(d)"), ("(e)", "(f)"))
+        for idx, (hw_lbl, nets) in enumerate(backends[:3]):
+            ll, lr = letters[idx]
+            _draw_throughput_row(
+                axes[idx, 0],
+                axes[idx, 1],
+                nets,
+                f"{ll} Prefill scaling ({hw_lbl}, L=64)",
+                f"{lr} KV-cached decode ({hw_lbl})",
+                show_xlabel=(idx == n_rows - 1),
+                show_legend=(idx == 0),
+            )
+        fig.tight_layout(w_pad=1.3, h_pad=1.1)
+
     _save(fig, "fig_prix_throughput.pdf")
     return True
 

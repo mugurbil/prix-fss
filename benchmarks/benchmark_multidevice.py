@@ -847,6 +847,47 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
+def _single_host_device_spec(device: str, world_size: int):
+    """Partition local multi-chip TPUs/GPUs evenly across host parties."""
+    dev = str(device).strip().lower()
+    if world_size < 1:
+        return device
+    if dev == "tpu":
+        from prix.runtime import launcher
+
+        n_chips = launcher._num_local_tpu_chips()
+        per_party = n_chips // world_size
+        if per_party > 1:
+            return [
+                "tpu:"
+                + ",".join(
+                    str(c) for c in range(r * per_party, (r + 1) * per_party)
+                )
+                for r in range(world_size)
+            ]
+    elif dev == "cuda":
+        from prix.runtime import launcher
+
+        gpus = launcher._visible_cuda_devices()
+        per_party = len(gpus) // world_size
+        if per_party > 1:
+            return [
+                "cuda:" + ",".join(gpus[r * per_party : (r + 1) * per_party])
+                for r in range(world_size)
+            ]
+    elif dev == "rocm":
+        from prix.runtime import launcher
+
+        gpus = launcher._visible_rocm_devices()
+        per_party = len(gpus) // world_size
+        if per_party > 1:
+            return [
+                "rocm:" + ",".join(gpus[r * per_party : (r + 1) * per_party])
+                for r in range(world_size)
+            ]
+    return device
+
+
 def main(argv=None):
     """Run the multi-accelerator / multi-TPU benchmark CLI."""
     args = parse_args(argv)
@@ -895,11 +936,12 @@ def main(argv=None):
         if args.rank != 0:
             return
     else:
+        dev_spec = _single_host_device_spec(args.device, args.world_size)
         party_res = prix.run(
             _party_body,
             args,
             world_size=args.world_size,
-            device=args.device,
+            device=dev_spec,
         )
 
     wall_s = time.perf_counter() - t_start

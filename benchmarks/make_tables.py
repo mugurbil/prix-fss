@@ -325,12 +325,16 @@ def env_of(d):
 
 
 def gpu_label(d, key="gpu"):
-    """Short accelerator name of a results file (e.g. `L4`, `TPU`), or `GPU`."""
+    """Short accelerator name of a results file (e.g. `L4`, `TPU v6e`)."""
     env = env_of(d)
     name = str(env.get(key) or "").strip()
     if not name and str(env.get("backend") or "").lower() == "tpu":
-        name = str(env.get("device_kind") or "TPU").strip()
+        meta_lbl = str(
+            ((d or {}).get("_meta") or {}).get("label") or ""
+        ).strip()
+        name = str(env.get("device_kind") or meta_lbl or "TPU").strip()
     name = re.sub(r"^(NVIDIA\s+)?(Tesla\s+)?", "", name)
+    name = re.sub(r"\bTPU\s+v(\d+)\s+lite\b", r"TPU v\1e", name, flags=re.I)
     return name or "GPU"
 
 
@@ -1202,12 +1206,10 @@ def fss_tables(d, d_online=None, net_runs=None):
     if gpu_on is not None:
         if not guard("tab:fss_bert_base_gpu", variant_entries(gpu_on)):
             gpu_on = None
-    else:
-        tpu_on = load("fss_modes_tpu_online.json")
-        if tpu_on is not None and guard(
-            "tab:fss_bert_base_tpu", variant_entries(tpu_on)
-        ):
-            gpu_on = tpu_on
+    tpu_on = load("fss_modes_tpu_online.json")
+    if tpu_on is not None:
+        if not guard("tab:fss_bert_base_tpu", variant_entries(tpu_on)):
+            tpu_on = None
     off_src = (
         (net_runs.get("local") if net_runs else None)
         or d_online
@@ -1216,6 +1218,8 @@ def fss_tables(d, d_online=None, net_runs=None):
     off_times = {}
     lan_times = {}
     wan_times = {}
+    gpu_on_times = {}
+    tpu_on_times = {}
 
     def _fmt_real_nmae(val):
         if val < 0.01:
@@ -1278,6 +1282,33 @@ def fss_tables(d, d_online=None, net_runs=None):
             for k, _ in bert_presets
         )
     )
+    has_tpu = bool(
+        tpu_on
+        and any(
+            k in tpu_on and "bert_base" in (tpu_on[k].get("models") or {})
+            for k, _ in bert_presets
+        )
+    )
+    if has_gpu:
+        prov_row(
+            "tab:fss_bert_base (GPU)",
+            "benchmark_fss_modes.py --device cuda --online-only",
+            gpu_on,
+            fallback_file="results/fss_modes_gpu_online.json",
+        )
+    if has_tpu:
+        prov_row(
+            "tab:fss_bert_base (TPU)",
+            "benchmark_fss_modes.py --device tpu --online-only",
+            tpu_on,
+            fallback_file="results/fss_modes_tpu_online.json",
+        )
+    accel_cols = []
+    if has_gpu:
+        accel_cols.append(("gpu", f"\\textbf{{{gpu_label(gpu_on)} (s)}}"))
+    if has_tpu:
+        accel_cols.append(("tpu", f"\\textbf{{{gpu_label(tpu_on)} (s)}}"))
+    fss_accel_cols = accel_cols or [("gpu", r"\textbf{GPU (s)}")]
 
     for k, lab in bert_presets:
         if k not in d or "bert_base" not in d[k].get("models", {}):
@@ -1302,15 +1333,25 @@ def fss_tables(d, d_online=None, net_runs=None):
             macro(f"CpuBertBase{K}BlockOfflineTimeS", off_s)
         else:
             off_s = "--"
-        gpu_t_str = "--"
+        accel_vals = {"gpu": "--", "tpu": "--"}
         if (
             gpu_on
             and k in gpu_on
             and "bert_base" in gpu_on[k].get("models", {})
         ):
             gpu_t = gpu_on[k]["models"]["bert_base"]["block_time_s"]
-            gpu_t_str = f"{gpu_t:.3f}"
+            accel_vals["gpu"] = f"{gpu_t:.3f}"
+            gpu_on_times[k] = gpu_t
             macro(f"GpuBertBase{K}BlockOnlineTimeS", f"{gpu_t:.3f}")
+        if (
+            tpu_on
+            and k in tpu_on
+            and "bert_base" in tpu_on[k].get("models", {})
+        ):
+            tpu_t = tpu_on[k]["models"]["bert_base"]["block_time_s"]
+            accel_vals["tpu"] = f"{tpu_t:.3f}"
+            tpu_on_times[k] = tpu_t
+            macro(f"TpuBertBase{K}BlockOnlineTimeS", f"{tpu_t:.3f}")
         if has_net:
             lan_m = (
                 (net_runs["lan"].get(k) or {})
@@ -1333,16 +1374,21 @@ def fss_tables(d, d_online=None, net_runs=None):
             net_cols = f"{lan_s} & {wan_s} & "
         else:
             net_cols = ""
+        fss_accel_str = "".join(
+            f"{accel_vals[tag]} & " for tag, _ in fss_accel_cols
+        )
         row_s = (
             f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
-            f"{net_cols}{gpu_t_str} & {mae:.5f} \\\\"
+            f"{net_cols}{fss_accel_str}{mae:.5f} \\\\"
         )
         tex_rows.append(row_s)
         if k != "spline":
-            prix_gpu_col = f"{gpu_t_str} & " if has_gpu else ""
+            prix_accel_str = "".join(
+                f"{accel_vals[tag]} & " for tag, _ in accel_cols
+            )
             prix_row = (
                 f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
-                f"{net_cols}{prix_gpu_col}{mae:.5f}"
+                f"{net_cols}{prix_accel_str}{mae:.5f}"
             )
             if rw_max:
                 if k in rw_max:
@@ -1369,20 +1415,31 @@ def fss_tables(d, d_online=None, net_runs=None):
             "SplineVsSigmaWanTimeX",
             f"{wan_times['sigma'] / wan_times['spline']:.1f}",
         )
+    if "spline" in gpu_on_times and "sigma" in gpu_on_times:
+        macro(
+            "SplineVsSigmaGpuOnlineTimeX",
+            f"{gpu_on_times['sigma'] / gpu_on_times['spline']:.1f}",
+        )
+    if "spline" in tpu_on_times and "sigma" in tpu_on_times:
+        macro(
+            "SplineVsSigmaTpuOnlineTimeX",
+            f"{tpu_on_times['sigma'] / tpu_on_times['spline']:.1f}",
+        )
     net_hdr = (
         r"\textbf{CPU LAN (s)} & \textbf{CPU WAN (s)} & " if has_net else ""
     )
-    online_span = 5 if has_net else 3
+    online_span = (4 if has_net else 2) + len(fss_accel_cols)
     online_end = 3 + online_span
-    fss_colspec = "@{}lrrrrrrrr@{}" if has_net else "@{}lrrrrrr@{}"
+    fss_n_r = 2 + online_span + 1
+    fss_colspec = "@{}l" + "r" * fss_n_r + "@{}"
+    fss_accel_hdr = "".join(f"{hdr} & " for _, hdr in fss_accel_cols)
     fss_header = (
         r" & \multicolumn{2}{c}{\textbf{Offline}} & "
         f"\\multicolumn{{{online_span}}}{{c}}{{\\textbf{{Online}}}} & \\\\\n"
         f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{online_end}}}\n"
         r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
         r"\textbf{Rounds} & \textbf{Comm (MB)} & "
-        f"{net_hdr}"
-        f"\\textbf{{{gpu_label(gpu_on)} (s)}} & "
+        f"{net_hdr}{fss_accel_hdr}"
         "\\textbf{Block MAE} \\\\\n"
         "\\midrule\n"
     )
@@ -1391,11 +1448,9 @@ def fss_tables(d, d_online=None, net_runs=None):
         tabular(fss_colspec, fss_header + "\n".join(tex_rows) + "\n"),
     )
     if prix_tex_rows:
-        prix_online_span = (4 if has_net else 2) + (1 if has_gpu else 0)
+        prix_online_span = (4 if has_net else 2) + len(accel_cols)
         prix_online_end = 3 + prix_online_span
-        prix_gpu_hdr = (
-            f"\\textbf{{{gpu_label(gpu_on)} (s)}} & " if has_gpu else ""
-        )
+        prix_accel_hdr = "".join(f"{hdr} & " for _, hdr in accel_cols)
         n_r = 2 + prix_online_span + (2 if rw_max else 1)
         prix_colspec = "@{}l" + "r" * n_r + "@{}"
         tail_top = "& & \\\\" if rw_max else "& \\\\"
@@ -1411,7 +1466,7 @@ def fss_tables(d, d_online=None, net_runs=None):
             f"\\cmidrule(lr){{2-3}} \\cmidrule(lr){{4-{prix_online_end}}}\n"
             r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
             r"\textbf{Rounds} & \textbf{Comm (MB)} & "
-            f"{net_hdr}{prix_gpu_hdr}{mae_hdr}\n\\midrule\n"
+            f"{net_hdr}{prix_accel_hdr}{mae_hdr}\n\\midrule\n"
         )
         write(
             os.path.join(TABLES, "prix_bert_base.tex"),
@@ -2397,6 +2452,7 @@ NET_PROFILES = [("local", "Local"), ("lan", "LAN"), ("wan", "WAN")]
 
 def net_tables():
     """Write net.tex and return docs §2.6 markdown table."""
+    _accel_net_provenance_and_macros()
     runs = {p: load(f"fss_net_{p}_cpu.json") for p, _ in NET_PROFILES}
     if not all(runs.values()):
         return None
@@ -2492,6 +2548,61 @@ def net_tables():
         tabular("lrrrrrrr", net_hdr + "\n".join(lines) + "\n"),
     )
     return "\n".join(md)
+
+
+def _accel_net_provenance_and_macros():
+    """Validate GPU/TPU network files and emit `Net{Gpu,Tpu}*` macros."""
+    for dev_tag, prefix in (("gpu", "Gpu"), ("tpu", "Tpu")):
+        runs = {p: load(f"fss_net_{p}_{dev_tag}.json") for p, _ in NET_PROFILES}
+        if not (runs.get("lan") and runs.get("wan")):
+            continue
+        present = [(p, runs[p]) for p, _ in NET_PROFILES if runs.get(p)]
+        entries = [e for _, d in present for e in variant_entries(d)]
+        tbl = f"fig:tradeoff ({dev_tag.upper()})"
+        if not guard(tbl, entries):
+            continue
+        prov_row(
+            tbl,
+            f"run_network.sh (DEVICE={dev_tag})",
+            runs["wan"],
+            fallback_file=f"results/fss_net_wan_{dev_tag}.json",
+            entries=entries,
+        )
+        lan_t, wan_t = {}, {}
+        for v, label in NET_VARIANTS:
+            tag = (
+                label.replace(" ", "")
+                .replace("+", "")
+                .replace("(", "")
+                .replace(")", "")
+                .replace(".", "")
+            )
+            for suffix, key_v in (("", v), ("Prob", f"{v}_prob")):
+                for p, doc in present:
+                    m = (
+                        (doc.get(key_v) or {})
+                        .get("models", {})
+                        .get("bert_base")
+                    )
+                    if isinstance(m, dict) and m.get("block_time_s"):
+                        t = float(m["block_time_s"])
+                        macro(
+                            f"Net{prefix}{tag}{suffix}{p.title()}S", f"{t:.2f}"
+                        )
+                        if not suffix and p == "lan":
+                            lan_t[v] = t
+                        elif not suffix and p == "wan":
+                            wan_t[v] = t
+        if "spline" in lan_t and "sigma" in lan_t:
+            macro(
+                f"Net{prefix}SplineVsSigmaLanTimeX",
+                f"{lan_t['sigma'] / lan_t['spline']:.1f}",
+            )
+        if "spline" in wan_t and "sigma" in wan_t:
+            macro(
+                f"Net{prefix}SplineVsSigmaWanTimeX",
+                f"{wan_t['sigma'] / wan_t['spline']:.1f}",
+            )
 
 
 MODERN_ROWS = [
@@ -3111,54 +3222,93 @@ def finetuning_tables(d, name="training_finetune_cpu.json"):
     return md
 
 
-def throughput_tables(d, name="throughput_cpu.json"):
+def throughput_tables(d, name="throughput_cpu.json", extra_backends=None):
     """Write throughput LaTeX tables and return docs Markdown pair."""
     import tables_throughput
 
-    if not d:
+    if not d and not extra_backends:
         return None, None
-    try:
-        pre_rows = tables_throughput.render_prefill(d)
-        pre_md = tables_throughput.render_prefill_md(d)
-        dec_rows = tables_throughput.render_decode(d)
-        dec_md = tables_throughput.render_decode_md(d)
-    except _prov.ProvenanceError as e:
-        REFUSED.append(("tab:throughput", str(e)))
-        print(f"REFUSED [tab:throughput] {e}", file=sys.stderr)
+    valid_backends = []
+    pre_md, dec_md = None, None
+    if d:
+        try:
+            pre_md = tables_throughput.render_prefill_md(d)
+            dec_md = tables_throughput.render_decode_md(d)
+            entries = tables_throughput.collect_entries(d)
+            prov_row(
+                "docs §2.10, tab:throughput",
+                "benchmark_throughput.py",
+                d,
+                fallback_file=f"results/{name}",
+                entries=entries,
+            )
+            for k, v in tables_throughput.macros(d).items():
+                macro(k, v)
+            lbl = "CPU" if "cpu" in name else gpu_label(d)
+            valid_backends.append((lbl, d))
+        except _prov.ProvenanceError as e:
+            REFUSED.append(("tab:throughput", str(e)))
+            print(f"REFUSED [tab:throughput] {e}", file=sys.stderr)
+    for tag, prefix, dev_flag, fb_name, doc in extra_backends or ():
+        if not doc:
+            continue
+        tbl = f"tab:throughput_{tag}"
+        try:
+            tables_throughput.check(doc, tbl)
+            prov_row(
+                tbl,
+                f"benchmark_throughput.py --device {dev_flag}",
+                doc,
+                fallback_file=f"results/{fb_name}",
+                entries=tables_throughput.collect_entries(doc),
+            )
+            for k, v in tables_throughput.macros(doc).items():
+                macro(f"{prefix}{k}", v)
+            valid_backends.append((gpu_label(doc), doc))
+        except _prov.ProvenanceError as e:
+            REFUSED.append((tbl, str(e)))
+            print(f"REFUSED [{tbl}] {e}", file=sys.stderr)
+
+    if not valid_backends:
         return None, None
-    if not pre_rows and not dec_rows:
-        return None, None
-    entries = tables_throughput.collect_entries(d)
-    prov_row(
-        "docs §2.10, tab:throughput",
-        "benchmark_throughput.py",
-        d,
-        fallback_file=f"results/{name}",
-        entries=entries,
+    multi = len(valid_backends) > 1
+    pre_spec = (
+        tables_throughput.PREFILL_MULTI_COLSPEC
+        if multi
+        else tables_throughput.PREFILL_COLSPEC
     )
-    for k, v in tables_throughput.macros(d).items():
-        macro(k, v)
+    dec_spec = (
+        tables_throughput.DECODE_MULTI_COLSPEC
+        if multi
+        else tables_throughput.DECODE_COLSPEC
+    )
+    pre_rows = tables_throughput.render_prefill_multi(valid_backends)
+    dec_rows = tables_throughput.render_decode_multi(valid_backends)
     if pre_rows:
         write(
             os.path.join(TABLES, "throughput_prefill.tex"),
-            tabular(tables_throughput.PREFILL_COLSPEC, pre_rows),
+            tabular(pre_spec, pre_rows),
         )
     if dec_rows:
         write(
             os.path.join(TABLES, "throughput_decode.tex"),
-            tabular(tables_throughput.DECODE_COLSPEC, dec_rows),
+            tabular(dec_spec, dec_rows),
         )
-    prix_pre = tables_throughput.render_prefill(d, exclude_modes=("spline",))
+    prix_pre = tables_throughput.render_prefill_multi(
+        valid_backends, exclude_modes=("spline",)
+    )
     if prix_pre:
         write(
             os.path.join(TABLES, "prix_throughput_prefill.tex"),
-            tabular(tables_throughput.PREFILL_COLSPEC, prix_pre),
+            tabular(pre_spec, prix_pre),
         )
-    prix_dec = tables_throughput.render_decode(d, exclude_modes=("spline",))
+    prix_dec = tables_throughput.render_decode_multi(
+        valid_backends, exclude_modes=("spline",)
+    )
     if prix_dec:
         write(
             os.path.join(TABLES, "prix_throughput_decode.tex"),
-            tabular(tables_throughput.DECODE_COLSPEC, prix_dec),
+            tabular(dec_spec, prix_dec),
         )
     return pre_md or None, dec_md or None
 
@@ -4221,6 +4371,31 @@ def main(argv=None):
                 fallback_file="results/fss_modes_gpu.json",
             )
         write_provenance()
+    fss_tpu = load("fss_modes_tpu.json")
+    if fss_tpu and guard("fig:tpu_inline", variant_entries(fss_tpu)):
+        prov_row(
+            "fig:pareto / fig:systems (TPU)",
+            "benchmark_fss_modes.py --device tpu",
+            fss_tpu,
+            fallback_file="results/fss_modes_tpu.json",
+        )
+        for k, _ in NET_VARIANTS:
+            tm = (fss_tpu.get(k) or {}).get("models", {}).get("bert_base")
+            if not (isinstance(tm, dict) and tm.get("block_time_s")):
+                continue
+            tpu_t = float(tm["block_time_s"])
+            K = k.replace("_", " ").title().replace(" ", "")
+            macro(f"TpuBertBase{K}BlockTimeS", f"{tpu_t:.2f}")
+            cm = (
+                ((fss_cpu or {}).get(k) or {})
+                .get("models", {})
+                .get("bert_base")
+            )
+            if isinstance(cm, dict) and cm.get("block_time_s") and tpu_t > 0:
+                macro(
+                    f"TpuBertBase{K}SpeedupX",
+                    f"{float(cm['block_time_s']) / tpu_t:.1f}",
+                )
     if acc_md:
         replace_block(
             os.path.join(ROOT, "docs", "modes_and_configuration.md"),
@@ -4242,27 +4417,27 @@ def main(argv=None):
         replace_block(docs_bench, "training_finetune", ft_md)
     tput_cpu = load("throughput_cpu.json")
     tput_gpu = load("throughput_gpu.json")
-    tput_pre_md, tput_dec_md = throughput_tables(
-        tput_cpu or tput_gpu,
-        name="throughput_cpu.json" if tput_cpu else "throughput_gpu.json",
-    )
-    if tput_cpu and tput_gpu:
-        import tables_throughput
-
-        try:
-            tables_throughput.check(tput_gpu, "tab:throughput_gpu")
-            prov_row(
-                "tab:throughput_gpu",
-                "benchmark_throughput.py --device cuda",
-                tput_gpu,
-                fallback_file="results/throughput_gpu.json",
-                entries=tables_throughput.collect_entries(tput_gpu),
-            )
-            for k, v in tables_throughput.macros(tput_gpu).items():
-                macro(f"Gpu{k}", v)
-        except _prov.ProvenanceError as e:
-            REFUSED.append(("tab:throughput_gpu", str(e)))
-            print(f"REFUSED [tab:throughput_gpu] {e}", file=sys.stderr)
+    tput_tpu = load("throughput_tpu.json")
+    if tput_cpu:
+        tput_pre_md, tput_dec_md = throughput_tables(
+            tput_cpu,
+            name="throughput_cpu.json",
+            extra_backends=[
+                ("gpu", "Gpu", "cuda", "throughput_gpu.json", tput_gpu),
+                ("tpu", "Tpu", "tpu", "throughput_tpu.json", tput_tpu),
+            ],
+        )
+    else:
+        primary = tput_gpu or tput_tpu
+        p_name = "throughput_gpu.json" if tput_gpu else "throughput_tpu.json"
+        extras = (
+            [("tpu", "Tpu", "tpu", "throughput_tpu.json", tput_tpu)]
+            if tput_gpu and tput_tpu
+            else []
+        )
+        tput_pre_md, tput_dec_md = throughput_tables(
+            primary, name=p_name, extra_backends=extras
+        )
     if tput_pre_md:
         replace_block(docs_bench, "throughput_prefill", tput_pre_md)
     if tput_dec_md:

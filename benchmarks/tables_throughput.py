@@ -54,6 +54,7 @@ NET_NAMES = {
 }
 
 PREFILL_COLSPEC = "lllrrrrrrr"
+PREFILL_MULTI_COLSPEC = "l" + PREFILL_COLSPEC
 PREFILL_HEADER = (
     "Model",
     "Preset",
@@ -80,6 +81,7 @@ PREFILL_HEADER_MD = (
 )
 
 DECODE_COLSPEC = "lllrrrrrr"
+DECODE_MULTI_COLSPEC = "l" + DECODE_COLSPEC
 DECODE_HEADER = (
     "Model",
     "Preset",
@@ -277,6 +279,47 @@ def render_prefill(results, exclude_modes=()):
     return "\n".join(lines) + "\n"
 
 
+def render_prefill_multi(backends, exclude_modes=()):
+    """Render combined LaTeX rows across `(hw_label, results)` pairs."""
+    if len(backends) == 1:
+        return render_prefill(backends[0][1], exclude_modes=exclude_modes)
+    hdr = ("Backend", *PREFILL_HEADER)
+    lines = [" & ".join(hdr) + " \\\\", "\\midrule"]
+    has_any = False
+    for idx, (hw_lbl, res) in enumerate(backends):
+        d = _load(res)
+        check(d, f"tab:throughput_prefill ({hw_lbl})")
+        rows = prefill_rows(d, exclude_modes=exclude_modes)
+        if not rows:
+            continue
+        if has_any and idx > 0:
+            lines.append("\\midrule")
+        has_any = True
+        for r in rows:
+            b1, pk = r["b1"], r["peak"]
+            m_tex = r["model"].replace("_", "\\_")
+            b_sp = _batch_speedup(b1, pk, "tokens_per_min")
+            lines.append(
+                " & ".join(
+                    [
+                        hw_lbl,
+                        f"\\texttt{{{m_tex}}}",
+                        MODE_NAMES.get(r["mode"], r["mode"]),
+                        NET_NAMES.get(r["net"], r["net"]),
+                        f"{b1['sec_per_token']:.4f}",
+                        f"{b1['tokens_per_min']:,.0f}",
+                        f"$({pk['batch_size']}, {pk['microbatches']})$",
+                        f"{pk['tokens_per_min']:,.0f}",
+                        f"{b_sp:.2f}$\\times$",
+                        f"{pk.get('pipeline_speedup', 1.0):.2f}$\\times$",
+                        _fmt_bw(pk, tex=True),
+                    ]
+                )
+                + " \\\\"
+            )
+    return "\n".join(lines) + "\n" if has_any else ""
+
+
 def render_prefill_md(results):
     """Render Markdown table for prefill throughput in `docs/benchmarks.md`."""
     d = _load(results)
@@ -338,6 +381,46 @@ def render_decode(results, exclude_modes=()):
             + " \\\\"
         )
     return "\n".join(lines) + "\n"
+
+
+def render_decode_multi(backends, exclude_modes=()):
+    """Render combined KV-decode LaTeX rows across `(hw_label, results)`."""
+    if len(backends) == 1:
+        return render_decode(backends[0][1], exclude_modes=exclude_modes)
+    hdr = ("Backend", *DECODE_HEADER)
+    lines = [" & ".join(hdr) + " \\\\", "\\midrule"]
+    has_any = False
+    for idx, (hw_lbl, res) in enumerate(backends):
+        d = _load(res)
+        check(d, f"tab:throughput_decode ({hw_lbl})")
+        rows = decode_rows(d, exclude_modes=exclude_modes)
+        if not rows:
+            continue
+        if has_any and idx > 0:
+            lines.append("\\midrule")
+        has_any = True
+        for r in rows:
+            b1, pk = r["b1"], r["peak"]
+            m_tex = r["model"].replace("_", "\\_")
+            b_sp = _batch_speedup(b1, pk, "decode_tokens_per_min")
+            lines.append(
+                " & ".join(
+                    [
+                        hw_lbl,
+                        f"\\texttt{{{m_tex}}}",
+                        MODE_NAMES.get(r["mode"], r["mode"]),
+                        NET_NAMES.get(r["net"], r["net"]),
+                        f"{b1['decode_sec_per_token']:.3f}",
+                        f"{b1['decode_tokens_per_min']:,.1f}",
+                        f"$({pk['batch_size']}, {pk['microbatches']})$",
+                        f"{pk['decode_tokens_per_min']:,.1f}",
+                        f"{pk['prefill_tokens_per_min']:,.1f}",
+                        f"{b_sp:.2f}$\\times$",
+                    ]
+                )
+                + " \\\\"
+            )
+    return "\n".join(lines) + "\n" if has_any else ""
 
 
 def render_decode_md(results):

@@ -6660,3 +6660,468 @@ def test_paper_manuscript_untangling():
     assert "ugurbil2026spline" not in prix_tex
     assert "ugurbil2026prix" in spline_tex
     assert "SplineX" in spline_tex
+
+
+def test_plot_tpu_and_three_backend_coexistence(tmp_path, monkeypatch):
+    """Tradeoff, trunc_prob, and throughput plots handle CPU+GPU+TPU."""
+    sys.path.insert(0, BENCH)
+    import matplotlib.pyplot as plt
+    import plot_paper
+
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+        fig.savefig(tmp_path / name)
+
+    monkeypatch.setattr(plot_paper, "_save", _capture)
+
+    def _blk(rds, mae, key_gb):
+        return {
+            "models": {
+                "bert_base": {
+                    "block_rounds": rds,
+                    "mae": mae,
+                    "key_bytes_1p_l128": key_gb * 1e9,
+                }
+            }
+        }
+
+    def _net(times):
+        return {
+            k: {"models": {"bert_base": {"block_time_s": t}}}
+            for k, t in times.items()
+        }
+
+    modes = {
+        "spline": _blk(47, 2.7e-4, 1.58),
+        "fusefss": _blk(48, 2.7e-4, 12.6),
+        "sigma": _blk(68, 1.2e-3, 1.98),
+        "step": _blk(87, 1.9e-4, 1.42),
+    }
+    ablation = {
+        **modes,
+        "spline_prob": _blk(45, 3.3e-4, 0.55),
+        "fusefss_prob": _blk(47, 1.6e-4, 9.38),
+        "sigma_prob": _blk(68, 1.36e-3, 1.10),
+        "step_prob": _blk(69, 1.88e-4, 1.12),
+    }
+    cpu_lan = _net(
+        {
+            "spline": 0.75,
+            "fusefss": 1.62,
+            "sigma": 1.30,
+            "step": 0.94,
+            "spline_prob": 0.60,
+            "fusefss_prob": 1.35,
+            "sigma_prob": 1.25,
+            "step_prob": 0.80,
+        }
+    )
+    cpu_wan = _net(
+        {
+            "spline": 4.44,
+            "fusefss": 5.75,
+            "sigma": 8.57,
+            "step": 8.72,
+            "spline_prob": 4.15,
+            "fusefss_prob": 5.35,
+            "sigma_prob": 8.50,
+            "step_prob": 7.40,
+        }
+    )
+    gpu_lan = _net(
+        {
+            k: v * 0.25
+            for k, v in {
+                "spline": 0.75,
+                "fusefss": 1.62,
+                "sigma": 1.30,
+                "step": 0.94,
+                "spline_prob": 0.60,
+                "fusefss_prob": 1.35,
+                "sigma_prob": 1.25,
+                "step_prob": 0.80,
+            }.items()
+        }
+    )
+    gpu_wan = _net(
+        {
+            k: v * 0.90
+            for k, v in {
+                "spline": 4.44,
+                "fusefss": 5.75,
+                "sigma": 8.57,
+                "step": 8.72,
+                "spline_prob": 4.15,
+                "fusefss_prob": 5.35,
+                "sigma_prob": 8.50,
+                "step_prob": 7.40,
+            }.items()
+        }
+    )
+    tpu_lan = _net(
+        {
+            k: v * 0.30
+            for k, v in {
+                "spline": 0.75,
+                "fusefss": 1.62,
+                "sigma": 1.30,
+                "step": 0.94,
+                "spline_prob": 0.60,
+                "fusefss_prob": 1.35,
+                "sigma_prob": 1.25,
+                "step_prob": 0.80,
+            }.items()
+        }
+    )
+    tpu_wan = _net(
+        {
+            k: v * 0.92
+            for k, v in {
+                "spline": 4.44,
+                "fusefss": 5.75,
+                "sigma": 8.57,
+                "step": 8.72,
+                "spline_prob": 4.15,
+                "fusefss_prob": 5.35,
+                "sigma_prob": 8.50,
+                "step_prob": 7.40,
+            }.items()
+        }
+    )
+
+    # 1) CPU + TPU -> 2x3 for fig_tradeoff, fig_prix_tradeoff, fig_tradeoff_prob
+    #    and 3x2 for fig_trunc_prob / fig_prix_trunc_prob.
+    files_tpu = {
+        "fss_modes_cpu.json": modes,
+        "fss_ablation_cpu.json": ablation,
+        "fss_net_lan_cpu.json": cpu_lan,
+        "fss_net_wan_cpu.json": cpu_wan,
+        "fss_net_lan_tpu.json": tpu_lan,
+        "fss_net_wan_tpu.json": tpu_wan,
+    }
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_tpu.get(name)
+    )
+    for fn, exp_name in (
+        (plot_paper.plot_fig_tradeoff, "fig_tradeoff.pdf"),
+        (plot_paper.plot_fig_prix_tradeoff, "fig_prix_tradeoff.pdf"),
+        (plot_paper.plot_fig_tradeoff_prob, "fig_tradeoff_prob.pdf"),
+    ):
+        assert fn() is True
+        name, fig = saved[-1]
+        assert name == exp_name
+        assert len(fig.axes) == 6
+        assert [a.get_title() for a in fig.axes] == [
+            "(a) Error vs. rounds",
+            "(b) Online LAN (CPU)",
+            "(c) Online WAN (CPU)",
+            "(d) Error vs. key size",
+            "(e) Online LAN (TPU)",
+            "(f) Online WAN (TPU)",
+        ]
+        plt.close(fig)
+
+    for fn in (
+        plot_paper.plot_fig_trunc_prob,
+        plot_paper.plot_fig_prix_trunc_prob,
+    ):
+        assert fn() is True
+        _, fig = saved[-1]
+        assert len(fig.axes) == 6
+        assert [a.get_title(loc="left") for a in fig.axes] == [
+            "(a) Key size / party",
+            "(b) Online rounds",
+            "(c) Online LAN (CPU)",
+            "(d) Online WAN (CPU)",
+            "(e) Online LAN (TPU)",
+            "(f) Online WAN (TPU)",
+        ]
+        plt.close(fig)
+
+    # 2) CPU + GPU + TPU -> 8-axis tradeoff & 4x2 trunc_prob.
+    files_all = dict(
+        files_tpu,
+        **{"fss_net_lan_gpu.json": gpu_lan, "fss_net_wan_gpu.json": gpu_wan},
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_all.get(name)
+    )
+    assert plot_paper.plot_fig_tradeoff() is True
+    _, fig3 = saved[-1]
+    assert len(fig3.axes) == 8
+    assert [a.get_title() for a in fig3.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Error vs. key size",
+        "(c) Online LAN (CPU)",
+        "(d) Online WAN (CPU)",
+        "(e) Online LAN (GPU)",
+        "(f) Online WAN (GPU)",
+        "(g) Online LAN (TPU)",
+        "(h) Online WAN (TPU)",
+    ]
+    plt.close(fig3)
+
+    assert plot_paper.plot_fig_trunc_prob() is True
+    _, fig_tp3 = saved[-1]
+    assert len(fig_tp3.axes) == 8
+    assert [a.get_title(loc="left") for a in fig_tp3.axes[-2:]] == [
+        "(g) Online LAN (TPU)",
+        "(h) Online WAN (TPU)",
+    ]
+    plt.close(fig_tp3)
+
+    # 3) Throughput: CPU + TPU -> 2x2, CPU + GPU + TPU -> 3x2.
+    def _grid(mult, field):
+        return {
+            f"B={b},M={m}": {field: mult * (1.0 + 0.2 * b + 0.05 * m)}
+            for b in (1, 4, 8, 16)
+            for m in (1, 2, 4)
+        }
+
+    def _tput(scale):
+        return {
+            "step": {
+                "nets": {
+                    "lan": {
+                        "prefill": {
+                            "bert_base": {
+                                "grid": _grid(3000.0 * scale, "tokens_per_min")
+                            }
+                        },
+                        "kv_decode": {
+                            "smollm2_block": {
+                                "grid": _grid(
+                                    110.0 * scale, "decode_tokens_per_min"
+                                )
+                            }
+                        },
+                    },
+                    "wan": {
+                        "prefill": {
+                            "bert_base": {
+                                "grid": _grid(770.0 * scale, "tokens_per_min")
+                            }
+                        },
+                        "kv_decode": {
+                            "smollm2_block": {
+                                "grid": _grid(
+                                    18.0 * scale, "decode_tokens_per_min"
+                                )
+                            }
+                        },
+                    },
+                }
+            }
+        }
+
+    tfiles = {
+        "throughput_cpu.json": _tput(1.0),
+        "throughput_tpu.json": _tput(3.5),
+    }
+    monkeypatch.setattr(plot_paper, "load_json", lambda name: tfiles.get(name))
+    assert plot_paper.plot_fig_prix_throughput() is True
+    _, tf2 = saved[-1]
+    assert len(tf2.axes) == 4
+    assert [a.get_title(loc="left") for a in tf2.axes] == [
+        "(a) Prefill scaling (CPU, L=64)",
+        "(b) KV-cached decode (CPU)",
+        "(c) Prefill scaling (TPU, L=64)",
+        "(d) KV-cached decode (TPU)",
+    ]
+    plt.close(tf2)
+
+    tfiles["throughput_gpu.json"] = _tput(2.0)
+    assert plot_paper.plot_fig_prix_throughput() is True
+    _, tf3 = saved[-1]
+    assert len(tf3.axes) == 6
+    assert "TPU" in tf3.axes[4].get_title(loc="left")
+    assert "GPU" in tf3.axes[2].get_title(loc="left")
+    plt.close(tf3)
+
+
+def test_make_tables_tpu_and_gpu_coexistence_and_multidevice_spec(
+    tmp_path, monkeypatch
+):
+    """make_tables supports TPU+GPU online columns, net macros, & throughput."""
+    sys.path.insert(0, BENCH)
+    import benchmark_multidevice as bm
+    import make_tables as mt
+
+    assert (
+        mt.gpu_label({"_env": {"backend": "tpu", "device_kind": "TPU v6 lite"}})
+        == "TPU v6e"
+    )
+    assert (
+        mt.gpu_label({"_env": {"backend": "tpu", "device_kind": "TPU v5 lite"}})
+        == "TPU v5e"
+    )
+
+    from prix.runtime import launcher
+
+    monkeypatch.setattr(launcher, "_num_local_tpu_chips", lambda: 4)
+    assert bm._single_host_device_spec("tpu", 2) == ["tpu:0,1", "tpu:2,3"]
+    monkeypatch.setattr(launcher, "_num_local_tpu_chips", lambda: 8)
+    assert bm._single_host_device_spec("tpu", 2) == [
+        "tpu:0,1,2,3",
+        "tpu:4,5,6,7",
+    ]
+    monkeypatch.setattr(launcher, "_num_local_tpu_chips", lambda: 2)
+    assert bm._single_host_device_spec("tpu", 2) == "tpu"
+    monkeypatch.setattr(
+        launcher, "_visible_cuda_devices", lambda: ["0", "1", "2", "3"]
+    )
+    assert bm._single_host_device_spec("cuda", 2) == ["cuda:0,1", "cuda:2,3"]
+
+    env_cpu = {
+        "git": {"commit": "abc123", "diff_sha256": None},
+        "cfg_hash": "h1",
+        "backend": "cpu",
+        "prg": {"secure": True, "fss_prg_effective": "aes128"},
+    }
+    env_gpu = {
+        **env_cpu,
+        "backend": "gpu",
+        "gpu": "NVIDIA L4",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+    }
+    env_tpu = {
+        **env_cpu,
+        "backend": "tpu",
+        "device_kind": "TPU v6 lite",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+    }
+
+    def _fss_doc(env, t_sp, t_sg):
+        return {
+            "_env": env,
+            "spline": {
+                "_env": env,
+                "primitives": {},
+                "sublayers": {},
+                "models": {
+                    "bert_base": {
+                        "block_rounds": 47,
+                        "total_rounds": 564,
+                        "online_bytes_1p": 36.2e6,
+                        "total_online_gb_1p": 0.434,
+                        "key_bytes_1p_l128": 1.58e9,
+                        "total_key_gb_1p_l128": 18.96,
+                        "block_time_s": t_sp,
+                        "total_time_s": t_sp * 12,
+                        "mae": 0.00027,
+                    }
+                },
+            },
+            "sigma": {
+                "_env": {**env, "cfg_hash": "h2"},
+                "primitives": {},
+                "sublayers": {},
+                "models": {
+                    "bert_base": {
+                        "block_rounds": 68,
+                        "total_rounds": 816,
+                        "online_bytes_1p": 75.7e6,
+                        "total_online_gb_1p": 0.908,
+                        "key_bytes_1p_l128": 1.98e9,
+                        "total_key_gb_1p_l128": 23.76,
+                        "block_time_s": t_sg,
+                        "total_time_s": t_sg * 12,
+                        "mae": 0.00122,
+                    }
+                },
+            },
+        }
+
+    cpu_d = _fss_doc(env_cpu, 1.80, 2.90)
+    gpu_on = _fss_doc(env_gpu, 0.18, 0.36)
+    tpu_on = _fss_doc(env_tpu, 0.22, 0.44)
+    tpu_lan = _fss_doc(env_tpu, 0.25, 0.50)
+    tpu_wan = _fss_doc(env_tpu, 3.80, 7.60)
+    tpu_lan["spline_prob"] = {
+        "_env": {**env_tpu, "cfg_hash": "h3"},
+        "models": {"bert_base": {"block_time_s": 0.20}},
+    }
+    tpu_wan["spline_prob"] = {
+        "_env": {**env_tpu, "cfg_hash": "h3"},
+        "models": {"bert_base": {"block_time_s": 3.50}},
+    }
+
+    tables_dir = tmp_path / "tables"
+    tables_dir.mkdir()
+    monkeypatch.setattr(mt, "TABLES", str(tables_dir))
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "CHECK_OUTPUTS", {})
+
+    mock_files = {
+        "fss_modes_gpu_online.json": gpu_on,
+        "fss_modes_tpu_online.json": tpu_on,
+        "fss_net_lan_tpu.json": tpu_lan,
+        "fss_net_wan_tpu.json": tpu_wan,
+    }
+    monkeypatch.setattr(mt, "load", lambda name: mock_files.get(name))
+    mt.fss_tables(cpu_d)
+    mt._accel_net_provenance_and_macros()
+
+    fss_tex = mt.CHECK_OUTPUTS[
+        os.path.join(str(tables_dir), "fss_bert_base.tex")
+    ]
+    prix_tex = mt.CHECK_OUTPUTS[
+        os.path.join(str(tables_dir), "prix_bert_base.tex")
+    ]
+    assert r"\textbf{L4 (s)}" in fss_tex and r"\textbf{TPU v6e (s)}" in fss_tex
+    assert (
+        r"\textbf{L4 (s)}" in prix_tex and r"\textbf{TPU v6e (s)}" in prix_tex
+    )
+    assert mt.MACROS["GpuBertBaseSplineBlockOnlineTimeS"] == "0.180"
+    assert mt.MACROS["TpuBertBaseSplineBlockOnlineTimeS"] == "0.220"
+    assert mt.MACROS["SplineVsSigmaTpuOnlineTimeX"] == "2.0"
+    assert mt.MACROS["NetTpuSplineXLanS"] == "0.25"
+    assert mt.MACROS["NetTpuSplineXProbWanS"] == "3.50"
+    assert mt.MACROS["NetTpuSplineVsSigmaLanTimeX"] == "2.0"
+
+    # Multi-backend throughput table renders Backend column + Tpu* macros.
+    def _tput_doc(env, tok):
+        cell = {
+            "batch_size": 1,
+            "microbatches": 1,
+            "sec_per_token": 60.0 / tok,
+            "tokens_per_min": tok,
+            "pipeline_speedup": 1.0,
+            "achieved_mbps_1p": 50.0,
+            "bandwidth_utilization": 0.5,
+            "_env": env,
+        }
+        return {
+            "_env": env,
+            "step": {
+                "_env": env,
+                "nets": {
+                    "lan": {
+                        "prefill": {"bert_base": {"grid": {"B=1,M=1": cell}}}
+                    }
+                },
+            },
+        }
+
+    mt.throughput_tables(
+        _tput_doc(env_cpu, 3000.0),
+        name="throughput_cpu.json",
+        extra_backends=[
+            (
+                "tpu",
+                "Tpu",
+                "tpu",
+                "throughput_tpu.json",
+                _tput_doc(env_tpu, 9000.0),
+            )
+        ],
+    )
+    tp_tex = mt.CHECK_OUTPUTS[
+        os.path.join(str(tables_dir), "prix_throughput_prefill.tex")
+    ]
+    assert "Backend" in tp_tex and "CPU" in tp_tex and "TPU v6e" in tp_tex
+    assert mt.MACROS["TpuTputPreBertBaseStepLanPeakTokMin"] == "9,000"
