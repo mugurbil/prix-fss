@@ -3391,24 +3391,31 @@ def hardware_tables(docs=None):
     if not items:
         return None
     item_ids = _hw_item_ids(items, "hardware_")
-    entries = []
-    rows = []
-    for (_fn, d), (row_id, _) in zip(items, item_ids, strict=True):
+    per_doc = []
+    ok = True
+    for (fn, d), (row_id, _) in zip(items, item_ids, strict=True):
         blk = d.get("block") or {}
         env = blk.get("_env") or env_of(d)
         if not env:
             continue
-        entries.append((f"hw:{row_id}", env))
+        doc_entries = [(f"hw:{row_id}", env)]
         het_env = (
             d["hetero_cpu"].get("_env")
             if isinstance(d.get("hetero_cpu"), dict)
             else None
         )
         if het_env:
-            entries.append((f"hw:{row_id}+cpu", het_env))
-    if not entries or not guard("tab:hardware", entries):
+            doc_entries.append((f"hw:{row_id}+cpu", het_env))
+        tbl_lbl = (
+            f"tab:hardware ({row_id})" if len(items) > 1 else "tab:hardware"
+        )
+        if not guard(tbl_lbl, doc_entries):
+            ok = False
+        per_doc.append((tbl_lbl, fn, d, doc_entries))
+    if not per_doc or not ok:
         return None
 
+    rows = []
     for (fn, d), (_, tag) in zip(items, item_ids, strict=True):
         meta = d.get("_meta") or {}
         blk = d.get("block") or {}
@@ -3458,13 +3465,14 @@ def hardware_tables(docs=None):
 
     if not rows:
         return None
-    prov_row(
-        "tab:hardware",
-        "benchmarks/benchmark_hardware.py --bench hardware",
-        items[0][1],
-        fallback_file="results/hardware_*.json",
-        entries=entries,
-    )
+    for tbl_lbl, fn, d, doc_entries in per_doc:
+        prov_row(
+            tbl_lbl,
+            "benchmarks/benchmark_hardware.py --bench hardware",
+            d,
+            fallback_file=f"results/{fn}",
+            entries=doc_entries,
+        )
     hdr = (
         r"\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & "
         r"\textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (s)} & "
@@ -3495,16 +3503,24 @@ def compile_tables(docs=None):
         return None
 
     item_ids = _hw_item_ids(items, "compile_")
-    entries = [
-        (f"compile:{row_id}:{k}", v.get("_env") or env_of(d))
-        for (_, d), (row_id, _) in zip(items, item_ids, strict=True)
-        for k, v in d["runs"].items()
-        if isinstance(v, dict)
-    ]
-    if not entries or not guard("tab:compile", entries):
+    multi = len(items) > 1
+    per_doc = []
+    ok = True
+    for (fn, d), (row_id, _) in zip(items, item_ids, strict=True):
+        doc_entries = [
+            (f"compile:{row_id}:{k}", v.get("_env") or env_of(d))
+            for k, v in d["runs"].items()
+            if isinstance(v, dict)
+        ]
+        if not doc_entries:
+            continue
+        tbl_lbl = f"tab:compile ({row_id})" if multi else "tab:compile"
+        if not guard(tbl_lbl, doc_entries):
+            ok = False
+        per_doc.append((tbl_lbl, fn, d, doc_entries))
+    if not per_doc or not ok:
         return None
 
-    multi = len(items) > 1
     unqual_idx = next(
         (
             i
@@ -3567,14 +3583,14 @@ def compile_tables(docs=None):
 
     if not rows:
         return None
-    fallback = "results/compile_*.json" if multi else "results/compile.json"
-    prov_row(
-        "tab:compile",
-        "benchmarks/benchmark_hardware.py --bench compile",
-        items[0][1],
-        fallback_file=fallback,
-        entries=entries,
-    )
+    for tbl_lbl, fn, d, doc_entries in per_doc:
+        prov_row(
+            tbl_lbl,
+            "benchmarks/benchmark_hardware.py --bench compile",
+            d,
+            fallback_file=f"results/{fn}",
+            entries=doc_entries,
+        )
     be_hdr = r"\textbf{Backend} & " if multi else ""
     hdr = (
         f"{be_hdr}\\textbf{{Preset}} & \\textbf{{Model}} & "

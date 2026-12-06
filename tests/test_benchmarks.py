@@ -4780,6 +4780,100 @@ def test_hardware_and_compile_tables_multi_backend_and_multi_gpu(tmp_path):
     assert r"\resdef{CompileSplineBertBaseSpeedupX}{8.0}" in nums
 
 
+def test_hardware_and_compile_tables_per_backend_provenance(tmp_path):
+    """Separate backend files may come from different clean commits; mixed
+    commits within a single backend file are still refused.
+    """
+    env_cpu = {
+        "git": {"commit": "aaaa1111", "diff_sha256": None, "dirty": False},
+        "cfg_hash": "hw_cpu",
+        "prg": {"secure": True, "fss_prg_effective": "aes128-ni"},
+        "host": {"cpu": "TestCPU", "backend": "cpu"},
+    }
+    env_tpu = {
+        "git": {"commit": "bbbb2222", "diff_sha256": None, "dirty": False},
+        "cfg_hash": "hw_tpu",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+        "host": {"cpu": "TestTPU", "backend": "tpu"},
+    }
+
+    def _hw(dev, lbl, impl, env, hetero_env=None):
+        doc = {
+            "_meta": {
+                "bench": "hardware",
+                "device": dev,
+                "label": lbl,
+                "matmul_impl": impl,
+                "all_bit_exact": True,
+            },
+            "matmuls": {
+                "ffn_up": {
+                    "ring_ms": 1.0,
+                    "f32_ms": 0.5,
+                    "overhead_x": 2.0,
+                    "impl": impl,
+                }
+            },
+            "block": {"block_time_s": 0.5, "mae": 1e-4, "_env": env},
+            "_env": env,
+        }
+        if hetero_env is not None:
+            doc["hetero_cpu"] = {
+                "block_time_s": 2.0,
+                "mae": 1e-4,
+                "_env": hetero_env,
+            }
+        return doc
+
+    def _comp(dev, lbl, env):
+        return {
+            "_meta": {"bench": "compile", "device": dev, "label": lbl},
+            "runs": {
+                "sigma/bert_base": {
+                    "mode": "sigma",
+                    "model": "bert_base",
+                    "cold_s": 10.0,
+                    "warm_cache_s": 2.0,
+                    "steady_s": 0.5,
+                    "cache_speedup_x": 5.0,
+                    "cache_mb": 16.0,
+                    "_env": env,
+                }
+            },
+            "_env": env,
+        }
+
+    ok_dir = tmp_path / "ok"
+    ok_dir.mkdir()
+    p, td = _run_make_tables(
+        ok_dir,
+        {
+            "hardware_cpu.json": _hw("cpu", "CPU", "f64", env_cpu),
+            "hardware_tpu.json": _hw("tpu", "TPU v5e", "int8", env_tpu),
+            "compile_cpu.json": _comp("cpu", "CPU", env_cpu),
+            "compile_tpu.json": _comp("tpu", "TPU v5e", env_tpu),
+        },
+    )
+    assert p.returncode == 0, p.stderr
+    assert "CPU" in (td / "hardware.tex").read_text()
+    assert "TPU v5e" in (td / "hardware.tex").read_text()
+    assert "TPU v5e" in (td / "compile.tex").read_text()
+
+    bad_dir = tmp_path / "bad"
+    bad_dir.mkdir()
+    p_bad, td_bad = _run_make_tables(
+        bad_dir,
+        {
+            "hardware_tpu.json": _hw(
+                "tpu", "TPU v5e", "int8", env_tpu, hetero_env=env_cpu
+            ),
+        },
+    )
+    assert p_bad.returncode == 2
+    assert "mixed code" in p_bad.stderr
+    assert not (td_bad / "hardware.tex").exists()
+
+
 def test_benchmark_hardware_run_hardware_isolates_matmuls(monkeypatch):
     """run_hardware must probe ring matmuls in a child and set PRG pre-init."""
     import json

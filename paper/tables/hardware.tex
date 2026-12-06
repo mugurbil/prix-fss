@@ -3,5 +3,7 @@
 \textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & \textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (s)} & \textbf{MAE} & \textbf{PRG} \\
 \midrule
 cpu & \texttt{f64} & Yes & 21.39 (26.5$\times$) & 1.34 & 0.00123 & \texttt{aes128-ni} \\
+tpu & \texttt{int8} & Yes & 0.43 (2.4$\times$) & 3.00 & 0.00135 & \texttt{chacha12} \\
+tpu + CPU & \texttt{int8} / \texttt{f64} & Yes & -- & 30.50 & 0.00135 & \texttt{chacha12} \\
 \bottomrule
 \end{tabular}
