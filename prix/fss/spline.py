@@ -64,6 +64,281 @@ from prix.fss.primitives import metal_min_elems
 _EVAL_LANES = 1 << 19
 
 
+def _vdcf_chacha_step(st, acc, lvl, b_i32, cw_all, v_cw_all, p: int, rounds):
+    """Advances packed `(st, acc)` one ChaCha vDCF tree level on `b_i32`."""
+    one32 = jnp.uint32(1)
+    zero = jnp.uint64(0)
+    bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
+    lo = st[0]
+    t32 = lo.astype(jnp.uint32) & one32
+    t_mask = zero - t32.astype(jnp.uint64)
+    nonce = jnp.uint32(_VCF_BASE_NONCE) + b_i32
+    w = _chacha_block(
+        st,
+        nonce,
+        rounds,
+        barrier=True,
+        word_slice=slice(0, 6 + 2 * p),
+    )
+    s_child_lo = _u64(w[0], w[1]) & _SEED_MASK
+    s_child_hi = _u64(w[2], w[3])
+    t_child32 = w[4] & one32
+    v_raw = jnp.stack(
+        [bc(_u64(w[6 + 2 * j], w[7 + 2 * j])) for j in range(p)],
+        axis=-1,
+    )
+
+    cw_lvl = cw_all[lvl]
+    cw_lo = cw_lvl[0][None, :]
+    cw_hi = cw_lvl[1][None, :]
+    t_cw32 = (cw_lo.astype(jnp.uint32) >> b_i32) & one32
+    v_cw = v_cw_all[lvl][None, :, :]
+
+    acc_next = acc + (
+        v_raw + jnp.where((t32 == one32)[:, :, None], v_cw, jnp.int64(0))
+    )
+    s_next_lo = s_child_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+    s_next_hi = s_child_hi ^ (cw_hi & t_mask)
+    t_next32 = t_child32 ^ (t32 & t_cw32)
+    st_next = _lane_select(s_next_lo | t_next32.astype(jnp.uint64), s_next_hi)
+    return st_next, acc_next
+
+
+def _vdcf_chacha_leaf(st, acc, x_0_32, g_cw, pid, p: int, rounds):
+    """Evaluates the leaf level of a ChaCha vDCF and applies party sign."""
+    one32 = jnp.uint32(1)
+    bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
+    s_end = _lane_select(st[0] & _SEED_MASK, st[1])
+    t_end32 = st[0].astype(jnp.uint32) & one32
+    w_leaf = _chacha_block(
+        s_end,
+        jnp.uint32(_VCF_BASE_NONCE) + x_0_32,
+        rounds,
+        barrier=True,
+        word_slice=slice(6, 6 + 2 * p),
+    )
+    v_leaf = jnp.stack(
+        [bc(_u64(w_leaf[2 * j], w_leaf[2 * j + 1])) for j in range(p)],
+        axis=-1,
+    )
+    g_b = jnp.where(
+        (x_0_32 == one32)[:, :, None],
+        g_cw[None, :, 1, :],
+        g_cw[None, :, 0, :],
+    )
+    on = (t_end32 == one32)[:, :, None]
+    out = acc + (v_leaf + jnp.where(on, g_b, jnp.int64(0)))
+    return jnp.where(pid == 1, -out, out)
+
+
+def spline_prefix_plan(
+    starts,
+    nbits: int,
+    max_stages: int = 3,
+    gather_cost: float = 1.5,
+):
+    """Precomputes a static multi-stage prefix-sharing schedule for `starts`.
+
+    For shifted queries `z_q = (xk - starts[q]) mod 2^nbits`, at any depth
+    `L in [1, nbits)` with `S = nbits - L`, the top `L` bits of every `z_q`
+    equal `((xk >> S) - v) mod 2^L` for some offset `v` in the static set
+    `V_L = {a_q >> S} U {(a_q >> S) + 1 : a_q mod 2^S > 0} (mod 2^L)`.
+    Every element of `V_{L_s}` maps to one of two static parent indices in
+    `V_{L_{s-1}}` determined solely by a single unsigned borrow comparison.
+
+    Returns `(prefix_levels, prefix_tables)` where `prefix_levels` is a tuple
+    of strictly increasing depths `L_1 < ... < L_K < nbits` (empty when prefix
+    sharing does not reduce work) and `prefix_tables` is a pytree of NumPy
+    arrays `(v0_lo, rest_stages, (q_rem, q_noborrow, q_borrow))` or `None`.
+    """
+    nb = int(nbits)
+    starts_np = np.asarray(starts, dtype=np.uint64)
+    if nb < 64:
+        starts_np = starts_np & np.uint64((1 << nb) - 1)
+    m = int(starts_np.shape[0])
+    if nb < 4 or m < 4 or max_stages < 1:
+        return (), None
+
+    v_by_l = {}
+    for lvl in range(1, nb):
+        shift = nb - lvl
+        mask_l = np.uint64((1 << lvl) - 1)
+        mask_s = np.uint64((1 << shift) - 1)
+        u = (starts_np >> np.uint64(shift)) & mask_l
+        rem = starts_np & mask_s
+        has_rem = rem > np.uint64(0)
+        if np.any(has_rem):
+            v = np.unique(
+                np.concatenate([u, (u[has_rem] + np.uint64(1)) & mask_l])
+            )
+        else:
+            v = np.unique(u)
+        if int(v.shape[0]) < m:
+            v_by_l[lvl] = v
+    if not v_by_l:
+        return (), None
+
+    cand_ls = sorted(v_by_l)
+    best_cost = float(m * nb)
+    best_ls = ()
+    dp = {0: (0.0, ())}
+    for _ in range(int(max_stages)):
+        new_dp = {}
+        for lvl in cand_ls:
+            w = int(v_by_l[lvl].shape[0])
+            best_here = None
+            for l_prev, (c_prev, path) in dp.items():
+                if l_prev >= lvl:
+                    continue
+                if l_prev > 0 and int(v_by_l[l_prev].shape[0]) >= w:
+                    continue
+                step = (lvl - l_prev) * w + (
+                    gather_cost * w if l_prev > 0 else 0.0
+                )
+                cand_c = c_prev + step
+                if best_here is None or cand_c < best_here[0]:
+                    best_here = (cand_c, path + (lvl,))
+            if best_here is not None:
+                new_dp[lvl] = best_here
+                total = best_here[0] + (nb - lvl) * m + gather_cost * m
+                if total < best_cost:
+                    best_cost = total
+                    best_ls = best_here[1]
+        dp = new_dp
+
+    if not best_ls:
+        return (), None
+
+    v0_lo = v_by_l[best_ls[0]]
+    rest_stages = []
+    for idx in range(1, len(best_ls)):
+        l_prev = best_ls[idx - 1]
+        lvl = best_ls[idx]
+        d = lvl - l_prev
+        mask_d = np.uint64((1 << d) - 1)
+        mask_prev = np.uint64((1 << l_prev) - 1)
+        v_prev = v_by_l[l_prev]
+        v_cur = v_by_l[lvl]
+        v_lo = v_cur & mask_d
+        v_hi = (v_cur >> np.uint64(d)) & mask_prev
+        p_noborrow = np.searchsorted(v_prev, v_hi).astype(np.int32)
+        v_hi_b = np.where(
+            v_lo > np.uint64(0), (v_hi + np.uint64(1)) & mask_prev, v_hi
+        )
+        p_borrow = np.searchsorted(v_prev, v_hi_b).astype(np.int32)
+        rest_stages.append((v_lo, p_noborrow, p_borrow))
+
+    l_last = best_ls[-1]
+    s_last = nb - l_last
+    mask_s = np.uint64((1 << s_last) - 1)
+    mask_last = np.uint64((1 << l_last) - 1)
+    v_last = v_by_l[l_last]
+    q_rem = starts_np & mask_s
+    q_hi = (starts_np >> np.uint64(s_last)) & mask_last
+    q_noborrow = np.searchsorted(v_last, q_hi).astype(np.int32)
+    q_hi_b = np.where(
+        q_rem > np.uint64(0), (q_hi + np.uint64(1)) & mask_last, q_hi
+    )
+    q_borrow = np.searchsorted(v_last, q_hi_b).astype(np.int32)
+    return best_ls, (v0_lo, tuple(rest_stages), (q_rem, q_noborrow, q_borrow))
+
+
+def _vdcf_eval_prefix(
+    xk,
+    starts,
+    s_init,
+    cw_all,
+    v_cw_all,
+    g_cw,
+    party_id: int,
+    nbits: int,
+    prefix_levels,
+    prefix_tables,
+):
+    """Evaluates ChaCha vDCF at `(xk - starts) mod 2^nbits` via prefix DAG."""
+    n_elems = int(xk.shape[0])
+    p = int(g_cw.shape[-1])
+    pid = jnp.asarray(party_id, dtype=jnp.int32)
+    one = jnp.uint64(1)
+    one32 = jnp.uint32(1)
+    t0_bit = pid.astype(jnp.uint64) & one
+    rounds = _chacha_rounds()
+
+    def _walk_bits(st_in, acc_in, lvl_start, lvl_end, bits_u64):
+        d_bits = lvl_end - lvl_start
+        end_m1 = jnp.uint32(lvl_end - 1)
+        if d_bits <= 32:
+            bits_32 = bits_u64.astype(jnp.uint32)
+
+            def body(i, carry):
+                sh = end_m1 - i.astype(jnp.uint32)
+                b_i32 = (bits_32 >> sh) & one32
+                return _vdcf_chacha_step(
+                    carry[0], carry[1], i, b_i32, cw_all, v_cw_all, p, rounds
+                )
+        else:
+            b_lo32, b_hi32 = _u64_to_u32_pair(bits_u64)
+
+            def body(i, carry):
+                sh = end_m1 - i.astype(jnp.uint32)
+                b_i32 = _bit_at_u32(b_lo32, b_hi32, sh)
+                return _vdcf_chacha_step(
+                    carry[0], carry[1], i, b_i32, cw_all, v_cw_all, p, rounds
+                )
+
+        return jax.lax.fori_loop(lvl_start, lvl_end, body, (st_in, acc_in))
+
+    v0_lo, rest_stages, (q_rem, q_noborrow, q_borrow) = prefix_tables
+    l0 = prefix_levels[0]
+    w0 = int(v0_lo.shape[0])
+    s0_lo = jnp.broadcast_to(
+        (s_init[0] & _SEED_MASK)[None, :] | t0_bit, (w0, n_elems)
+    )
+    s0_hi = jnp.broadcast_to(s_init[1][None, :], (w0, n_elems))
+    st = _lane_select(s0_lo, s0_hi)
+    acc = jnp.zeros((w0, n_elems, p), dtype=DATATYPE)
+    mask_l0 = jnp.uint64((1 << l0) - 1)
+    x_top = (xk >> jnp.uint64(nbits - l0)) & mask_l0
+    st, acc = _walk_bits(
+        st, acc, 0, l0, (x_top[None, :] - v0_lo[:, None]) & mask_l0
+    )
+
+    l_prev = l0
+    for lvl, (v_lo, p_noborrow, p_borrow) in zip(
+        prefix_levels[1:], rest_stages, strict=True
+    ):
+        d = lvl - l_prev
+        mask_d = jnp.uint64((1 << d) - 1)
+        x_mid = (xk >> jnp.uint64(nbits - lvl)) & mask_d
+        borrow = x_mid[None, :] < v_lo[:, None]
+        p_idx = jnp.where(borrow, p_borrow[:, None], p_noborrow[:, None])
+        st = jnp.take_along_axis(st, p_idx[None, :, :], axis=1)
+        acc = jnp.take_along_axis(acc, p_idx[:, :, None], axis=0)
+        st, acc = _walk_bits(
+            st, acc, l_prev, lvl, (x_mid[None, :] - v_lo[:, None]) & mask_d
+        )
+        l_prev = lvl
+
+    s_last = nbits - l_prev
+    mask_s = jnp.uint64((1 << s_last) - 1)
+    x_rem = xk & mask_s
+    q_idx = jnp.where(
+        x_rem[None, :] < q_rem[:, None],
+        q_borrow[:, None],
+        q_noborrow[:, None],
+    )
+    st = jnp.take_along_axis(st, q_idx[None, :, :], axis=1)
+    acc = jnp.take_along_axis(acc, q_idx[:, :, None], axis=0)
+
+    mask_all = jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
+    z = (xk[None, :] - starts[:, None]) & mask_all
+    if l_prev < nbits - 1:
+        st, acc = _walk_bits(st, acc, l_prev, nbits - 1, z >> one)
+    return _vdcf_chacha_leaf(
+        st, acc, z.astype(jnp.uint32) & one32, g_cw, pid, p, rounds
+    )
+
+
 @_fss_jit(static_argnames=("nbits",), eager_aes=True)
 def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
     """Evaluates a vector-payload DCF on `x` (R * N,) or (R, N) uint64.
@@ -101,50 +376,15 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
 
     pid = jnp.asarray(party_id, dtype=jnp.int32)
     one = jnp.uint64(1)
-    zero = jnp.uint64(0)
     one32 = jnp.uint32(1)
     rounds = _chacha_rounds()
-    bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
     nb_m1 = jnp.uint32(nbits - 1)
     x_lo32, x_hi32 = _u64_to_u32_pair(x_2d)
 
     def _vdcf_step(lvl, carry, b_i32):
-        st, acc = carry
-        lo = st[0]
-        t32 = lo.astype(jnp.uint32) & one32
-        t_mask = zero - t32.astype(jnp.uint64)
-        nonce = jnp.uint32(_VCF_BASE_NONCE) + b_i32
-        w = _chacha_block(
-            st,
-            nonce,
-            rounds,
-            barrier=True,
-            word_slice=slice(0, 6 + 2 * p),
+        return _vdcf_chacha_step(
+            carry[0], carry[1], lvl, b_i32, cw_all, v_cw_all, p, rounds
         )
-        s_child_lo = _u64(w[0], w[1]) & _SEED_MASK
-        s_child_hi = _u64(w[2], w[3])
-        t_child32 = w[4] & one32
-        v_raw = jnp.stack(
-            [bc(_u64(w[6 + 2 * j], w[7 + 2 * j])) for j in range(p)],
-            axis=-1,
-        )
-
-        cw_lvl = cw_all[lvl]
-        cw_lo = cw_lvl[0][None, :]
-        cw_hi = cw_lvl[1][None, :]
-        t_cw32 = (cw_lo.astype(jnp.uint32) >> b_i32) & one32
-        v_cw = v_cw_all[lvl][None, :, :]
-
-        acc_next = acc + (
-            v_raw + jnp.where((t32 == one32)[:, :, None], v_cw, jnp.int64(0))
-        )
-        s_next_lo = s_child_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
-        s_next_hi = s_child_hi ^ (cw_hi & t_mask)
-        t_next32 = t_child32 ^ (t32 & t_cw32)
-        st_next = _lane_select(
-            s_next_lo | t_next32.astype(jnp.uint64), s_next_hi
-        )
-        return st_next, acc_next
 
     l_top = (
         min(nbits - 1, min(7, (r_queries // 2).bit_length() - 1))
@@ -200,28 +440,7 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
 
         st, acc = jax.lax.fori_loop(l_top, nbits - 1, low_body, (st, acc))
 
-    s_end = _lane_select(st[0] & _SEED_MASK, st[1])
-    t_end32 = st[0].astype(jnp.uint32) & one32
-    x_0_32 = x_lo32 & one32
-    w_leaf = _chacha_block(
-        s_end,
-        jnp.uint32(_VCF_BASE_NONCE) + x_0_32,
-        rounds,
-        barrier=True,
-        word_slice=slice(6, 6 + 2 * p),
-    )
-    v_leaf = jnp.stack(
-        [bc(_u64(w_leaf[2 * j], w_leaf[2 * j + 1])) for j in range(p)],
-        axis=-1,
-    )
-    g_b = jnp.where(
-        (x_0_32 == one32)[:, :, None],
-        g_cw[None, :, 1, :],
-        g_cw[None, :, 0, :],
-    )
-    on = (t_end32 == one32)[:, :, None]
-    out = acc + (v_leaf + jnp.where(on, g_b, jnp.int64(0)))
-    out = jnp.where(pid == 1, -out, out)
+    out = _vdcf_chacha_leaf(st, acc, x_lo32 & one32, g_cw, pid, p, rounds)
     return out if is_2d else out.reshape(x.shape[0], p)
 
 
@@ -385,6 +604,7 @@ def spline_gen_jit(
         "index_shift",
         "poly_shift",
         "poly_nbits",
+        "prefix_levels",
     ),
     eager_aes=True,
 )
@@ -405,6 +625,8 @@ def spline_eval_jit(
     W_hi=None,
     poly_shift: int = 0,
     poly_nbits: int = 64,
+    prefix_levels: tuple = (),
+    prefix_tables=None,
 ):
     """Local spline evaluation from the opened `x_hat` (N,) int64.
 
@@ -489,8 +711,22 @@ def spline_eval_jit(
     def _eval_tile(xk_s, rho_s, s_s, cw_s, vcw_s, gcw_s, xh_s):
         cnt = jnp.searchsorted(starts, xk_s, side="right")
         e0 = (b_tab[cnt] * rho_s[:, None, :]).sum(axis=-1)
-        z = (xk_s[None, :] - starts[:, None]) & mask
-        d = vdcf_eval_jit(z, s_s, cw_s, vcw_s, gcw_s, party_id, nbits)
+        if prefix_levels and prefix_tables is not None:
+            d = _vdcf_eval_prefix(
+                xk_s,
+                starts,
+                s_s,
+                cw_s,
+                vcw_s,
+                gcw_s,
+                party_id,
+                nbits,
+                prefix_levels,
+                prefix_tables,
+            )
+        else:
+            z = (xk_s[None, :] - starts[:, None]) & mask
+            d = vdcf_eval_jit(z, s_s, cw_s, vcw_s, gcw_s, party_id, nbits)
         if poly_shift > 0:
             below = (xk_s[None, :] < starts[:, None])[:, :, None, None]
             w_eff = jnp.where(below, w_hi[:, None, :, :], w_lo[:, None, :, :])
@@ -1185,6 +1421,12 @@ def _tables_cached(*args, out_scale: float = 1.0):
     return spline_wrap_tables(offsets, coeffs, poly_nbits)
 
 
+@functools.lru_cache(maxsize=64)
+def _prefix_plan_cached(*args, out_scale: float = 1.0):
+    starts, _, _, nbits, _ = spec_from_args(*args, out_scale=out_scale)
+    return spline_prefix_plan(starts, nbits)
+
+
 def params_from_cfg(fcfg):
     """Spline parameters from a `cfg.functions.<fn>` node (`spline_*` keys)."""
     return {k: getattr(fcfg, f"spline_{k}", None) for k in SPEC_KEYS}
@@ -1322,6 +1564,17 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
         if is_symbolic_mode():
             y = _MetaShare((int(flat.size),), np.int64)
         else:
+            if _use_aes_fss():
+                prefix_levels, prefix_tables = (), None
+            else:
+                prefix_levels, prefix_tables_np = _prefix_plan_cached(
+                    *s_args, out_scale=float(out_scale)
+                )
+                prefix_tables = (
+                    None
+                    if prefix_tables_np is None
+                    else jax.tree.map(jnp.asarray, prefix_tables_np)
+                )
             y = spline_eval_jit(
                 x_hat,
                 rho_sh,
@@ -1339,6 +1592,8 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
                 jnp.asarray(W_hi),
                 poly_shift,
                 poly_nbits,
+                prefix_levels,
+                prefix_tables,
             )
     else:
         raise ValueError(

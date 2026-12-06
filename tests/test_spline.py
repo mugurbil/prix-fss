@@ -2374,5 +2374,260 @@ class TestSplineWorldSize(unittest.TestCase):
                 prix.uninit()
 
 
+def _chacha_prefix_party():
+    """Worker exercising spline_gate under ChaCha12 with static prefix walk."""
+    x_act = np.array([-3.0, -0.5, 0.0, 0.5, 3.0], dtype=np.float32)
+    x_neg = np.array([-8.0, -2.0, -0.5, 0.0], dtype=np.float32)
+    x_pos = np.array([0.05, 0.5, 1.0, 4.0, 32.0], dtype=np.float32)
+    return (
+        np.asarray(prix.array(x_act, src=0).gelu().reconstruct()),
+        np.asarray(prix.array(x_neg, src=0).exp().reconstruct()),
+        np.asarray(prix.array(x_pos, src=0).reciprocal().reconstruct()),
+        np.asarray(prix.array(x_pos, src=0).inv_sqrt().reconstruct()),
+    )
+
+
+class TestSplinePrefixPlan(unittest.TestCase):
+    def test_prefix_plan_bit_exact_parity_and_edges(self):
+        from prix.fss import spline as fss_spline
+
+        rng = np.random.default_rng(2026)
+        with prix.cfg.temp_override({"mpc.fss_prg": "chacha12"}):
+            prix.cfg.load_config("spline")
+            prix.cfg.mpc.fss_prg = "chacha12"
+            f = int(prix.cfg.encoder.precision_bits)
+
+            for fn_name in (
+                "gelu",
+                "exp",
+                "reciprocal",
+                "reciprocal_ge1",
+                "inv_sqrt",
+            ):
+                cfg_key = (
+                    "reciprocal" if fn_name == "reciprocal_ge1" else fn_name
+                )
+                fcfg = getattr(prix.cfg.functions, cfg_key)
+                if fn_name in fss_spline.POWER_GATES:
+                    params = fss_spline.power_params(fn_name, fcfg, f)
+                    target_scale = 0
+                else:
+                    params = fss_spline.params_from_cfg(fcfg)
+                    target_scale = f + int(prix.cfg.encoder.spline_scale_bits)
+                starts, offsets, coeffs, nbits, _ = fss_spline.spline_spec(
+                    fn_name, params, f, target_scale
+                )
+                W, W_lo, W_hi, a_last = fss_spline.spline_wrap_tables(
+                    offsets, coeffs, 64
+                )
+                m = len(starts)
+                p = coeffs.shape[1]
+                levels, tables_np = fss_spline.spline_prefix_plan(starts, nbits)
+                self.assertTrue(levels, f"expected prefix plan for {fn_name}")
+                tables = jax.tree.map(jnp.asarray, tables_np)
+
+                # Confirm prefix plan strictly reduces ChaCha evaluations.
+                v0_lo, rest, _ = tables_np
+                widths = [len(v0_lo)] + [len(st[0]) for st in rest]
+                prev = 0
+                pref_work = 0
+                for lvl, w in zip(levels, widths, strict=True):
+                    pref_work += (lvl - prev) * w
+                    prev = lvl
+                pref_work += (nbits - prev) * m
+                self.assertLess(pref_work, m * nbits, fn_name)
+
+                mask = (1 << nbits) - 1
+                adv = np.concatenate(
+                    [
+                        np.array(
+                            [
+                                0,
+                                1,
+                                mask,
+                                (1 << (nbits - 1)) - 1,
+                                1 << (nbits - 1),
+                            ],
+                            dtype=np.uint64,
+                        ),
+                        starts[: min(m, 16)],
+                        (starts[: min(m, 16)] - np.uint64(1)) & np.uint64(mask),
+                        (starts[: min(m, 16)] + np.uint64(1)) & np.uint64(mask),
+                        rng.integers(0, 1 << nbits, size=32, dtype=np.uint64),
+                    ]
+                )
+                n = len(adv)
+                xh = jnp.asarray(adv.view(np.int64))
+                r = rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+                k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                rho, cw, vcw, gcw = fss_spline.spline_gen_jit(
+                    jnp.asarray(r), jnp.asarray(k0), jnp.asarray(k1), nbits, p
+                )
+                z_sh = rng.integers(
+                    -(1 << 62), 1 << 62, size=rho.shape, dtype=np.int64
+                )
+                rho0 = jnp.asarray(rho) - jnp.asarray(z_sh)
+                rho1 = jnp.asarray(z_sh)
+
+                for pid, (rho_p, k_p) in enumerate(((rho0, k0), (rho1, k1))):
+                    y_naive = fss_spline.spline_eval_jit(
+                        xh,
+                        rho_p,
+                        jnp.asarray(k_p),
+                        cw,
+                        vcw,
+                        gcw,
+                        jnp.asarray(starts),
+                        jnp.asarray(W),
+                        jnp.asarray(a_last),
+                        pid,
+                        nbits,
+                        0,
+                        jnp.asarray(W_lo),
+                        jnp.asarray(W_hi),
+                        0,
+                        64,
+                    )
+                    y_pref = fss_spline.spline_eval_jit(
+                        xh,
+                        rho_p,
+                        jnp.asarray(k_p),
+                        cw,
+                        vcw,
+                        gcw,
+                        jnp.asarray(starts),
+                        jnp.asarray(W),
+                        jnp.asarray(a_last),
+                        pid,
+                        nbits,
+                        0,
+                        jnp.asarray(W_lo),
+                        jnp.asarray(W_hi),
+                        0,
+                        64,
+                        levels,
+                        tables,
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(y_naive),
+                        np.asarray(y_pref),
+                        err_msg=f"{fn_name} party {pid} mismatch",
+                    )
+
+            # Tiled execution (m * k_sub > _EVAL_LANES) with prefix plan on a
+            # new shape so the kernel is retraced with the smaller lane budget.
+            k_sub = n - 1
+            self.assertGreater(m * k_sub, 512)
+            with mock.patch.object(fss_spline, "_EVAL_LANES", 512):
+                y_tiled = fss_spline.spline_eval_jit(
+                    xh[:k_sub],
+                    rho1[:k_sub],
+                    jnp.asarray(k1)[:, :k_sub],
+                    cw[:, :, :k_sub],
+                    vcw[:, :k_sub],
+                    gcw[:k_sub],
+                    jnp.asarray(starts),
+                    jnp.asarray(W),
+                    jnp.asarray(a_last),
+                    1,
+                    nbits,
+                    0,
+                    jnp.asarray(W_lo),
+                    jnp.asarray(W_hi),
+                    0,
+                    64,
+                    levels,
+                    tables,
+                )
+                np.testing.assert_array_equal(
+                    np.asarray(y_naive[:k_sub]), np.asarray(y_tiled)
+                )
+
+            # Edge bit-widths: 64-bit ring (d_bits > 32) and L_last == nbits - 1
+            for nbits, starts_arr, gcost in (
+                (
+                    64,
+                    np.array([0, 1, 2, 5, 11, 15, 1 << 63], dtype=np.uint64),
+                    1.5,
+                ),
+                (12, np.arange(8, dtype=np.uint64), 0.0),
+            ):
+                mask = (1 << nbits) - 1 if nbits < 64 else (1 << 64) - 1
+                levels, tables_np = fss_spline.spline_prefix_plan(
+                    starts_arr, nbits, gather_cost=gcost
+                )
+                self.assertTrue(levels)
+                if nbits == 12:
+                    self.assertEqual(levels[-1], nbits - 1)
+                tables = jax.tree.map(jnp.asarray, tables_np)
+                n = 32
+                xk = np.concatenate(
+                    [
+                        np.array(
+                            [0, 1, mask, 1 << (nbits - 1)], dtype=np.uint64
+                        ),
+                        starts_arr,
+                        rng.integers(
+                            0,
+                            1 << min(nbits, 63),
+                            size=n - 4 - len(starts_arr),
+                            dtype=np.uint64,
+                        ),
+                    ]
+                )
+                if nbits == 64:
+                    xk[-8:] |= np.uint64(1 << 63)
+                r = rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+                k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                _, cw, vcw, gcw = fss_spline.spline_gen_jit(
+                    jnp.asarray(r), jnp.asarray(k0), jnp.asarray(k1), nbits, 3
+                )
+                z = (
+                    jnp.asarray(xk)[None, :] - jnp.asarray(starts_arr)[:, None]
+                ) & jnp.uint64(mask)
+                for pid, k_p in enumerate((k0, k1)):
+                    d_naive = fss_spline.vdcf_eval_jit(
+                        z, jnp.asarray(k_p), cw, vcw, gcw, pid, nbits
+                    )
+                    d_pref = fss_spline._vdcf_eval_prefix(
+                        jnp.asarray(xk),
+                        jnp.asarray(starts_arr),
+                        jnp.asarray(k_p),
+                        cw,
+                        vcw,
+                        gcw,
+                        pid,
+                        nbits,
+                        levels,
+                        tables,
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(d_naive),
+                        np.asarray(d_pref),
+                        err_msg=f"nbits={nbits} party {pid} mismatch",
+                    )
+
+    def test_chacha_online_dealer_spline_gates(self):
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("spline")
+            prix.cfg.mpc.fss_prg = "chacha12"
+            g_out, e_out, r_out, is_out = prix.run(
+                _chacha_prefix_party, world_size=2, timeout=600
+            )
+        x_act = np.array([-3.0, -0.5, 0.0, 0.5, 3.0], dtype=np.float64)
+        x_neg = np.array([-8.0, -2.0, -0.5, 0.0], dtype=np.float64)
+        x_pos = np.array([0.05, 0.5, 1.0, 4.0, 32.0], dtype=np.float64)
+        np.testing.assert_allclose(
+            g_out, 0.5 * x_act * (1.0 + erf(x_act / np.sqrt(2.0))), atol=2e-3
+        )
+        np.testing.assert_allclose(e_out, np.exp(x_neg), atol=1e-3)
+        np.testing.assert_allclose(r_out, 1.0 / x_pos, rtol=1e-4, atol=1e-3)
+        np.testing.assert_allclose(
+            is_out, 1.0 / np.sqrt(x_pos), rtol=1e-4, atol=1e-3
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
