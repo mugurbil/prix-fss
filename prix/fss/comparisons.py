@@ -69,8 +69,12 @@ def _dpf_gen_xla_jit(
             alpha, k0_0, k1_0, nb, tree_steps, _MAX_DPF_GEN_BITS
         )
         s_d01 = jnp.stack([_smask(s0_d, True), _smask(s1_d, True)], axis=1)
-        w01 = jax.lax.optimization_barrier(
-            _chacha_block(s_d01, 0x4641454C, _chacha_rounds())[:4]
+        w01 = _chacha_block(
+            s_d01,
+            0x4641454C,
+            _chacha_rounds(),
+            barrier=True,
+            word_slice=slice(0, 4),
         )
         g_lo = _u64(w01[0], w01[1])
         g_hi = _u64(w01[2], w01[3])
@@ -239,8 +243,12 @@ def dpf_eval_lt_jit(
         acc32 = (lo32 >> one32) & one32
         s_d = _lane_select(lo & _SEED_MASK, st_final[1])
 
-        w = jax.lax.optimization_barrier(
-            _chacha_block(s_d, 0x4641454C, rounds)[:4]
+        w = _chacha_block(
+            s_d,
+            0x4641454C,
+            rounds,
+            barrier=True,
+            word_slice=slice(0, 4),
         )
         cw_lo0, cw_lo1 = _u64_to_u32_pair(cw_all[d, 0])
         cw_hi0, cw_hi1 = _u64_to_u32_pair(cw_all[d, 1])

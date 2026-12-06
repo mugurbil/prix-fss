@@ -114,8 +114,12 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         t32 = lo.astype(jnp.uint32) & one32
         t_mask = zero - t32.astype(jnp.uint64)
         nonce = jnp.uint32(_VCF_BASE_NONCE) + b_i32
-        w = jax.lax.optimization_barrier(
-            _chacha_block(st, nonce, rounds)[: 6 + 2 * p]
+        w = _chacha_block(
+            st,
+            nonce,
+            rounds,
+            barrier=True,
+            word_slice=slice(0, 6 + 2 * p),
         )
         s_child_lo = _u64(w[0], w[1]) & _SEED_MASK
         s_child_hi = _u64(w[2], w[3])
@@ -199,10 +203,12 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
     s_end = _lane_select(st[0] & _SEED_MASK, st[1])
     t_end32 = st[0].astype(jnp.uint32) & one32
     x_0_32 = x_lo32 & one32
-    w_leaf = jax.lax.optimization_barrier(
-        _chacha_block(s_end, jnp.uint32(_VCF_BASE_NONCE) + x_0_32, rounds)[
-            6 : 6 + 2 * p
-        ]
+    w_leaf = _chacha_block(
+        s_end,
+        jnp.uint32(_VCF_BASE_NONCE) + x_0_32,
+        rounds,
+        barrier=True,
+        word_slice=slice(6, 6 + 2 * p),
     )
     v_leaf = jnp.stack(
         [bc(_u64(w_leaf[2 * j], w_leaf[2 * j + 1])) for j in range(p)],

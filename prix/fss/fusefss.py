@@ -57,9 +57,13 @@ _VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (child 0: VCF0, child 1: VCF1)
 def _chacha_vdcf_child(seed, branch, barrier: bool = False):
     """Expand tree seeds `(2, ...)` to `(child_seed, child_t, child_v)`."""
     nonce = jnp.uint32(_VCF_BASE_NONCE) + jnp.asarray(branch, dtype=jnp.uint32)
-    w = _chacha_block(seed, nonce, _chacha_rounds())
-    if barrier:
-        w = jax.lax.optimization_barrier(w[:12])
+    w = _chacha_block(
+        seed,
+        nonce,
+        _chacha_rounds(),
+        barrier=barrier,
+        word_slice=slice(0, 12),
+    )
     s = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
     t = w[4].astype(jnp.uint64) & jnp.uint64(1)
     bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)

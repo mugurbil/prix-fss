@@ -194,36 +194,66 @@ def _rotl32(x, n):
     return (x << jnp.uint32(n)) | (x >> jnp.uint32(32 - n))
 
 
-def _chacha_core(init, rounds: int):
-    """ChaCha block function (RFC 8439 Sec. 2.3) on 16 uint32 state words."""
-    x = list(init)
+def _chacha_core(init, rounds: int, *, looped: bool = False):
+    """ChaCha block function (RFC 8439 Sec. 2.3) on 16 uint32 state words.
 
-    def qr(a, b, c, d):
-        x[a] = x[a] + x[b]
-        x[d] = _rotl32(x[d] ^ x[a], 16)  # noqa: E702
-        x[c] = x[c] + x[d]
-        x[b] = _rotl32(x[b] ^ x[c], 12)  # noqa: E702
-        x[a] = x[a] + x[b]
-        x[d] = _rotl32(x[d] ^ x[a], 8)  # noqa: E702
-        x[c] = x[c] + x[d]
-        x[b] = _rotl32(x[b] ^ x[c], 7)  # noqa: E702
+    When `looped=True`, iterates double-rounds through `jax.lax.fori_loop` so
+    XLA:CPU cannot strip `optimization_barrier` and clone the cipher into
+    every output-word fusion.
+    """
 
-    for _ in range(rounds // 2):
+    def _double_round(state):
+        x = list(state)
+
+        def qr(a, b, c, d):
+            x[a] = x[a] + x[b]
+            x[d] = _rotl32(x[d] ^ x[a], 16)
+            x[c] = x[c] + x[d]
+            x[b] = _rotl32(x[b] ^ x[c], 12)
+            x[a] = x[a] + x[b]
+            x[d] = _rotl32(x[d] ^ x[a], 8)
+            x[c] = x[c] + x[d]
+            x[b] = _rotl32(x[b] ^ x[c], 7)
+
         qr(0, 4, 8, 12)
         qr(1, 5, 9, 13)
         qr(2, 6, 10, 14)
-        qr(3, 7, 11, 15)  # noqa: E702
+        qr(3, 7, 11, 15)
         qr(0, 5, 10, 15)
         qr(1, 6, 11, 12)
         qr(2, 7, 8, 13)
-        qr(3, 4, 9, 14)  # noqa: E702
+        qr(3, 4, 9, 14)
+        return x
+
+    if looped:
+        x = jax.lax.fori_loop(
+            0,
+            rounds // 2,
+            lambda _, st: tuple(_double_round(st)),
+            tuple(init),
+        )
+    else:
+        x = list(init)
+        for _ in range(rounds // 2):
+            x = _double_round(x)
     return [xi + ii for xi, ii in zip(x, init, strict=True)]
 
 
-def _chacha_block(seed, nonce: int, rounds: int):
+def _chacha_block(
+    seed,
+    nonce: int,
+    rounds: int,
+    *,
+    barrier: bool = False,
+    word_slice: slice | None = None,
+):
     """Evaluates one ChaCha block keyed by 128-bit seeds `seed`.
 
-    Returns the 16 output words (uint32 arrays of shape `seed.shape[1:]`).
+    Returns the 16 output words (or `word_slice` thereof) as uint32 arrays of
+    shape `seed.shape[1:]`. When `barrier=True`, prevents XLA from cloning the
+    cipher into each consumer fusion: on CPU this uses a `fori_loop` over
+    double-rounds (since XLA:CPU strips `optimization_barrier` before
+    elementwise fusion); on GPU/TPU it uses `jax.lax.optimization_barrier`.
     """
     lo, hi = seed[0] & _SEED_MASK, seed[1]
     k = [
@@ -239,7 +269,13 @@ def _chacha_block(seed, nonce: int, rounds: int):
         + k
         + [z, z + jnp.asarray(nonce, dtype=jnp.uint32), z, z]
     )
-    return _chacha_core(init, rounds)
+    looped = barrier and jax.default_backend() == "cpu"
+    w = _chacha_core(init, rounds, looped=looped)
+    if word_slice is not None:
+        w = w[word_slice]
+    if barrier and not looped:
+        w = jax.lax.optimization_barrier(w)
+    return w
 
 
 def _u64(w_lo, w_hi):
@@ -280,14 +316,9 @@ def _is_lane0(a):
 
 def _chacha_prg4(seed, barrier: bool = False):
     """Returns `(sL, tL, vL, sR, tR, vR)` from one ChaCha block."""
-    w = _chacha_block(seed, 0x50524734, _chacha_rounds())  # nonce "PRG4"
-    if barrier:
-        # Materialize the 16 words once when consumers slice across stacked
-        # parties/branches or stack multiple payload words; otherwise XLA
-        # re-computes the cipher inside every consumer fusion (~100-300x
-        # slower). Single-output eval loops (e.g. `dpf_eval_lt_jit`) stay
-        # ~4x faster without the barrier.
-        w = jax.lax.optimization_barrier(w)
+    w = _chacha_block(
+        seed, 0x50524734, _chacha_rounds(), barrier=barrier
+    )  # nonce "PRG4"
     sL = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
     sR = _lane_select(_u64(w[4], w[5]) & _SEED_MASK, _u64(w[6], w[7]))
     tL = (w[8] & jnp.uint32(1)).astype(jnp.uint64)

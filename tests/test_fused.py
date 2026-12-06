@@ -106,6 +106,66 @@ class TestFusedKernelsInterop(unittest.TestCase):
         # CrypTen's 8-term Taylor GeLU diverges for |x| > ~3; stay in range.
         self._check("crypten", scale=2.0)
 
+    def test_chacha_cpu_barrier_parity_and_no_duplication(self):
+        import jax
+        import jax.numpy as jnp
+
+        from prix.fss.primitives import _chacha_core
+        from prix.fss.truncation import _dcf_gen_arith_xla_jit
+
+        rng = np.random.default_rng(42)
+        init = [
+            jnp.asarray(rng.integers(0, 2**32, size=(2, 32), dtype=np.uint32))
+            for _ in range(16)
+        ]
+        for rounds in (12, 20):
+            unrolled = _chacha_core(init, rounds, looped=False)
+            looped = _chacha_core(init, rounds, looped=True)
+            for idx, (u_w, l_w) in enumerate(
+                zip(unrolled, looped, strict=True)
+            ):
+                np.testing.assert_array_equal(
+                    np.asarray(l_w),
+                    np.asarray(u_w),
+                    err_msg=f"ChaCha{rounds} word {idx} mismatch",
+                )
+
+        if jax.default_backend() == "cpu":
+            with prix.cfg.temp_override(
+                {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
+            ):
+                a = jnp.zeros((64,), dtype=jnp.uint64)
+                k0 = jnp.zeros((2, 64), dtype=jnp.uint64)
+                k1 = jnp.zeros((2, 64), dtype=jnp.uint64)
+                compiled = (
+                    jax.jit(_dcf_gen_arith_xla_jit.__wrapped__)
+                    .lower(a, k0, k1, np.int32(64))
+                    .compile()
+                )
+                opt_hlo = compiled.as_text()
+                self.assertLess(
+                    opt_hlo.count("shift-left("),
+                    200,
+                    "XLA:CPU cloned ChaCha rounds across barrier consumers",
+                )
+
+    def test_chacha12_online_dealer_modes(self):
+        ref = _reference(3.0)
+        for mode in (None, "sigma"):
+            with prix.cfg.temp_override(
+                {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
+            ):
+                got = prix.run(
+                    _ops, ("0", "0"), 3.0, world_size=2, mode=mode, device="cpu"
+                )
+            for k, v in got.items():
+                err = float(np.abs(v - ref[k]).max())
+                self.assertLessEqual(
+                    err,
+                    _TOL[k] + 1e-9,
+                    f"chacha12 mode={mode} op={k}: max err {err}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
