@@ -522,7 +522,8 @@ Putting all nine families on one substrate clarifies the systems trade-offs imme
 \subsection{Cross-Hardware Backends and XLA Compilation Caching}
 \label{sec:eval_hardware}
 Table~\ref{tab:hardware} evaluates PriX's bit-exact $\Zring$ ring matrix multiplications (against \texttt{float32} plaintext) and end-to-end 2PC Transformer block latency across hardware backends, including heterogeneous multi-party sessions (e.g.\ \texttt{[device, "cpu"]}) where parties automatically negotiate compatible \texttt{chacha12} streams.
-Figure~\ref{fig:systems}(b) (and Table~\ref{tab:compile} in Appendix~\ref{app:tables}) measures cold XLA compilation against persistent compilation caching (\texttt{\textasciitilde/.cache/prix/jax}) across presets and sequence lengths, showing how cached XLA artifacts eliminate repeated compilation latency across subsequent invocations.
+Figure~\ref{fig:systems}(b) compares inline BERT-base ($L = 128$) block latency across all nine built-in presets on CPU (\texttt{f64} limbs, AES-NI) vs.\ Google TPU (\texttt{int8} MXU limbs, ChaCha12): TPU accelerates matmul- and vector-heavy presets (including \texttt{fusefss}, \texttt{poly}, \texttt{grotto}, \texttt{shaft}, \texttt{crypten}, and \texttt{curl}), while DPF-tree-heavy \texttt{wave} and \texttt{sigma} remain faster under CPU AES-NI.
+Figures~\ref{fig:systems}(c,d) (and Table~\ref{tab:compile} in Appendix~\ref{app:tables}) measure cold XLA compilation against persistent compilation caching (\texttt{\textasciitilde/.cache/prix/jax}) across presets and sequence lengths on both CPU and TPU, where cached XLA artifacts cut TPU startup latency by \res{CompileTpuSigmaBertBaseOneSixSpeedupX}$\times$--\res{CompileTpuStepBertBaseSpeedupX}$\times$ (vs.\ \res{CompileCpuSigmaBertBaseSpeedupX}$\times$--\res{CompileCpuStepBertBaseOneSixSpeedupX}$\times$ on CPU).
 
 \begin{table}[t]
 \centering
@@ -534,7 +535,7 @@ Figure~\ref{fig:systems}(b) (and Table~\ref{tab:compile} in Appendix~\ref{app:ta
 \begin{figure}[t]
 \centering
 \resfig{0.98\textwidth}{fig_prix_systems}
-\caption{End-to-end systems overheads on CPU: (a)~non-colluding dealer pipeline per BERT-base block ($L = 128$, one-time 57~MB masked-weight setup omitted), showing dealer generation, TCP bundle transfer, and online execution annotated with total latency and shipped bundle size; (b)~cold XLA compilation vs.\ persistent cache startup (\texttt{\textasciitilde/.cache/prix/jax}) and steady-state block latency.}
+\caption{End-to-end systems and cross-hardware overheads on BERT-base: (a)~non-colluding dealer pipeline on CPU ($L = 128$, one-time 57~MB masked-weight setup omitted), showing dealer generation, TCP bundle transfer, and online execution annotated with total latency and shipped bundle size; (b)~CPU (\texttt{f64}, AES-NI) vs.\ TPU (\texttt{int8} MXU, ChaCha12) inline block latency across PriX's nine built-in presets, ordered fastest-first on TPU; (c,~d)~cold XLA compilation vs.\ persistent cache startup (\texttt{\textasciitilde/.cache/prix/jax}) and steady-state block latency on CPU and TPU.}
 \label{fig:systems}
 \end{figure}
 

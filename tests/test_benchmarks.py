@@ -5758,7 +5758,7 @@ def test_pareto_sweep_variants_are_valid():
 
 
 def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
-    """Figure 5 renders 1x2 (CPU-only) and 2x2 (CPU+GPU), legend only."""
+    """Figure 5 combines FSS+non-FSS sweeps, pairing TPU or GPU when present."""
     sys.path.insert(0, BENCH)
     import matplotlib.pyplot as plt
     import plot_paper
@@ -5786,9 +5786,23 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
         "curl@+1": _entry(2.4, 5.3e-4),
     }
     cpu_modes = {
+        "spline": _entry(1.77, 2.7e-4),
+        "grotto": _entry(2.46, 8.6e-5),
+        "fusefss": _entry(8.46, 2.8e-4),
+        "sigma": _entry(2.54, 1.2e-3),
+        "wave": _entry(2.59, 1.7e-4),
+        "step": _entry(2.33, 1.9e-4),
+        "curl": _entry(1.93, 1.2e-3),
         "shaft": _entry(5.4, 1.1e-3),
         "poly": _entry(4.8, 1.5e-3),
         "crypten": _entry(6.3, 1.4e-3),
+    }
+    tpu_modes = {
+        k: _entry(
+            v["models"]["bert_base"]["block_time_s"] * 0.8,
+            v["models"]["bert_base"]["mae"],
+        )
+        for k, v in cpu_modes.items()
     }
     gpu_pareto = {
         k: _entry(
@@ -5806,6 +5820,7 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
                 online=True,
             )
             for k, v in cpu_modes.items()
+            if k in ("shaft", "poly", "crypten")
         }
     )
 
@@ -5817,7 +5832,7 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
 
     monkeypatch.setattr(plot_paper, "_save", _capture)
 
-    # 1) CPU-only -> 1x2 layout, all 5 FSS + all 5 non-FSS, no text labels.
+    # 1) CPU-only -> 1x1 combined 10-preset panel with figure legend.
     files_cpu = {
         "fss_pareto_cpu.json": cpu_pareto,
         "fss_modes_cpu.json": cpu_modes,
@@ -5828,43 +5843,60 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     assert plot_paper.plot_fig_pareto() is True
     name, fig = saved[-1]
     assert name == "fig_pareto.pdf"
-    assert len(fig.axes) == 2
+    assert len(fig.axes) == 1
     assert not any(ax.texts for ax in fig.axes)
-    fss_labels = [t.get_text() for t in fig.axes[0].get_legend().get_texts()]
-    nonfss_labels = [t.get_text() for t in fig.axes[1].get_legend().get_texts()]
-    assert fss_labels == ["SplineX", "Grotto", "FuseFSS", "SIGMA", "Wave"]
-    assert nonfss_labels == ["PriX Step", "Curl", "SHAFT", "Poly", "CrypTen"]
-    assert "SplineX" not in nonfss_labels
+    all_labels = [t.get_text() for t in fig.legends[0].get_texts()]
+    assert all_labels == [
+        "SplineX",
+        "Grotto",
+        "FuseFSS",
+        "SIGMA",
+        "Wave",
+        "PriX Step",
+        "Curl",
+        "SHAFT",
+        "Poly",
+        "CrypTen",
+    ]
     plt.close(fig)
 
     assert plot_paper.plot_fig_prix_pareto() is True
     pname, pfig = saved[-1]
     assert pname == "fig_prix_pareto.pdf"
-    pfss_labels = [t.get_text() for t in pfig.axes[0].get_legend().get_texts()]
-    assert pfss_labels == ["Grotto", "FuseFSS", "SIGMA", "Wave"]
-    assert "SplineX" not in pfss_labels
+    assert len(pfig.axes) == 1
+    pall_labels = [t.get_text() for t in pfig.legends[0].get_texts()]
+    assert "SplineX" not in pall_labels
+    assert len(pall_labels) == 9
     plt.close(pfig)
 
-    # 2) CPU + GPU -> 2x2 layout (CPU left, GPU online right).
+    # 2) CPU + TPU modes -> 1x2 layout (combined CPU sweep + CPU vs TPU bars).
+    files_tpu = dict(files_cpu, **{"fss_modes_tpu.json": tpu_modes})
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_tpu.get(name)
+    )
+    assert plot_paper.plot_fig_pareto() is True
+    _, fig_tpu = saved[-1]
+    assert len(fig_tpu.axes) == 2
+    assert "TPU" in fig_tpu.axes[1].get_title(loc="left")
+    assert len(fig_tpu.axes[1].get_yticklabels()) == 10
+    plt.close(fig_tpu)
+
+    # 3) CPU + GPU -> 1x2 combined layout (CPU left, GPU online right).
     files_both = dict(files_cpu, **{"fss_pareto_gpu_online.json": gpu_pareto})
     monkeypatch.setattr(
         plot_paper, "load_json", lambda name: files_both.get(name)
     )
     assert plot_paper.plot_fig_pareto() is True
     _, fig2 = saved[-1]
-    assert len(fig2.axes) == 4
+    assert len(fig2.axes) == 2
     assert not any(ax.texts for ax in fig2.axes)
-    assert fig2.axes[2].get_xlabel() == "CPU time per block (s)"
-    assert fig2.axes[3].get_xlabel() == "GPU online time per block (s)"
-    nonfss_labels2 = [
-        t.get_text() for t in fig2.axes[3].get_legend().get_texts()
-    ]
-    assert nonfss_labels2 == ["PriX Step", "Curl", "SHAFT", "Poly", "CrypTen"]
+    assert fig2.axes[0].get_xlabel() == "CPU time per block (s)"
+    assert fig2.axes[1].get_xlabel() == "GPU online time per block (s)"
+    assert len(fig2.legends[0].get_texts()) == 10
     plt.close(fig2)
 
-    # 3) With real_weights_pareto_cpu.json, fig_prix_pareto combines all 9
-    # PriX presets across (a) synthetic BERT-base and (b) real Qwen3-0.6B L6,
-    # while fig_pareto keeps its 2x2 FSS / non-FSS split.
+    # 4) With real_weights_pareto_cpu.json, fig_prix_pareto combines all 9
+    # PriX presets across (a) synthetic BERT-base and (b) real Qwen3-0.6B L6.
     rw_pareto = {
         "qwen3_06b": {
             "6": {
@@ -5915,7 +5947,7 @@ def test_plot_fig_pareto_cpu_and_gpu_layouts(tmp_path, monkeypatch):
 
     assert plot_paper.plot_fig_pareto() is True
     _, fig3 = saved[-1]
-    assert len(fig3.axes) == 4
+    assert len(fig3.axes) == 2
     plt.close(fig3)
 
 
@@ -6020,6 +6052,55 @@ def test_plot_fig_prix_systems_and_throughput(tmp_path, monkeypatch):
     assert sname == "fig_prix_systems.pdf"
     assert len(sfig.axes) == 2
     plt.close(sfig)
+
+    # With compile_tpu.json + fss_modes_{cpu,tpu}.json -> 2x2 (9 presets).
+    comp_tpu = {
+        "runs": {
+            "step/bert_base": {
+                "cold_s": 762.2,
+                "warm_cache_s": 34.4,
+                "steady_s": 2.5,
+                "cache_speedup_x": 22.2,
+                "cache_mb": 417.6,
+            },
+            "sigma/bert_base": {
+                "cold_s": 436.4,
+                "warm_cache_s": 59.7,
+                "steady_s": 3.3,
+                "cache_speedup_x": 7.3,
+                "cache_mb": 202.4,
+            },
+        }
+    }
+    modes_cpu = {
+        k: {"models": {"bert_base": {"block_time_s": 2.0 + 0.3 * i}}}
+        for i, (k, *_) in enumerate(plot_paper.PRESETS)
+    }
+    modes_tpu = {
+        k: {"models": {"bert_base": {"block_time_s": 1.5 + 0.25 * i}}}
+        for i, (k, *_) in enumerate(plot_paper.PRESETS)
+    }
+    files_tpu = dict(
+        files,
+        **{
+            "compile_tpu.json": comp_tpu,
+            "fss_modes_cpu.json": modes_cpu,
+            "fss_modes_tpu.json": modes_tpu,
+        },
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_tpu.get(name)
+    )
+    assert plot_paper.plot_fig_prix_systems() is True
+    _, sfig_tpu = saved[-1]
+    assert len(sfig_tpu.axes) == 4
+    assert "TPU" in sfig_tpu.axes[1].get_title(loc="left")
+    assert "TPU" in sfig_tpu.axes[3].get_title(loc="left")
+    assert len(sfig_tpu.axes[1].get_yticklabels()) == 9
+    assert "SplineX" not in [
+        t.get_text() for t in sfig_tpu.axes[1].get_yticklabels()
+    ]
+    plt.close(sfig_tpu)
 
     assert plot_paper.plot_fig_prix_throughput() is True
     tname, tfig = saved[-1]

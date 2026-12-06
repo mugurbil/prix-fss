@@ -43,6 +43,7 @@ import matplotlib
 matplotlib.use("Agg")
 from matplotlib.colors import LinearSegmentedColormap
 from matplotlib.colors import LogNorm
+import matplotlib.patches
 import matplotlib.pyplot as plt
 import matplotlib.ticker
 import numpy as np
@@ -1493,16 +1494,120 @@ def _draw_pareto_panel(ax, keys, curves, style):
     ax.tick_params(labelsize=7)
 
 
+def _load_cpu_tpu_pairs(keys):
+    """Load paired `(tpu_s, cpu_s, k, lab, col)` BERT-base block timings."""
+    cpu = load_json("fss_modes_cpu.json")
+    tpu = load_json("fss_modes_tpu.json")
+    if not (cpu and tpu):
+        return None
+    meta = {k: (lab, col) for k, lab, col, _, _ in PRESETS}
+    pairs = []
+    for k in keys:
+        cm = (cpu.get(k) or {}).get("models", {}).get("bert_base")
+        tm = (tpu.get(k) or {}).get("models", {}).get("bert_base")
+        if not (cm and tm):
+            continue
+        cs = cm.get("block_time_s")
+        ts = tm.get("block_time_s")
+        if cs and ts and cs > 0 and ts > 0:
+            lab, col = meta[k]
+            pairs.append((float(ts), float(cs), k, lab, col))
+    if len(pairs) < 3:
+        return None
+    pairs.sort(key=lambda it: it[0])
+    return pairs
+
+
+def _draw_cpu_vs_tpu_bars(ax, pairs, title, bold_key=None):
+    """Draw paired horizontal CPU vs TPU block-time bars (fastest TPU first)."""
+    y = np.arange(len(pairs))
+    h = 0.36
+    cpu_v = np.array([it[1] for it in pairs])
+    tpu_v = np.array([it[0] for it in pairs])
+    cols = [it[4] for it in pairs]
+
+    ax.barh(
+        y - h / 2,
+        cpu_v,
+        height=h,
+        color="#c2c6ce",
+        edgecolor="white",
+        linewidth=0.4,
+        label="CPU (f64, AES-NI)",
+        zorder=3,
+    )
+    ax.barh(
+        y + h / 2,
+        tpu_v,
+        height=h,
+        color=cols,
+        edgecolor="white",
+        linewidth=0.4,
+        zorder=3,
+    )
+    max_v = float(max(cpu_v.max(), tpu_v.max()))
+    for idx, (ts, cs, k, _lab, _col) in enumerate(pairs):
+        ratio = cs / ts
+        is_bold = bold_key is not None and k == bold_key
+        ax.text(
+            max(cs, ts) + max_v * 0.025,
+            idx,
+            f"{ts:.2f}s ({ratio:.1f}\u00d7)",
+            va="center",
+            ha="left",
+            fontsize=6.5,
+            color=INK,
+            fontweight="bold" if is_bold else "normal",
+        )
+    ax.set_yticks(y)
+    ax.set_yticklabels([it[3] for it in pairs], fontsize=7.2)
+    if bold_key is not None:
+        for tick, (_, _, k, _, _) in zip(
+            ax.get_yticklabels(), pairs, strict=True
+        ):
+            if k == bold_key:
+                tick.set_fontweight("bold")
+    ax.invert_yaxis()
+    ax.set_xlim(0, max_v * 1.52)
+    ax.xaxis.set_major_locator(
+        matplotlib.ticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
+    )
+    ax.tick_params(axis="x", labelsize=7.4)
+    ax.set_xlabel("Time per block (s, inline)", fontsize=8.0)
+    ax.set_title(title, fontsize=8.5, fontweight="bold", loc="left")
+    _style(ax)
+    ax.grid(False, axis="y")
+    leg_handles = [
+        matplotlib.patches.Patch(
+            facecolor="#c2c6ce", edgecolor="white", label="CPU (AES-NI)"
+        ),
+        matplotlib.patches.Patch(
+            facecolor="#555555",
+            edgecolor="white",
+            label="TPU (colored)",
+        ),
+    ]
+    ax.legend(
+        handles=leg_handles,
+        loc="upper right",
+        fontsize=6.3,
+        frameon=True,
+        facecolor="white",
+        framealpha=0.92,
+        edgecolor="none",
+        borderpad=0.25,
+        handlelength=1.2,
+    )
+
+
 def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
     """Block MAE vs block time along each preset's resolution sweep (BERT-base).
 
-    Rows (or side-by-side panels when only one hardware backend is available):
-    FSS presets (optionally including SplineX) and all five non-FSS presets.
-    Table/piece-based presets trace their 2^r resolution sweeps
-    (`benchmarks/variants_sweep.py`) with large filled markers at defaults;
-    fixed-polynomial and iterative non-FSS presets (`shaft`, `poly`,
-    `crypten`) appear as single filled markers at their defaults. Columns
-    compare CPU and GPU time per block.
+    Combines FSS and non-FSS presets onto one resolution-sweep axis (matching
+    `fig_prix_pareto.pdf`). When GPU sweep results exist, renders side-by-side
+    CPU and GPU sweeps; when TPU block timings (`fss_modes_tpu.json`) exist,
+    pairs the combined CPU sweep with a CPU-vs.-TPU default block-time panel;
+    otherwise renders a single combined CPU panel.
     """
     cpu = _load_pareto_backend(
         "fss_pareto_cpu.json", "fss_modes_cpu.json", "CPU"
@@ -1521,70 +1626,113 @@ def _plot_pareto(include_spline=True, filename="fig_pareto.pdf"):
         if include_spline
         else tuple(k for k in PARETO_FSS if k != "spline")
     )
-    groups = (
-        ("FSS presets", fss_keys),
-        ("Non-FSS presets", PARETO_NONFSS),
-    )
+    all_keys = fss_keys + PARETO_NONFSS
+    bold_key = "spline" if include_spline else None
+
     if len(backends) == 2:
         fig, axes = plt.subplots(
+            1,
             2,
-            2,
-            figsize=(7.1, 4.6),
+            figsize=(7.2, 2.85),
             dpi=300,
-            sharex="col",
-            sharey="row",
+            sharey=True,
             squeeze=False,
         )
-        tags = (("(a)", "(b)"), ("(c)", "(d)"))
-        for r, (row_lbl, keys) in enumerate(groups):
-            for c, (hw_lbl, xlbl, curves) in enumerate(backends):
-                ax = axes[r, c]
-                _draw_pareto_panel(ax, keys, curves, style)
-                ax.set_title(
-                    f"{tags[r][c]} {row_lbl} ({hw_lbl})", fontsize=8, loc="left"
-                )
-                if r == 1:
-                    ax.set_xlabel(xlbl, fontsize=8)
-                if c == 0:
-                    ax.set_ylabel("Block MAE", fontsize=8)
-            handles, labels = axes[r, 0].get_legend_handles_labels()
-            if handles:
-                axes[r, 1].legend(
-                    handles,
-                    labels,
-                    fontsize=6.5,
-                    frameon=True,
-                    facecolor="white",
-                    framealpha=0.85,
-                    edgecolor="none",
-                    loc="lower right" if r == 1 else "upper right",
-                )
+        axes_row = axes[0]
+        tags = ("(a)", "(b)")
+        for c, (hw_lbl, xlbl, curves) in enumerate(backends):
+            ax = axes_row[c]
+            _draw_pareto_panel(ax, all_keys, curves, style)
+            ax.set_title(
+                f"{tags[c]} Resolution sweeps ({hw_lbl})",
+                fontsize=8.5,
+                fontweight="bold",
+                loc="left",
+            )
+            ax.set_xlabel(xlbl, fontsize=8.0)
+            if c == 0:
+                ax.set_ylabel("Block MAE", fontsize=8.0)
+        handles, labels = axes_row[0].get_legend_handles_labels()
+        fig.legend(
+            handles,
+            labels,
+            loc="upper center",
+            bbox_to_anchor=(0.5, 0.995),
+            ncol=5,
+            frameon=False,
+            fontsize=7.4,
+            columnspacing=0.95,
+            handletextpad=0.35,
+        )
+        fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.1)
     else:
         hw_lbl, xlbl, curves = backends[0]
-        fig, axes = plt.subplots(
-            1, 2, figsize=(7.1, 2.75), dpi=300, sharey=True, squeeze=False
-        )
-        tags = ("(a)", "(b)")
-        for c, (grp_lbl, keys) in enumerate(groups):
-            ax = axes[0, c]
-            _draw_pareto_panel(ax, keys, curves, style)
-            ax.set_title(f"{tags[c]} {grp_lbl}", fontsize=8.5, loc="left")
-            ax.set_xlabel(xlbl, fontsize=8)
-            if c == 0:
-                ax.set_ylabel("Block MAE", fontsize=8)
-            handles, labels = ax.get_legend_handles_labels()
-            if handles:
-                ax.legend(
-                    handles,
-                    labels,
-                    fontsize=6.8,
-                    frameon=True,
-                    facecolor="white",
-                    framealpha=0.85,
-                    edgecolor="none",
-                    loc="lower right" if c == 1 else "upper right",
-                )
-    fig.tight_layout()
+        tpu_pairs = _load_cpu_tpu_pairs(all_keys)
+        if tpu_pairs:
+            fig, axes = plt.subplots(
+                1,
+                2,
+                figsize=(7.2, 3.05),
+                dpi=300,
+                gridspec_kw={"width_ratios": [1.08, 1.0]},
+                squeeze=False,
+            )
+            ax0, ax1 = axes[0]
+            _draw_pareto_panel(ax0, all_keys, curves, style)
+            ax0.set_title(
+                f"(a) Resolution sweeps ({hw_lbl})",
+                fontsize=8.5,
+                fontweight="bold",
+                loc="left",
+            )
+            ax0.set_xlabel(xlbl, fontsize=8.0)
+            ax0.set_ylabel("Block MAE", fontsize=8.0)
+            _draw_cpu_vs_tpu_bars(
+                ax1,
+                tpu_pairs,
+                "(b) CPU vs. TPU block time",
+                bold_key=bold_key,
+            )
+            handles, labels = ax0.get_legend_handles_labels()
+            fig.legend(
+                handles,
+                labels,
+                loc="upper center",
+                bbox_to_anchor=(0.5, 0.995),
+                ncol=5,
+                frameon=False,
+                fontsize=7.4,
+                columnspacing=0.95,
+                handletextpad=0.35,
+            )
+            fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.2)
+        else:
+            fig, axes = plt.subplots(
+                1, 1, figsize=(4.8, 3.05), dpi=300, squeeze=False
+            )
+            ax0 = axes[0, 0]
+            _draw_pareto_panel(ax0, all_keys, curves, style)
+            ax0.set_title(
+                f"Resolution sweeps ({hw_lbl})",
+                fontsize=8.5,
+                fontweight="bold",
+                loc="left",
+            )
+            ax0.set_xlabel(xlbl, fontsize=8.0)
+            ax0.set_ylabel("Block MAE", fontsize=8.0)
+            handles, labels = ax0.get_legend_handles_labels()
+            fig.legend(
+                handles,
+                labels,
+                loc="upper center",
+                bbox_to_anchor=(0.5, 0.995),
+                ncol=5,
+                frameon=False,
+                fontsize=7.0,
+                columnspacing=0.75,
+                handletextpad=0.3,
+            )
+            fig.tight_layout(rect=[0, 0, 1, 0.84])
     _save(fig, filename)
     return True
 
@@ -2120,8 +2268,72 @@ def plot_fig_prix_trunc_prob():
     )
 
 
+def _draw_compile_panel(ax, c_rows, title, show_legend=True):
+    """Draw cold compile vs cached startup vs steady-state bars."""
+    y1 = np.arange(len(c_rows))
+    cold_v = np.array([float(r["cold_s"]) for _, r in c_rows])
+    warm_v = np.array([float(r["warm_cache_s"]) for _, r in c_rows])
+    stdy_v = np.array([float(r["steady_s"]) for _, r in c_rows])
+    h1 = 0.25
+    ax.barh(
+        y1 - h1,
+        cold_v,
+        height=h1,
+        color="#e15759",
+        edgecolor="white",
+        label="Cold compile",
+    )
+    ax.barh(
+        y1,
+        warm_v,
+        height=h1,
+        color="#4e79a7",
+        edgecolor="white",
+        label="Cached start",
+    )
+    ax.barh(
+        y1 + h1,
+        stdy_v,
+        height=h1,
+        color="#59a14f",
+        edgecolor="white",
+        label="Steady block",
+    )
+    max_t1 = float(cold_v.max())
+    for idx, (_lab, r) in enumerate(c_rows):
+        sp_x = float(r.get("cache_speedup_x", 0.0))
+        cmb = float(r.get("cache_mb", 0.0))
+        mb_str = f"{cmb:.0f} MB" if cmb >= 100.0 else f"{cmb:.1f} MB"
+        ax.text(
+            float(r["warm_cache_s"]) + max_t1 * 0.02,
+            idx + 0.02,
+            f"{sp_x:.1f}\u00d7 ({mb_str})",
+            va="center",
+            ha="left",
+            fontsize=6.6,
+            color="#2b4c70",
+        )
+    ax.set_yticks(y1)
+    ax.set_yticklabels([lab for lab, _ in c_rows], fontsize=7.6)
+    ax.invert_yaxis()
+    ax.set_xlim(0, max_t1 * 1.18)
+    ax.set_xlabel("Time (s)", fontsize=8.2)
+    ax.set_title(title, fontsize=8.4, fontweight="bold", loc="left")
+    _style(ax)
+    ax.grid(False, axis="y")
+    if show_legend:
+        ax.legend(
+            loc="lower right",
+            fontsize=6.8,
+            frameon=True,
+            facecolor="white",
+            framealpha=0.88,
+            edgecolor="none",
+        )
+
+
 def plot_fig_prix_systems():
-    """2-panel systems breakdown: dealer pipeline + XLA compile cache."""
+    """Systems breakdown: dealer pipeline, CPU vs TPU blocks, XLA cache."""
     dealer = load_json("dealer_cpu.json")
     comp = load_json("compile_cpu.json")
     if not dealer or not comp:
@@ -2154,142 +2366,129 @@ def plot_fig_prix_systems():
     if not d_rows or not c_rows:
         return False
 
-    fig, (ax0, ax1) = plt.subplots(
-        1,
-        2,
-        figsize=(7.2, 2.35),
-        dpi=300,
-        gridspec_kw={"width_ratios": [1.05, 1.0]},
-    )
+    comp_tpu = load_json("compile_tpu.json")
+    tpu_runs = (comp_tpu or {}).get("runs") or {}
+    c_tpu_rows = [
+        (lab, tpu_runs[k])
+        for k, lab in c_order
+        if isinstance(tpu_runs.get(k), dict)
+    ]
+    prix_keys = tuple(k for k, *_ in PRESETS_NO_SPLINE)
+    tpu_pairs = _load_cpu_tpu_pairs(prix_keys)
 
-    # Panel (a): Dealer pipeline stacked horizontal bars
-    y0 = np.arange(len(d_rows))
-    gen_v = np.array([float(r["gen_s"]) for _, r in d_rows])
-    rcv_v = np.array([float(r["recv_s"]) for _, r in d_rows])
-    on_v = np.array([float(r["online_s"]) for _, r in d_rows])
-    h0 = 0.54
-    ax0.barh(
-        y0, gen_v, height=h0, color="#4e79a7", edgecolor="white", label="Gen."
-    )
-    ax0.barh(
-        y0,
-        rcv_v,
-        left=gen_v,
-        height=h0,
-        color="#f28e2b",
-        edgecolor="white",
-        label="Transfer",
-    )
-    ax0.barh(
-        y0,
-        on_v,
-        left=gen_v + rcv_v,
-        height=h0,
-        color="#59a14f",
-        edgecolor="white",
-        label="Online",
-    )
-    tots = gen_v + rcv_v + on_v
-    max_t0 = float(tots.max())
-    for idx, ((_lab, r), tot) in enumerate(zip(d_rows, tots, strict=True)):
-        mb = float(r.get("bundle_mb_1p", 0.0))
-        ax0.text(
-            tot + max_t0 * 0.025,
-            idx,
-            f"{tot:.1f}s ({mb / 1000:.2f} GB)",
-            va="center",
-            ha="left",
+    def _draw_dealer(ax, title):
+        y0 = np.arange(len(d_rows))
+        gen_v = np.array([float(r["gen_s"]) for _, r in d_rows])
+        rcv_v = np.array([float(r["recv_s"]) for _, r in d_rows])
+        on_v = np.array([float(r["online_s"]) for _, r in d_rows])
+        h0 = 0.54
+        ax.barh(
+            y0,
+            gen_v,
+            height=h0,
+            color="#4e79a7",
+            edgecolor="white",
+            label="Gen.",
+        )
+        ax.barh(
+            y0,
+            rcv_v,
+            left=gen_v,
+            height=h0,
+            color="#f28e2b",
+            edgecolor="white",
+            label="Transfer",
+        )
+        ax.barh(
+            y0,
+            on_v,
+            left=gen_v + rcv_v,
+            height=h0,
+            color="#59a14f",
+            edgecolor="white",
+            label="Online",
+        )
+        tots = gen_v + rcv_v + on_v
+        max_t0 = float(tots.max())
+        for idx, ((_lab, r), tot) in enumerate(zip(d_rows, tots, strict=True)):
+            mb = float(r.get("bundle_mb_1p", 0.0))
+            ax.text(
+                tot + max_t0 * 0.025,
+                idx,
+                f"{tot:.1f}s ({mb / 1000:.2f} GB)",
+                va="center",
+                ha="left",
+                fontsize=6.8,
+                color=INK,
+            )
+        ax.set_yticks(y0)
+        ax.set_yticklabels([lab for lab, _ in d_rows], fontsize=7.8)
+        ax.invert_yaxis()
+        ax.set_xlim(0, max_t0 * 1.50)
+        ax.set_xlabel("Time per block (s)", fontsize=8.2)
+        ax.set_title(title, fontsize=8.5, fontweight="bold", loc="left")
+        _style(ax)
+        ax.grid(False, axis="y")
+        ax.legend(
+            loc="upper right",
             fontsize=6.8,
-            color=INK,
+            frameon=True,
+            facecolor="white",
+            framealpha=0.88,
+            edgecolor="none",
         )
-    ax0.set_yticks(y0)
-    ax0.set_yticklabels([lab for lab, _ in d_rows], fontsize=7.8)
-    ax0.invert_yaxis()
-    ax0.set_xlim(0, max_t0 * 1.50)
-    ax0.set_xlabel("Time per block (s)", fontsize=8.2)
-    ax0.set_title(
-        "(a) Dealer pipeline (BERT-base, L=128)",
-        fontsize=8.5,
-        fontweight="bold",
-        loc="left",
-    )
-    _style(ax0)
-    ax0.grid(False, axis="y")
-    ax0.legend(
-        loc="upper right",
-        fontsize=6.8,
-        frameon=True,
-        facecolor="white",
-        framealpha=0.88,
-        edgecolor="none",
-    )
 
-    # Panel (b): Cold compile vs cached startup vs steady state
-    y1 = np.arange(len(c_rows))
-    cold_v = np.array([float(r["cold_s"]) for _, r in c_rows])
-    warm_v = np.array([float(r["warm_cache_s"]) for _, r in c_rows])
-    stdy_v = np.array([float(r["steady_s"]) for _, r in c_rows])
-    h1 = 0.25
-    ax1.barh(
-        y1 - h1,
-        cold_v,
-        height=h1,
-        color="#e15759",
-        edgecolor="white",
-        label="Cold compile",
-    )
-    ax1.barh(
-        y1,
-        warm_v,
-        height=h1,
-        color="#4e79a7",
-        edgecolor="white",
-        label="Cached start",
-    )
-    ax1.barh(
-        y1 + h1,
-        stdy_v,
-        height=h1,
-        color="#59a14f",
-        edgecolor="white",
-        label="Steady block",
-    )
-    max_t1 = float(cold_v.max())
-    for idx, (_lab, r) in enumerate(c_rows):
-        sp_x = float(r.get("cache_speedup_x", 0.0))
-        cmb = float(r.get("cache_mb", 0.0))
-        ax1.text(
-            float(r["warm_cache_s"]) + max_t1 * 0.02,
-            idx + 0.02,
-            f"{sp_x:.1f}x ({cmb:.1f} MB)",
-            va="center",
-            ha="left",
-            fontsize=6.6,
-            color="#2b4c70",
+    if c_tpu_rows and tpu_pairs:
+        fig, axes = plt.subplots(
+            2,
+            2,
+            figsize=(7.2, 4.75),
+            dpi=300,
+            gridspec_kw={
+                "width_ratios": [1.05, 1.0],
+                "height_ratios": [1.18, 1.0],
+            },
         )
-    ax1.set_yticks(y1)
-    ax1.set_yticklabels([lab for lab, _ in c_rows], fontsize=7.6)
-    ax1.invert_yaxis()
-    ax1.set_xlim(0, max_t1 * 1.18)
-    ax1.set_xlabel("Time (s)", fontsize=8.2)
-    ax1.set_title(
-        "(b) XLA cold vs. cached startup",
-        fontsize=8.4,
-        fontweight="bold",
-        loc="left",
-    )
-    _style(ax1)
-    ax1.grid(False, axis="y")
-    ax1.legend(
-        loc="lower right",
-        fontsize=6.8,
-        frameon=True,
-        facecolor="white",
-        framealpha=0.88,
-        edgecolor="none",
-    )
+        _draw_dealer(axes[0, 0], "(a) Dealer pipeline (CPU, L=128)")
+        _draw_cpu_vs_tpu_bars(
+            axes[0, 1],
+            tpu_pairs,
+            "(b) CPU vs. TPU block time (L=128)",
+        )
+        _draw_compile_panel(axes[1, 0], c_rows, "(c) XLA cold vs. cached (CPU)")
+        _draw_compile_panel(
+            axes[1, 1],
+            c_tpu_rows,
+            "(d) XLA cold vs. cached (TPU)",
+            show_legend=True,
+        )
+        fig.tight_layout(w_pad=1.3, h_pad=1.2)
+    elif c_tpu_rows:
+        fig, (ax0, ax1, ax2) = plt.subplots(
+            1,
+            3,
+            figsize=(7.2, 2.35),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.05, 1.0, 1.0]},
+        )
+        _draw_dealer(ax0, "(a) Dealer pipeline (CPU)")
+        _draw_compile_panel(ax1, c_rows, "(b) XLA cache (CPU)")
+        _draw_compile_panel(
+            ax2, c_tpu_rows, "(c) XLA cache (TPU)", show_legend=False
+        )
+        fig.tight_layout(w_pad=1.1)
+    else:
+        fig, (ax0, ax1) = plt.subplots(
+            1,
+            2,
+            figsize=(7.2, 2.35),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.05, 1.0]},
+        )
+        _draw_dealer(ax0, "(a) Dealer pipeline (BERT-base, L=128)")
+        _draw_compile_panel(ax1, c_rows, "(b) XLA cold vs. cached startup")
+        fig.tight_layout(w_pad=1.3)
 
-    fig.tight_layout(w_pad=1.3)
     _save(fig, "fig_prix_systems.pdf")
     return True
 
