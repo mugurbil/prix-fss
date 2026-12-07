@@ -532,13 +532,13 @@ Putting all nine families on one substrate clarifies the systems trade-offs imme
 
 \subsection{Cross-Hardware Backends and XLA Compilation Caching}
 \label{sec:eval_hardware}
-Table~\ref{tab:hardware} evaluates PriX's bit-exact $\Zring$ ring matrix multiplications (against \texttt{float32} plaintext) and end-to-end 2PC Transformer block latency across hardware backends, including heterogeneous multi-party sessions (e.g.\ \texttt{[device, "cpu"]}) where parties automatically negotiate compatible \texttt{chacha12} streams.
+Table~\ref{tab:hardware} evaluates PriX's bit-exact $\Zring$ ring matrix multiplications (against \texttt{float32} plaintext) and end-to-end 2PC Transformer block latency across hardware backends.
 Figure~\ref{fig:systems}(b) compares inline BERT-base ($L = 128$) block latency across all nine built-in presets on CPU (\texttt{f64} limbs, AES-NI) vs.\ Google TPU (\texttt{int8} MXU limbs, ChaCha12): TPU accelerates matmul- and vector-heavy presets by \res{TpuBertBaseCurlSpeedupX}$\times$--\res{TpuBertBaseFusefssSpeedupX}$\times$ (including \texttt{fusefss}, \texttt{poly}, \texttt{grotto}, \texttt{shaft}, \texttt{crypten}, and \texttt{curl}), while DPF-tree-heavy \texttt{wave} and \texttt{sigma} remain faster under CPU AES-NI.
 Figures~\ref{fig:systems}(c,d) (and Table~\ref{tab:compile} in Appendix~\ref{app:tables}) measure cold XLA compilation against persistent compilation caching (\texttt{\textasciitilde/.cache/prix/jax}) across presets and sequence lengths on both CPU and TPU, where cached XLA artifacts cut TPU startup latency by \res{CompileTpuSigmaBertBaseOneSixSpeedupX}$\times$--\res{CompileTpuStepBertBaseSpeedupX}$\times$ (vs.\ \res{CompileCpuSigmaBertBaseSpeedupX}$\times$--\res{CompileCpuStepBertBaseOneSixSpeedupX}$\times$ on CPU).
 
 \begin{table}[t]
 \centering
-\caption{Cross-hardware $\Zring$ ring matrix multiplication (\texttt{ffn\_up} $128\times 768\times 3072$, bit-exactness vs.\ \texttt{float32}), 2PC BERT-base block latency, MAE, effective PRG, and heterogeneous \texttt{device + cpu} execution.}
+\caption{Cross-hardware $\Zring$ ring matrix multiplication (\texttt{ffn\_up} $128\times 768\times 3072$, bit-exactness vs.\ \texttt{float32}), 2PC BERT-base block latency, MAE, and effective PRG.}
 \label{tab:hardware}
 \restable{\textwidth}{hardware}
 \end{table}

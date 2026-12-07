@@ -4788,7 +4788,7 @@ def test_hardware_and_compile_tables(tmp_path):
     )
     assert p.returncode == 0, p.stderr
     hw_tex = (td / "hardware.tex").read_text()
-    assert "CPU" in hw_tex and "TPU v5e" in hw_tex and "TPU v5e + CPU" in hw_tex
+    assert "CPU" in hw_tex and "TPU v5e" in hw_tex and "+ CPU" not in hw_tex
     assert r"\texttt{int8}" in hw_tex and r"\texttt{f64}" in hw_tex
     assert not (td / "compile.tex").exists()
     prix_comp_tex = (td / "prix_compile.tex").read_text()
@@ -4799,7 +4799,7 @@ def test_hardware_and_compile_tables(tmp_path):
     assert r"\texttt{spline}" not in prix_comp_tex
     nums = (td / "numbers.tex").read_text()
     assert r"\resdef{HwTpuBlockS}{0.14}" in nums
-    assert r"\resdef{HwTpuHeteroBlockS}{0.45}" in nums
+    assert "HwTpuHeteroBlockS" not in nums
     assert r"\resdef{CompileSplineBertBaseSpeedupX}{8.0}" in nums
 
 
@@ -4982,17 +4982,21 @@ def test_hardware_and_compile_tables_per_backend_provenance(tmp_path):
 
     bad_dir = tmp_path / "bad"
     bad_dir.mkdir()
+    bad_comp = _comp("tpu", "TPU v5e", env_tpu)
+    bad_comp["runs"]["step/bert_base"] = {
+        **bad_comp["runs"]["sigma/bert_base"],
+        "mode": "step",
+        "_env": env_cpu,
+    }
     p_bad, td_bad = _run_make_tables(
         bad_dir,
         {
-            "hardware_tpu.json": _hw(
-                "tpu", "TPU v5e", "int8", env_tpu, hetero_env=env_cpu
-            ),
+            "compile_tpu.json": bad_comp,
         },
     )
     assert p_bad.returncode == 2
     assert "mixed code" in p_bad.stderr
-    assert not (td_bad / "hardware.tex").exists()
+    assert not (td_bad / "prix_compile.tex").exists()
 
 
 def test_hardware_tables_apple_silicon_metal_and_accelerate(

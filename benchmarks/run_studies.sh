@@ -401,19 +401,17 @@ _hw_label() {
 }
 
 stage_hardware() {
-  local -a extra=()
   local lbl; lbl="$(_hw_label)"
   local run_dev="$DEVICE"
   [[ "$DEVICE" == "accelerate" ]] && run_dev="cpu"
-  [[ "$run_dev" != "cpu" ]] && extra+=(--hetero-cpu)
   if [[ "$SMOKE" == "1" ]]; then
     "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" --smoke \
-      --repeats 2 --matmul-repeats 3 --online-only ${extra[@]+"${extra[@]}"} ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
+      --repeats 2 --matmul-repeats 3 --online-only ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
       --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
   "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" \
-    --repeats 5 --matmul-repeats 10 --online-only ${extra[@]+"${extra[@]}"} ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
+    --repeats 5 --matmul-repeats 10 --online-only ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
     --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
 }
 

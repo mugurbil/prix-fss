@@ -3533,13 +3533,6 @@ def hardware_tables(docs=None):
         if not env:
             continue
         doc_entries = [(f"hw:{row_id}", env)]
-        het_env = (
-            d["hetero_cpu"].get("_env")
-            if isinstance(d.get("hetero_cpu"), dict)
-            else None
-        )
-        if het_env:
-            doc_entries.append((f"hw:{row_id}+cpu", het_env))
         tbl_lbl = (
             f"tab:hardware ({row_id})" if len(items) > 1 else "tab:hardware"
         )
@@ -3584,18 +3577,6 @@ def hardware_tables(docs=None):
             macro(f"Hw{tag}BlockS", f"{bt:.2f}")
         if ring_ms is not None:
             macro(f"Hw{tag}MatmulMs", f"{ring_ms:.2f}")
-        het = d.get("hetero_cpu")
-        if isinstance(het, dict) and het.get("block_time_s") is not None:
-            hbt = het["block_time_s"]
-            hmae = het.get("mae", 0.0)
-            _, hprg = _prov.env_prg_secure(het.get("_env") or {})
-            hprg_cell = str(hprg).replace("_", r"\_")
-            rows.append(
-                f"{label} + CPU & \\texttt{{{impl}}} / \\texttt{{f64}} & "
-                f"Yes & -- & {hbt:.2f} & {hmae:.5f} & "
-                f"\\texttt{{{hprg_cell}}} \\\\"
-            )
-            macro(f"Hw{tag}HeteroBlockS", f"{hbt:.2f}")
 
     if not rows:
         return None
