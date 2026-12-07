@@ -1124,20 +1124,52 @@ def _draw_latency_bars(ax, pts, doc, title):
     y = np.arange(len(link_pts))
     vals = [it[0] for it in link_pts]
     cols = [it[3] for it in link_pts]
+    # Break a single extreme outlier bar (e.g. SSD-spilled FuseFSS keys on
+    # 16 GB unified memory) so the remaining linear bars stay legible.
+    outlier_cap = (
+        vals[-2] * 1.45
+        if len(vals) >= 3 and vals[-2] > 0 and vals[-1] > 4.0 * vals[-2]
+        else None
+    )
+    plot_vals = (
+        [min(v, outlier_cap) for v in vals] if outlier_cap is not None else vals
+    )
     bars = ax.barh(
         y,
-        vals,
+        plot_vals,
         height=0.64,
         color=cols,
         edgecolor="white",
         linewidth=0.4,
     )
-    max_v = max(vals)
-    for bar, (val, k, _lab, _col) in zip(bars, link_pts, strict=True):
+    max_v = max(plot_vals)
+    for bar, pv, (val, k, _lab, _col) in zip(
+        bars, plot_vals, link_pts, strict=True
+    ):
         is_spline = k in ("spline", "spline_prob")
+        by = bar.get_y()
+        bh = bar.get_height()
+        if outlier_cap is not None and val > outlier_cap:
+            bx = pv * 0.84
+            dx = max_v * 0.032
+            for off in (-dx * 0.65, dx * 0.65):
+                ax.plot(
+                    [bx + off - dx * 0.5, bx + off + dx * 0.5],
+                    [by - bh * 0.08, by + bh * 1.08],
+                    color="white",
+                    linewidth=2.2,
+                    zorder=5,
+                )
+                ax.plot(
+                    [bx + off - dx * 0.5, bx + off + dx * 0.5],
+                    [by - bh * 0.08, by + bh * 1.08],
+                    color=INK,
+                    linewidth=0.8,
+                    zorder=6,
+                )
         ax.text(
-            val + max_v * 0.03,
-            bar.get_y() + bar.get_height() / 2,
+            pv + max_v * 0.03,
+            by + bh / 2,
             f"{val:.2f}s",
             va="center",
             ha="left",
@@ -1151,13 +1183,17 @@ def _draw_latency_bars(ax, pts, doc, title):
         if k in ("spline", "spline_prob"):
             tick.set_fontweight("bold")
     ax.invert_yaxis()
-    ax.set_xlim(0, max_v * 1.36)
+    ax.set_xlim(0, max_v * (1.44 if outlier_cap is not None else 1.36))
     ax.xaxis.set_major_locator(
         matplotlib.ticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
     )
     ax.tick_params(axis="x", labelsize=7.4)
     ax.set_xlabel("Block time (s)", fontsize=8.2)
-    ax.set_title(title, fontsize=8.5, fontweight="bold")
+    ax.set_title(
+        title,
+        fontsize=7.9 if len(title) > 22 else 8.5,
+        fontweight="bold",
+    )
     _style(ax)
     ax.grid(False, axis="y")
 
@@ -1293,7 +1329,7 @@ def _plot_tradeoff_presets(
                 net_d["wan"],
                 f"{panel_letters[2 * idx + 1]} Online WAN ({hw})",
             )
-        fig.tight_layout(w_pad=0.9, h_pad=0.85)
+        fig.tight_layout(w_pad=0.9, h_pad=0.85, rect=[0.0, 0.0, 0.99, 1.0])
     elif len(net_backends) == 2:
         (hw0, net0), (hw1, net1) = net_backends[0], net_backends[1]
         fig, axes = plt.subplots(
@@ -1301,7 +1337,7 @@ def _plot_tradeoff_presets(
             3,
             figsize=(7.2, 4.65),
             dpi=300,
-            gridspec_kw={"width_ratios": [1.4, 1.0, 1.0]},
+            gridspec_kw={"width_ratios": [1.25, 1.05, 1.05]},
         )
         _draw_tradeoff_scatter(
             axes[0, 0],
@@ -1333,7 +1369,7 @@ def _plot_tradeoff_presets(
         _draw_latency_bars(
             axes[1, 2], pts, net1["wan"], f"(f) Online WAN ({hw1})"
         )
-        fig.tight_layout(w_pad=0.9, h_pad=1.0)
+        fig.tight_layout(w_pad=0.9, h_pad=1.0, rect=[0.0, 0.0, 0.99, 1.0])
     elif len(net_backends) == 1:
         hw0, net0 = net_backends[0]
         fig, axes = plt.subplots(
