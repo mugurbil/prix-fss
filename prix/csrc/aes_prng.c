@@ -3684,3 +3684,81 @@ int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, co
 }
 
 #endif
+
+// ------------------------------------------------------------------------------------------
+// Portable multi-threaded int64 one-hot LUT dot product (Haar / Bior non-FSS LUTs on CPU)
+// ------------------------------------------------------------------------------------------
+
+int prix_lut_dot_i64(const int64_t* oh, const int64_t* z_rev, const int64_t* tbls,
+                     int64_t* out, size_t n_rows, size_t k_wins, size_t m_tables, size_t size) {
+    if (n_rows == 0) return 0;
+    if (!oh || !z_rev || !tbls || !out || k_wins == 0 || m_tables == 0 || size == 0) return -1;
+    if (n_rows % k_wins != 0) return -2;
+    const size_t w_rows = n_rows / k_wins;
+    const int is_pow2 = (size & (size - 1)) == 0;
+    const uint64_t mask = (uint64_t)(size - 1);
+    const int64_t s_i64 = (int64_t)size;
+
+    PRIX_PARALLEL_RANGE_BEGIN(_i_beg, _i_end, (ptrdiff_t)n_rows, n_rows * size >= 4096) {
+        for (ptrdiff_t ii = _i_beg; ii < _i_end; ++ii) {
+            const size_t i = (size_t)ii;
+            const size_t win = (k_wins == 1) ? 0 : (i / w_rows);
+            size_t sh;
+            if (is_pow2) {
+                sh = (size_t)((uint64_t)z_rev[i] & mask);
+            } else {
+                int64_t r = z_rev[i] % s_i64;
+                if (r < 0) r += s_i64;
+                sh = (size_t)r;
+            }
+            const size_t split = size - sh;
+            const int64_t* oh_row = oh + i * size;
+            const int64_t* win_tbl = tbls + win * m_tables * size;
+
+            if (m_tables == 2) {
+                const int64_t* t0 = win_tbl;
+                const int64_t* t1 = win_tbl + size;
+                uint64_t acc0 = 0ULL;
+                uint64_t acc1 = 0ULL;
+                for (size_t j = 0; j < split; ++j) {
+                    uint64_t o = (uint64_t)oh_row[j];
+                    acc0 += o * (uint64_t)t0[j + sh];
+                    acc1 += o * (uint64_t)t1[j + sh];
+                }
+                const int64_t* oh_hi = oh_row + split;
+                for (size_t j = 0; j < sh; ++j) {
+                    uint64_t o = (uint64_t)oh_hi[j];
+                    acc0 += o * (uint64_t)t0[j];
+                    acc1 += o * (uint64_t)t1[j];
+                }
+                out[i] = (int64_t)acc0;
+                out[n_rows + i] = (int64_t)acc1;
+            } else if (m_tables == 1) {
+                const int64_t* t0 = win_tbl;
+                uint64_t acc0 = 0ULL;
+                for (size_t j = 0; j < split; ++j) {
+                    acc0 += (uint64_t)oh_row[j] * (uint64_t)t0[j + sh];
+                }
+                const int64_t* oh_hi = oh_row + split;
+                for (size_t j = 0; j < sh; ++j) {
+                    acc0 += (uint64_t)oh_hi[j] * (uint64_t)t0[j];
+                }
+                out[i] = (int64_t)acc0;
+            } else {
+                for (size_t m = 0; m < m_tables; ++m) {
+                    const int64_t* tm = win_tbl + m * size;
+                    uint64_t acc = 0ULL;
+                    for (size_t j = 0; j < split; ++j) {
+                        acc += (uint64_t)oh_row[j] * (uint64_t)tm[j + sh];
+                    }
+                    const int64_t* oh_hi = oh_row + split;
+                    for (size_t j = 0; j < sh; ++j) {
+                        acc += (uint64_t)oh_hi[j] * (uint64_t)tm[j];
+                    }
+                    out[m * n_rows + i] = (int64_t)acc;
+                }
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}

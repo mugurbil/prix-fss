@@ -211,6 +211,182 @@ def _bior_lut_finish_state(state, truncation):
     return result
 
 
+def _multi_window_bior_lut_gen(x, scales, tables, truncation):
+    """Round generator: unshifted Step-ARS per window + one-hot opening.
+
+    For each window `e` with `j = truncation - e`:
+      - `j == 0`: uses `x` directly as index (`msb = x`, `lsb = 0`, skipping
+        both the index Step-ARS and the interpolation multiply/truncation).
+      - `j > 0`: truncates `x` by `j` (not `truncation`) via batched Step-ARS,
+        deriving `lsb = (x - 2^j * msb) << e` locally.
+    """
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.protocols import _bior_lut_open_gen
+    from prix.protocols import _bior_lut_scaled_tables
+    from prix.step import truncation as step_truncation
+
+    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
+    use_f2 = ars_mode is not None and ars_mode["f2_monos"]
+    use_sum = ars_mode is not None and ars_mode["sum_mode"]
+    j_depths = [int(truncation) - int(e) for e in scales]
+    active = [
+        (k, j_k, int(e_k))
+        for k, (j_k, e_k) in enumerate(zip(j_depths, scales, strict=True))
+        if j_k > 0
+    ]
+    if active:
+        qs = yield from step_truncation.step_ars_batch_gen(
+            [(x, j_k) for _, j_k, _ in active],
+            round_nearest=False,
+            f2_monos=use_f2,
+            sum_mode=use_sum,
+        )
+    else:
+        qs = ()
+
+    q_by_k = {k: q for (k, _, _), q in zip(active, qs, strict=True)}
+    msb_list = []
+    lsb_list = []
+    for k, (j_k, e_k) in enumerate(zip(j_depths, scales, strict=True)):
+        if j_k == 0:
+            msb_list.append(x)
+            lsb_list.append(None)
+        else:
+            q_k = q_by_k[k]
+            msb_list.append(q_k)
+            rem = x.clone()
+            if isinstance(x.share, _MetaShare):
+                rem.share = _MetaShare(x.shape, np.int64)
+            else:
+                r_sh = x.share - q_k.share * jnp.int64(1 << j_k)
+                if e_k > 0:
+                    r_sh = r_sh * jnp.int64(1 << e_k)
+                rem.share = r_sh
+            lsb_list.append(rem)
+
+    msbs = prix.stack(msb_list)
+    luts_scaled, defer, s_out = _bior_lut_scaled_tables(
+        msbs, tables, truncation
+    )
+    lut0, dlut = yield from _bior_lut_open_gen(msbs, luts_scaled)
+    return msbs, lsb_list, lut0, dlut, defer, s_out, active
+
+
+def _multi_window_bior_finish(state, x, scales, truncation):
+    """Finish `_multi_window_bior_lut_gen`, skipping mul/trunc when `j == 0`."""
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.protocols import _bior_lut_finish
+
+    msbs, lsb_list, lut0, dlut, defer, s_out, active = state
+    k_wins = len(scales)
+    win_shape = x.size()
+    n_win = int(x.nelement())
+    out_prec = int(cfg.encoder.precision_bits) + s_out if defer else x.precision
+
+    if len(active) == k_wins:
+        lsb_all = prix.stack(lsb_list)
+        out = _bior_lut_finish(
+            msbs, lut0, dlut, lsb_all, truncation, defer, s_out
+        )
+        result = msbs.clone()
+        result.share = out.share
+        if out.precision > 0:
+            result.precision = out.precision
+        return result
+
+    if isinstance(lut0.share, _MetaShare):
+        lut0_2d = [_MetaShare(win_shape, np.int64) for _ in range(k_wins)]
+        dlut_2d = [_MetaShare(win_shape, np.int64) for _ in range(k_wins)]
+    else:
+        l0_r = lut0.share.reshape((k_wins,) + win_shape)
+        dl_r = dlut.share.reshape((k_wins,) + win_shape)
+        lut0_2d = [l0_r[k] for k in range(k_wins)]
+        dlut_2d = [dl_r[k] for k in range(k_wins)]
+
+    out_wins = [None] * k_wins
+    for k in range(k_wins):
+        if lsb_list[k] is None:
+            out_wins[k] = Array.from_shares(
+                lut0_2d[k], precision=out_prec, device=x.device
+            )
+
+    if active:
+        act_ks = [k for k, _, _ in active]
+        msbs_act = prix.stack([msbs[k] for k in act_ks])
+        lsb_act = prix.stack([lsb_list[k] for k in act_ks])
+        n_act = len(act_ks) * n_win
+        if isinstance(lut0.share, _MetaShare):
+            l0_act = Array.from_shares(
+                _MetaShare((n_act,), np.int64),
+                precision=lut0.precision,
+                device=x.device,
+            )
+            dl_act = Array.from_shares(
+                _MetaShare((n_act,), np.int64),
+                precision=dlut.precision,
+                device=x.device,
+            )
+        else:
+            l0_act = Array.from_shares(
+                jnp.concatenate([lut0_2d[k].reshape(-1) for k in act_ks]),
+                precision=lut0.precision,
+                device=x.device,
+            )
+            dl_act = Array.from_shares(
+                jnp.concatenate([dlut_2d[k].reshape(-1) for k in act_ks]),
+                precision=dlut.precision,
+                device=x.device,
+            )
+        act_out = _bior_lut_finish(
+            msbs_act, l0_act, dl_act, lsb_act, truncation, defer, s_out
+        )
+        for idx, k in enumerate(act_ks):
+            out_wins[k] = act_out[idx]
+            out_wins[k].precision = out_prec
+
+    return prix.stack(out_wins)
+
+
+def multi_window_bior_lut_and_lt_multi(
+    x, scales, tables, truncation, thresholds, nbits
+):
+    """Multi-window bior LUT with unshifted per-window depths + lockstep cmp."""
+    from prix import comparisons
+    from prix.protocol_registry import get_comparison
+
+    backend = comparisons.active_backend()
+    if (
+        cfg.encoder.lut_indexing == "exact"
+        and backend in ("step_auto", "step_3r", "step_2r", "step_sum")
+        and get_comparison(backend) is None
+        and _step_exact_index_active()
+        and all(int(truncation) >= int(e) for e in scales)
+    ):
+        from prix.communicator.lockstep import run_concurrently
+        from prix.diagnostics.breakdown import cost_scope
+        from prix.step import comparisons as step_comparisons
+
+        with cost_scope(f"lut+cmp.{backend}"):
+            state, lt = run_concurrently(
+                _multi_window_bior_lut_gen(x, scales, tables, truncation),
+                step_comparisons.step_lt_multi_gen(
+                    x,
+                    thresholds,
+                    nbits=nbits,
+                    f2_monos=(backend == "step_3r"),
+                    sum_mode=(
+                        None
+                        if backend == "step_auto"
+                        else (backend == "step_sum")
+                    ),
+                ),
+            )
+            return _multi_window_bior_finish(state, x, scales, truncation), lt
+    xs = prix.stack([_shl(x, e) for e in scales])
+    return lut_and_lt_multi(xs, tables, truncation, x, thresholds, nbits)
+
+
 def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
     """First-order table at `x_lut` and `[x_cmp < t_k]`, rounds overlapped.
 
@@ -509,38 +685,42 @@ def _cached_fourier_coeffs(func_name, width, terms):
     return fourier_series(fn_map[func_name], width, terms)
 
 
-@jax.jit
+@functools.partial(jax.jit, static_argnames=("terms",))
 def _fourier_linear_comb_jit(
     u_share,
     v_share,
     delta_int,
     period_scaled,
     inv_scale_f,
-    k_arr,
+    freq1_f32,
     beta_sin_scaled,
+    terms: int,
 ):
+    from prix.dealer.kernels import _trig_harmonics_f32
+
     delta = jnp.mod(delta_int, period_scaled).astype(jnp.float32) * inv_scale_f
-    angles = k_arr * jnp.expand_dims(delta, axis=0)
-    wv = jnp.round(jnp.sin(angles) * beta_sin_scaled).astype(DATATYPE)
-    wu = jnp.round(jnp.cos(angles) * beta_sin_scaled).astype(DATATYPE)
+    s, c = _trig_harmonics_f32(delta * freq1_f32, terms)
+    wv = jnp.round(s * beta_sin_scaled).astype(DATATYPE)
+    wu = jnp.round(c * beta_sin_scaled).astype(DATATYPE)
     return jnp.sum(v_share * wv + u_share * wu, axis=0)
 
 
-@jax.jit
+@functools.partial(jax.jit, static_argnames=("terms",))
 def _fourier_linear_comb_cos_jit(
     u_share,
     v_share,
     delta_int,
     period_scaled,
     inv_scale_f,
-    k_arr,
+    freq1_f32,
     beta_sin_scaled,
     beta_cos_scaled,
+    terms: int,
 ):
+    from prix.dealer.kernels import _trig_harmonics_f32
+
     delta = jnp.mod(delta_int, period_scaled).astype(jnp.float32) * inv_scale_f
-    angles = k_arr * jnp.expand_dims(delta, axis=0)
-    s = jnp.sin(angles)
-    c = jnp.cos(angles)
+    s, c = _trig_harmonics_f32(delta * freq1_f32, terms)
     wv = jnp.round(s * beta_sin_scaled + c * beta_cos_scaled).astype(DATATYPE)
     wu = jnp.round(c * beta_sin_scaled - s * beta_cos_scaled).astype(DATATYPE)
     return jnp.sum(v_share * wv + u_share * wu, axis=0)
@@ -590,12 +770,7 @@ def _fourier_series(
         dtype=DATATYPE,
     )
     bcast_shape = (terms_int,) + (1,) * x.dim()
-    k_arr = to_jax(
-        np.arange(1, terms_int + 1, dtype=np.float32).reshape(bcast_shape)
-        * np.float32(2.0 * math.pi / period_f),
-        device=x.device,
-        dtype=jnp.float32,
-    )
+    freq1_f32 = jnp.float32(2.0 * math.pi / period_f)
     if beta_sin is not None:
         beta_sin_scaled = to_jax(
             np.asarray(beta_sin, dtype=np.float32).reshape(bcast_shape)
@@ -613,8 +788,9 @@ def _fourier_series(
             delta_int,
             period_scaled,
             inv_scale_f,
-            k_arr,
+            freq1_f32,
             beta_sin_scaled,
+            terms_int,
         )
     else:
         beta_cos_scaled = to_jax(
@@ -629,9 +805,10 @@ def _fourier_series(
             delta_int,
             period_scaled,
             inv_scale_f,
-            k_arr,
+            freq1_f32,
             beta_sin_scaled,
             beta_cos_scaled,
+            terms_int,
         )
 
     res = x.clone()

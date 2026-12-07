@@ -15,6 +15,7 @@ from prix.communicator.bits import mod_shares_to_bits
 from prix.communicator.bits import pack_bits
 from prix.communicator.bits import pack_mod_shares
 from prix.communicator.bits import reveal_packed_bits
+from prix.communicator.bits import reveal_packed_row_bits
 from prix.communicator.bits import unpack_summed_mod_from_packed
 from prix.config import cfg
 from prix.dealer import get_dealer
@@ -269,6 +270,7 @@ def step_ars_batch_gen(
 
     c_list = []
     r2_parts = []
+    r2_nvars = []
     r2_sum_items = []
     r1_off = 0
     for kind, _, info in meta:
@@ -286,14 +288,20 @@ def step_ars_batch_gen(
             r2_sum_items.append((s_i, lay.l_ks))
         else:
             r2_parts.append(
-                step_kernels.cdf_masked_bits(
+                step_kernels.cdf_masked_bits_packed(
                     c_i, blk.share, m_sh.share, lay
-                ).reshape(-1)
+                )
             )
+            r2_nvars.append(lay.nvars)
 
     if use_sum:
         if len(r2_sum_items) == 1:
             packed_r2 = pack_mod_shares(*r2_sum_items[0])
+        elif len({l_ks for _, l_ks in r2_sum_items}) == 1:
+            packed_r2 = pack_mod_shares(
+                jnp.concatenate([s_i for s_i, _ in r2_sum_items], axis=0),
+                r2_sum_items[0][1],
+            )
         else:
             packed_r2 = pack_bits(
                 jnp.concatenate(
@@ -334,9 +342,26 @@ def step_ars_batch_gen(
             )
         return tuple(outs)
 
-    e_cat = yield reveal_packed_bits(
-        jnp.concatenate(r2_parts, axis=0), async_op=True
-    )
+    same_nvars = len(set(r2_nvars)) == 1
+    if same_nvars:
+        e_packed_cat = yield reveal_packed_row_bits(
+            r2_parts[0]
+            if len(r2_parts) == 1
+            else jnp.concatenate(r2_parts, axis=0),
+            r2_nvars[0],
+            async_op=True,
+        )
+    else:
+        e_cat = yield reveal_packed_bits(
+            jnp.concatenate(
+                [
+                    step_kernels._unpack_nvars_u64(ep, nv).reshape(-1)
+                    for ep, nv in zip(r2_parts, r2_nvars, strict=True)
+                ],
+                axis=0,
+            ),
+            async_op=True,
+        )
 
     if use_f2:
         r3_parts = []
@@ -345,9 +370,13 @@ def step_ars_batch_gen(
             if kind == "noop":
                 continue
             _, n_i, lay, m_sh, blk = info
-            nb = n_i * lay.nvars
-            e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
-            r2_off += nb
+            if same_nvars:
+                e_i = e_packed_cat[r2_off : r2_off + n_i]
+                r2_off += n_i
+            else:
+                nb = n_i * lay.nvars
+                e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
+                r2_off += nb
             b_xor = step_kernels.f2_output_xor_share(
                 c_i, e_i, blk.share, lay, is_rank0, col_offset=lay.total_words
             )
@@ -390,9 +419,13 @@ def step_ars_batch_gen(
             outs.append(x)
             continue
         m_i, n_i, lay, _, blk = info
-        nb = n_i * lay.nvars
-        e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
-        r2_off += nb
+        if same_nvars:
+            e_i = e_packed_cat[r2_off : r2_off + n_i]
+            r2_off += n_i
+        else:
+            nb = n_i * lay.nvars
+            e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
+            r2_off += nb
         b_lo = step_kernels.cdf_output_share(
             c_i, e_i, blk.share, lay, is_rank0, col_offset=lay.total_words
         )

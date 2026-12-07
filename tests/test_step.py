@@ -1774,5 +1774,303 @@ class TestStepSum(unittest.TestCase):
                 np.testing.assert_array_equal(np.asarray(g), np.asarray(r))
 
 
+def _party_nonfss_opt_check():
+    c = comm.get()
+    rng = np.random.default_rng(1234)
+    x_sm = rng.uniform(-2.0, 2.0, size=(2, 8)).astype(np.float64)
+    x_pos = rng.uniform(0.15, 1.9, size=(16,)).astype(np.float64)
+    x_act = rng.uniform(-2.5, 2.5, size=(16,)).astype(np.float64)
+    a_sm = prix.array(x_sm, src=0)
+    a_pos = prix.array(x_pos, src=0)
+    a_act = prix.array(x_act, src=0)
+
+    c.reset_communication_stats()
+    sm = a_sm.softmax(-1)
+    isq = a_pos.inv_sqrt()
+    act = a_act.gelu()
+    ltz = a_act < 0
+    stats = (c.comm_rounds, c.comm_bytes)
+    return {
+        "x_sm": x_sm,
+        "x_pos": x_pos,
+        "x_act": x_act,
+        "sm": np.asarray(sm.reconstruct()),
+        "isq": np.asarray(isq.reconstruct()),
+        "act": np.asarray(act.reconstruct()),
+        "ltz": np.asarray(ltz.reconstruct()),
+        "stats": stats,
+    }
+
+
+class TestNonFssOptimizations(unittest.TestCase):
+    """Regression tests for Step, bit-packing, LUT, and non-FSS opts."""
+
+    def test_row_bit_packing_and_mod_packing_exact(self):
+        from prix.communicator import bits
+
+        rng = np.random.default_rng(7)
+        for b in (1, 3, 5, 7, 13, 31, 63):
+            for n in (0, 1, 63, 64, 65, 257):
+                raw_bits = rng.integers(0, 2, size=(n, b), dtype=np.int64)
+                shifts = np.arange(b, dtype=np.uint64)
+                row_u64 = (
+                    (raw_bits.astype(np.uint64) << shifts[None, :]).sum(axis=1)
+                    if n > 0
+                    else np.zeros((0,), dtype=np.uint64)
+                )
+                packed_row = bits.pack_row_bits_u64(jnp.asarray(row_u64), b)
+                packed_ref = bits.pack_bits(jnp.asarray(raw_bits))
+                np.testing.assert_array_equal(
+                    np.asarray(packed_row), np.asarray(packed_ref)
+                )
+                unpacked = bits.unpack_row_bits_u64(packed_row, (n,), b)
+                np.testing.assert_array_equal(np.asarray(unpacked), row_u64)
+
+        for l_ks in ((2, 3, 3), (3, 4, 4, 4, 3), (9, 9, 9, 9, 9, 9, 9, 9)):
+            for ws in (2, 3, 4):
+                shares = [
+                    np.stack(
+                        [
+                            rng.integers(
+                                0, 1 << lk, size=(131,), dtype=np.int64
+                            )
+                            for lk in l_ks
+                        ],
+                        axis=1,
+                    )
+                    for _ in range(ws)
+                ]
+                packed = [
+                    bits.pack_mod_shares(jnp.asarray(s), l_ks) for s in shares
+                ]
+                got = bits.unpack_summed_mod_from_packed(
+                    packed, 0, (131,), l_ks
+                )
+                expected = np.stack(
+                    [
+                        sum(s[:, k] for s in shares) % (1 << lk)
+                        for k, lk in enumerate(l_ks)
+                    ],
+                    axis=1,
+                )
+                np.testing.assert_array_equal(np.asarray(got), expected)
+
+    def test_horner_adjoint_sum_parts_and_c_lut_parity(self):
+        import jax
+
+        from prix import protocols
+        from prix.step import kernels
+
+        def _ref_coeffs(e_bits, lay):
+            a = (e_bits & jnp.int64(1)).astype(jnp.int32)
+            b = jnp.int32(1) - jnp.int32(2) * a
+            if lay.kind in ("ltz", "ars"):
+                k0 = lay.lt_var[0]
+                c = jnp.stack([a[:, k0], b[:, k0]], axis=1)
+                for i in range(1, len(lay.chunks)):
+                    ke, kl = lay.eq_var[i], lay.lt_var[i]
+                    c = jnp.concatenate(
+                        [
+                            c * a[:, ke : ke + 1],
+                            c * b[:, ke : ke + 1],
+                            b[:, kl : kl + 1],
+                        ],
+                        axis=1,
+                    )
+                    c = c.at[:, 0].add(a[:, kl])
+                return c.astype(jnp.int64)
+            c = jnp.ones((e_bits.shape[0], 1), dtype=jnp.int32)
+            for ke in lay.eq_var:
+                c = jnp.concatenate(
+                    [c * a[:, ke : ke + 1], c * b[:, ke : ke + 1]], axis=1
+                )
+            return c.astype(jnp.int64)
+
+        rng = np.random.default_rng(11)
+        n = 73
+        for kind, nbits in (("ltz", 30), ("eqz", 30), ("ars", 12), ("ltz", 8)):
+            lay = kernels.balanced_layout(kind, nbits, f2_monos=False)
+            e_bits = jnp.asarray(
+                rng.integers(0, 2, size=(n, lay.nvars), dtype=np.int64)
+            )
+            e_u64 = (
+                e_bits.astype(jnp.uint64)
+                << jnp.arange(lay.nvars, dtype=jnp.uint64)[None, :]
+            ).sum(axis=1)
+            g = jnp.asarray(
+                rng.integers(
+                    -(1 << 30),
+                    1 << 30,
+                    size=(n, len(lay.monos)),
+                    dtype=np.int64,
+                )
+            )
+            alpha = _ref_coeffs(e_bits, lay)
+            for zero_col0 in (False, True) if kind == "ltz" else (False,):
+                if kind == "ars":
+                    ref = jnp.sum(alpha[:, 1:] * g, axis=1)
+                elif zero_col0:
+                    ref = jnp.sum(alpha[:, 1:] * g[:, 1:], axis=1)
+                else:
+                    ref = jnp.sum(alpha * g, axis=1)
+                a0_bits, got_bits = kernels._horner_dot_adjoint(
+                    e_bits, g, lay, zero_col0=zero_col0
+                )
+                a0_u64, got_u64 = kernels._horner_dot_adjoint(
+                    e_u64, g, lay, zero_col0=zero_col0
+                )
+                np.testing.assert_array_equal(
+                    np.asarray(got_bits), np.asarray(ref)
+                )
+                np.testing.assert_array_equal(
+                    np.asarray(got_u64), np.asarray(ref)
+                )
+                if kind == "eqz":
+                    self.assertIsNone(a0_bits)
+                    self.assertIsNone(a0_u64)
+                else:
+                    np.testing.assert_array_equal(
+                        np.asarray(a0_bits), np.asarray(alpha[:, 0])
+                    )
+                    np.testing.assert_array_equal(
+                        np.asarray(a0_u64), np.asarray(alpha[:, 0])
+                    )
+
+            if nbits < 12:
+                continue
+
+            # Sum dealer_material_parts + half_add_plane0 parity
+            slay = sum_kernels.resolve_sum_layout(nbits, kind=kind)
+            r = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            )
+            rho = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(n, 1, slay.rho_words),
+                    dtype=np.int64,
+                )
+            )
+            mode = "ars" if kind == "ars" else "cmp"
+            full = sum_kernels.dealer_material(r, rho, slay, mode)
+            p0, arith = sum_kernels.dealer_material_parts(r, rho, slay, mode)
+            np.testing.assert_array_equal(
+                np.asarray(arith), np.asarray(full[:, slay.cdf_words :])
+            )
+            noise = jax.lax.bitcast_convert_type(
+                jnp.asarray(
+                    rng.integers(
+                        -(1 << 62),
+                        1 << 62,
+                        size=(n, slay.n_blocks, slay.l_max),
+                        dtype=np.int64,
+                    )
+                ),
+                jnp.uint64,
+            )
+            full_cdf = jax.lax.bitcast_convert_type(
+                full[:, : slay.cdf_words], jnp.uint64
+            ).reshape(n, slay.n_blocks, slay.l_max)
+            got_add = sum_kernels.half_add_plane0_mod2l_jax(
+                noise, p0, slay.l_max
+            )
+            ref_add = sum_kernels.add_planes_mod2l_jax(
+                noise, full_cdf, slay.l_max
+            )
+            np.testing.assert_array_equal(
+                np.asarray(got_add), np.asarray(ref_add)
+            )
+
+        # C/OpenMP LUT dot parity against JAX JIT
+        for size in (64, 48):
+            oh = jnp.asarray(
+                rng.integers(
+                    -(1 << 20), 1 << 20, size=(256, size), dtype=np.int64
+                )
+            )
+            z = jnp.asarray(
+                rng.integers(-500, 500, size=(256,), dtype=np.int64)
+            )
+            t1 = jnp.asarray(
+                rng.integers(-(1 << 20), 1 << 20, size=(size,), dtype=np.int64)
+            )
+            t2 = jnp.asarray(
+                rng.integers(
+                    -(1 << 20), 1 << 20, size=(2, size), dtype=np.int64
+                )
+            )
+            t2_multi = jnp.asarray(
+                rng.integers(
+                    -(1 << 20), 1 << 20, size=(4, 2, size), dtype=np.int64
+                )
+            )
+            np.testing.assert_array_equal(
+                np.asarray(protocols._lut_gather_dot(oh, z, t1)),
+                np.asarray(protocols._lut_gather_dot_jit(oh, z, t1)),
+            )
+            for a, b in zip(
+                protocols._bior_lut_gather_dot(oh, z, t2),
+                protocols._bior_lut_gather_dot_jit(oh, z, t2),
+                strict=True,
+            ):
+                np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+            for a, b in zip(
+                protocols._bior_lut_gather_dot(oh, z, t2_multi),
+                protocols._bior_lut_gather_dot_jit(oh, z, t2_multi),
+                strict=True,
+            ):
+                np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
+    def test_optimized_nonfss_protocols_online_and_simulated(self):
+        from scipy.special import erf
+
+        cases = [
+            ("step", {}, 2e-2),
+            ("curl", {}, 6e-2),
+            ("shaft", {}, 6e-2),
+            ("crypten", {}, 3e-2),
+            ("step", {"mpc.cmp": "gmw"}, 2e-2),
+        ]
+        for mode, extra, tol in cases:
+            with self.subTest(mode=mode, extra=extra):
+                with cfg.temp_override({}):
+                    cfg.set_mode(mode)
+                    with cfg.temp_override(
+                        {"communicator.verbose": True, **extra}
+                    ):
+                        on = prix.run(
+                            _party_nonfss_opt_check,
+                            world_size=2,
+                            timeout=300,
+                        )
+                    with cfg.temp_override(
+                        {
+                            "communicator.verbose": True,
+                            "mpc.dealer": "simulated",
+                            "mpc.simulated_dealer": True,
+                            **extra,
+                        }
+                    ):
+                        sim = prix.run(
+                            _party_nonfss_opt_check,
+                            world_size=2,
+                            timeout=300,
+                        )
+                self.assertEqual(on["stats"], sim["stats"])
+                for res in (on, sim):
+                    x_sm = res["x_sm"]
+                    ex = np.exp(x_sm - x_sm.max(axis=-1, keepdims=True))
+                    ref_sm = ex / ex.sum(axis=-1, keepdims=True)
+                    ref_isq = 1.0 / np.sqrt(res["x_pos"])
+                    x_act = res["x_act"]
+                    ref_gelu = 0.5 * x_act * (1.0 + erf(x_act / np.sqrt(2.0)))
+                    ref_ltz = (x_act < 0).astype(np.float64)
+                    np.testing.assert_allclose(res["sm"], ref_sm, atol=tol)
+                    np.testing.assert_allclose(res["isq"], ref_isq, atol=tol)
+                    np.testing.assert_allclose(res["act"], ref_gelu, atol=tol)
+                    np.testing.assert_allclose(res["ltz"], ref_ltz, atol=1e-3)
+
+
 if __name__ == "__main__":
     unittest.main()

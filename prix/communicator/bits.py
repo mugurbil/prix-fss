@@ -84,22 +84,209 @@ def reveal_packed_bits(bit_share, async_op: bool = False):
 
 
 _MOD_CHUNK_ROWS = 8192  # Exact multiple of 64 for word-aligned mod packing.
-_MOD_CHUNK_ROWS_ACCEL = 65536
+_MOD_CHUNK_ROWS_TPU = 65536
+_MOD_CHUNK_ROWS_GPU = 524288  # Avoids splitting 393K BERT-base rows on GPU.
 
 
 def _mod_chunk_rows() -> int:
-    if jax.default_backend() != "cpu":
-        return int(_MOD_CHUNK_ROWS_ACCEL)
+    backend = jax.default_backend()
+    if backend == "tpu":
+        return int(_MOD_CHUNK_ROWS_TPU)
+    if backend != "cpu":
+        return int(_MOD_CHUNK_ROWS_GPU)
     return int(_MOD_CHUNK_ROWS)
+
+
+def _pack_row_words_u64_block(row_words_u64, bits_per_row: int):
+    """Pack `(m,)` `bits_per_row`-bit uint64 words into 1D int64 wire words.
+
+    Element `i`, bit `v` (`0 <= v < bits_per_row`) lands at global bit
+    `i * bits_per_row + v`, bit-identical to `pack_bits` on `(m, bits_per_row)`.
+    """
+    m = row_words_u64.shape[0]
+    b = int(bits_per_row)
+    n_out = (m * b + 63) // 64
+    if b == 1:
+        rem = m % 64
+        padded = jnp.pad(row_words_u64, (0, 64 - rem)) if rem else row_words_u64
+        blocks = (padded & jnp.uint64(1)).reshape(-1, 64)
+        packed = jnp.sum(blocks << _BIT_SHIFTS_U64[None, :], axis=1)
+        return jax.lax.bitcast_convert_type(packed, DATATYPE)
+
+    mask = jnp.uint64((1 << b) - 1)
+    masked = row_words_u64 & mask
+    rem = m % 64
+    if rem:
+        masked = jnp.pad(masked, (0, 64 - rem))
+    rows = masked.reshape(-1, 64)
+    out_words = []
+    for w in range(b):
+        bit_lo = 64 * w
+        bit_hi = bit_lo + 64
+        r_start = bit_lo // b
+        r_end = min(63, (bit_hi - 1) // b)
+        acc = None
+        for r in range(r_start, r_end + 1):
+            delta = r * b - bit_lo
+            if delta == 0:
+                term = rows[:, r]
+            elif delta > 0:
+                term = rows[:, r] << jnp.uint64(delta)
+            else:
+                term = rows[:, r] >> jnp.uint64(-delta)
+            acc = term if acc is None else (acc | term)
+        out_words.append(acc)
+    packed = jnp.stack(out_words, axis=1).reshape(-1)[:n_out]
+    return jax.lax.bitcast_convert_type(packed, DATATYPE)
+
+
+@functools.partial(jax.jit, static_argnames=("bits_per_row", "chunk_rows"))
+def _pack_row_words_u64_jit(row_words_u64, bits_per_row: int, chunk_rows: int):
+    """Chunked `jax.lax.scan` packer for `(m,)` `bits_per_row`-bit uint64s."""
+    m = row_words_u64.shape[0]
+    if m <= chunk_rows:
+        return _pack_row_words_u64_block(row_words_u64, bits_per_row)
+    n_full = m // chunk_rows
+    tail = m % chunk_rows
+    n_main = n_full * chunk_rows
+    xs = row_words_u64[:n_main].reshape((n_full, chunk_rows))
+
+    def step(_carry, blk):
+        return None, _pack_row_words_u64_block(blk, bits_per_row)
+
+    _, ys = jax.lax.scan(step, None, xs)
+    out = ys.reshape((-1,))
+    if tail > 0:
+        tail_words = _pack_row_words_u64_block(
+            row_words_u64[n_main:], bits_per_row
+        )
+        out = jnp.concatenate([out, tail_words], axis=0)
+    return out
+
+
+def _unpack_row_words_u64_block(
+    packed_pad_u64, row_start_u64, rows: int, bits_per_row: int
+):
+    """Unpack `rows` `bits_per_row`-bit uint64 words using 2 loads per row."""
+    b = int(bits_per_row)
+    mask = jnp.uint64((1 << b) - 1)
+    r_idx = jnp.arange(rows, dtype=jnp.uint64)
+    g = (row_start_u64 + r_idx) * jnp.uint64(b)
+    w = (g >> jnp.uint64(6)).astype(jnp.int32)
+    bo = g & jnp.uint64(63)
+    lo = packed_pad_u64[w] >> bo
+    hi = jnp.where(
+        bo == jnp.uint64(0),
+        jnp.uint64(0),
+        packed_pad_u64[w + jnp.int32(1)] << (jnp.uint64(64) - bo),
+    )
+    return (lo | hi) & mask
+
+
+@functools.partial(
+    jax.jit, static_argnames=("n_rows", "bits_per_row", "chunk_rows")
+)
+def _unpack_row_words_u64_jit(
+    packed_i64, n_rows: int, bits_per_row: int, chunk_rows: int
+):
+    """Unpack 1D packed int64 wire words into `(n_rows,)` uint64 bitmasks."""
+    packed_u = jax.lax.bitcast_convert_type(packed_i64, jnp.uint64)
+    packed_pad = jnp.pad(packed_u, (0, 1))
+    if n_rows <= chunk_rows:
+        return _unpack_row_words_u64_block(
+            packed_pad, jnp.uint64(0), n_rows, bits_per_row
+        )
+    n_full = n_rows // chunk_rows
+    tail = n_rows % chunk_rows
+    n_main = n_full * chunk_rows
+    starts = jnp.arange(n_full, dtype=jnp.uint64) * jnp.uint64(chunk_rows)
+
+    def step(_carry, start):
+        return None, _unpack_row_words_u64_block(
+            packed_pad, start, chunk_rows, bits_per_row
+        )
+
+    _, ys = jax.lax.scan(step, None, starts)
+    out = ys.reshape((n_main,))
+    if tail > 0:
+        res = _unpack_row_words_u64_block(
+            packed_pad, jnp.uint64(n_main), tail, bits_per_row
+        )
+        out = jnp.concatenate([out, res], axis=0)
+    return out
+
+
+def pack_row_bits_u64(row_words_u64, bits_per_row: int):
+    """Pack `(...,)` `bits_per_row`-bit uint64 words into 1D int64 words."""
+    from prix.diagnostics.cost_model import _MetaShare
+
+    b = int(bits_per_row)
+    if not (0 <= b <= 64):
+        raise ValueError(f"bits_per_row must be in [0, 64], got {b}")
+    if isinstance(row_words_u64, _MetaShare):
+        n = row_words_u64.size * b
+        return _MetaShare(((n + 63) // 64 if n > 0 else 0,), np.int64)
+    flat = row_words_u64.reshape(-1)
+    if flat.shape[0] == 0 or b == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    if flat.dtype != jnp.uint64:
+        flat = jax.lax.bitcast_convert_type(flat, jnp.uint64)
+    return _pack_row_words_u64_jit(flat, b, _mod_chunk_rows())
+
+
+def unpack_row_bits_u64(packed_i64, shape, bits_per_row: int):
+    """Unpack 1D packed int64 wire words into `shape` uint64 bitmasks."""
+    from prix.diagnostics.cost_model import _MetaShare
+
+    b = int(bits_per_row)
+    if not (0 <= b <= 64):
+        raise ValueError(f"bits_per_row must be in [0, 64], got {b}")
+    if isinstance(packed_i64, _MetaShare):
+        return _MetaShare(shape, np.int64)
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    if n == 0 or b == 0:
+        return jnp.zeros(shape, dtype=jnp.uint64)
+    flat = _unpack_row_words_u64_jit(packed_i64, n, b, _mod_chunk_rows())
+    return flat.reshape(shape)
+
+
+def reveal_packed_row_bits(
+    row_words_u64, bits_per_row: int, async_op: bool = False
+):
+    """Reveal `(...,)` `bits_per_row`-bit XOR shares without bit-expansion."""
+    shape = row_words_u64.shape
+    packed = pack_row_bits_u64(row_words_u64, bits_per_row)
+    if async_op:
+        from prix.communicator import AsyncCommHandle
+
+        h = comm.get().all_reduce(packed, op="bxor", async_op=True)
+        return AsyncCommHandle(
+            lambda: unpack_row_bits_u64(h.wait(), shape, bits_per_row),
+            h.is_completed,
+        )
+    revealed_packed = comm.get().all_reduce(packed, op="bxor")
+    return unpack_row_bits_u64(revealed_packed, shape, bits_per_row)
 
 
 def _pack_mod_block(s_block, l_ks: tuple[int, ...]):
     """Packs `(rows, len(l_ks))` int64 mod shares into 64-bit words."""
+    total_bits = sum(l_ks)
+    s_u = jax.lax.bitcast_convert_type(s_block, jnp.uint64)
+    if total_bits <= 63:
+        row_w = jnp.zeros((s_block.shape[0],), dtype=jnp.uint64)
+        slot_off = 0
+        for k, lk in enumerate(l_ks):
+            mask = jnp.uint64((1 << lk) - 1)
+            part = s_u[:, k] & mask
+            if slot_off:
+                part = part << jnp.uint64(slot_off)
+            row_w = row_w | part
+            slot_off += lk
+        return _pack_row_words_u64_block(row_w, total_bits)
     src_cols = np.concatenate(
         [np.full(lk, k, dtype=np.int32) for k, lk in enumerate(l_ks)]
     )
     bit_pos = np.concatenate([np.arange(lk, dtype=np.uint64) for lk in l_ks])
-    s_u = jax.lax.bitcast_convert_type(s_block, jnp.uint64)
     bits = ((s_u[:, src_cols] >> bit_pos[None, :]) & jnp.uint64(1)).reshape(-1)
     n_bits = bits.shape[0]
     rem = n_bits % 64
@@ -113,31 +300,23 @@ def _pack_mod_block(s_block, l_ks: tuple[int, ...]):
 def _pack_mod_shares_jit(
     s_flat, l_ks: tuple[int, ...], chunk_rows: int = _MOD_CHUNK_ROWS
 ):
-    """Packs `(m, len(l_ks))` mod shares into 1D int64 words in chunks."""
+    """Packs `(m, len(l_ks))` mod shares into 1D int64 words via `lax.scan`."""
     m = s_flat.shape[0]
-    total_bits = sum(l_ks)
     if m <= chunk_rows:
         return _pack_mod_block(s_flat, l_ks)
     n_full = m // chunk_rows
     tail = m % chunk_rows
-    chunk_words = (chunk_rows // 64) * total_bits
-    total_words = (m * total_bits + 63) // 64
-    out = jnp.zeros((total_words,), dtype=DATATYPE)
+    n_main = n_full * chunk_rows
+    xs = s_flat[:n_main].reshape((n_full, chunk_rows, len(l_ks)))
 
-    def body(i, acc):
-        row_start = i * chunk_rows
-        blk = jax.lax.dynamic_slice_in_dim(
-            s_flat, row_start, chunk_rows, axis=0
-        )
-        words = _pack_mod_block(blk, l_ks)
-        return jax.lax.dynamic_update_slice_in_dim(
-            acc, words, i * chunk_words, axis=0
-        )
+    def step(_carry, blk):
+        return None, _pack_mod_block(blk, l_ks)
 
-    out = jax.lax.fori_loop(0, n_full, body, out)
+    _, ys = jax.lax.scan(step, None, xs)
+    out = ys.reshape((-1,))
     if tail > 0:
-        words = _pack_mod_block(s_flat[n_full * chunk_rows :], l_ks)
-        out = out.at[n_full * chunk_words :].set(words)
+        words = _pack_mod_block(s_flat[n_main:], l_ks)
+        out = jnp.concatenate([out, words], axis=0)
     return out
 
 
@@ -172,9 +351,48 @@ def _unpack_summed_mod_block(
     l_ks: tuple[int, ...],
 ):
     """Extracts and sums `rows` mod-`2^{l_k}` slots from packed words."""
-    total_bits_u64 = jnp.uint64(sum(l_ks))
+    total_bits = sum(l_ks)
+    total_bits_u64 = jnp.uint64(total_bits)
     r_idx = jnp.arange(rows, dtype=jnp.uint64)
     row_base = bit_offset_u64 + (row_start_u64 + r_idx) * total_bits_u64
+    ws = int(packed_pad.shape[0])
+    if total_bits <= 64:
+        # Load the whole row bit-window once (2 gathers vs 2*len(l_ks)).
+        w = (row_base >> jnp.uint64(6)).astype(jnp.int32)
+        bo = row_base & jnp.uint64(63)
+        lo = packed_pad[:, w] >> bo[None, :]
+        hi = jnp.where(
+            bo[None, :] == jnp.uint64(0),
+            jnp.uint64(0),
+            packed_pad[:, w + jnp.int32(1)] << (jnp.uint64(64) - bo[None, :]),
+        )
+        row_win = lo | hi
+        cols = []
+        slot_off = 0
+        for lk in l_ks:
+            mask = jnp.uint64((1 << lk) - 1)
+            if ws <= 8:
+                acc = (
+                    (row_win[0] >> jnp.uint64(slot_off))
+                    if slot_off
+                    else row_win[0]
+                )
+                for p in range(1, ws):
+                    term = (
+                        (row_win[p] >> jnp.uint64(slot_off))
+                        if slot_off
+                        else row_win[p]
+                    )
+                    acc = acc + term
+                cols.append((acc & mask).astype(DATATYPE))
+            else:
+                vals = (
+                    (row_win >> jnp.uint64(slot_off)) if slot_off else row_win
+                ) & mask
+                cols.append((jnp.sum(vals, axis=0) & mask).astype(DATATYPE))
+            slot_off += lk
+        return jnp.stack(cols, axis=1)
+
     cols = []
     slot_off = 0
     for lk in l_ks:
@@ -188,8 +406,15 @@ def _unpack_summed_mod_block(
             packed_pad[:, w + jnp.int32(1)] << (jnp.uint64(64) - bo[None, :]),
         )
         mask = jnp.uint64((1 << lk) - 1)
-        vals = (lo | hi) & mask
-        cols.append((jnp.sum(vals, axis=0) & mask).astype(DATATYPE))
+        win = lo | hi
+        if ws <= 8:
+            acc = win[0]
+            for p in range(1, ws):
+                acc = acc + win[p]
+            cols.append((acc & mask).astype(DATATYPE))
+        else:
+            vals = win & mask
+            cols.append((jnp.sum(vals, axis=0) & mask).astype(DATATYPE))
         slot_off += lk
     return jnp.stack(cols, axis=1)
 
@@ -212,30 +437,21 @@ def _unpack_summed_mod_jit(
         )
     n_full = m // chunk_rows
     tail = m % chunk_rows
-    out = jnp.zeros((m, len(l_ks)), dtype=DATATYPE)
+    n_main = n_full * chunk_rows
+    starts = jnp.arange(n_full, dtype=jnp.uint64) * jnp.uint64(chunk_rows)
 
-    def body(i, acc):
-        row_start = i * chunk_rows
-        blk = _unpack_summed_mod_block(
-            packed_pad,
-            bit_off_u64,
-            jnp.asarray(row_start, dtype=jnp.uint64),
-            chunk_rows,
-            l_ks,
+    def step(_carry, row_start):
+        return None, _unpack_summed_mod_block(
+            packed_pad, bit_off_u64, row_start, chunk_rows, l_ks
         )
-        return jax.lax.dynamic_update_slice_in_dim(acc, blk, row_start, axis=0)
 
-    out = jax.lax.fori_loop(0, n_full, body, out)
+    _, ys = jax.lax.scan(step, None, starts)
+    out = ys.reshape((n_main, len(l_ks)))
     if tail > 0:
-        row_start = n_full * chunk_rows
         blk = _unpack_summed_mod_block(
-            packed_pad,
-            bit_off_u64,
-            jnp.uint64(row_start),
-            tail,
-            l_ks,
+            packed_pad, bit_off_u64, jnp.uint64(n_main), tail, l_ks
         )
-        out = out.at[row_start:].set(blk)
+        out = jnp.concatenate([out, blk], axis=0)
     return out
 
 

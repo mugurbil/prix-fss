@@ -225,17 +225,37 @@ class OnlineDealerServer:
 
     def one_hot(self, tensor_size, lut_size):
         """Generate party 0's share of one-hot encoded `r mod lut_size`."""
+        from prix.random import prng_tag
+        from prix.random import stream_np
+
         r = self._get_additive_prss(tensor_size)
         lut_sz = int(lut_size)
-        r_clear = (r % lut_sz).reshape(-1)
-        n_elem = int(r_clear.shape[0])
-        prss = self._get_additive_prss((n_elem, lut_sz), remove_rank=True)
-        out = (
-            jnp.zeros((n_elem, lut_sz), dtype=DATATYPE)
-            if prss is None
-            else -prss
-        )
-        return out.at[jnp.arange(n_elem), r_clear].add(1)
+        r_np = np.asarray(r, dtype=np.int64).reshape(-1)
+        n_elem = int(r_np.shape[0])
+        if (lut_sz & (lut_sz - 1)) == 0:
+            r_clear = r_np & np.int64(lut_sz - 1)
+        else:
+            r_clear = np.mod(r_np, np.int64(lut_sz))
+        if n_elem == 0:
+            return jnp.zeros((0, lut_sz), dtype=DATATYPE)
+        tag = prng_tag()
+        prss_gens = [
+            gen.next_offset(n_elem * lut_sz) for gen in self.generators[1:]
+        ]
+        chunk_rows = max(1, (1 << 22) // max(1, lut_sz))
+        out = np.empty((n_elem, lut_sz), dtype=np.int64)
+        for row0 in range(0, n_elem, chunk_rows):
+            rows = min(chunk_rows, n_elem - row0)
+            sub = out[row0 : row0 + rows]
+            sub.fill(0)
+            word_off = np.uint64(row0 * lut_sz)
+            with np.errstate(over="ignore"):
+                for key, off0 in prss_gens:
+                    sub -= stream_np(
+                        tag, key, off0 + word_off, (rows, lut_sz)
+                    ).view(np.int64)
+                sub[np.arange(rows), r_clear[row0 : row0 + rows]] += 1
+        return jnp.asarray(out)
 
     def step(self, size, kind, nbits, chunk_bits=0, mode="cmp", f2_monos=True):
         """Generate party 0's share of Step comparison / ARS material."""
@@ -292,20 +312,24 @@ class OnlineDealerServer:
         k_masks, _ = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
         r = self._get_additive_prss((n,))
+        tag = prng_tag()
         rho_acc = np.zeros((n, k_masks, len(lay.l_ks)), dtype=np.uint64)
-        for gen in self.generators:
-            raw = np.asarray(
-                generate_random_ring_element(
-                    (n, k_masks, lay.rho_words), generator=gen
-                ),
-                dtype=np.int64,
-            )
-            rho_acc += sum_kernels.unpack_rho_np(raw, lay)
+        n_rho = n * k_masks * lay.rho_words
+        with np.errstate(over="ignore"):
+            for gen in self.generators:
+                key, off0 = gen.next_offset(n_rho)
+                raw = (
+                    stream_np(tag, key, off0, (n, k_masks, lay.rho_words)).view(
+                        np.int64
+                    )
+                    if n_rho > 0
+                    else np.zeros((n, k_masks, lay.rho_words), dtype=np.int64)
+                )
+                rho_acc += sum_kernels.unpack_rho_np(raw, lay)
         slot_masks = np.asarray(
             [(1 << lk) - 1 for lk in lay.l_ks], dtype=np.uint64
         )
         rho_slots = rho_acc & slot_masks[None, None, :]
-        tag = prng_tag()
         prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
         if n == 0:
             return jnp.zeros((0, width), dtype=DATATYPE)
@@ -318,18 +342,15 @@ class OnlineDealerServer:
             rho_sl = sum_kernels.pack_rho_jax(
                 jnp.asarray(rho_slots[row0 : row0 + rows]), lay
             )
-            mat = np.asarray(
-                sum_kernels.dealer_material(r_sl, rho_sl, lay, mode),
-                dtype=np.int64,
+            plane0_j, arith_j = sum_kernels.dealer_material_parts(
+                r_sl, rho_sl, lay, mode
             )
-            cdf_part = (
-                np.ascontiguousarray(mat[:, :cdf_w])
-                .view(np.uint64)
-                .reshape(rows, lay.n_blocks, lay.l_max)
+            plane0_np = np.asarray(plane0_j, dtype=np.uint64)
+            arith_part = np.array(arith_j, dtype=np.int64, copy=True)
+            cdf_part = np.zeros(
+                (rows, lay.n_blocks, lay.l_max), dtype=np.uint64
             )
-            arith_part = np.array(
-                mat[:, cdf_w:], dtype=np.int64, copy=True, order="C"
-            )
+            cdf_part[:, :, 0] = plane0_np
             word_off = np.uint64(row0 * width)
             with np.errstate(over="ignore"):
                 for key, off0 in prss_gens:
@@ -363,6 +384,8 @@ class OnlineDealerServer:
 
     def trig_triple(self, size, period, terms, prec):
         """Generate party 0's shares `(t_0, u_0, v_0)` of trig triple."""
+        from prix.dealer.kernels import _trig_harmonics_f32
+
         scale = 1 << int(prec)
         period_scaled = int(round(float(period) * scale))
         _check_trig_period(period_scaled)
@@ -370,12 +393,10 @@ class OnlineDealerServer:
         t_mod = (t & jnp.int64(period_scaled - 1)).astype(
             jnp.float32
         ) / jnp.float32(scale)
-        ks = jnp.arange(1, int(terms) + 1, dtype=jnp.float32) * jnp.float32(
-            2.0 * np.pi / float(period)
-        )
-        angles = jnp.tensordot(ks, t_mod, axes=0)
-        u = jnp.round(jnp.sin(angles) * jnp.float32(scale)).astype(DATATYPE)
-        v = jnp.round(jnp.cos(angles) * jnp.float32(scale)).astype(DATATYPE)
+        theta = t_mod * jnp.float32(2.0 * np.pi / float(period))
+        sin_h, cos_h = _trig_harmonics_f32(theta, int(terms))
+        u = jnp.round(sin_h * jnp.float32(scale)).astype(DATATYPE)
+        v = jnp.round(cos_h * jnp.float32(scale)).astype(DATATYPE)
         uv_shape = (int(terms),) + tuple(size)
         t0 = t - self._get_additive_prss(size, remove_rank=True)
         u0 = u - self._get_additive_prss(uv_shape, remove_rank=True)

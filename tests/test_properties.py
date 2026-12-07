@@ -240,42 +240,58 @@ def test_lut_gather_dot_chunked_matches_unchunked():
         )
         tbl2 = lut2[0] if k == 1 else lut2
 
-        protocols._lut_gather_dot.clear_cache()
-        protocols._bior_lut_gather_dot.clear_cache()
-        u0 = np.asarray(protocols._lut_gather_dot(o0, z, tbl1))
-        u1 = np.asarray(protocols._lut_gather_dot(o1, z, tbl1))
+        protocols._lut_gather_dot_jit.clear_cache()
+        protocols._bior_lut_gather_dot_jit.clear_cache()
+        u0 = np.asarray(protocols._lut_gather_dot_jit(o0, z, tbl1))
+        u1 = np.asarray(protocols._lut_gather_dot_jit(o1, z, tbl1))
         bu0 = tuple(
-            np.asarray(a) for a in protocols._bior_lut_gather_dot(o0, z, tbl2)
+            np.asarray(a)
+            for a in protocols._bior_lut_gather_dot_jit(o0, z, tbl2)
         )
         bu1 = tuple(
-            np.asarray(a) for a in protocols._bior_lut_gather_dot(o1, z, tbl2)
+            np.asarray(a)
+            for a in protocols._bior_lut_gather_dot_jit(o1, z, tbl2)
         )
 
         with mock.patch.object(protocols, "_LUT_DOT_CHUNK_ELEMS", 16):
-            protocols._lut_gather_dot.clear_cache()
-            protocols._bior_lut_gather_dot.clear_cache()
+            protocols._lut_gather_dot_jit.clear_cache()
+            protocols._bior_lut_gather_dot_jit.clear_cache()
             try:
-                c0 = np.asarray(protocols._lut_gather_dot(o0, z, tbl1))
-                c1 = np.asarray(protocols._lut_gather_dot(o1, z, tbl1))
+                c0 = np.asarray(protocols._lut_gather_dot_jit(o0, z, tbl1))
+                c1 = np.asarray(protocols._lut_gather_dot_jit(o1, z, tbl1))
                 bc0 = tuple(
                     np.asarray(a)
-                    for a in protocols._bior_lut_gather_dot(o0, z, tbl2)
+                    for a in protocols._bior_lut_gather_dot_jit(o0, z, tbl2)
                 )
                 bc1 = tuple(
                     np.asarray(a)
-                    for a in protocols._bior_lut_gather_dot(o1, z, tbl2)
+                    for a in protocols._bior_lut_gather_dot_jit(o1, z, tbl2)
                 )
             finally:
-                protocols._lut_gather_dot.clear_cache()
-                protocols._bior_lut_gather_dot.clear_cache()
+                protocols._lut_gather_dot_jit.clear_cache()
+                protocols._bior_lut_gather_dot_jit.clear_cache()
+
+        # Public wrappers (including C/OpenMP CPU dispatch when available).
+        d0 = np.asarray(protocols._lut_gather_dot(o0, z, tbl1))
+        d1 = np.asarray(protocols._lut_gather_dot(o1, z, tbl1))
+        bd0 = tuple(
+            np.asarray(a) for a in protocols._bior_lut_gather_dot(o0, z, tbl2)
+        )
+        bd1 = tuple(
+            np.asarray(a) for a in protocols._bior_lut_gather_dot(o1, z, tbl2)
+        )
 
         np.testing.assert_array_equal(c0, u0)
         np.testing.assert_array_equal(c1, u1)
+        np.testing.assert_array_equal(d0, u0)
+        np.testing.assert_array_equal(d1, u1)
         block = np.repeat(np.arange(k), rows_per_win)
         np.testing.assert_array_equal(_open(c0, c1), lut1[block, idx])
         for m in range(2):
             np.testing.assert_array_equal(bc0[m], bu0[m])
             np.testing.assert_array_equal(bc1[m], bu1[m])
+            np.testing.assert_array_equal(bd0[m], bu0[m])
+            np.testing.assert_array_equal(bd1[m], bu1[m])
             np.testing.assert_array_equal(
                 _open(bc0[m], bc1[m]), lut2[block, m, idx]
             )

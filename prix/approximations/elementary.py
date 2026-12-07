@@ -27,6 +27,7 @@ from prix.approximations.dispatch import _mul_pow2_factor
 from prix.approximations.dispatch import _onehot_combine
 from prix.approximations.dispatch import _shl
 from prix.approximations.dispatch import lut_and_lt_multi
+from prix.approximations.dispatch import multi_window_bior_lut_and_lt_multi
 from prix.approximations.luts import LookupTables
 from prix.approximations.registry import get_approximation
 import prix.communicator as comm
@@ -122,15 +123,20 @@ def _nexp_lut(self, method):
                 kind=method,
                 gate_mode="lt_mul",
             )
-        check = self < width
         lut_fn = (
             _eval_bior_lut
             if method in _FIRST_ORDER_LUT_METHODS
             else _eval_haar_lut
         )
-        lut = lut_fn(
-            self, luts.get_lut(f"nexp_{method}", self.device), truncation
-        )
+        table = luts.get_lut(f"nexp_{method}", self.device)
+        if lut_fn is _eval_bior_lut:
+            lut, lt = lut_and_lt_multi(
+                self, table, truncation, self, [width], None
+            )
+            check = lt[0]
+        else:
+            check = self < width
+            lut = lut_fn(self, table, truncation)
         return check * lut
     else:
         raise ValueError(f"Invalid method {method} given for nexp function")
@@ -505,10 +511,10 @@ def _range_ext_inv_sqrt(self, kind):
             self, xs, tables, truncation, cmp_thresholds, kind=kind
         )
     elif evaluate is _eval_bior_lut:
-        # Window lookups and window comparisons in lockstep (Step).
-        xs = prix.stack([_shl(self, e) for e in scales])
-        ys, lt = lut_and_lt_multi(
-            xs, tables, truncation, self, cmp_thresholds, None
+        # Window lookups (unshifted per-window depths) and comparisons in
+        # lockstep.
+        ys, lt = multi_window_bior_lut_and_lt_multi(
+            self, scales, tables, truncation, cmp_thresholds, None
         )
     else:
         xs = prix.stack([_shl(self, e) for e in scales])
@@ -691,21 +697,36 @@ def inv_sqrt(self, *, _out_scale: float = 1.0):
     elif method == "spu":
         return _spu_inv_sqrt(self)
     elif method == "NR":
+        from prix import protocols
+
         initial = getattr(
             cfg.functions.inv_sqrt, "nr_initial", cfg.functions.sqrt.nr_initial
         )
-        iters = getattr(
-            cfg.functions.inv_sqrt, "nr_iters", cfg.functions.sqrt.nr_iters
+        iters = int(
+            getattr(
+                cfg.functions.inv_sqrt, "nr_iters", cfg.functions.sqrt.nr_iters
+            )
         )
+        need_grad = prix.is_grad_enabled() and self.requires_grad
         if initial is None:
+            if need_grad:
+                half_x = self.div(2)
+                x_1024 = self.div(1024)
+            else:
+                half_x, x_1024 = protocols._trunc_pr_batch(
+                    [(self, 1), (self, 10)]
+                )
             with cfg.temp_override({"functions.exp.method": "limit"}):
-                y = exp(self.div(2).add(0.2).neg()).mul(2.2).add(0.2)
-            y = y - self.div(1024)
+                y = exp(half_x.add(0.2).neg()).mul(2.2).add(0.2)
+            y = y - x_1024
         else:
+            half_x = self.div(2) if iters > 0 else None
             y = initial
 
         for _ in range(iters):
-            y = y.mul(3 - self * y.square()).div(2)
+            # y <- y * (1.5 - 0.5 * x * y^2): avoids a standalone .div(2)
+            # truncation round on every Newton iteration.
+            y = y.mul(1.5 - half_x * y.square())
         return y
     else:
         raise ValueError(f"Invalid method {method} given for inv_sqrt function")

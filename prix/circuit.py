@@ -418,15 +418,13 @@ def _b2a_single_bit(xB):
             ptype=Ptype.arithmetic,
         )
 
+    from prix.communicator.bits import reveal_packed_bits
+
     dealer = get_dealer()
     rA, rB = dealer.B2A_rng(xB.size(), device=xB.device)
     if getattr(cfg.mpc, "protocol", "beaver") == "fss":
-        from prix.communicator.bits import reveal_packed_bits
-
         comm.check_fss_parties()
-        z = reveal_packed_bits(xB.share ^ rB.share)
-    else:
-        z = (xB ^ rB).reveal()
+    z = reveal_packed_bits(xB.share ^ rB.share)
     if is_symbolic_mode():
         return Array.from_shares(
             rA.share, precision=0, device=xB.device, ptype=Ptype.arithmetic
@@ -613,7 +611,9 @@ def gmw_ltz(x):
                 rB_sh,
                 is_rank0,
             )
-            z = comm.get().all_reduce(z_share, op="bxor")
+            from prix.communicator.bits import reveal_packed_bits
+
+            z = reveal_packed_bits(z_share)
             out_share = _b2a_combine(rA_sh, z, is_rank0)
             return Array.from_shares(
                 out_share,

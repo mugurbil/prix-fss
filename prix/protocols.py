@@ -961,11 +961,31 @@ def _trunc_pr_batch(items, ring_bits=62):
 
 
 _LUT_DOT_CHUNK_ELEMS = 1 << 22
+_LUT_DOT_CHUNK_ELEMS_GPU = 1 << 25
+
+
+def _lut_dot_chunk_elems() -> int:
+    if jax.default_backend() == "gpu":
+        return int(_LUT_DOT_CHUNK_ELEMS_GPU)
+    return int(_LUT_DOT_CHUNK_ELEMS)
 
 
 def _lut_dot_block(oh_block, sh_block, tbls):
     """Evaluate stacked LUT tables `tbls` `(M, S)` against one row block."""
     size = int(tbls.shape[-1])
+    m_tables = int(tbls.shape[0])
+    if jax.default_backend() != "cpu" and size < (1 << 30):
+        # Gather-free contiguous slice from doubled table (fast on GPU & TPU).
+        t2 = jnp.concatenate([tbls, tbls], axis=-1)
+        sh32 = sh_block.astype(jnp.int32)
+        z0 = jnp.int32(0)
+
+        def row(oh_i, s_i):
+            sl = jax.lax.dynamic_slice(t2, (z0, s_i), (m_tables, size))
+            return tuple((oh_i * sl[m]).sum() for m in range(m_tables))
+
+        return jax.vmap(row)(oh_block, sh32)
+
     idx_dt = jnp.int32 if size < (1 << 30) else DATATYPE
     arange = jnp.arange(size, dtype=idx_dt)
     if (size & (size - 1)) == 0:
@@ -975,42 +995,37 @@ def _lut_dot_block(oh_block, sh_block, tbls):
     else:
         idx = (arange[None, :] + sh_block.astype(idx_dt)[:, None]) % size
     return tuple(
-        (oh_block * tbls[m, idx]).sum(axis=-1) for m in range(tbls.shape[0])
+        (oh_block * tbls[m, idx]).sum(axis=-1) for m in range(m_tables)
     )
 
 
 def _lut_dot_1win(oh, sh, tbls):
-    """Chunked dot of `one_hot_share` `(N, S)` with `tbls` `(M, S)`."""
+    """Chunked `lax.scan` dot of `(N, S)` shares with `(M, S)` tables."""
     n, size = int(oh.shape[0]), int(tbls.shape[-1])
-    m_tables = int(tbls.shape[0])
-    chunk = max(1, _LUT_DOT_CHUNK_ELEMS // max(1, size))
+    chunk = max(1, _lut_dot_chunk_elems() // max(1, size))
     if n <= chunk:
         return _lut_dot_block(oh, sh, tbls)
     n_full = n // chunk
-    init = tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(m_tables))
-
-    def body(i, acc):
-        row0 = i * chunk
-        oh_c = jax.lax.dynamic_slice(oh, (row0, 0), (chunk, size))
-        sh_c = jax.lax.dynamic_slice(sh, (row0,), (chunk,))
-        vals = _lut_dot_block(oh_c, sh_c, tbls)
-        return tuple(
-            jax.lax.dynamic_update_slice(a, v, (row0,))
-            for a, v in zip(acc, vals, strict=True)
-        )
-
-    acc = jax.lax.fori_loop(0, n_full, body, init)
     rem = n - n_full * chunk
+    n_main = n_full * chunk
+    xs = (
+        oh[:n_main].reshape((n_full, chunk, size)),
+        sh[:n_main].reshape((n_full, chunk)),
+    )
+
+    def step(_carry, item):
+        oh_c, sh_c = item
+        return None, _lut_dot_block(oh_c, sh_c, tbls)
+
+    _, ys = jax.lax.scan(step, None, xs)
+    out = tuple(y.reshape((n_main,)) for y in ys)
     if rem:
-        row0 = n_full * chunk
-        oh_c = oh[row0:]
-        sh_c = sh[row0:]
-        vals = _lut_dot_block(oh_c, sh_c, tbls)
-        acc = tuple(
-            jax.lax.dynamic_update_slice(a, v, (row0,))
-            for a, v in zip(acc, vals, strict=True)
+        tail_vals = _lut_dot_block(oh[n_main:], sh[n_main:], tbls)
+        out = tuple(
+            jnp.concatenate([a, b], axis=0)
+            for a, b in zip(out, tail_vals, strict=True)
         )
-    return acc
+    return out
 
 
 def _lut_dot_multi(oh, sh, tbls):
@@ -1022,25 +1037,69 @@ def _lut_dot_multi(oh, sh, tbls):
     )
     n = int(oh.shape[0])
     w = n // k_wins
-    init = tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(m_tables))
     if w == 0:
-        return init
+        return tuple(jnp.zeros((n,), dtype=DATATYPE) for _ in range(m_tables))
+    xs = (
+        oh.reshape((k_wins, w, size)),
+        sh.reshape((k_wins, w)),
+        tbls,
+    )
 
-    def body(k, acc):
-        row0 = k * w
-        oh_k = jax.lax.dynamic_slice(oh, (row0, 0), (w, size))
-        sh_k = jax.lax.dynamic_slice(sh, (row0,), (w,))
-        vals = _lut_dot_1win(oh_k, sh_k, tbls[k])
-        return tuple(
-            jax.lax.dynamic_update_slice(a, v, (row0,))
-            for a, v in zip(acc, vals, strict=True)
+    def step(_carry, item):
+        oh_k, sh_k, tbl_k = item
+        return None, _lut_dot_1win(oh_k, sh_k, tbl_k)
+
+    _, ys = jax.lax.scan(step, None, xs)
+    return tuple(y.reshape((n,)) for y in ys)
+
+
+def _lut_dot_cpu_c(one_hot_share, z_revealed, tbls_3d):
+    """Multi-threaded C/OpenMP LUT dot on CPU (`(M, N)` int64 or None)."""
+    import ctypes
+
+    from prix.runtime.csrc_loader import _get_aes_lib
+    from prix.runtime.csrc_loader import check_aes_rc
+
+    if jax.default_backend() != "cpu":
+        return None
+    lib = _get_aes_lib()
+    if not lib:
+        return None
+    oh_np = np.ascontiguousarray(np.asarray(one_hot_share, dtype=np.int64))
+    z_np = np.ascontiguousarray(np.asarray(z_revealed, dtype=np.int64))
+    t_np = np.ascontiguousarray(np.asarray(tbls_3d, dtype=np.int64))
+    if (
+        oh_np.ndim != 2
+        or z_np.ndim != 1
+        or t_np.ndim != 3
+        or z_np.shape[0] != oh_np.shape[0]
+        or oh_np.shape[1] != t_np.shape[2]
+        or (t_np.shape[0] > 0 and oh_np.shape[0] % t_np.shape[0] != 0)
+    ):
+        raise ValueError(
+            f"Invalid LUT dot shapes: one_hot={oh_np.shape}, "
+            f"z={z_np.shape}, tables={t_np.shape}"
         )
-
-    return jax.lax.fori_loop(0, k_wins, body, init)
+    k_wins, m_tables, size = t_np.shape
+    n_rows = oh_np.shape[0]
+    out_np = np.empty((m_tables, n_rows), dtype=np.int64)
+    i64_p = ctypes.POINTER(ctypes.c_int64)
+    rc = lib.prix_lut_dot_i64(
+        oh_np.ctypes.data_as(i64_p),
+        z_np.ctypes.data_as(i64_p),
+        t_np.ctypes.data_as(i64_p),
+        out_np.ctypes.data_as(i64_p),
+        ctypes.c_size_t(n_rows),
+        ctypes.c_size_t(k_wins),
+        ctypes.c_size_t(m_tables),
+        ctypes.c_size_t(size),
+    )
+    check_aes_rc(rc, "prix_lut_dot_i64")
+    return jnp.asarray(out_np, dtype=DATATYPE)
 
 
 @jax.jit
-def _lut_gather_dot(one_hot_share, z_revealed, lut):
+def _lut_gather_dot_jit(one_hot_share, z_revealed, lut):
     size = int(lut.shape[-1])
     sh = (
         z_revealed & jnp.int64(size - 1)
@@ -1052,8 +1111,19 @@ def _lut_gather_dot(one_hot_share, z_revealed, lut):
     return _lut_dot_multi(one_hot_share, sh, lut[:, None, :])[0]
 
 
+def _lut_gather_dot(one_hot_share, z_revealed, lut):
+    if jax.default_backend() == "cpu" and not any(
+        isinstance(a, jax.core.Tracer) for a in (one_hot_share, z_revealed, lut)
+    ):
+        t3 = lut[None, None, :] if lut.ndim == 1 else lut[:, None, :]
+        c_out = _lut_dot_cpu_c(one_hot_share, z_revealed, t3)
+        if c_out is not None:
+            return c_out[0]
+    return _lut_gather_dot_jit(one_hot_share, z_revealed, lut)
+
+
 @jax.jit
-def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
+def _bior_lut_gather_dot_jit(one_hot_share, z_revealed, luts):
     """`luts` is (2, size), or (K, 2, size) for K stacked windows."""
     size = int(luts.shape[-1])
     sh = (
@@ -1064,6 +1134,19 @@ def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
     if luts.ndim == 2:
         return _lut_dot_1win(one_hot_share, sh, luts)
     return _lut_dot_multi(one_hot_share, sh, luts)
+
+
+def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
+    """`luts` is (2, size), or (K, 2, size) for K stacked windows."""
+    if jax.default_backend() == "cpu" and not any(
+        isinstance(a, jax.core.Tracer)
+        for a in (one_hot_share, z_revealed, luts)
+    ):
+        t3 = luts[None, :, :] if luts.ndim == 2 else luts
+        c_out = _lut_dot_cpu_c(one_hot_share, z_revealed, t3)
+        if c_out is not None:
+            return c_out[0], c_out[1]
+    return _bior_lut_gather_dot_jit(one_hot_share, z_revealed, luts)
 
 
 def _check_stacked_tables(x, luts, table_ndim):

@@ -188,6 +188,10 @@ def _bind_aes(lib):
             [u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci, sz],
             ci,
         ),
+        "prix_lut_dot_i64": (
+            [i64_p, i64_p, i64_p, i64_p, sz, sz, sz, sz],
+            ci,
+        ),
     }
     for name, (argtypes, restype) in sigs.items():
         fn = getattr(lib, name)

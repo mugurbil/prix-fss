@@ -468,12 +468,60 @@ def erf(self):
             x, luts.get_lut(f"erf_{kind}_lut_only", self.device), truncation
         )
     elif method == "Taylor":
-        iters = cfg.functions.erf.iterations
-        output = self.clone()
-        for n in range(1, iters + 1):
-            multiplier = ((-1) ** n) / (math.factorial(n) * (2 * n + 1))
-            output = output.add(self.pos_pow(2 * n + 1).mul(multiplier))
-        return output.mul(2.0 / math.sqrt(math.pi))
+        iters = int(cfg.functions.erf.iterations)
+        scale_c = 2.0 / math.sqrt(math.pi)
+        if iters <= 0:
+            return self.mul(scale_c)
+        # Share odd powers [x, x^3, ..., x^(2*iters+1)] via O(log iters)
+        # doubling, then one linear combination + single truncation.
+        x = self
+        base_f = int(cfg.encoder.precision_bits)
+        if x.precision > base_f:
+            x = x.trunc_pr(62, x.precision - base_f)
+            x.precision = base_f
+        n_terms = iters + 1
+        coeffs = np.asarray(
+            [
+                scale_c * ((-1) ** n) / (math.factorial(n) * (2 * n + 1))
+                for n in range(n_terms)
+            ],
+            dtype=np.float64,
+        )
+        x2 = x.square()
+        if n_terms == 2:
+            odd = prix.stack([x, x * x2])
+        else:
+            p34 = prix.stack([x, x2]) * x2
+            odd = prix.stack([x, p34[0]])
+            p_even = p34[1]  # x^4
+            while odd.size(0) < n_terms:
+                rem = n_terms - odd.size(0)
+                if rem <= odd.size(0):
+                    take = odd[:rem]
+                    odd = prix.cat([odd, take * p_even])
+                else:
+                    batched = prix.cat([odd, p_even.unsqueeze(0)]) * p_even
+                    odd = prix.cat([odd, batched[:-1]])
+                    p_even = batched[-1]
+        bcast_shape = (n_terms,) + (1,) * (odd.dim() - 1)
+        if prix.is_grad_enabled() and self.requires_grad:
+            return (odd * coeffs.reshape(bcast_shape)).sum(dim=0)
+        coeffs_enc = prix.encoder.encode(
+            coeffs.reshape(bcast_shape),
+            precision=odd.precision,
+            device=odd.device,
+        )
+        res = x.clone()
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if isinstance(odd.share, _MetaShare):
+            res.share = _MetaShare(x.size(), np.int64)
+        else:
+            res.share = jnp.sum(odd.share * coeffs_enc, axis=0)
+        res.precision = odd.precision
+        if res.precision > 0:
+            res = res.trunc_pr(62, res.precision)
+        return res
     elif method == "poly":
         ltz, do_poly, neg_part = _ltz_and_abs_lt(
             self, 2.5, return_neg_part=True
@@ -879,8 +927,40 @@ def softmax(self, dim=-1, mask=None, **kwargs):
             m = mask.astype(jnp.float32)
             g0 = m / jnp.maximum(jnp.sum(m, axis=dim, keepdims=True), 1.0)
         g = self.new(g0, device=self.device)
+        from prix.diagnostics.cost_model import _MetaShare
+
+        use_fast_dot = (
+            not (prix.is_grad_enabled() and self.requires_grad)
+            and not getattr(cfg.mpc, "active_security", False)
+            and int(cfg.encoder.precision_bits) > 0
+            and x.precision <= int(cfg.encoder.precision_bits)
+            and g.precision + x.precision <= 52
+            and int(self.size(dim)) <= (1 << 16)
+        )
+        dim_pos = dim % self.dim()
+        red_shape = tuple(
+            1 if i == dim_pos else s for i, s in enumerate(self.shape)
+        )
         for _ in range(iter_num):
-            g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
+            if use_fast_dot:
+                # Sum untruncated g * x along dim first, truncating only the
+                # reduced tensor (dim_len x fewer truncations per iteration).
+                gx = protocols._beaver_protocol("mul", g, x)
+                dot_sh = (
+                    _MetaShare(red_shape, np.int64)
+                    if isinstance(gx.share, _MetaShare)
+                    else gx.share.sum(axis=dim, keepdims=True)
+                )
+                dot = self.from_shares(
+                    dot_sh,
+                    precision=g.precision + x.precision,
+                    device=self.device,
+                )
+                dot = dot.trunc_pr(62, g.precision)
+                dot.precision = x.precision
+                g = g + (x - dot) * g
+            else:
+                g = g + (x - g.mul(x).sum(dim=dim, keepdim=True)) * g
         return g
     else:
         raise ValueError(f"Unrecognized method {method} for softmax")

@@ -13,6 +13,7 @@ import numpy as np
 import prix.communicator as comm
 from prix.communicator.bits import reveal_packed_bits
 from prix.communicator.bits import reveal_packed_mod
+from prix.communicator.bits import reveal_packed_row_bits
 from prix.config import cfg
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
@@ -159,8 +160,9 @@ def step_cmp(
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    e = reveal_packed_bits(
-        step_kernels.cdf_masked_bits(c, blk.share, m.share, lay)
+    e = reveal_packed_row_bits(
+        step_kernels.cdf_masked_bits_packed(c, blk.share, m.share, lay),
+        lay.nvars,
     )
     if use_f2:
         z_xor = step_kernels.f2_output_xor_share(
@@ -294,8 +296,9 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    e = reveal_packed_bits(
-        step_kernels.cdf_masked_bits(c, blk.share, m.share, lay)
+    e = reveal_packed_row_bits(
+        step_kernels.cdf_masked_bits_packed(c, blk.share, m.share, lay),
+        lay.nvars,
     )
     if use_f2:
         z_xor = step_kernels.f2_output_xor_share(
@@ -516,10 +519,11 @@ def step_ltz_and_abs_lt(
     w_int = int(round(float(width) * (1 << x.precision)))
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
-    e_3 = reveal_packed_bits(
-        step_kernels.cdf_ltz_abs_lt_masked_bits(
+    e_3 = reveal_packed_row_bits(
+        step_kernels.cdf_ltz_abs_lt_masked_bits_packed(
             c, w_int, blk.share, m.share, lay
-        )
+        ),
+        lay.nvars,
     )
     if use_f2:
         w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
@@ -770,8 +774,11 @@ def step_lt_multi_gen(
     c = yield comm.get().all_reduce(x_flat + r.share, async_op=True)
     c = to_jax(c, dtype=DATATYPE)
     c_list = [c - jnp.asarray(t, dtype=DATATYPE) for t in raw_t]
-    e_k = yield reveal_packed_bits(
-        step_kernels.cdf_multi_masked_bits(c_list, blk.share, m.share, lay),
+    e_k = yield reveal_packed_row_bits(
+        step_kernels.cdf_multi_masked_bits_packed(
+            c_list, blk.share, m.share, lay
+        ),
+        lay.nvars,
         async_op=True,
     )
     if use_f2:
