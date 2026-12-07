@@ -211,11 +211,11 @@ Probabilistic truncation $\mathsf{TruncPr}$~\cite{escudero2020improved}, used by
 \subsection{Input Ranges of Released Checkpoints}
 \label{sec:ranges}
 We hook every LayerNorm/RMSNorm and every GeLU/SiLU of six released checkpoints in plaintext and record the inputs they see on real data (128 GLUE validation sentences for BERT, 16 windows of 128 WikiText-2 tokens for the decoders, a COCO image for ViT).
-Table~\ref{tab:range_stats} and Figure~\ref{fig:range} (top) show the result.
+Table~\ref{tab:range_stats} and Figure~\ref{fig:range}(a) show the result.
 The argument of the inverse square root, the row variance (LayerNorm) or mean square (RMSNorm), spans \res{RangeNormOrders} orders of magnitude, from $\res{RangeNormGemmaThreeMin}$ to $\res{RangeNormGemmaThreeMax}$ in Gemma~3 alone.
 The large values come from \emph{massive activations}, a handful of residual-stream channels with values in the thousands, which every released decoder we examined carries.
 
-Figure~\ref{fig:range} (bottom) and Table~\ref{tab:range_domains} (Appendix~\ref{app:extra}) report each preset's $<1\%$ accurate $x^{-1/2}$ interval under MPC. Outside it, tables saturate/wrap and Newton diverges (Figure~\ref{fig:sweep}); note Grotto/Wave support wider domains via extra key bits~\cite[\S 8]{storrier2023grotto}\cite[\S 6.2]{reis2025wave}. Unscaled, the smallest checkpoint coverage is \res{RangeCoverShaft}\% for SHAFT and \res{RangeCoverSpline}\% for SplineX, motivating the public prescale (\S\ref{sec:power_gates}).
+Figure~\ref{fig:range}(b) and Table~\ref{tab:range_domains} (Appendix~\ref{app:extra}) report each preset's $<1\%$ accurate $x^{-1/2}$ interval under MPC. Outside it, tables saturate/wrap and Newton diverges (Figure~\ref{fig:sweep}); note Grotto/Wave support wider domains via extra key bits~\cite[\S 8]{storrier2023grotto}\cite[\S 6.2]{reis2025wave}. Unscaled, the smallest checkpoint coverage is \res{RangeCoverShaft}\% for SHAFT and \res{RangeCoverSpline}\% for SplineX, motivating the public prescale (\S\ref{sec:power_gates}).
 
 \paragraph{The same test for SplineX.}
 SplineX's gates have bounded domains too: $|x| < 2^{12}$ for activations and $2^{16}$ for the power gates (\texttt{prix.nn.calibrate\_activation\_range} checks plaintext calibration inputs against the activation bound with a safety margin).
@@ -225,7 +225,7 @@ In the accuracy experiments every preset, not only SplineX, runs with a prescale
 
 \begin{figure}[t]
 \centering
-\resfig{0.62\textwidth}{fig_range}
+\resfig{\textwidth}{fig_range}
 \caption{(a)~Distribution and $[\min, p_1\text{--}p_{99}, \max]$ span of the inverse square root's argument (per-row variance or mean square of the norm input) across six released checkpoints. (b)~Inputs on which each preset's $x^{-1/2}$ is within 1\% of exact under MPC.}
 \label{fig:range}
 \end{figure}
@@ -395,7 +395,7 @@ PriX~\cite{ugurbil2026prix} compiles each local XLA span between rounds and comp
 %======================================================================
 
 \paragraph{Setup.}
-Two parties on one host communicate over loopback TCP; network experiments add emulated LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s) links.
+Two parties on one host (64-vCPU AMD EPYC 7B13, 32 cores pinned per party; cross-hardware LAN/WAN runs also include Apple M2 Pro Metal) communicate over loopback TCP; network experiments add emulated LAN (0.2~ms RTT, 10~Gbit/s) and WAN (40~ms RTT, 100~Mbit/s) links.
 Unless stated otherwise, we report the median of 10 timed runs ($3 \times 5$ in Table~\ref{tab:ablation}) after one untimed compilation run, each with fresh correlated randomness: primitive, ablation, throughput, and fine-tuning runs include inline PRG key expansion under the simulated dealer, while Table~\ref{tab:cost} splits each BERT-base block into offline generation/staging (\texttt{dealer.record}) and pre-recorded online replay over emulated LAN and WAN (matching Figure~\ref{fig:tradeoff}, dealer experiments, and the online phases of Tables~\ref{tab:decomp} and~\ref{tab:baselines_fss}).
 Errors are against fp32 plaintext.
 Probabilistic truncation makes every MPC run a random variable; accuracy tables give the mean over three runs with independent correlated randomness where stated.

@@ -45,6 +45,7 @@ from matplotlib.colors import LogNorm
 import matplotlib.patches
 import matplotlib.pyplot as plt
 import matplotlib.ticker
+from matplotlib.transforms import ScaledTranslation
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -489,7 +490,12 @@ def plot_fig6_real_weights():
         lab.replace(" ", "\n", 1) if k in ("spline", "step") else lab
         for k, lab in presets
     ]
-    ax.set_xticklabels(xlabels, fontsize=8.0, fontweight="bold")
+    ax.set_xticklabels(xlabels, fontsize=7.5, fontweight="bold")
+    tick0 = ax.get_xticklabels()[0]
+    tick0.set_transform(
+        tick0.get_transform()
+        + ScaledTranslation(-4.5 / 72.0, 0.0, fig.dpi_scale_trans)
+    )
     ax.set_yticklabels([m[1] for m in models], fontsize=8.0, fontweight="bold")
     ax.set_xticks(np.arange(-0.5, len(presets), 1), minor=True)
     ax.set_yticks(np.arange(-0.5, len(models), 1), minor=True)
@@ -586,17 +592,10 @@ def plot_fig_range():
     ]
     presets = [p for p in PRESETS if p[0] in sweep]
     fig, (ax, axd) = plt.subplots(
-        2,
         1,
-        figsize=(3.65, 4.10),
+        2,
+        figsize=(7.2, 2.55),
         dpi=300,
-        sharex=True,
-        gridspec_kw={
-            "height_ratios": [
-                0.28 * len(models) + 0.30,
-                0.24 * len(presets) + 0.35,
-            ]
-        },
     )
     model_cols = {
         "gemma3_270m": "#7b3294",
@@ -696,10 +695,9 @@ def plot_fig_range():
         [tf.MODEL_LABELS.get(m, m) for m in models], fontsize=7.6
     )
     ax.set_ylim(len(models) - 0.45, -0.58)
-    ax.tick_params(labelsize=7.5)
     ax.set_title(
         "(a) Checkpoints: distribution & span",
-        fontsize=8.2,
+        fontsize=8.0,
         fontweight="bold",
         pad=4,
     )
@@ -723,25 +721,35 @@ def plot_fig_range():
     if len(presets) > 5:
         axd.axhline(4.5, color="#cccccc", linestyle="--", linewidth=0.7)
     axd.axvline(16.0, color="#2a78d6", ls="--", lw=1.0, alpha=0.85)
+    if len(presets) >= 7:
+        axd.text(
+            16.6,
+            len(presets) - 2.5,
+            r"$2^{16}$",
+            fontsize=7.3,
+            color="#2a78d6",
+            ha="left",
+            va="center",
+            fontweight="bold",
+        )
     axd.set_yticks(range(len(presets)))
     axd.set_yticklabels([p[1] for p in presets], fontsize=7.6)
     axd.invert_yaxis()
-    axd.set_xlim(-28.5, 26.5)
     xticks = [-24, -16, -8, 0, 8, 16, 24]
-    axd.set_xticks(xticks)
-    axd.set_xticklabels(
-        [
-            r"$2^{-24}$",
-            r"$2^{-16}$",
-            r"$2^{-8}$",
-            r"$1$",
-            r"$2^{8}$",
-            r"$2^{16}$",
-            r"$2^{24}$",
-        ],
-        fontsize=7.4,
-    )
-    axd.set_xlabel("Norm-input variance / mean square", fontsize=8.2)
+    xtick_labels = [
+        r"$2^{-24}$",
+        r"$2^{-16}$",
+        r"$2^{-8}$",
+        r"$1$",
+        r"$2^{8}$",
+        r"$2^{16}$",
+        r"$2^{24}$",
+    ]
+    for panel in (ax, axd):
+        panel.set_xlim(-28.5, 26.5)
+        panel.set_xticks(xticks)
+        panel.set_xticklabels(xtick_labels, fontsize=7.4)
+        panel.set_xlabel("Norm-input variance / mean square", fontsize=8.0)
     axd.set_title(
         r"(b) Presets: $<1\%$ accurate $x^{-1/2}$ domain",
         fontsize=8.0,
@@ -751,7 +759,7 @@ def plot_fig_range():
     axd.grid(True, axis="x", linestyle=":", alpha=0.7)
     for side in ("top", "right"):
         axd.spines[side].set_visible(False)
-    fig.tight_layout(h_pad=0.9)
+    fig.tight_layout(w_pad=1.2)
     _save(fig, "fig_range.pdf")
     return True
 
@@ -1946,21 +1954,7 @@ def _draw_dumbbell_panel(ax, rows, getter, fmt_label, ticks, xlim, title, xlab):
         ms = 5.4 if is_spline else 4.8
 
         log_diff = abs(np.log10(vs) - np.log10(vp))
-        if log_diff > 0.14:
-            ax.annotate(
-                "",
-                xy=(vp, y),
-                xytext=(vs, y),
-                arrowprops={
-                    "arrowstyle": "-|>,head_length=0.32,head_width=0.18",
-                    "color": col,
-                    "lw": lw,
-                    "shrinkA": 3.8,
-                    "shrinkB": 4.0,
-                },
-                zorder=3,
-            )
-        elif log_diff > 0.004:
+        if log_diff > 0.008:
             ax.plot(
                 [vs, vp],
                 [y, y],

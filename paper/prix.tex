@@ -462,7 +462,7 @@ Because all nine protocol families lower onto composable \texttt{prix.Array} ope
 %======================================================================
 
 \paragraph{Setup and provenance.}
-Unless stated otherwise, experiments run two party processes pinned to disjoint cores over loopback TCP on CPU with AES-128 MMO enabled, adding emulated LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s) links where noted.
+Unless stated otherwise, experiments run two party processes pinned to disjoint cores (32 cores per party on a 64-vCPU AMD EPYC 7B13 host) over loopback TCP with AES-128 MMO enabled, adding emulated LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s) links where noted; cross-hardware experiments also evaluate Apple M2 Pro (Accelerate and Metal) and Google TPU~v6e.
 Each measurement executes one untimed XLA warmup run followed by 10 timed iterations with fresh single-use randomness, reporting median latency and mean absolute error (MAE) against fp32 plaintext.
 Every table, figure, and macro is generated programmatically by \texttt{benchmarks/make\_tables.py} from provenance-checked JSON logs verifying code version, resolved preset configuration, and cryptographic PRG tags (\texttt{docs/provenance.md}).
 

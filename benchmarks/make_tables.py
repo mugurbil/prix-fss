@@ -3471,11 +3471,36 @@ def _load_prefix_files(prefix):
     return out
 
 
+def _fmt_hw_backend_label(raw, env=None):
+    """Normalize backend display labels for hardware and compile tables."""
+    s = str(raw).strip()
+    if s.lower() == "cpu":
+        cpu = str((env or {}).get("cpu") or "").strip()
+        if cpu:
+            short = re.sub(
+                r"\(R\)|\(TM\)|@.*$|\b\d+-Core\b|\bProcessor\b|\bCPU\b",
+                "",
+                cpu,
+                flags=re.IGNORECASE,
+            )
+            for pfx in ("AMD ", "Intel ", "Apple "):
+                if short.startswith(pfx):
+                    short = short[len(pfx) :]
+            short = " ".join(short.split())
+            if short:
+                return short
+        return "CPU"
+    for suf in ("Metal", "Accelerate"):
+        s = s.replace(f" ({suf})", f" {suf}")
+    return s
+
+
 def _hw_item_ids(items, prefix):
     """Return unique `(row_id, macro_tag)` pairs per hardware/compile file."""
     devs = [str((d.get("_meta") or {}).get("device") or fn) for fn, d in items]
     lbls = [
-        str((d.get("_meta") or {}).get("label") or "").strip() for _, d in items
+        _fmt_hw_backend_label((d.get("_meta") or {}).get("label") or "")
+        for _, d in items
     ]
     dev_counts = {}
     lbl_counts = {}
@@ -3548,9 +3573,10 @@ def hardware_tables(docs=None):
         blk = d.get("block") or {}
         mm = d.get("matmuls") or {}
         ffn = mm.get("ffn_up") or next(iter(mm.values()), {})
-        label = str(meta.get("label") or meta.get("device") or fn).replace(
-            "_", r"\_"
-        )
+        label = _fmt_hw_backend_label(
+            meta.get("label") or meta.get("device") or fn,
+            env=blk.get("_env") or env_of(d) or {},
+        ).replace("_", r"\_")
         impl = str(meta.get("matmul_impl") or ffn.get("impl") or "--").replace(
             "_", r"\_"
         )
@@ -3671,9 +3697,11 @@ def compile_tables(docs=None):
         zip(items, item_ids, strict=True)
     ):
         meta = d.get("_meta") or {}
-        raw_be = meta.get("label") or meta.get("device") or fn
-        backend_lbl = str(raw_be).replace("_", r"\_")
         runs = d["runs"]
+        first_run = next((v for v in runs.values() if isinstance(v, dict)), {})
+        env = first_run.get("_env") or env_of(d) or {}
+        raw_be = meta.get("label") or meta.get("device") or fn
+        backend_lbl = _fmt_hw_backend_label(raw_be, env=env).replace("_", r"\_")
         for key in sorted(runs):
             r = runs[key]
             if not isinstance(r, dict):

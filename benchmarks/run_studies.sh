@@ -384,12 +384,12 @@ _hw_label() {
   elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
     local chip def="Metal"
     chip="$(_apple_chip)"
-    [[ -n "$chip" ]] && def="${chip} (Metal)"
+    [[ -n "$chip" ]] && def="${chip} Metal"
     echo "${METAL_LABEL:-$def}"
   elif [[ "$DEVICE" == "accelerate" ]]; then
     local chip def="Accelerate"
     chip="$(_apple_chip)"
-    [[ -n "$chip" ]] && def="${chip} (Accelerate)"
+    [[ -n "$chip" ]] && def="${chip} Accelerate"
     echo "${ACCELERATE_LABEL:-$def}"
   elif [[ "$DEVICE" == "rocm" ]]; then
     local g=""
