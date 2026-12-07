@@ -216,9 +216,9 @@ def plot_fig3_crypten_speedup():
         return
     modes = [
         ("curl", "Curl"),
-        ("shaft", "SHAFT"),
+        ("shaft", "SHAFT†"),
         ("poly", "Poly*"),
-        ("crypten", "CrypTen"),
+        ("crypten", "CrypTen†"),
     ]
     mode_colors = [PALETTE[m] for m, _ in modes]
     mode_markers = {k: mk for k, _, _, mk, _ in PRESETS}
@@ -346,8 +346,27 @@ def plot_fig3_crypten_speedup():
                 )
 
         op_gm = float(np.exp(np.mean(np.log(all_op_sp))))
+        matched_sp = [
+            v
+            for i in range(len(ops))
+            for m, v in per_op_vals[i]
+            if m in ("curl", "poly")
+        ]
+        matched_gm = float(np.exp(np.mean(np.log(matched_sp))))
+        ax_op.axvspan(0.32, 1.0, color="#f4e6e6", alpha=0.45, zorder=0)
         ax_op.axvline(1.0, color="#888888", linestyle=":", linewidth=0.9)
         ax_op.axvline(op_gm, color="#d62728", linestyle="--", linewidth=1.2)
+        ax_op.text(
+            0.565,
+            0.15,
+            "†TruncPr upgrade\n(2–2.4× rounds)",
+            ha="center",
+            va="center",
+            fontsize=5.6,
+            color="#7a3333",
+            style="italic",
+            zorder=4,
+        )
         ax_op.set_xscale("log")
         ax_op.set_xlim(0.32, 9.0)
         ticks = [0.5, 1, 2, 4, 8]
@@ -361,9 +380,9 @@ def plot_fig3_crypten_speedup():
         ax_op.grid(False, axis="y")
         ax_op.set_xlabel("Speedup over PyTorch (x, log)", fontsize=8.5)
         ax_op.set_title(
-            f"(b) Elementary ops ({op_gm:.1f}x geomean)",
+            f"(b) Elementary ops ({op_gm:.1f}x; {matched_gm:.1f}x matched)",
             fontweight="bold",
-            fontsize=8.8,
+            fontsize=8.5,
             pad=6,
         )
 

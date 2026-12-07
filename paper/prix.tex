@@ -107,12 +107,15 @@
 \begin{abstract}
 As frontier models exhaust public training data, the next gains, especially in specialized domains like healthcare, finance, and industrial R\&D, depend on learning from gated datasets that privacy, regulatory, and IP barriers keep out of plaintext pipelines.
 Secure multi-party computation (MPC) allows parties to train, fine-tune, and serve models over secret-shared data and weights, yet current MPC stacks cannot carry modern workloads.
-CrypTen made MPC accessible behind a PyTorch interface but is held back by eager Python execution, while newer Transformer protocols live in incompatible C++, CUDA, and PyTorch silos (each with its own fixed-point convention, hardware target, dealer model, and inference-only glue), making fair comparison painful and scaling to training, KV-cached decoding, or multi-device clusters a rewrite from scratch.
+CrypTen made MPC accessible in PyTorch but is held back by eager Python, while newer Transformer protocols live in incompatible, inference-only silos that hinder fair comparison, training, and multi-device scaling.
 
-We present \textbf{PriX}, an open-source Python framework that runs secret-shared machine learning directly inside JAX and XLA across CPUs, NVIDIA and AMD GPUs, Google TPUs, and Apple Silicon (Metal/Accelerate).
-PriX pairs a PyTorch- and JAX-compatible surface (\texttt{prix.Array}, \texttt{prix.nn}, \texttt{from\_pytorch} via \texttt{torch.fx}, \texttt{from\_jax} via \texttt{jaxpr}) with a compiled XLA execution engine: local cryptographic spans between network rounds fuse into compiled kernels; bit-exact $\Zring$ matrix products, convolutions, and binary DPF-LUT contractions dispatch to pruned FP64 limb GEMMs, SWAR-decomposed balanced INT8 MXU/Tensor Core kernels (zero-FP64 pure-integer arithmetic on TPUs and throttled-FP64 GPUs), or native Metal \texttt{uint64} kernels; and function secret sharing (FSS) trees run on 4-way interleaved AES-NI/ARMv8 Crypto and packed 32-bit ChaCha12 kernels.
-Behind a single \texttt{mode=} switch, PriX unifies \textbf{nine} MPC protocol families (its $N$-party \texttt{step} preset alongside SIGMA, FuseFSS, Wave, Grotto, Curl, SHAFT, PUMA-style polynomials, and CrypTen), so comparing papers on equal terms is a \texttt{for} loop rather than a port.
-Every preset composes automatically with a 1-file plugin and verification workbench, reverse-mode autograd and private LoRA fine-tuning, micro-batch pipelining for prefill and KV-cached decode, and zero-extra-round intra-party XLA GSPMD sharding, while \texttt{prix.init} enforces safe defaults (a separate non-colluding dealer, 128-bit cryptographic PRGs, interactive truncation, pickle-free wire framing, and rank-bound mTLS).
+We present \textbf{PriX}, an open-source Python framework for secret-shared machine learning in JAX and XLA across CPUs, GPUs, TPUs, and Apple Silicon.
+PriX pairs a PyTorch- and JAX-compatible interface (with direct model import) with compiled XLA execution that fuses local computation between network rounds.
+Under the hood, custom kernels accelerate exact 64-bit secret-shared arithmetic and cryptographic primitives across every backend.
+Behind a single \texttt{mode=} switch, PriX unifies \textbf{nine} MPC protocol families---spanning both function secret sharing (FSS) and $N$-party protocols---turning protocol comparison into a \texttt{for} loop rather than a port.
+Every preset supports end-to-end training, LoRA fine-tuning, KV-cached generation, and zero-extra-round multi-device sharding.
+A single-file plugin and verification workbench lets researchers add and test new protocols cleanly.
+By default, \texttt{prix.init} enforces a separate non-colluding dealer, 128-bit cryptographic PRGs, interactive truncation, pickle-free wire framing, and rank-bound mTLS.
 
 Across five Transformer architectures and four non-FSS protocol families on CPU, PriX's compiled online phase achieves a \textbf{\res{cpuLlmSpeedupGeomean}$\times$} geometric-mean speedup (up to \textbf{\res{cpuLlmSpeedupMax}$\times$} on GPT-2 Curl and \res{cpuSpCurlBertBase}$\times$ on BERT-base Curl) over PyTorch CrypTen/Curl/SHAFT, and remains \res{SysDecompCurlImplCpuX}$\times$ faster when generating randomness inline at equal rounds.
 Against unmodified C++ SIGMA on 12-layer BERT-base at SIGMA's published settings, PriX's batched 4D tensor execution and XLA runtime cut rounds by \res{SysDecompSigmaImplRoundsX}$\times$ and total CPU time by \res{SysDecompSigmaImplCpuX}$\times$ (and cut C++ FuseFSS online gate CPU time by \res{SysDecompFuseImplCpuOnlineX}$\times$), while PriX's $N$-party \texttt{step} preset achieves \res{StepVsCurlMaeX}$\times$ lower block error than \texttt{curl} in \res{BertBaseStepBlockRounds} rounds.
@@ -148,9 +151,9 @@ PriX is built around four principles:
     \item \textbf{Safe defaults and full-lifecycle scaling (\S\ref{sec:protocols}--\S\ref{sec:scaling}).} \texttt{prix.init} launches a separate non-colluding online dealer by default (with single-use offline bundles and masked-weight linear layers so the dealer never sees weights), negotiates 128-bit cryptographic PRGs, rejects local share truncation unconditionally, and requires rank-bound mTLS over multi-host TCP. Every protocol preset composes transparently with reverse-mode autograd, private LoRA fine-tuning, micro-batch pipelining for prefill and KV-cached decode, and zero-extra-round intra-party XLA GSPMD sharding.
 \end{itemize}
 
-\paragraph{Companion paper and scope.}
-This paper presents the PriX framework, its compiler and multi-hardware architecture, its 1-file plugin workbench, its full-lifecycle ML capabilities, and a controlled systems evaluation across nine existing protocol families and external baselines.
-A companion paper by Ugurbil~\cite{ugurbil2026comparison} isolates the 2-round $N$-party comparison protocols ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ and $\Pi_{\mathsf{Cmp}}$) and faithful truncation ($\Pi_{\mathsf{Trunc}}$) that PriX uses in its \texttt{step} preset and across its non-FSS presets.
+\paragraph{Scope.}
+This paper presents the PriX framework, its compiler and multi-hardware architecture, its 1-file plugin workbench, its full-lifecycle ML capabilities, and a controlled systems evaluation across nine protocol families and external baselines.
+For its \texttt{step} preset and across its non-FSS presets, PriX adopts the 2-round $N$-party comparison protocols ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ and $\Pi_{\mathsf{Cmp}}$) and faithful truncation ($\Pi_{\mathsf{Trunc}}$) from~\cite{ugurbil2026comparison}.
 
 %======================================================================
 \section{Programming Interface and Researcher Workbench}
@@ -317,7 +320,7 @@ Unlike frameworks that lower static graphs into a separate C++ MPC virtual machi
     layer/.style={rectangle, rounded corners=3pt, draw=black!75, thick, minimum width=17.8cm, minimum height=1.65cm},
     subbox1/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=4.08cm, minimum height=0.78cm, inner sep=2pt, align=center, font=\footnotesize},
     subbox2/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=4.08cm, minimum height=0.78cm, inner sep=2pt, align=center, font=\footnotesize},
-    subbox3/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=4.08cm, minimum height=0.78cm, inner sep=2pt, align=center, font=\footnotesize},
+    subbox3/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=4.08cm, minimum height=1.10cm, inner sep=2pt, align=center, font=\footnotesize},
     subbox4/.style={rectangle, rounded corners=2pt, draw=black!55, fill=white, text width=4.08cm, minimum height=0.78cm, inner sep=2pt, align=center, font=\footnotesize},
     arrow/.style={-{Stealth[length=2.4mm, width=1.9mm]}, thick, draw=black!75}
 ]
@@ -335,7 +338,7 @@ Unlike frameworks that lower static graphs into a separate C++ MPC virtual machi
     \node[subbox1, anchor=south] at ($(l2.south)+(2.175, 0.14)$) {\textbf{step} (default $N$-PC):\\ 2-Round $\Pi_{\mathsf{Cmp}}$ + $\Pi_{\mathsf{Trunc}}$};
     \node[subbox1, anchor=south] at ($(l2.south)+(6.525, 0.14)$) {\textbf{curl / shaft / poly /}\\ \textbf{crypten}: $N$-PC Baselines};
 
-    \node[layer, fill=orange!10, below=of l2] (l3) {};
+    \node[layer, fill=orange!10, minimum height=1.98cm, below=of l2] (l3) {};
     \node[anchor=north west, font=\small\bfseries, text=orange!75!black] at ($(l3.north west)+(0.35,-0.11)$) {3. XLA-Compiled Local Span Execution \& Multi-Hardware Kernels};
     \node[subbox3, anchor=south] at ($(l3.south)+(-6.525, 0.14)$) {Bit-Exact $\Zring$ GEMM/Conv\\ FP64 (6/10), SWAR INT8, Metal};
     \node[subbox3, anchor=south] at ($(l3.south)+(-2.175, 0.14)$) {4-Way AES-NI/ARMv8 MMO\\ \& XLA/Metal ChaCha12};
@@ -470,14 +473,14 @@ To measure the end-to-end gain of XLA span fusion, pruned upper-triangular limb 
 \begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig3_crypten_speedup}
-\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across (a)~five Transformer blocks ($L = 16$) and (b)~ten elementary operators across all four non-FSS protocol families (geometric mean dashed; dotted line marks $1\times$). PriX unconditionally refuses CrypTen's insecure 0-round local truncation and upgrades PyTorch \texttt{shaft} and \texttt{crypten} to 1-round interactive $\mathsf{TruncPr}$ (Curl's cutoff-revealing functionality). $^*$PyTorch \texttt{poly} uses an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}.}
+\caption{PriX online-phase speedup over PyTorch CrypTen/Curl/SHAFT across (a)~five Transformer blocks ($L = 16$) and (b)~ten elementary operators across all four non-FSS protocol families (geometric mean dashed; dotted line marks $1\times$; panel~(b) also reports the matched-$\mathsf{TruncPr}$ geometric mean across \texttt{curl} and \texttt{poly}). $^\dagger$PyTorch \texttt{shaft} and \texttt{crypten} use insecure 0-round local truncation, which PriX unconditionally refuses and upgrades to 1-round interactive $\mathsf{TruncPr}$ (Curl's cutoff-revealing functionality, increasing rounds by $2.0\times$--$2.4\times$ on iterative operators in the shaded $<1\times$ region). $^*$PyTorch \texttt{poly} uses an in-memory piecewise-polynomial shim on \texttt{jimouris/curl}.}
 \label{fig:crypten}
 \end{figure}
 
 PriX outperforms PyTorch CrypTen/Curl/SHAFT on \res{cpuNumFaster} of \res{cpuNumConfigs} benchmarked CPU configurations:
 \begin{itemize}[leftmargin=1.6em]
     \item \textbf{Transformer blocks:} \textbf{\res{cpuLlmSpeedupGeomean}$\times$} geometric-mean speedup across all 20 model--protocol pairs (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$), reaching \textbf{\res{cpuSpCurlGPT}$\times$} on GPT-2 Curl ($\res{cpuCryptenCurlGPT}\,\text{ms} \to \res{cpuPrixCurlGPT}\,\text{ms}$), \textbf{\res{cpuSpCurlBertBase}$\times$} on BERT-base Curl ($\res{cpuCryptenCurlBertBase}\,\text{ms} \to \res{cpuPrixCurlBertBase}\,\text{ms}$), and \textbf{\res{cpuSpCurlLlama}$\times$} on Llama-768 Curl.
-    \item \textbf{Elementary operators:} \textbf{\res{cpuOpsSpeedupGeomean}$\times$} geometric-mean speedup (up to \res{cpuOpsSpeedupMax}$\times$), including \res{cpuSpCurlMatMul}$\times$ on $128\times 128$ private MatMul (6 pruned 22-bit limbs vs.\ 16 eager PyTorch GEMMs), \res{cpuSpCurlGeLU}$\times$ on GeLU, \res{cpuSpCurlInvSqrt}$\times$ on $x^{-1/2}$, and \res{cpuSpCurlSoftmax}$\times$ on Softmax. Every $<1\times$ point in Figure~\ref{fig:crypten}(b) (e.g.\ \texttt{Exp}, \texttt{InvSqrt}, \texttt{LayerNorm}) occurs exclusively under \texttt{shaft} and \texttt{crypten}, where PriX pays the extra interactive $\mathsf{TruncPr}$ round on small isolated tensors rather than permitting insecure 0-round local truncation, whereas on full Transformer blocks (Figure~\ref{fig:crypten}(a)), XLA fusion and pruned limb GEMMs overcome that extra round on every benchmarked model--protocol pair (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$).
+    \item \textbf{Elementary operators:} \textbf{\res{cpuOpsSpeedupGeomean}$\times$} geometric-mean speedup overall (up to \res{cpuOpsSpeedupMax}$\times$), including \res{cpuSpCurlMatMul}$\times$ on $128\times 128$ private MatMul (6 pruned 22-bit limbs vs.\ 16 eager PyTorch GEMMs), \res{cpuSpCurlGeLU}$\times$ on GeLU, \res{cpuSpCurlInvSqrt}$\times$ on $x^{-1/2}$, and \res{cpuSpCurlSoftmax}$\times$ on Softmax. Under matched interactive $\mathsf{TruncPr}$ (\texttt{curl} and \texttt{poly}), PriX is faster on all 20/20 operators (\res{cpuSpPolyLayerNorm}$\times$--\res{cpuSpCurlInvSqrt}$\times$), including the identical Newton--Raphson \texttt{Reciprocal} (\res{cpuSpPolyReciprocal}$\times$), \texttt{InvSqrt} (\res{cpuSpPolyInvSqrt}$\times$), and \texttt{LayerNorm} (\res{cpuSpPolyLayerNorm}$\times$) algorithms under \texttt{poly} as well as \texttt{Mul} (\res{cpuSpCurlMul}$\times$/\res{cpuSpPolyMul}$\times$). Every $<1\times$ point in Figure~\ref{fig:crypten}(b) (shaded) occurs exclusively under \texttt{shaft} and \texttt{crypten}, where upgrading every secret and scalar rescaling from 0-round local truncation to 1-round interactive $\mathsf{TruncPr}$ adds $2.0\times$--$2.4\times$ more sequential rounds on small isolated $32\times 64$ tensors (e.g.\ \texttt{Exp}: $8 \to 17$ rounds; \texttt{InvSqrt}: $17 \to 41$ rounds), whereas on full Transformer blocks (Figure~\ref{fig:crypten}(a)), XLA fusion and pruned limb GEMMs overcome that extra round on every benchmarked model--protocol pair (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$).
     \item \textbf{Controlled equal-round, inline-to-inline check:} To separate XLA compilation from both pre-recorded replay and 2-round $\Pi_{\mathsf{Cmp}}$, Table~\ref{tab:decomp} isolates \texttt{curl\_gmw} (8-round GMW, inline randomness generation) against official PyTorch Curl on BERT-base: PriX remains \textbf{\res{SysDecompCurlImplCpuX}$\times$} faster total (\res{SysDecompCurlImplCpuOnlineX}$\times$ online-only) at matched protocol math, with 2-round $\Pi_{\mathsf{Cmp}}$ adding a further \res{SysDecompCurlCmpRoundsX}$\times$ round reduction.
 \end{itemize}
 
@@ -601,9 +604,13 @@ To prevent silent security regressions in research prototypes and benchmarks, \t
 
 CrypTen~\cite{knott2021crypten} pioneered PyTorch-native MPC; EzPC~\cite{chandran2019ezpc}, CrypTFlow2~\cite{rathee2020cryptflow2}, SiRnn~\cite{rathee2021sirnn}, and SCI~\cite{choudhary2022sci} compile high-level programs into OT/FSS C++ binaries; MP-SPDZ~\cite{keller2020mpspdz} spans broad cryptographic security models in a bytecode VM; SecretFlow-SPU~\cite{ma2023spu} lowers static JAX programs into a separate C++ MPC IR; and CryptGPU~\cite{tan2021cryptgpu}, Piranha~\cite{watson2022piranha}, Orca~\cite{jawalkar2024orca}, and SIGMA~\cite{gupta2024sigma} hand-craft GPU kernels.
 Orthogonal private-LLM architectures either eliminate the dealer via HE--MPC hybrids~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} or offload nonlinear layers to shuffled evaluator networks~\cite{ugurbil2025fission} under weaker trust assumptions.
-PriX bridges these worlds by keeping secret-shared computation directly inside JAX/XLA across CPU, CUDA, ROCm, TPU, and Apple Silicon, unifying nine published and companion protocol families behind one \texttt{mode=} switch, providing a 1-file plugin and verification workbench, and composing every protocol transparently with reverse-mode autograd, LoRA fine-tuning, KV-cached pipelining, and GSPMD sharding.
+PriX bridges these worlds by keeping secret-shared computation directly inside JAX/XLA across CPU, CUDA, ROCm, TPU, and Apple Silicon, unifying nine protocol families behind one \texttt{mode=} switch, providing a 1-file plugin and verification workbench, and composing every protocol transparently with reverse-mode autograd, LoRA fine-tuning, KV-cached pipelining, and GSPMD sharding.
 
+\ifanon
+PriX is open source under the MIT license.
+\else
 PriX is open source under the MIT license (\url{https://github.com/mugurbil/prix}) and installable from PyPI as \texttt{prix-jax}.
+\fi
 
 {\sloppy
 \bibliographystyle{plain}
