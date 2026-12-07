@@ -271,15 +271,20 @@ def apply_variant(
 
 
 def _resolve_fss_prg(name):
-    """Resolve 'auto' to aes128 if AES-NI loads on CPU, else chacha."""
+    """Resolve 'auto' to aes128 on non-Metal CPU with AES-NI, else chacha."""
     if name != "auto":
         return name
     import jax
 
     try:
         from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.metal_loader import metal_active
 
-        if jax.default_backend() == "cpu" and _get_aes_lib():
+        if (
+            jax.default_backend() == "cpu"
+            and not metal_active()
+            and _get_aes_lib()
+        ):
             return "aes128"
     except Exception:  # noqa: BLE001
         pass
