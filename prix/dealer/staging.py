@@ -166,6 +166,31 @@ def _ram_nbytes(v):
     return 0
 
 
+_SPILL_FD_RAISED = False
+
+
+def _ensure_spill_fd_limit(target: int = 8192) -> None:
+    """Raise soft RLIMIT_NOFILE on low-default hosts (e.g. macOS 256)."""
+    global _SPILL_FD_RAISED
+    if _SPILL_FD_RAISED:
+        return
+    _SPILL_FD_RAISED = True
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if soft >= target:
+            return
+        if hard == resource.RLIM_INFINITY:
+            new_soft = target
+        else:
+            new_soft = min(target, hard)
+        if new_soft > soft:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (new_soft, hard))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class _StagedArray:
     """Host-buffered tensor staged off-device until replay unstages it."""
 
@@ -180,6 +205,7 @@ class _StagedArray:
         self._dtype = np.dtype(arr.dtype)
         nbytes = int(arr.nbytes)
         if spill and nbytes >= _SPILL_MIN_BYTES and arr.ndim >= 1:
+            _ensure_spill_fd_limit()
             f = None
             try:
                 f = tempfile.TemporaryFile(dir=_spill_dir(), prefix="prix_pre_")

@@ -21,6 +21,7 @@
 #
 # Writes benchmarks/results/fss_net_<profile>_<dev>_<hw>.json (one file per profile).
 set -euo pipefail
+ulimit -n 8192 2>/dev/null || true
 cd "$(dirname "$0")/.."
 PY=${PY:-.venv/bin/python}
 OUT=${OUT:-benchmarks/results}
