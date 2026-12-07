@@ -18,9 +18,9 @@
         3072
       ],
       "bit_exact": true,
-      "ring_ms": 0.2980400000183181,
-      "f32_ms": 0.18185449999919,
-      "overhead_x": 1.6388926313049474,
+      "ring_ms": 0.2941000000191707,
+      "f32_ms": 0.17442999990180397,
+      "overhead_x": 1.6860631782648363,
       "impl": "int8"
     },
     "ffn_down": {
@@ -34,9 +34,9 @@
         768
       ],
       "bit_exact": true,
-      "ring_ms": 0.31518499997673644,
-      "f32_ms": 0.1757950000182973,
-      "overhead_x": 1.7929121985490544,
+      "ring_ms": 0.31135500000800675,
+      "f32_ms": 0.1706645000467688,
+      "overhead_x": 1.8243688636048105,
       "impl": "int8"
     },
     "attn_qk": {
@@ -54,9 +54,9 @@
         128
       ],
       "bit_exact": true,
-      "ring_ms": 0.21559999998999047,
-      "f32_ms": 0.17239950000202953,
-      "overhead_x": 1.2505836733137414,
+      "ring_ms": 0.21031000005677924,
+      "f32_ms": 0.17152500004158355,
+      "overhead_x": 1.2261186416312075,
       "impl": "int8"
     }
   },
@@ -64,21 +64,21 @@
     "model": "bert_base",
     "mode": "sigma",
     "online_only": true,
-    "block_time_s": 0.6564988720001566,
+    "block_time_s": 0.5696422619998884,
     "times_s": [
-      0.6634413790000053,
-      0.658573940999986,
-      0.6564988720001566,
-      0.6540818940000008,
-      0.6460257680000723
+      0.5665789929998937,
+      0.5627260950000164,
+      0.5851336759999413,
+      0.5696422619998884,
+      0.5732082839999748
     ],
     "rounds": 68,
     "online_bytes_1p": 75716288,
     "mae": 0.0012341999494694018,
     "_env": {
       "git": {
-        "describe": "dff24e04cda7",
-        "commit": "dff24e04cda797e85195f085d027002b19e2f8dd",
+        "describe": "17d281b7b2cc",
+        "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -111,7 +111,7 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-0fc2e60083f02ff3.so",
             "arch": "x86_64",
             "vaes": true,
             "openmp": true,
@@ -343,7 +343,7 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+          "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-0fc2e60083f02ff3.so",
           "arch": "x86_64",
           "vaes": true,
           "openmp": true,
@@ -740,13 +740,13 @@
         "net_bandwidth_mbps": null,
         "accelerator": null
       },
-      "host": "t1v-n-4dfd54d8-w-0",
+      "host": "t1v-n-f2bc35da-w-0",
       "cpu": "AMD EPYC 9B14",
       "nproc": 180,
       "loadavg": [
-        5.126953125,
-        4.8935546875,
-        2.7216796875
+        3.21875,
+        2.380859375,
+        2.384765625
       ],
       "affinity": [
         0,
@@ -936,7 +936,7 @@
       "network": {},
       "python": "3.12.3",
       "platform": "Linux-7.0.0-1018-gcp-x86_64-with-glibc2.39",
-      "timestamp": "2026-12-06T20:21:56+00:00",
+      "timestamp": "2026-12-07T05:01:00+00:00",
       "jax": "0.12.1",
       "backend": "tpu",
       "device_kind": "TPU v6 lite",
@@ -1195,8 +1195,8 @@
   },
   "_env": {
     "git": {
-      "describe": "dff24e04cda7",
-      "commit": "dff24e04cda797e85195f085d027002b19e2f8dd",
+      "describe": "17d281b7b2cc",
+      "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
       "dirty": false,
       "diff_sha256": null,
       "untracked_py": []
@@ -1229,7 +1229,7 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+          "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-0fc2e60083f02ff3.so",
           "arch": "x86_64",
           "vaes": true,
           "openmp": true,
@@ -1461,7 +1461,7 @@
       "seed_bits": 128,
       "world_size": 2,
       "aes": {
-        "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+        "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-0fc2e60083f02ff3.so",
         "arch": "x86_64",
         "vaes": true,
         "openmp": true,
@@ -1858,13 +1858,13 @@
       "net_bandwidth_mbps": null,
       "accelerator": null
     },
-    "host": "t1v-n-4dfd54d8-w-0",
+    "host": "t1v-n-f2bc35da-w-0",
     "cpu": "AMD EPYC 9B14",
     "nproc": 180,
     "loadavg": [
-      5.126953125,
-      4.8935546875,
-      2.7216796875
+      3.21875,
+      2.380859375,
+      2.384765625
     ],
     "affinity": [
       0,
@@ -2054,7 +2054,7 @@
     "network": {},
     "python": "3.12.3",
     "platform": "Linux-7.0.0-1018-gcp-x86_64-with-glibc2.39",
-    "timestamp": "2026-12-06T20:21:56+00:00",
+    "timestamp": "2026-12-07T05:01:00+00:00",
     "jax": "0.12.1",
     "backend": "tpu",
     "device_kind": "TPU v6 lite",
@@ -2314,21 +2314,21 @@
     "model": "bert_base",
     "mode": "sigma",
     "online_only": true,
-    "block_time_s": 34.843775337000125,
+    "block_time_s": 38.894375027000024,
     "times_s": [
-      35.962523277999935,
-      33.13111153299997,
-      35.10544042399988,
-      34.843775337000125,
-      34.53153188599981
+      38.56871643699969,
+      39.296979229000044,
+      38.65799924299972,
+      39.149158885999896,
+      38.894375027000024
     ],
     "rounds": 68,
     "online_bytes_1p": 75716288,
     "mae": 0.0012341999494694018,
     "_env": {
       "git": {
-        "describe": "dff24e04cda7",
-        "commit": "dff24e04cda797e85195f085d027002b19e2f8dd",
+        "describe": "17d281b7b2cc",
+        "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -2361,7 +2361,7 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-0fc2e60083f02ff3.so",
             "arch": "x86_64",
             "vaes": true,
             "openmp": true,
@@ -2593,7 +2593,7 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+          "path": "/home/memo/.cache/prix/libprix_aes-linux-x86_64-0fc2e60083f02ff3.so",
           "arch": "x86_64",
           "vaes": true,
           "openmp": true,
@@ -2990,13 +2990,13 @@
         "net_bandwidth_mbps": null,
         "accelerator": null
       },
-      "host": "t1v-n-4dfd54d8-w-0",
+      "host": "t1v-n-f2bc35da-w-0",
       "cpu": "AMD EPYC 9B14",
       "nproc": 180,
       "loadavg": [
-        1.54833984375,
-        3.2666015625,
-        2.98095703125
+        2.6064453125,
+        2.62109375,
+        2.287109375
       ],
       "affinity": [
         0,
@@ -3186,7 +3186,7 @@
       "network": {},
       "python": "3.12.3",
       "platform": "Linux-7.0.0-1018-gcp-x86_64-with-glibc2.39",
-      "timestamp": "2026-12-06T20:37:13+00:00",
+      "timestamp": "2026-12-07T05:16:20+00:00",
       "jax": "0.12.1",
       "backend": "tpu",
       "device_kind": "TPU v6 lite",
