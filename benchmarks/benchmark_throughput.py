@@ -677,7 +677,7 @@ def _default_out(device: str = "cpu"):
         return os.path.join(
             BENCH_DIR, "results", f"throughput_cpu_{provenance.cpu_slug()}.json"
         )
-    prefix = "gpu" if dev.startswith("cuda") else dev
+    prefix = "gpu" if dev.startswith(("cuda", "rocm")) else dev
     return os.path.join(BENCH_DIR, "results", f"throughput_{prefix}_{dev}.json")
 
 
@@ -690,7 +690,10 @@ def parse_args(argv=None):
     p.add_argument(
         "--device",
         default="cpu",
-        help="accelerator backend: 'cpu', 'cuda', or 'tpu' (default: cpu)",
+        help=(
+            "accelerator backend: 'cpu', 'cuda', 'rocm', or 'tpu' "
+            "(default: cpu)"
+        ),
     )
     p.add_argument(
         "--modes",

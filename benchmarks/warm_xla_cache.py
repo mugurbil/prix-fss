@@ -184,7 +184,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--device",
         default="cpu",
-        help="Target device backend: cpu, cuda, or tpu (default: cpu)",
+        help="Target device backend: cpu, cuda, rocm, or tpu (default: cpu)",
     )
     p.add_argument(
         "--modes",
@@ -236,6 +236,15 @@ def main(argv=None):
     os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "0")
     os.environ["PRIX_COMPILATION_CACHE"] = "1"
     os.environ.setdefault("PRIX_COMPILE_LOCK", "1")
+    if str(args.device).lower().startswith("rocm"):
+        os.environ.setdefault("JAX_PLATFORMS", "rocm,cpu")
+        os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+        if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+            None,
+            "",
+            "cuda_async",
+        ):
+            os.environ["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
 
     if _ROOT not in sys.path:
         sys.path.insert(0, _ROOT)

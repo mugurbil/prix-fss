@@ -719,7 +719,7 @@ def parse_args(argv=None):
     p.add_argument(
         "--device",
         default="cpu",
-        help="accelerator backend: 'cpu', 'cuda', or 'tpu'",
+        help="accelerator backend: 'cpu', 'cuda', 'rocm', or 'tpu'",
     )
     p.add_argument(
         "--task",

@@ -286,6 +286,105 @@ class TestPlanDevices(unittest.TestCase):
         finally:
             encoder.resolve_device.cache_clear()
 
+        # Single-GPU ROCm fallback overrides `cuda_async` and clears
+        # `HIP_VISIBLE_DEVICES` when `ROCR_VISIBLE_DEVICES` is set.
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PRIX_ROCM_DEVICES": "0",
+                "ROCR_VISIBLE_DEVICES": "0",
+                "HIP_VISIBLE_DEVICES": "0",
+                "XLA_PYTHON_CLIENT_ALLOCATOR": "cuda_async",
+            },
+            clear=False,
+        ):
+            self.assertIsNone(launcher._plan_devices("rocm", 2))
+            self.assertEqual(prix._default_xla_allocator("rocm"), "default")
+            # Inspect the fallback proc_env passed to each party process.
+            spawned = []
+            fake_ctx = mock.MagicMock()
+            fake_ctx.Pipe.side_effect = lambda duplex=True: (
+                mock.MagicMock(),
+                mock.MagicMock(),
+            )
+
+            def _record_process(*args, **kwargs):
+                spawned.append(kwargs)
+                return mock.MagicMock()
+
+            fake_ctx.Process.side_effect = _record_process
+
+            with (
+                mock.patch.object(
+                    launcher, "_resolve_start_method", return_value="fork"
+                ),
+                mock.patch.object(
+                    launcher.multiprocessing,
+                    "get_context",
+                    return_value=fake_ctx,
+                ),
+            ):
+                launcher.MultiProcessLauncher(
+                    2, lambda: None, device="rocm", transport="tcp"
+                )
+            party_envs = [
+                p["kwargs"]["proc_env"]
+                for p in spawned
+                if str(p.get("name", "")).startswith("process ")
+            ]
+            self.assertEqual(len(party_envs), 2)
+            for p_env in party_envs:
+                self.assertEqual(p_env["JAX_PLATFORMS"], "rocm,cpu")
+                self.assertEqual(
+                    p_env["XLA_PYTHON_CLIENT_ALLOCATOR"], "default"
+                )
+                self.assertIn("HIP_VISIBLE_DEVICES", p_env)
+                self.assertIsNone(p_env["HIP_VISIBLE_DEVICES"])
+
+        # Provenance AMD ROCm GPU name & slug detection (amd-smi and rocm-smi).
+        import sys
+
+        bench_dir = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", "benchmarks")
+        )
+        added_bench_dir = bench_dir not in sys.path
+        if added_bench_dir:
+            sys.path.insert(0, bench_dir)
+        try:
+            import provenance
+        finally:
+            if added_bench_dir and bench_dir in sys.path:
+                sys.path.remove(bench_dir)
+
+        amd_json = (
+            '{"gpu_data": [{"asic": {"market_name": "AMD Instinct MI300X"}}]}'
+        )
+        fake_ok = mock.Mock(returncode=0, stdout=amd_json)
+        with mock.patch.object(
+            provenance.subprocess, "run", return_value=fake_ok
+        ):
+            self.assertEqual(
+                provenance.gpu_model("rocm"), "AMD Instinct MI300X"
+            )
+            self.assertEqual(provenance.gpu_slug("rocm"), "amd_instinct_mi300x")
+
+        rocm_csv = (
+            "device,Card series,Card model\ncard0,AMD Instinct MI250X,0x7408\n"
+        )
+
+        def _rocm_fallback(cmd, **_kw):
+            if cmd[0] == "amd-smi":
+                raise FileNotFoundError
+            return mock.Mock(returncode=0, stdout=rocm_csv)
+
+        with mock.patch.object(
+            provenance.subprocess, "run", side_effect=_rocm_fallback
+        ):
+            self.assertEqual(
+                provenance.gpu_model("rocm"), "AMD Instinct MI250X"
+            )
+            self.assertEqual(provenance.gpu_slug("rocm"), "amd_instinct_mi250x")
+
 
 def _backend_and_sum():
     import jax

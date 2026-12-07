@@ -2010,8 +2010,11 @@ class TestOptimizations(unittest.TestCase):
                 False,
             ),
             (fake("AMD GPU", "gfx942"), True, False),
+            (fake("AMD GPU", "gfx940"), True, False),
+            (fake("AMD GPU", "gfx941"), True, False),
             # AMD RDNA (throttled FP64): safe float64 default under auto.
             (fake("AMD Radeon RX 7900 XTX", "gfx1100"), False, False),
+            (fake("AMD Radeon RX 9070 XT", "gfx1201"), False, False),
         ]
         with mock.patch("jax.default_backend", return_value="gpu"):
             for dev, fast_fp64, want_int8 in cases:
@@ -2026,6 +2029,39 @@ class TestOptimizations(unittest.TestCase):
                         want_int8,
                         dev.device_kind,
                     )
+
+        # Verify GPU FP64 limb paths (`_int64_matmul_exact` for both K<=512
+        # and K>512 presplit16) handle 1D operands and batched weight folding.
+        import jax.numpy as jnp
+
+        rng = np.random.default_rng(12345)
+        shapes = [
+            ((7, 19), (19,)),  # 2D @ 1D (K <= 512)
+            ((19,), (19, 11)),  # 1D @ 2D
+            ((19,), (19,)),  # 1D @ 1D
+            ((3, 5, 19), (19,)),  # 3D @ 1D
+            ((19,), (3, 19, 11)),  # 1D @ 3D
+            ((3, 5, 19), (19, 11)),  # 3D @ 2D (batch-folded)
+            ((3, 5, 19), (1, 19, 11)),  # 3D @ broadcast-3D (batch-folded)
+            ((5, 600), (600,)),  # 2D @ 1D (K > 512 -> presplit16)
+            ((3, 4, 600), (600, 9)),  # 3D @ 2D (K > 512 -> presplit16)
+        ]
+        with mock.patch("jax.default_backend", return_value="gpu"):
+            for sa, sb in shapes:
+                a_np = rng.integers(
+                    -(1 << 62), 1 << 62, size=sa, dtype=np.int64
+                )
+                b_np = rng.integers(
+                    -(1 << 62), 1 << 62, size=sb, dtype=np.int64
+                )
+                ref = np.matmul(a_np, b_np)
+                got = np.asarray(
+                    ring_mod._int64_matmul_exact(
+                        jnp.asarray(a_np), jnp.asarray(b_np)
+                    )
+                )
+                self.assertEqual(got.shape, ref.shape, (sa, sb))
+                np.testing.assert_array_equal(got, ref, err_msg=f"{sa}@{sb}")
 
 
 def _deferred_dmpf_none_params_worker():

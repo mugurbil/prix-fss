@@ -61,8 +61,12 @@ import time
 import numpy as np
 
 # Allow multi-process GPU runs without preallocating 75% VRAM per process.
+# Avoid `cuda_async` on AMD ROCm hosts (where XLA uses `"default"`).
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
+if os.path.exists("/dev/kfd") and not os.path.exists("/dev/nvidia0"):
+    os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "default")
+else:
+    os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", "cuda_async")
 
 MODES = [
     # (key, title, config file (CrypTen-fork name))
@@ -260,18 +264,14 @@ def _cpu_model():
     return platform.processor() or platform.machine()
 
 
-def _gpu_model():
+def _gpu_model(prefer=None):
     try:
-        out = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-        ).strip()
-        if out:
-            return out.splitlines()[0].strip()
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import provenance
+
+        return provenance.gpu_model(prefer=prefer)
     except Exception:
-        pass
-    return None
+        return None
 
 
 def _collect_metadata(args):
@@ -287,7 +287,11 @@ def _collect_metadata(args):
         "platform": platform.platform(),
         "python_version": platform.python_version(),
         "cpu_model": _cpu_model(),
-        "gpu_model": _gpu_model(),
+        "gpu_model": _gpu_model(
+            prefer=args.device
+            if str(args.device).startswith(("cuda", "rocm"))
+            else None
+        ),
         "device": args.device,
         "prix_commit": _git_head(args.prix_root),
         "crypten_commit": _git_head(args.crypten_root),
@@ -1087,7 +1091,7 @@ def _run_workload(
                 del x
                 gc.collect()
                 if not fw.startswith("prix") and str(a["device"]).startswith(
-                    "cuda"
+                    ("cuda", "rocm")
                 ):
                     import torch
 
@@ -1506,7 +1510,10 @@ def _run_baseline_worker(a):
     backend = a.get("backend", "curl")
     _apply_baseline_runtime_shims(backend)
     device = a["device"]
-    cuda = str(device).startswith("cuda")
+    cuda = str(device).startswith(("cuda", "rocm"))
+    torch_device = (
+        ("cuda" + str(device)[4:]) if str(device).startswith("rocm") else device
+    )
     import torch
 
     if backend == "shaft":
@@ -1518,7 +1525,7 @@ def _run_baseline_worker(a):
         crypten.init()
         if cuda and hasattr(crypten, "generators"):
             for gen_map in crypten.generators.values():
-                gen = gen_map.get(torch.device(device)) or gen_map.get(
+                gen = gen_map.get(torch.device(torch_device)) or gen_map.get(
                     torch.device("cuda", 0)
                 )
                 if gen is not None:
@@ -1544,7 +1551,7 @@ def _run_baseline_worker(a):
             crypten,
             comm,
             to_private=lambda v: crypten.cryptensor(
-                torch.from_numpy(v).to(device), device=device
+                torch.from_numpy(v).to(torch_device), device=torch_device
             ),
             sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
             no_grad=crypten.no_grad,
@@ -1561,11 +1568,11 @@ def _run_baseline_worker(a):
             curl.init(
                 config_file=None,
                 party_name=str(os.environ.get("RANK", "0")),
-                device=torch.device(device),
+                device=torch.device(torch_device),
             )
         if cuda:
             for gen_map in curl.generators.values():
-                gen = gen_map.get(torch.device(device))
+                gen = gen_map.get(torch.device(torch_device))
                 if gen is not None:
                     gen_map[torch.device("cuda")] = gen
                     gen_map[torch.device("cuda", 0)] = gen
@@ -1576,7 +1583,7 @@ def _run_baseline_worker(a):
             curl,
             comm,
             to_private=lambda v: curl.cryptensor(
-                torch.from_numpy(v).to(device), device=device
+                torch.from_numpy(v).to(torch_device), device=torch_device
             ),
             sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
             no_grad=curl.no_grad,
@@ -1880,7 +1887,9 @@ if __name__ == "__main__":
         default="all",
     )
     parser.add_argument(
-        "--device", default="cpu", help="Device to run on: 'cpu' or 'cuda'"
+        "--device",
+        default="cpu",
+        help="Device to run on: 'cpu', 'cuda', or 'rocm'",
     )
     parser.add_argument(
         "--modes",
@@ -2008,10 +2017,20 @@ if __name__ == "__main__":
                 args.crypten_root = os.path.abspath(cand)
                 break
 
-    if str(args.device).startswith("cuda") and args.framework in (
+    if str(args.device).startswith(("cuda", "rocm")) and args.framework in (
         "all",
         "prix",
+        "rotate",
     ):
+        probe_env = os.environ.copy()
+        if str(args.device).startswith("rocm"):
+            probe_env.setdefault("JAX_PLATFORMS", "rocm,cpu")
+            if probe_env.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+                None,
+                "",
+                "cuda_async",
+            ):
+                probe_env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
         probe = subprocess.run(
             [
                 sys.executable,
@@ -2021,15 +2040,21 @@ if __name__ == "__main__":
             ],
             capture_output=True,
             text=True,
+            env=probe_env,
         )
         lines = probe.stdout.strip().splitlines()
         backend = lines[0] if lines else ""
         devs = lines[1] if len(lines) > 1 else probe.stderr.strip()
         if probe.returncode != 0 or backend != "gpu":
+            pkg = (
+                "jax[rocm]"
+                if str(args.device).startswith("rocm")
+                else "jax[cuda12]"
+            )
             sys.exit(
                 f"--device {args.device} requested but this Python's JAX only "
-                f"sees {devs}. Install the CUDA build *after* the "
-                'CrypTen/torch dependencies (pip install -U "jax[cuda12]") or '
+                f"sees {devs}. Install the GPU build *after* the "
+                f'CrypTen/torch dependencies (pip install -U "{pkg}") or '
                 "use --device cpu."
             )
 

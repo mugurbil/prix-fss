@@ -3507,10 +3507,10 @@ def _hw_sort_key(item, prefix):
         rank = 1
     elif dev in ("metal", "mps") or fn.startswith(f"{prefix}metal"):
         rank = 2
-    elif dev == "cuda" or fn.startswith(f"{prefix}gpu"):
-        rank = 3
     elif dev == "rocm" or fn.startswith(f"{prefix}rocm"):
         rank = 4
+    elif dev == "cuda" or fn.startswith(f"{prefix}gpu"):
+        rank = 3
     elif dev == "tpu" or fn.startswith(f"{prefix}tpu"):
         rank = 5
     else:

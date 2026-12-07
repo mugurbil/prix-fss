@@ -804,6 +804,14 @@ class MultiProcessLauncher:
                     fallback_env = {"JAX_PLATFORMS": "cuda,cpu"}
                 elif dl == "rocm" or dl.startswith("rocm:"):
                     fallback_env = {"JAX_PLATFORMS": "rocm,cpu"}
+                    if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+                        None,
+                        "",
+                        "cuda_async",
+                    ):
+                        fallback_env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
+                    if os.environ.get("ROCR_VISIBLE_DEVICES") is not None:
+                        fallback_env["HIP_VISIBLE_DEVICES"] = None
             party_plan, helper_env = (
                 [(device, fallback_env)] * world_size,
                 _default_helper_env(),

@@ -107,6 +107,18 @@ def _bench_ring_matmuls(device, shapes, repeats):
     elif device in ("metal", "mps"):
         os.environ.setdefault("JAX_PLATFORMS", "cpu")
         os.environ.setdefault("PRIX_DEVICE", "metal")
+    elif str(device).startswith("rocm"):
+        os.environ.setdefault("JAX_PLATFORMS", "rocm,cpu")
+        os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+        if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+            None,
+            "",
+            "cuda_async",
+        ):
+            os.environ["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
+    elif str(device).startswith("cuda"):
+        os.environ.setdefault("JAX_PLATFORMS", "cuda,cpu")
+        os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
     import jax
 
     jax.config.update("jax_enable_x64", True)

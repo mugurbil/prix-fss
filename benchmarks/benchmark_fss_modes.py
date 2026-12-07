@@ -105,7 +105,6 @@ import ctypes
 import gc
 import json
 import os
-import subprocess
 import sys
 import time
 import zlib
@@ -1039,16 +1038,13 @@ def _party_main(args):
         "peers": getattr(args, "peers", None),
         "simulated_dealer": provenance.simulated_dealer(),
     }
-    try:
-        gpu_lines = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
-            text=True,
-            stderr=subprocess.DEVNULL,
-        ).splitlines()
-        if gpu_lines and gpu_lines[0].strip():
-            out["_env"]["gpu"] = gpu_lines[0].strip()
-    except Exception:  # noqa: BLE001
-        pass
+    gpu_name = provenance.gpu_model(
+        prefer=args.device
+        if str(args.device).startswith(("cuda", "rocm"))
+        else None
+    )
+    if gpu_name:
+        out["_env"]["gpu"] = gpu_name
     return out
 
 
@@ -1109,7 +1105,9 @@ def parse_args(argv=None):
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--device", default="cpu", help="'cpu', 'cuda', or 'tpu'")
+    p.add_argument(
+        "--device", default="cpu", help="'cpu', 'cuda', 'rocm', or 'tpu'"
+    )
     p.add_argument(
         "--modes",
         default=None,

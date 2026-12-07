@@ -427,6 +427,106 @@ def cpu_slug():
     return re.sub(r"[^a-z0-9]+", "_", s).strip("_") or "cpu"
 
 
+def _rocm_gpu_model():
+    """Return the first visible AMD ROCm GPU product name, or None."""
+    try:
+        raw = subprocess.run(
+            ["amd-smi", "static", "--asic", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if raw.returncode == 0 and raw.stdout.strip():
+            data = json.loads(raw.stdout)
+            items = data.get("gpu_data") if isinstance(data, dict) else data
+            if isinstance(items, list):
+                for entry in items:
+                    asic = entry.get("asic") if isinstance(entry, dict) else {}
+                    if not isinstance(asic, dict):
+                        continue
+                    for key in ("market_name", "name", "asic_name"):
+                        val = str(asic.get(key) or "").strip()
+                        if val and val.lower() not in ("n/a", "unknown"):
+                            return val
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        raw = subprocess.run(
+            ["rocm-smi", "--showproductname", "--csv"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if raw.returncode == 0 and raw.stdout.strip():
+            import csv
+
+            rows = [
+                row
+                for row in csv.reader(raw.stdout.splitlines())
+                if any(cell.strip() for cell in row)
+            ]
+            if len(rows) >= 2:
+                headers = [h.strip().lower() for h in rows[0]]
+                cols = [c.strip() for c in rows[1]]
+                for want in ("card series", "card model", "market name"):
+                    if want in headers:
+                        idx = headers.index(want)
+                        if idx < len(cols) and cols[idx]:
+                            val = cols[idx].strip().strip('"')
+                            if val and val.lower() not in ("n/a", "unknown"):
+                                return val
+                if len(cols) >= 2 and cols[1]:
+                    val = cols[1].strip().strip('"')
+                    if val and val.lower() not in ("n/a", "unknown"):
+                        return val
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _cuda_gpu_model():
+    """Return the first visible NVIDIA CUDA GPU name, or None."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        ).strip()
+        if out:
+            return out.splitlines()[0].strip()
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def gpu_model(prefer=None):
+    """Return the first visible NVIDIA CUDA or AMD ROCm GPU name, or None."""
+    pref = (str(prefer).lower().split(":", 1)[0]) if prefer else None
+    if pref == "rocm":
+        name = _rocm_gpu_model()
+        if name:
+            return name
+    elif pref == "cuda":
+        name = _cuda_gpu_model()
+        if name:
+            return name
+    else:
+        name = _cuda_gpu_model() or _rocm_gpu_model()
+        if name:
+            return name
+    return None
+
+
+def gpu_slug(prefer=None):
+    """Filesystem-safe GPU name for result file names."""
+    name = gpu_model(prefer=prefer)
+    if not name:
+        pref = (str(prefer).lower().split(":", 1)[0]) if prefer else None
+        return pref if pref in ("cuda", "rocm") else "gpu"
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "gpu"
+
+
 def host_info():
     """Collect host, CPU, load, environment, and version metadata."""
     try:

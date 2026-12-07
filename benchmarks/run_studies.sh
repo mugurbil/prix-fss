@@ -90,7 +90,9 @@ if [[ "$DEVICE" == "cuda" ]]; then
 elif [[ "$DEVICE" == "rocm" ]]; then
   export JAX_PLATFORMS="${JAX_PLATFORMS:-rocm,cpu}"
   export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
-  export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-default}"
+  if [[ -z "${XLA_PYTHON_CLIENT_ALLOCATOR:-}" || "${XLA_PYTHON_CLIENT_ALLOCATOR}" == "cuda_async" ]]; then
+    export XLA_PYTHON_CLIENT_ALLOCATOR="default"
+  fi
 elif [[ "$DEVICE" == "tpu" ]]; then
   unset JAX_PLATFORMS
 elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
@@ -147,11 +149,10 @@ _wait_load() {
 }
 CPU="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")"
 GPU_SLUG="cuda"
-if [[ "$DEVICE" == "cuda" ]] && command -v nvidia-smi >/dev/null 2>&1; then
-  _gn="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/_/g; s/^_+|_+$//g')"
-  [[ -n "$_gn" ]] && GPU_SLUG="$_gn"
+if [[ "$DEVICE" == "cuda" || "$DEVICE" == "rocm" ]]; then
+  GPU_SLUG="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.gpu_slug('$DEVICE'))")"
 fi
-if [[ "$DEVICE" == "cuda" ]]; then
+if [[ "$DEVICE" == "cuda" || "$DEVICE" == "rocm" ]]; then
   DEV_TAG="gpu"
   HW_SLUG="$GPU_SLUG"
 elif [[ "$DEVICE" == "tpu" ]]; then
@@ -193,7 +194,7 @@ stage_smoke() {  # tiny inputs in $OUT/smoke (its own directory, so it never rep
 
 stage_fss_main() {
   local fss_stem="fss_modes_cpu"
-  if [[ "$DEVICE" == "cuda" ]]; then
+  if [[ "$DEVICE" == "cuda" || "$DEVICE" == "rocm" ]]; then
     fss_stem="fss_modes_gpu"
   elif [[ "$DEVICE" == "tpu" ]]; then
     fss_stem="fss_modes_tpu"
@@ -391,7 +392,9 @@ _hw_label() {
     [[ -n "$chip" ]] && def="${chip} (Accelerate)"
     echo "${ACCELERATE_LABEL:-$def}"
   elif [[ "$DEVICE" == "rocm" ]]; then
-    echo "ROCm GPU"
+    local g=""
+    g="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.gpu_model('rocm') or '')" 2>/dev/null || true)"
+    echo "${ROCM_LABEL:-${g:-ROCm GPU}}"
   else
     echo "CPU"
   fi
@@ -567,7 +570,7 @@ stage_multidevice() {
     return
   fi
   if [[ "$DEVICE" == "cpu" && -z "${RANK:-}" && -z "${PEERS:-}" ]]; then
-    echo "multidevice FULL: set DEVICE=tpu (or DEVICE=cuda), and RANK=0|1 PEERS=hostA:port,hostB:port for two-slice runs." >&2
+    echo "multidevice FULL: set DEVICE=tpu (or DEVICE=cuda|rocm), and RANK=0|1 PEERS=hostA:port,hostB:port for two-slice runs." >&2
     return 1
   fi
   "$PY" benchmarks/benchmark_multidevice.py --device "$DEVICE" \
@@ -680,6 +683,10 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
     "$PY" benchmarks/compare_fss_baselines.py "${gpu_flags[@]}"
     return
   fi
+  if [[ "$DEVICE" != "cpu" ]]; then
+    echo "stage_fss_baselines: official SIGMA/FuseFSS baselines support DEVICE=cpu or DEVICE=cuda only (got DEVICE=$DEVICE)" >&2
+    return 1
+  fi
   local SB="$ROOT/baselines/third_party/sigma-cpu-build/bench_sigma_cpu"
   local FB="$ROOT/baselines/third_party/fusefss-cpu-build/bench_fusefss_cpu"
   [[ -x "$SB" ]] || bash baselines/sigma/setup_cpu.sh || return 1
@@ -765,7 +772,7 @@ if [[ "$*" == "all" && "$SMOKE" != "1" ]]; then
   for _s in $STAGES; do
     [[ "$_s" == "smoke" ]] && continue
     if [[ "$_s" == "multidevice" && "$DEVICE" == "cpu" && -z "${RANK:-}" && -z "${PEERS:-}" ]]; then
-      echo "=== skipping stage multidevice in 'all' on single-host CPU (run with DEVICE=cuda|tpu) ===" | tee -a "$LOG"
+      echo "=== skipping stage multidevice in 'all' on single-host CPU (run with DEVICE=cuda|rocm|tpu) ===" | tee -a "$LOG"
       continue
     fi
     local_stages+=("$_s")

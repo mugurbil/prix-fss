@@ -38,19 +38,23 @@ if [[ "${SMOKE:-0}" == "1" ]]; then
   EXTRA="$EXTRA --ignore-load"
 fi
 mkdir -p "$OUT"
-CPU=$(PYTHONPATH=. $PY -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
+CPU=$(PYTHONPATH=. "$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.cpu_slug())")
 DEV_TAG="cpu"
 HW_SLUG="$CPU"
 if [[ "$DEVICE" == "cuda" ]]; then
   DEV_TAG="gpu"
-  HW_SLUG="cuda"
-  if command -v nvidia-smi >/dev/null 2>&1; then
-    _gn="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/_/g; s/^_+|_+$//g')"
-    [[ -n "$_gn" ]] && HW_SLUG="$_gn"
-  fi
+  HW_SLUG="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.gpu_slug('cuda'))")"
   export JAX_PLATFORMS="${JAX_PLATFORMS:-cuda,cpu}"
   export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
   export XLA_PYTHON_CLIENT_ALLOCATOR="${XLA_PYTHON_CLIENT_ALLOCATOR:-cuda_async}"
+elif [[ "$DEVICE" == "rocm" ]]; then
+  DEV_TAG="gpu"
+  HW_SLUG="$("$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import provenance; print(provenance.gpu_slug('rocm'))")"
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-rocm,cpu}"
+  export XLA_PYTHON_CLIENT_PREALLOCATE="${XLA_PYTHON_CLIENT_PREALLOCATE:-false}"
+  if [[ -z "${XLA_PYTHON_CLIENT_ALLOCATOR:-}" || "${XLA_PYTHON_CLIENT_ALLOCATOR}" == "cuda_async" ]]; then
+    export XLA_PYTHON_CLIENT_ALLOCATOR="default"
+  fi
 elif [[ "$DEVICE" == "tpu" ]]; then
   DEV_TAG="tpu"
   HW_SLUG="${TPU_SLUG:-tpu}"

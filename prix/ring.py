@@ -210,6 +210,28 @@ def _int64_matmul_presplit16(a, b0, b1, b2, b3):
     """Exact mod-2^64 matmul (`K <= 2^21`) with pre-split 16-bit RHS limbs."""
     a0, a1, a2, a3 = _split_u16_f64(a)
     if jax.default_backend() == "gpu":
+        a_1d = a0.ndim == 1
+        b_1d = b0.ndim == 1
+        if a_1d:
+            a0, a1, a2, a3 = (x[None, :] for x in (a0, a1, a2, a3))
+        if b_1d:
+            b0, b1, b2, b3 = (x[:, None] for x in (b0, b1, b2, b3))
+        folded_shape = None
+        if (
+            not a_1d
+            and not b_1d
+            and a0.ndim > 2
+            and b0.ndim >= 2
+            and all(d == 1 for d in b0.shape[:-2])
+        ):
+            lead = (1,) * max(0, b0.ndim - a0.ndim)
+            folded_shape = lead + a0.shape[:-1] + (b0.shape[-1],)
+            a0, a1, a2, a3 = (
+                x.reshape((-1, x.shape[-1])) for x in (a0, a1, a2, a3)
+            )
+            b0, b1, b2, b3 = (
+                x.reshape((x.shape[-2], x.shape[-1])) for x in (b0, b1, b2, b3)
+            )
         if a0.ndim > b0.ndim:
             pad = (1,) * (a0.ndim - b0.ndim)
             b0, b1, b2, b3 = (
@@ -233,6 +255,21 @@ def _int64_matmul_presplit16(a, b0, b1, b2, b3):
         c1 = p[1] + p[2]
         c2 = p[3] + p[4] + p[5]
         c3 = p[6] + p[7] + p[8] + p[9]
+        res = (
+            c0
+            + (c1 << jnp.uint64(16))
+            + (c2 << jnp.uint64(32))
+            + (c3 << jnp.uint64(48))
+        )
+        if folded_shape is not None:
+            res = res.reshape(folded_shape)
+        if a_1d and b_1d:
+            res = res[0, 0]
+        elif a_1d:
+            res = res[..., 0, :]
+        elif b_1d:
+            res = res[..., 0]
+        return jax.lax.bitcast_convert_type(res, DATATYPE)
     else:
         # Convert each limb product to uint64 before summing, so every float64
         # value stays below K * 2^32 <= 2^53 (exact for K <= 2^21, as on GPU).
@@ -297,7 +334,25 @@ def _int64_matmul_exact(a, b):
     ua = jax.lax.bitcast_convert_type(a, jnp.uint64)
     ub = jax.lax.bitcast_convert_type(b, jnp.uint64)
     k = a.shape[-1]
+    a_1d = is_gpu and ua.ndim == 1
+    b_1d = is_gpu and ub.ndim == 1
+    folded_shape = None
     if is_gpu:
+        if a_1d:
+            ua = ua[None, :]
+        if b_1d:
+            ub = ub[:, None]
+        if (
+            not a_1d
+            and not b_1d
+            and ua.ndim > 2
+            and ub.ndim >= 2
+            and all(d == 1 for d in ub.shape[:-2])
+        ):
+            lead = (1,) * max(0, ub.ndim - ua.ndim)
+            folded_shape = lead + ua.shape[:-1] + (ub.shape[-1],)
+            ua = ua.reshape((-1, ua.shape[-1]))
+            ub = ub.reshape((ub.shape[-2], ub.shape[-1]))
         if ua.ndim > ub.ndim:
             ub = ub.reshape((1,) * (ua.ndim - ub.ndim) + ub.shape)
         elif ub.ndim > ua.ndim:
@@ -335,6 +390,14 @@ def _int64_matmul_exact(a, b):
                 + (a2 @ b0).astype(jnp.uint64)
             )
         res = c0 + (c1 << jnp.uint64(22)) + (c2 << jnp.uint64(44))
+        if folded_shape is not None:
+            res = res.reshape(folded_shape)
+        if a_1d and b_1d:
+            res = res[0, 0]
+        elif a_1d:
+            res = res[..., 0, :]
+        elif b_1d:
+            res = res[..., 0]
         return jax.lax.bitcast_convert_type(res, DATATYPE)
 
     if (
@@ -407,6 +470,8 @@ def _gpu_has_fast_fp64() -> bool:
                 "GFX906",
                 "GFX908",
                 "GFX90A",
+                "GFX940",
+                "GFX941",
                 "GFX942",
                 "GFX950",
             )
@@ -430,6 +495,8 @@ def _gpu_int8_gemm_supported() -> bool:
         dev = jax.devices("gpu")[0]
         cc = str(getattr(dev, "compute_capability", "")).strip()
         if cc:
+            if cc.lower().startswith("gfx"):
+                return False
             return int(cc.split(".")[0]) >= 8
         kind = str(getattr(dev, "device_kind", "")).upper()
         return any(
