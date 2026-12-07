@@ -55,23 +55,41 @@ def _run_checks():
         if not np.array_equal(got, _ref_matmul(a, b)):
             failures.append(f"{label}: mismatch for shapes {sa} @ {sb}")
 
-    # K <= 512 uses 3x22-bit limbs, K > 512 uses 4x16-bit limbs; full ring.
+    # Balanced 22-bit limbs (6 GEMMs per K <= 2048 chunk); full ring.
     with mock.patch.object(ring, "_MATMUL_IMPL", "f64"):
-        for k in (1, 128, 129, 512, 513, 1024):
+        for k in (1, 128, 129, 512, 513, 1024, 2048, 2049):
             check((3, k), (k, 4), "exact")
 
-    # Shrink the limits so small matrices exercise the chunking path.
+        # Worst-case float64 accumulation at chunk limit (max-mag limbs).
+        k = ring._MATMUL_MAX_K_22
+        worst_val = np.int64(
+            np.uint64(
+                (
+                    -(1 << 21)
+                    + (1 << 22) * (-(1 << 21))
+                    + (1 << 44) * (-(1 << 19))
+                )
+                & ((1 << 64) - 1)
+            )
+        )
+        worst = np.full((2, k), worst_val, dtype=np.int64)
+        got = np.asarray(
+            ring._int64_matmul(jnp.asarray(worst), jnp.asarray(worst.T.copy()))
+        )
+        if not np.array_equal(got, _ref_matmul(worst, worst.T)):
+            failures.append(f"f64-worst: mismatch at K={k}")
+
+    # Shrink the limit so small matrices exercise the K-chunking path.
     # disable_jit makes patched module constants visible on every call.
     with (
         mock.patch.object(ring, "_MATMUL_IMPL", "f64"),
-        mock.patch.object(ring, "_MATMUL_MAX_K_22", 4),
-        mock.patch.object(ring, "_MATMUL_MAX_K_16", 16),
+        mock.patch.object(ring, "_MATMUL_MAX_K_22", 16),
         jax.disable_jit(),
     ):
         for sa, sb in [
-            ((3, 64), (64, 5)),  # 4 full 16-bit chunks
-            ((3, 70), (70, 5)),  # remainder 6 -> 16-bit limbs
-            ((3, 66), (66, 5)),  # remainder 2 -> 22-bit limbs
+            ((3, 64), (64, 5)),  # 4 full 22-bit chunks
+            ((3, 70), (70, 5)),  # remainder 6
+            ((3, 66), (66, 5)),  # remainder 2
             ((2, 3, 40), (40, 5)),  # batched lhs
             ((2, 3, 40), (2, 40, 5)),  # batched lhs and rhs
             ((40,), (40, 5)),  # 1-D lhs

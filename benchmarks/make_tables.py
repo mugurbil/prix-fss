@@ -3588,9 +3588,19 @@ def hardware_tables(docs=None):
             fallback_file=f"results/{fn}",
             entries=doc_entries,
         )
+    modes = {
+        str((d.get("block") or {}).get("mode")).strip()
+        for _, _, d, _ in per_doc
+        if (d.get("block") or {}).get("mode")
+    }
+    if len(modes) == 1:
+        mode_lbl = next(iter(modes)).replace("_", r"\_")
+        blk_hdr = rf"\textbf{{Block (\texttt{{{mode_lbl}}}, s)}}"
+    else:
+        blk_hdr = r"\textbf{Block (s)}"
     hdr = (
         r"\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & "
-        r"\textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (s)} & "
+        rf"\textbf{{FFN MatMul ms ($\times$ fp32)}} & {blk_hdr} & "
         r"\textbf{MAE} & \textbf{PRG} \\"
         "\n\\midrule\n"
     )

@@ -4,7 +4,7 @@ PriX runs bit-exact $\mathbb{Z}_{2^{64}}$ secure multi-party computation across 
 
 | Platform | `device=` | Ring matmul (`PRIX_MATMUL_IMPL=auto`) | Default PRG (`"auto"`) | Multi-party placement |
 |---|---|---|---|---|
-| **CPU** (x86-64 / ARM64) | `"cpu"` | Float64 limbs (`_int64_matmul_exact`) | `aes128-ni` (when hardware AES is available, else `chacha12`) | Shared host CPU; optional disjoint core sets via `pin_cores=True` |
+| **CPU** (x86-64 / ARM64) | `"cpu"` | AVX-512DQ / AVX2 C/OpenMP `uint64` SIMD on x86-64 (`prix_cpu_int64_matmul`), balanced 22-bit float64 limbs elsewhere (`_int64_matmul_exact`) | `aes128-ni` (when hardware AES is available, else `chacha12`) | Shared host CPU; optional disjoint core sets via `pin_cores=True` |
 | **NVIDIA GPU (CUDA)** | `"cuda"` / `"cuda:<id>"` | Float64 limbs (V100/A100/H100/H200/B100/B200/GH200, T4) or int8 TensorCore GEMMs (Ampere+ throttled-FP64, e.g. L4/L40/A10/RTX) | `chacha12` | Pins 1 GPU per party via `CUDA_VISIBLE_DEVICES` when enough GPUs exist; shares a single GPU otherwise |
 | **AMD GPU (ROCm)** | `"rocm"` / `"rocm:<id>"` | Float64 limbs (unthrottled on Instinct MI50/MI60/MI100/MI200/MI300/MI350; override with `PRIX_MATMUL_IMPL=int8` on RDNA 3/4) | `chacha12` | Pins 1 GPU per party via `ROCR_VISIBLE_DEVICES` when enough GPUs exist; shares a single GPU otherwise |
 | **Google TPU** | `"tpu"` / `"tpu:<chip>"` | Balanced int8-digit MXU GEMMs (`_int64_matmul_int8`) | `chacha12` | Auto-pins party *r* → chip *r* via `TPU_VISIBLE_CHIPS`; overflow parties run on CPU |
@@ -16,7 +16,7 @@ PriX runs bit-exact $\mathbb{Z}_{2^{64}}$ secure multi-party computation across 
 
 CPU works out of the box with `pip install prix-jax` (or `pip install -e .` from source) and requires no extra JAX plugin.
 
-- **Ring kernels:** Exact mod-$2^{64}$ matrix multiplications use limb pruning in float64 (`_int64_matmul_exact`: 6 GEMMs for $K \le 512$, 10 for $K > 512$); convolutions use native int64 XLA kernels.
+- **Ring kernels:** On x86-64 CPUs with AVX-512DQ (`vpmullq`) or AVX2 (`vpmuludq`), exact mod-$2^{64}$ matrix multiplications automatically dispatch via runtime CPUID to a tiled C/OpenMP `uint64` SIMD kernel in `prix/csrc/aes_prng.c` (`prix_cpu_int64_matmul`); on ARM64 or when forced via `PRIX_MATMUL_IMPL=f64`, PriX uses signed balanced 22-bit float64 limbs (`_int64_matmul_exact`: 6 GEMMs per $K \le 2048$ chunk). Convolutions use native int64 XLA kernels.
 - **Cryptographic PRGs & FSS:** `prix/csrc/aes_prng.c` compiles on first use into `~/.cache/prix` (requires `gcc` or `clang`, otherwise falls back to ChaCha12). It uses x86-64 AES-NI / AVX-512 VAES (parallelized with OpenMP on Linux/x86) and ARM64 NEON Crypto (parallelized with ephemeral `pthreads` on macOS Apple Silicon and OpenMP on Linux ARM64). Tune thread count with `PRIX_AES_THREADS` (default `min(8, cores)`).
 - **Core pinning & cache:** Pass `pin_cores=True` to `prix.run` (or set `PRIX_PIN_CORES=1`) to give each local process a disjoint CPU set and sized thread pools. Compiled XLA kernels are cached in `~/.cache/prix/jax` (`JAX_COMPILATION_CACHE_DIR` overrides; `PRIX_COMPILATION_CACHE=0` disables).
 
@@ -91,13 +91,13 @@ Single-chip runtimes (v5e-1, v6e-1) host one TPU party; the other runs on the ho
 
 On macOS ARM64 (Apple Silicon), PriX keeps JAX on CPU (`jax_enable_x64=True`) so every share, ring operation, and fixed-point decode retains full 64-bit semantics (Apple Silicon GPUs lack FP64 hardware, the official `jax-metal` PJRT plugin is stalled at JAX 0.4.x, and the Apple Neural Engine does not expose exact 64-bit integer accumulators or bitwise PRG ops). Heavy compute kernels are compiled on demand into `~/.cache/prix` with Apple Clang (`prix/csrc/metal_backend.mm`, `prix/csrc/metal_kernels.metal`) with **no extra Python dependencies**:
 
-- **CPU + AMX (macOS ARM64):** `prix/csrc/aes_prng.c` automatically parallelizes ARMv8 Crypto hardware AES across P-cores via ephemeral `pthreads`, and Apple Accelerate (`cblas_dgemm` on AMX) is available via `PRIX_MATMUL_IMPL=accelerate`.
+- **CPU + AMX (macOS ARM64):** `prix/csrc/aes_prng.c` automatically parallelizes ARMv8 Crypto hardware AES across P-cores via ephemeral `pthreads`, and Apple Accelerate (balanced 22-bit `cblas_dgemm` on AMX, 6 GEMMs per $K \le 2048$ chunk) is available via `PRIX_MATMUL_IMPL=accelerate`.
 - **Metal GPU (`device="metal"` or `PRIX_DEVICE=metal`; `"mps"` is accepted as an alias):** Offloads bit-exact mod-$2^{64}$ ring matmuls ($M > 1$; single-row decode stays on XLA CPU `_dot_i64_vec`) and convolutions (native tiled `uint64` MSL GEMM by default, with 36-pair batched balanced-int8 FP32 `MPSMatrixMultiplication` exact for $K \le 512$ chunks selectable via `PRIX_METAL_MATMUL_IMPL=mps_f32`), plus ChaCha12 stream PRNG and ChaCha12/20 FSS tree generation and evaluation (DPF, DCF, vDCF, fused spline gates, Grotto segment/window parities, one-hot DPF) when ChaCha is active. Under `device="metal"`, `"auto"` PRGs leverage Apple Silicon's unified memory and resolve to hardware ARMv8 Crypto `"aes128-ni"` when available (pairing Metal GPU matmuls with hardware AES FSS, and automatically negotiating Metal `"chacha12"` with CUDA/ROCm/TPU peers), parties launch with `"spawn"` for ObjC/Metal fork safety, and Metal parties interoperate bit-for-bit with CPU/CUDA/ROCm/TPU parties (e.g., `device=["metal", "cpu"]`).
 
 | Environment Variable | Options / Default | Description |
 |---|---|---|
 | `PRIX_DEVICE` | `"metal"` \| unset | Default session device when `device=None` (e.g., `PRIX_DEVICE=metal`). |
-| `PRIX_MATMUL_IMPL` | `"auto"` \| `"f64"` \| `"int8"` \| `"metal"` \| `"accelerate"` | Overrides ring matmul implementation in `prix/ring.py`. |
+| `PRIX_MATMUL_IMPL` | `"auto"` \| `"simd"` \| `"avx512"` \| `"avx2"` \| `"f64"` \| `"int8"` \| `"metal"` \| `"accelerate"` | Overrides ring matmul implementation in `prix/ring.py`. |
 | `PRIX_METAL_MATMUL_IMPL` | `"auto"` \| `"msl_u64"` \| `"mps_f32"` | Selects Metal ring matmul kernel (`auto` uses native tiled `msl_u64`). |
 | `PRIX_METAL_MIN_ELEMS` | `4096` (int) | Minimum element count for Metal PRNG/FSS dispatch (`0` forces Metal on all sizes). |
 | `PRIX_METAL_MIN_OPS` | `262144` (int) | Minimum $B\cdot M\cdot K\cdot N$ ops for Metal matmul/conv dispatch (`0` forces Metal on all sizes). |

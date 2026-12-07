@@ -28,8 +28,7 @@
 namespace {
 
 constexpr uint32_t kMatmulMaxKFp32 = 512;  // 512 * 128^2 = 2^23 < 2^24 exact FP32
-constexpr uint32_t kMatmulMaxK22 = 1u << 9;
-constexpr uint32_t kMatmulMaxK16 = 1u << 21;
+constexpr uint32_t kMatmulMaxK22 = 1u << 11;  // balanced 22b: 2048 * 2^42 = 2^53
 constexpr uint32_t kSplineTileBudget = 1u << 19;
 
 inline bool fits_u32(size_t v) { return v <= size_t(UINT32_MAX); }
@@ -470,84 +469,54 @@ int encode_ring_matmul(MetalContext& c,
     return 0;
 }
 
+static inline void split_s22_f64(uint64_t u, double& d0, double& d1, double& d2) {
+    constexpr uint64_t mask22 = (1ull << 22) - 1ull;
+    constexpr uint64_t half22 = 1ull << 21;
+    constexpr uint64_t mask20 = (1ull << 20) - 1ull;
+    constexpr uint64_t half20 = 1ull << 19;
+    int64_t s0 = int64_t((u + half22) & mask22) - int64_t(half22);
+    uint64_t u1 = (u - uint64_t(s0)) >> 22;
+    int64_t s1 = int64_t((u1 + half22) & mask22) - int64_t(half22);
+    uint64_t u2 = (u1 - uint64_t(s1)) >> 22;
+    int64_t s2 = int64_t((u2 + half20) & mask20) - int64_t(half20);
+    d0 = double(s0);
+    d1 = double(s1);
+    d2 = double(s2);
+}
+
 // CPU Accelerate (AMX) exact 64-bit ring matmul helper for 2D (M, K) @ (K, N).
+// Uses 3 signed balanced 22-bit limbs (6 cblas_dgemm calls per K <= 2048 chunk).
 void accelerate_matmul_2d(const uint64_t* a, const uint64_t* b, uint64_t* out,
                           size_t M, size_t K, size_t N) {
     const size_t mn = M * N;
     memset(out, 0, mn * sizeof(uint64_t));
     if (M == 0 || K == 0 || N == 0) return;
 
-    if (K <= kMatmulMaxK22) {
-        const size_t mk = M * K;
-        const size_t kn = K * N;
-        std::vector<double> a0(mk), a1(mk), a2(mk);
-        std::vector<double> b0(kn), b1(kn), b2(kn);
-        std::vector<double> p(mn);
-        const uint64_t mask22 = (1ull << 22) - 1ull;
-        for (size_t i = 0; i < mk; ++i) {
-            uint64_t u = a[i];
-            a0[i] = double(u & mask22);
-            a1[i] = double((u >> 22) & mask22);
-            a2[i] = double(u >> 44);
-        }
-        for (size_t i = 0; i < kn; ++i) {
-            uint64_t u = b[i];
-            b0[i] = double(u & mask22);
-            b1[i] = double((u >> 22) & mask22);
-            b2[i] = double(u >> 44);
-        }
-        const double* A[3] = {a0.data(), a1.data(), a2.data()};
-        const double* B[3] = {b0.data(), b1.data(), b2.data()};
-        for (int s = 0; s < 3; ++s) {
-            const uint32_t sh = uint32_t(22 * s);
-            for (int i = 0; i <= s; ++i) {
-                cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
-                            int(M), int(N), int(K),
-                            1.0, A[i], int(K), B[s - i], int(N), 0.0, p.data(), int(N));
-                for (size_t idx = 0; idx < mn; ++idx) {
-                    out[idx] += uint64_t(p[idx]) << sh;
-                }
-            }
-        }
-        return;
-    }
-
-    // 4 limbs of 16 bits, chunked at K <= 2^21.
     std::vector<double> p(mn);
-    const uint64_t mask16 = 0xFFFFull;
-    for (size_t k0 = 0; k0 < K; k0 += kMatmulMaxK16) {
-        const size_t kc = (k0 + kMatmulMaxK16 <= K) ? kMatmulMaxK16 : (K - k0);
-        const size_t mk = M * kc;
-        const size_t kn = kc * N;
-        std::vector<double> a_limbs[4], b_limbs[4];
-        for (int d = 0; d < 4; ++d) {
-            a_limbs[d].resize(mk);
-            b_limbs[d].resize(kn);
-        }
+    const size_t max_kc = (K < kMatmulMaxK22) ? K : size_t(kMatmulMaxK22);
+    std::vector<double> a_limbs[3], b_limbs[3];
+    for (int d = 0; d < 3; ++d) {
+        a_limbs[d].resize(M * max_kc);
+        b_limbs[d].resize(max_kc * N);
+    }
+    for (size_t k0 = 0; k0 < K; k0 += kMatmulMaxK22) {
+        const size_t kc = (k0 + kMatmulMaxK22 <= K) ? size_t(kMatmulMaxK22) : (K - k0);
         for (size_t m = 0; m < M; ++m) {
             const uint64_t* a_row = a + m * K + k0;
             for (size_t k = 0; k < kc; ++k) {
-                uint64_t u = a_row[k];
                 size_t idx = m * kc + k;
-                a_limbs[0][idx] = double(u & mask16);
-                a_limbs[1][idx] = double((u >> 16) & mask16);
-                a_limbs[2][idx] = double((u >> 32) & mask16);
-                a_limbs[3][idx] = double(u >> 48);
+                split_s22_f64(a_row[k], a_limbs[0][idx], a_limbs[1][idx], a_limbs[2][idx]);
             }
         }
         for (size_t k = 0; k < kc; ++k) {
             const uint64_t* b_row = b + (k0 + k) * N;
             for (size_t n = 0; n < N; ++n) {
-                uint64_t u = b_row[n];
                 size_t idx = k * N + n;
-                b_limbs[0][idx] = double(u & mask16);
-                b_limbs[1][idx] = double((u >> 16) & mask16);
-                b_limbs[2][idx] = double((u >> 32) & mask16);
-                b_limbs[3][idx] = double(u >> 48);
+                split_s22_f64(b_row[n], b_limbs[0][idx], b_limbs[1][idx], b_limbs[2][idx]);
             }
         }
-        for (int s = 0; s < 4; ++s) {
-            const uint32_t sh = uint32_t(16 * s);
+        for (int s = 0; s < 3; ++s) {
+            const uint32_t sh = uint32_t(22 * s);
             for (int i = 0; i <= s; ++i) {
                 cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
                             int(M), int(N), int(kc),
@@ -555,7 +524,7 @@ void accelerate_matmul_2d(const uint64_t* a, const uint64_t* b, uint64_t* out,
                             b_limbs[s - i].data(), int(N),
                             0.0, p.data(), int(N));
                 for (size_t idx = 0; idx < mn; ++idx) {
-                    out[idx] += uint64_t(p[idx]) << sh;
+                    out[idx] += uint64_t(int64_t(p[idx])) << sh;
                 }
             }
         }
@@ -664,14 +633,14 @@ int prix_accelerate_int64_matmul(const int64_t* a, const int64_t* b, int64_t* ou
         if (B_b == 1) {
             size_t bm = 0;
             if (!checked_mul(B_a, M, bm) || !fits_i32(bm) || !fits_i32(N) ||
-                !fits_i32(K <= kMatmulMaxK22 ? K : size_t(kMatmulMaxK16))) {
+                !fits_i32(K < kMatmulMaxK22 ? K : size_t(kMatmulMaxK22))) {
                 return -1;
             }
             accelerate_matmul_2d(ua, ub, uo, bm, K, N);
             return 0;
         }
         if (!fits_i32(M) || !fits_i32(N) ||
-            !fits_i32(K <= kMatmulMaxK22 ? K : size_t(kMatmulMaxK16))) {
+            !fits_i32(K < kMatmulMaxK22 ? K : size_t(kMatmulMaxK22))) {
             return -1;
         }
         const size_t B_out = B_b;

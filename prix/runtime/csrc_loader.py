@@ -23,6 +23,20 @@ _AES_LIB = None
 _AES_ERROR = None
 _AES_INFO = {}
 _AES_LOCK = threading.Lock()
+_FFI_REGISTERED = False
+
+
+def _xla_ffi_include_dir():
+    """Return jaxlib's XLA FFI include dir without initializing JAX backends."""
+    try:
+        import jaxlib
+
+        inc = os.path.join(os.path.dirname(jaxlib.__file__), "include")
+        if os.path.isfile(os.path.join(inc, "xla", "ffi", "api", "c_api.h")):
+            return inc
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 def _aes_build_dirs():
@@ -57,13 +71,20 @@ def _aes_arch_flags():
     return ["-maes", "-msse2"]
 
 
-def _compile_aes(c_path, so_path):
+def _compile_aes(c_path, so_path, ffi_inc=None):
     """Compiles into a temp file and renames atomically; returns (ok, log)."""
     logs = []
     d = os.path.dirname(so_path)
     arch_flags = _aes_arch_flags()
+    ffi_flags = [f"-I{ffi_inc}", "-DPRIX_HAS_XLA_FFI=1"] if ffi_inc else []
     fallback_flags = ["-pthread"] if sys.platform == "darwin" else []
-    for flags in (["-fopenmp"], fallback_flags):
+    flag_sets = [
+        [*ffi_flags, "-fopenmp"],
+        [*ffi_flags, *fallback_flags],
+    ]
+    if ffi_flags:
+        flag_sets.extend([["-fopenmp"], fallback_flags])
+    for flags in flag_sets:
         fd, tmp = tempfile.mkstemp(prefix=".libprix_aes-", suffix=".so", dir=d)
         os.close(fd)
         cmd = [
@@ -192,6 +213,13 @@ def _bind_aes(lib):
             [i64_p, i64_p, i64_p, i64_p, sz, sz, sz, sz],
             ci,
         ),
+        "prix_cpu_matmul_isa": ([], ci),
+        "prix_cpu_matmul_has_ffi": ([], ci),
+        "prix_cpu_matmul_set_threads": ([ci], None),
+        "prix_cpu_int64_matmul": (
+            [i64_p, i64_p, i64_p, sz, sz, sz, sz, sz, ci, ci],
+            ci,
+        ),
     }
     for name, (argtypes, restype) in sigs.items():
         fn = getattr(lib, name)
@@ -241,6 +269,7 @@ def _after_fork_in_child():
         if _AES_LIB:
             _AES_INFO["threads"] = 1
             _AES_LIB.prix_aes_set_threads(1)
+            _AES_LIB.prix_cpu_matmul_set_threads(1)
 
 
 if hasattr(os, "register_at_fork"):
@@ -266,9 +295,17 @@ def _get_aes_lib():
         lib, errors = None, []
         prix_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         c_path = os.path.join(prix_root, "csrc", "aes_prng.c")
+        ffi_inc = _xla_ffi_include_dir()
         if os.path.exists(c_path):
             with open(c_path, "rb") as f:
-                digest = hashlib.sha256(f.read()).hexdigest()[:16]
+                h = hashlib.sha256(f.read())
+                if ffi_inc:
+                    with open(
+                        os.path.join(ffi_inc, "xla", "ffi", "api", "c_api.h"),
+                        "rb",
+                    ) as hf:
+                        h.update(hf.read())
+                digest = h.hexdigest()[:16]
                 arch = platform.machine().lower()
                 so_name = f"libprix_aes-{sys.platform}-{arch}-{digest}.so"
             for d in _aes_build_dirs():
@@ -296,7 +333,9 @@ def _get_aes_lib():
                             if not os.access(d, os.W_OK):
                                 errors.append(f"{d} is not writable")
                                 continue
-                            ok, log = _compile_aes(c_path, so_path)
+                            ok, log = _compile_aes(
+                                c_path, so_path, ffi_inc=ffi_inc
+                            )
                             if not ok:
                                 errors.append(log)
                                 continue
@@ -326,6 +365,7 @@ def _get_aes_lib():
         lib.prix_aes_init()
         _AES_INFO["arch"] = platform.machine()
         _AES_INFO["vaes"] = bool(lib.prix_aes_vaes())
+        _AES_INFO["matmul_isa"] = int(lib.prix_cpu_matmul_isa())
         _AES_INFO["openmp"] = bool(lib.prix_aes_openmp())
         _AES_INFO["pthreads"] = bool(lib.prix_aes_pthreads())
         _AES_INFO["threads"] = (
@@ -334,6 +374,12 @@ def _get_aes_lib():
             else 1
         )
         lib.prix_aes_set_threads(int(_AES_INFO["threads"]))
+        lib.prix_cpu_matmul_set_threads(
+            cpu_matmul_threads()
+            if (_AES_INFO["openmp"] or _AES_INFO["pthreads"])
+            else 1
+        )
+        _AES_INFO["matmul_ffi"] = bool(lib.prix_cpu_matmul_has_ffi())
         _AES_LIB = lib
         return _AES_LIB
 
@@ -346,6 +392,61 @@ def aes_available():
 def aes_info():
     """Returns path, arch, VAES/OpenMP support, and thread count of AES lib."""
     return dict(_AES_INFO) if aes_available() else {}
+
+
+def cpu_matmul_isa():
+    """Returns x86-64 SIMD matmul ISA: 2 (AVX-512DQ), 1 (AVX2), or 0."""
+    lib = _get_aes_lib()
+    if not lib:
+        return 0
+    return int(_AES_INFO.get("matmul_isa", 0))
+
+
+def cpu_matmul_threads():
+    """Returns OpenMP thread count for CPU SIMD ring matmul."""
+    if _FORK_STATE["unsafe_child"]:
+        return 1
+    for key in (
+        "PRIX_MATMUL_THREADS",
+        "PRIX_AES_THREADS",
+        "PRIX_INTRA_OP_THREADS",
+    ):
+        v = os.environ.get(key)
+        if v:
+            return max(1, int(v))
+    try:
+        avail = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        avail = os.cpu_count() or 1
+    return max(1, min(32, avail))
+
+
+def ensure_cpu_matmul_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for `prix_cpu_int64_matmul`."""
+    global _FFI_REGISTERED
+    if _FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("matmul_ffi"):
+        return False
+    with _AES_LOCK:
+        if _FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            for suffix in ("auto", "avx2", "avx512"):
+                sym = getattr(lib, f"prix_cpu_int64_matmul_ffi_{suffix}")
+                addr = ctypes.cast(sym, ctypes.c_void_p).value
+                jax.ffi.register_ffi_target(
+                    f"prix_cpu_int64_matmul_{suffix}",
+                    jax.ffi.pycapsule(addr),
+                    platform="cpu",
+                )
+            _FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
 
 def _require_aes():

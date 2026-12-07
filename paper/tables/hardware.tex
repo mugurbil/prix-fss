@@ -1,6 +1,6 @@
 \begin{tabular}{@{}lllrrrr@{}}
 \toprule
-\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & \textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (s)} & \textbf{MAE} & \textbf{PRG} \\
+\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & \textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (\texttt{sigma}, s)} & \textbf{MAE} & \textbf{PRG} \\
 \midrule
 cpu & \texttt{f64} & Yes & 21.39 (26.5$\times$) & 1.34 & 0.00123 & \texttt{aes128-ni} \\
 M2 Pro (Accelerate) & \texttt{accelerate} & Yes & 16.87 (19.9$\times$) & 1.12 & 0.00123 & \texttt{aes128-ni} \\

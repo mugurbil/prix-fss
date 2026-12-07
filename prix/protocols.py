@@ -1475,6 +1475,7 @@ def _public_embed_matmul_chunks(
     from prix.ring import _dot_i64_vec
     from prix.ring import _int64_matmul_presplit16
     from prix.ring import _split_u16_f64
+    from prix.ring import _use_cpu_simd_matmul
     from prix.ring import _use_int8_matmul
 
     embed_enc = (
@@ -1490,6 +1491,7 @@ def _public_embed_matmul_chunks(
     vocab_size, embed_dim = int(embed_enc.shape[0]), int(embed_enc.shape[1])
     can_presplit16 = (
         not _use_int8_matmul()
+        and not _use_cpu_simd_matmul()
         and _MATMUL_MAX_K_22 < vocab_size <= _MATMUL_MAX_K_16
     )
     if not can_presplit16:

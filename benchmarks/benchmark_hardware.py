@@ -97,6 +97,16 @@ def _detect_matmul_impl(device):
             return "int8" if ring._use_int8_matmul() else "f64"
         except Exception:  # noqa: BLE001
             return "f64"
+    try:
+        from prix.runtime.csrc_loader import cpu_matmul_isa
+
+        isa = cpu_matmul_isa()
+        if isa == 2:
+            return "avx512"
+        if isa == 1:
+            return "avx2"
+    except Exception:  # noqa: BLE001
+        pass
     return "f64"
 
 

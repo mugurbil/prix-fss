@@ -4717,6 +4717,7 @@ def test_hardware_and_compile_tables(tmp_path):
             }
         },
         "block": {
+            "mode": "sigma",
             "block_time_s": 0.68,
             "mae": 0.00027,
             "_env": env_cpu,
@@ -4741,6 +4742,7 @@ def test_hardware_and_compile_tables(tmp_path):
             }
         },
         "block": {
+            "mode": "sigma",
             "block_time_s": 0.14,
             "mae": 0.00027,
             "_env": env_tpu,
@@ -4790,6 +4792,7 @@ def test_hardware_and_compile_tables(tmp_path):
     hw_tex = (td / "hardware.tex").read_text()
     assert "CPU" in hw_tex and "TPU v5e" in hw_tex and "+ CPU" not in hw_tex
     assert r"\texttt{int8}" in hw_tex and r"\texttt{f64}" in hw_tex
+    assert r"\textbf{Block (\texttt{sigma}, s)}" in hw_tex
     assert not (td / "compile.tex").exists()
     prix_comp_tex = (td / "prix_compile.tex").read_text()
     assert (

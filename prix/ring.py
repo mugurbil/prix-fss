@@ -17,6 +17,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.encoder import DATATYPE
+from prix.runtime.csrc_loader import _require_aes
+from prix.runtime.csrc_loader import check_aes_rc
+from prix.runtime.csrc_loader import cpu_matmul_isa
+from prix.runtime.csrc_loader import cpu_matmul_threads
+from prix.runtime.csrc_loader import ensure_cpu_matmul_ffi
 from prix.runtime.metal_loader import _require_accelerate
 from prix.runtime.metal_loader import _require_metal
 from prix.runtime.metal_loader import check_metal_rc
@@ -25,13 +30,13 @@ from prix.runtime.metal_loader import metal_matmul_impl_code
 from prix.runtime.metal_loader import metal_matmul_min_ops
 
 # Largest contraction size K for which each limb-product GEMM is exact in
-# float64 (every entry of A_i @ B_j must stay below 2^53):
-#   22-bit limbs: K * 2^44 <= 2^53  ->  K <= 2^9
-#   16-bit limbs: K * 2^32 <= 2^53  ->  K <= 2^21
-# Larger contractions are split into chunks of at most _MATMUL_MAX_K_16 and the
-# exact uint64 partial results are summed (wrap-around addition is exact mod
-# 2^64).
-_MATMUL_MAX_K_22 = 1 << 9
+# float64 (every entry of A_i @ B_j must stay in [-2^53, 2^53]):
+#   signed balanced 22-bit limbs (|d_i| <= 2^21): K * 2^42 <= 2^53 -> K <= 2^11
+#   unsigned 16-bit limbs (presplit16):           K * 2^32 <= 2^53 -> K <= 2^21
+# Larger contractions are split into chunks of at most _MATMUL_MAX_K_22 (6
+# GEMMs per chunk) and the exact int64 partial results are summed (wrap-around
+# addition is exact mod 2^64).
+_MATMUL_MAX_K_22 = 1 << 11
 _MATMUL_MAX_K_16 = 1 << 21
 
 # int8-limb path (TPU MXU: int8 x int8 -> int32). Each operand is split into 8
@@ -42,10 +47,12 @@ _MATMUL_MAX_K_16 = 1 << 21
 # int32 wrap-around.
 _MATMUL_MAX_K_INT8 = 1 << 13
 
-# Ring matmul implementation: 'auto' (metal when active for M > 1, int8 on
-# TPUs and on GPUs with compute capability >= 8.0 but throttled FP64, float64
-# limbs elsewhere), 'f64', 'int8', 'metal', or 'accelerate'.
+# Ring matmul implementation: 'auto' (metal when active for M > 1, AVX-512DQ /
+# AVX2 C/OpenMP SIMD on x86-64 CPU, int8 on TPUs and on GPUs with compute
+# capability >= 8.0 but throttled FP64, balanced float64 limbs elsewhere),
+# 'simd', 'avx512', 'avx2', 'f64', 'int8', 'metal', or 'accelerate'.
 _MATMUL_IMPL = os.environ.get("PRIX_MATMUL_IMPL", "auto").lower()
+_CPU_SIMD_MIN_OPS = 1 << 15  # avoid pure_callback overhead on tiny matmuls
 
 
 def _matmul_impl():
@@ -87,6 +94,14 @@ def _prep_matmul_batch(a, b):
     return a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape
 
 
+def _as_contig_i64(x):
+    """Return a zero-copy C-contiguous int64 view when possible."""
+    arr = np.asarray(x)
+    if arr.dtype == np.int64 and arr.flags.c_contiguous:
+        return arr
+    return np.ascontiguousarray(arr, dtype=np.int64)
+
+
 def _native_int64_matmul(a, b, backend: str):
     """Exact mod-2^64 matmul via Metal/MPS (`'metal'`) or Accelerate AMX."""
     a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape = _prep_matmul_batch(a, b)
@@ -97,8 +112,8 @@ def _native_int64_matmul(a, b, backend: str):
     impl_code = metal_matmul_impl_code() if backend == "metal" else 0
 
     def _cb(a_np, b_np):
-        ac = np.ascontiguousarray(a_np, dtype=np.int64)
-        bc = np.ascontiguousarray(b_np, dtype=np.int64)
+        ac = _as_contig_i64(a_np)
+        bc = _as_contig_i64(b_np)
         b_out = max(ba_c, bb_c)
         out = np.empty((b_out, m, n), dtype=np.int64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
@@ -139,6 +154,84 @@ def _native_int64_matmul(a, b, backend: str):
     return jax.pure_callback(_cb, sh_out, a_3d, b_3d, vmap_method="sequential")
 
 
+@functools.partial(jax.jit, static_argnames=("target",))
+def _cpu_simd_ffi_matmul_jit(a, b, target: str):
+    a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape = _prep_matmul_batch(a, b)
+    if ba_c == 0 or bb_c == 0 or m == 0 or n == 0 or k == 0:
+        return jnp.zeros(out_shape, dtype=DATATYPE)
+    if a_3d.dtype != DATATYPE:
+        a_3d = a_3d.astype(DATATYPE)
+    if b_3d.dtype != DATATYPE:
+        b_3d = b_3d.astype(DATATYPE)
+    b_out = max(ba_c, bb_c)
+    sh_out = jax.ShapeDtypeStruct((b_out, m, n), DATATYPE)
+    out_3d = jax.ffi.ffi_call(
+        target,
+        sh_out,
+        vmap_method="sequential",
+    )(a_3d, b_3d)
+    return out_3d.reshape(out_shape)
+
+
+def _native_cpu_simd_matmul(a, b, isa_override: int = 0):
+    """Exact mod-2^64 matmul via C/OpenMP AVX-512DQ / AVX2 SIMD kernel."""
+    if ensure_cpu_matmul_ffi():
+        suffix = (
+            "avx512"
+            if isa_override == 2
+            else ("avx2" if isa_override == 1 else "auto")
+        )
+        return _cpu_simd_ffi_matmul_jit(a, b, f"prix_cpu_int64_matmul_{suffix}")
+
+    a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape = _prep_matmul_batch(a, b)
+    if ba_c == 0 or bb_c == 0 or m == 0 or n == 0 or k == 0:
+        return jnp.zeros(out_shape, dtype=DATATYPE)
+    b_out = max(ba_c, bb_c)
+    nthreads = cpu_matmul_threads()
+
+    def _cb(a_np, b_np):
+        ac = _as_contig_i64(a_np)
+        bc = _as_contig_i64(b_np)
+        out = np.empty((b_out, m, n), dtype=np.int64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        lib = _require_aes()
+        rc = lib.prix_cpu_int64_matmul(
+            ac.ctypes.data_as(i64_p),
+            bc.ctypes.data_as(i64_p),
+            out.ctypes.data_as(i64_p),
+            ctypes.c_size_t(ba_c),
+            ctypes.c_size_t(bb_c),
+            ctypes.c_size_t(m),
+            ctypes.c_size_t(k),
+            ctypes.c_size_t(n),
+            ctypes.c_int(isa_override),
+            ctypes.c_int(nthreads),
+        )
+        check_aes_rc(rc, "prix_cpu_int64_matmul")
+        return out.reshape(out_shape)
+
+    if not isinstance(a_3d, jax.core.Tracer) and not isinstance(
+        b_3d, jax.core.Tracer
+    ):
+        return jnp.asarray(_cb(a_3d, b_3d), dtype=DATATYPE)
+    sh_out = jax.ShapeDtypeStruct(out_shape, DATATYPE)
+    return jax.pure_callback(_cb, sh_out, a_3d, b_3d, vmap_method="sequential")
+
+
+def _use_cpu_simd_matmul() -> bool:
+    """Return True if x86-64 C/OpenMP SIMD ring matmul is active on CPU."""
+    if jax.default_backend() != "cpu":
+        return False
+    impl = _matmul_impl()
+    if impl in ("simd", "avx512", "avx2"):
+        return True
+    if impl != "auto":
+        return False
+    if metal_active():
+        return False
+    return cpu_matmul_isa() > 0
+
+
 def _matmul_ops(a, b) -> int:
     m = 1 if a.ndim == 1 else int(a.shape[-2])
     k = int(a.shape[-1])
@@ -154,7 +247,7 @@ def _int64_matmul_xla(a, b):
     if _use_int8_matmul():
         exact_fn, max_k = _int64_matmul_int8, _MATMUL_MAX_K_INT8
     else:
-        exact_fn, max_k = _int64_matmul_exact, _MATMUL_MAX_K_16
+        exact_fn, max_k = _int64_matmul_exact, _MATMUL_MAX_K_22
     k = a.shape[-1]
     if k <= max_k:
         return exact_fn(a, b)
@@ -176,8 +269,9 @@ def _int64_matmul(a, b):
     """Compute bit-exact 64-bit ring matrix multiplication mod 2^64.
 
     Uses Metal/MPS on Apple Silicon when `device="metal"` is active, Apple
-    Accelerate (AMX) for large CPU matmuls on macOS ARM64, int8 limbs on TPU
-    and throttled-FP64 Ampere+ GPUs, and float64 limb splitting elsewhere.
+    Accelerate (AMX) via `PRIX_MATMUL_IMPL=accelerate` on macOS ARM64,
+    AVX-512DQ / AVX2 C/OpenMP SIMD on x86-64 CPU, int8 limbs on TPU and
+    throttled-FP64 Ampere+ GPUs, and balanced 22-bit float64 limbs elsewhere.
     """
     impl = _matmul_impl()
     ops = _matmul_ops(a, b)
@@ -185,10 +279,19 @@ def _int64_matmul(a, b):
         return _native_int64_matmul(a, b, "metal")
     if impl == "accelerate":
         return _native_int64_matmul(a, b, "accelerate")
+    if impl in ("simd", "avx512", "avx2"):
+        isa = 2 if impl == "avx512" else (1 if impl == "avx2" else 0)
+        return _native_cpu_simd_matmul(a, b, isa_override=isa)
     if impl == "auto" and jax.default_backend() == "cpu":
         m_dim = 1 if a.ndim == 1 else int(a.shape[-2])
         if metal_active() and m_dim > 1 and ops >= metal_matmul_min_ops():
             return _native_int64_matmul(a, b, "metal")
+        if (
+            not metal_active()
+            and ops >= _CPU_SIMD_MIN_OPS
+            and cpu_matmul_isa() > 0
+        ):
+            return _native_cpu_simd_matmul(a, b, isa_override=0)
     return _int64_matmul_xla(a, b)
 
 
@@ -297,31 +400,49 @@ def _dot_i64_vec(a, b):
     )
 
 
-_CPU_LIMB_TILE_ELEMS = 1 << 23  # ~256 MiB of 4x float64 limbs per RHS tile
+_CPU_LIMB_TILE_ELEMS = 1 << 23  # ~256 MiB of float64 limbs per RHS tile
 
 
-def _int64_matmul_presplit_lhs16(a0, a1, a2, a3, b):
-    """Exact mod-2^64 2-D CPU matmul (`K <= 2^21`) with pre-split LHS limbs."""
-    b0, b1, b2, b3 = _split_u16_f64(b)
+def _split_s22_f64(x):
+    """Split int64/uint64 `x` into three balanced signed 22-bit float64 limbs.
+
+    Digits lie in `d0, d1 in [-2^21, 2^21 - 1]` and `d2 in [-2^19, 2^19 - 1]`
+    with `d0 + 2^22 * d1 + 2^44 * d2 == x (mod 2^64)`. Every pairwise product
+    is bounded by `2^42`, so `K <= 2^11 = 2048` accumulates exactly in float64.
+    """
+    u = jax.lax.bitcast_convert_type(x, jnp.uint64)
+    mask22 = jnp.uint64((1 << 22) - 1)
+    half22 = jnp.uint64(1 << 21)
+    d0 = ((u + half22) & mask22).astype(jnp.int64) - jnp.int64(1 << 21)
+    u1 = (u - jax.lax.bitcast_convert_type(d0, jnp.uint64)) >> jnp.uint64(22)
+    d1 = ((u1 + half22) & mask22).astype(jnp.int64) - jnp.int64(1 << 21)
+    u2 = (u1 - jax.lax.bitcast_convert_type(d1, jnp.uint64)) >> jnp.uint64(22)
+    mask20 = jnp.uint64((1 << 20) - 1)
+    half20 = jnp.uint64(1 << 19)
+    d2 = ((u2 + half20) & mask20).astype(jnp.int64) - jnp.int64(1 << 19)
+    return (
+        d0.astype(jnp.float64),
+        d1.astype(jnp.float64),
+        d2.astype(jnp.float64),
+    )
+
+
+def _int64_matmul_presplit_lhs22(a0, a1, a2, b):
+    """Exact mod-2^64 2-D CPU matmul (`K <= 2048`) with balanced 22-bit LHS."""
+    b0, b1, b2 = _split_s22_f64(b)
 
     def u(x):
-        return x.astype(jnp.uint64)
+        return x.astype(jnp.int64).astype(jnp.uint64)
 
     c0 = u(a0 @ b0)
     c1 = u(a0 @ b1) + u(a1 @ b0)
     c2 = u(a0 @ b2) + u(a1 @ b1) + u(a2 @ b0)
-    c3 = u(a0 @ b3) + u(a1 @ b2) + u(a2 @ b1) + u(a3 @ b0)
-    res = (
-        c0
-        + (c1 << jnp.uint64(16))
-        + (c2 << jnp.uint64(32))
-        + (c3 << jnp.uint64(48))
-    )
+    res = c0 + (c1 << jnp.uint64(22)) + (c2 << jnp.uint64(44))
     return jax.lax.bitcast_convert_type(res, DATATYPE)
 
 
 def _int64_matmul_exact(a, b):
-    """Exact limb-split matmul for a single chunk with K <= _MATMUL_MAX_K_16."""
+    """Exact limb-split matmul for a single chunk with K <= _MATMUL_MAX_K_22."""
     is_gpu = jax.default_backend() == "gpu"
     if (
         not is_gpu
@@ -358,37 +479,57 @@ def _int64_matmul_exact(a, b):
         elif ub.ndim > ua.ndim:
             ua = ua.reshape((1,) * (ub.ndim - ua.ndim) + ua.shape)
     if k <= _MATMUL_MAX_K_22:
-        mask22 = jnp.uint64((1 << 22) - 1)
-        a0 = (ua & mask22).astype(jnp.float64)
-        a1 = ((ua >> 22) & mask22).astype(jnp.float64)
-        a2 = (ua >> 44).astype(jnp.float64)
-        b0 = (ub & mask22).astype(jnp.float64)
-        b1 = ((ub >> 22) & mask22).astype(jnp.float64)
-        b2 = (ub >> 44).astype(jnp.float64)
+        if (
+            not is_gpu
+            and a.ndim == 2
+            and b.ndim == 2
+            and b.size > _CPU_LIMB_TILE_ELEMS
+        ):
+            cols = int(b.shape[1])
+            tile = max(64, _CPU_LIMB_TILE_ELEMS // max(1, int(k)))
+            if tile < cols:
+                a0, a1, a2 = _split_s22_f64(a)
+                m_rows = int(a.shape[0])
+                out = jnp.zeros((m_rows, cols), dtype=DATATYPE)
+                n_full = cols // tile
+
+                def col_body(i, acc):
+                    c0_idx = i * tile
+                    b_sl = jax.lax.dynamic_slice(b, (0, c0_idx), (int(k), tile))
+                    part = _int64_matmul_presplit_lhs22(a0, a1, a2, b_sl)
+                    return jax.lax.dynamic_update_slice(acc, part, (0, c0_idx))
+
+                out = jax.lax.fori_loop(0, n_full, col_body, out)
+                rem = cols - n_full * tile
+                if rem:
+                    c0_idx = n_full * tile
+                    part = _int64_matmul_presplit_lhs22(
+                        a0, a1, a2, b[:, c0_idx:]
+                    )
+                    out = jax.lax.dynamic_update_slice(out, part, (0, c0_idx))
+                return out
+
+        a0, a1, a2 = _split_s22_f64(ua)
+        b0, b1, b2 = _split_s22_f64(ub)
+
+        def u(x):
+            return x.astype(jnp.int64).astype(jnp.uint64)
 
         if is_gpu:
             lhs = jnp.stack([a0, a0, a1, a0, a1, a2], axis=0)
             rhs = jnp.stack([b0, b1, b0, b2, b1, b0], axis=0)
-            p = jnp.matmul(lhs, rhs).astype(jnp.uint64)
+            p = u(jnp.matmul(lhs, rhs))
             c0 = p[0]
             c1 = p[1] + p[2]
             c2 = p[3] + p[4] + p[5]
-        elif k <= 128:
-            c0 = (a0 @ b0).astype(jnp.float64).astype(jnp.uint64)
-            c1 = (a0 @ b1 + a1 @ b0).astype(jnp.float64).astype(jnp.uint64)
-            c2 = (
-                (a0 @ b2 + a1 @ b1 + a2 @ b0)
-                .astype(jnp.float64)
-                .astype(jnp.uint64)
-            )
+        elif k <= 512:
+            c0 = u(a0 @ b0)
+            c1 = u(a0 @ b1 + a1 @ b0)
+            c2 = u(a0 @ b2 + a1 @ b1 + a2 @ b0)
         else:
-            c0 = (a0 @ b0).astype(jnp.uint64)
-            c1 = (a0 @ b1).astype(jnp.uint64) + (a1 @ b0).astype(jnp.uint64)
-            c2 = (
-                (a0 @ b2).astype(jnp.uint64)
-                + (a1 @ b1).astype(jnp.uint64)
-                + (a2 @ b0).astype(jnp.uint64)
-            )
+            c0 = u(a0 @ b0)
+            c1 = u(a0 @ b1) + u(a1 @ b0)
+            c2 = u(a0 @ b2) + u(a1 @ b1) + u(a2 @ b0)
         res = c0 + (c1 << jnp.uint64(22)) + (c2 << jnp.uint64(44))
         if folded_shape is not None:
             res = res.reshape(folded_shape)
@@ -399,36 +540,6 @@ def _int64_matmul_exact(a, b):
         elif b_1d:
             res = res[..., 0]
         return jax.lax.bitcast_convert_type(res, DATATYPE)
-
-    if (
-        not is_gpu
-        and a.ndim == 2
-        and b.ndim == 2
-        and b.size > _CPU_LIMB_TILE_ELEMS
-    ):
-        cols = int(b.shape[1])
-        tile = max(64, _CPU_LIMB_TILE_ELEMS // max(1, int(k)))
-        if tile < cols:
-            a0, a1, a2, a3 = _split_u16_f64(a)
-            m_rows = int(a.shape[0])
-            out = jnp.zeros((m_rows, cols), dtype=DATATYPE)
-            n_full = cols // tile
-
-            def col_body(i, acc):
-                c0_idx = i * tile
-                b_sl = jax.lax.dynamic_slice(b, (0, c0_idx), (int(k), tile))
-                part = _int64_matmul_presplit_lhs16(a0, a1, a2, a3, b_sl)
-                return jax.lax.dynamic_update_slice(acc, part, (0, c0_idx))
-
-            out = jax.lax.fori_loop(0, n_full, col_body, out)
-            rem = cols - n_full * tile
-            if rem:
-                c0_idx = n_full * tile
-                part = _int64_matmul_presplit_lhs16(
-                    a0, a1, a2, a3, b[:, c0_idx:]
-                )
-                out = jax.lax.dynamic_update_slice(out, part, (0, c0_idx))
-            return out
 
     b0, b1, b2, b3 = _split_u16_f64(b)
     return _int64_matmul_presplit16(a, b0, b1, b2, b3)
@@ -522,7 +633,7 @@ def _use_int8_matmul():
     impl = _matmul_impl()
     if impl == "int8":
         return True
-    if impl in ("f64", "metal", "accelerate"):
+    if impl in ("f64", "metal", "accelerate", "simd", "avx512", "avx2"):
         return False
     backend = jax.default_backend()
     if backend == "tpu":

@@ -21,6 +21,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -3762,3 +3763,566 @@ int prix_lut_dot_i64(const int64_t* oh, const int64_t* z_rev, const int64_t* tbl
     } PRIX_PARALLEL_RANGE_END;
     return 0;
 }
+
+// ------------------------------------------------------------------------------------------
+// Exact mod-2^64 CPU SIMD matrix multiplication (AVX-512DQ vpmullq / AVX2 vpmuludq / scalar)
+// ------------------------------------------------------------------------------------------
+
+static int g_matmul_isa = -1;
+static int g_matmul_threads = 0;
+
+void prix_cpu_matmul_set_threads(int threads) {
+    int v = threads > 0 ? threads : 1;
+    __atomic_store_n(&g_matmul_threads, v, __ATOMIC_RELAXED);
+}
+
+int prix_cpu_matmul_isa(void) {
+    int cached = __atomic_load_n(&g_matmul_isa, __ATOMIC_RELAXED);
+    if (cached >= 0) return cached;
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    __builtin_cpu_init();
+    int isa = 0;
+    if (__builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512dq")) {
+        isa = 2;
+    } else if (__builtin_cpu_supports("avx2")) {
+        isa = 1;
+    }
+    __atomic_store_n(&g_matmul_isa, isa, __ATOMIC_RELAXED);
+    return isa;
+#else
+    __atomic_store_n(&g_matmul_isa, 0, __ATOMIC_RELAXED);
+    return 0;
+#endif
+}
+
+static inline void prix_pack_b_u64(const uint64_t* B, uint64_t* Bp, size_t N,
+                                   size_t k0, size_t kc, size_t j0, size_t nr, size_t NR) {
+    const uint64_t* src = B + k0 * N + j0;
+    if (nr == NR) {
+        for (size_t p = 0; p < kc; ++p) {
+            memcpy(Bp + p * NR, src + p * N, NR * sizeof(uint64_t));
+        }
+    } else {
+        for (size_t p = 0; p < kc; ++p) {
+            memcpy(Bp + p * NR, src + p * N, nr * sizeof(uint64_t));
+            memset(Bp + p * NR + nr, 0, (NR - nr) * sizeof(uint64_t));
+        }
+    }
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+
+__attribute__((target("avx512f,avx512dq")))
+static void micro_1x16_avx512(size_t kc, const uint64_t* A, const uint64_t* Bp,
+                              uint64_t* C, size_t nr, int first_k) {
+    __m512i c0 = _mm512_setzero_si512();
+    __m512i c1 = _mm512_setzero_si512();
+    for (size_t p = 0; p < kc; ++p) {
+        __m512i av = _mm512_set1_epi64((long long)A[p]);
+        __m512i b0 = _mm512_load_si512((const __m512i*)(Bp + p * 16));
+        __m512i b1 = _mm512_load_si512((const __m512i*)(Bp + p * 16 + 8));
+        c0 = _mm512_add_epi64(c0, _mm512_mullo_epi64(av, b0));
+        c1 = _mm512_add_epi64(c1, _mm512_mullo_epi64(av, b1));
+    }
+    if (nr == 16) {
+        if (first_k) {
+            _mm512_storeu_si512((__m512i*)C, c0);
+            _mm512_storeu_si512((__m512i*)(C + 8), c1);
+        } else {
+            _mm512_storeu_si512((__m512i*)C, _mm512_add_epi64(_mm512_loadu_si512((const __m512i*)C), c0));
+            _mm512_storeu_si512((__m512i*)(C + 8), _mm512_add_epi64(_mm512_loadu_si512((const __m512i*)(C + 8)), c1));
+        }
+    } else {
+        uint64_t tmp[16];
+        _mm512_storeu_si512((__m512i*)tmp, c0);
+        _mm512_storeu_si512((__m512i*)(tmp + 8), c1);
+        if (first_k) {
+            for (size_t c = 0; c < nr; ++c) C[c] = tmp[c];
+        } else {
+            for (size_t c = 0; c < nr; ++c) C[c] += tmp[c];
+        }
+    }
+}
+
+__attribute__((target("avx512f,avx512dq")))
+static void micro_8x16_avx512(size_t kc, const uint64_t* A, size_t lda,
+                              const uint64_t* Bp, uint64_t* C, size_t ldc,
+                              size_t mr, size_t nr, int first_k) {
+    if (mr == 1) {
+        micro_1x16_avx512(kc, A, Bp, C, nr, first_k);
+        return;
+    }
+    __m512i c00 = _mm512_setzero_si512(), c01 = _mm512_setzero_si512();
+    __m512i c10 = _mm512_setzero_si512(), c11 = _mm512_setzero_si512();
+    __m512i c20 = _mm512_setzero_si512(), c21 = _mm512_setzero_si512();
+    __m512i c30 = _mm512_setzero_si512(), c31 = _mm512_setzero_si512();
+    __m512i c40 = _mm512_setzero_si512(), c41 = _mm512_setzero_si512();
+    __m512i c50 = _mm512_setzero_si512(), c51 = _mm512_setzero_si512();
+    __m512i c60 = _mm512_setzero_si512(), c61 = _mm512_setzero_si512();
+    __m512i c70 = _mm512_setzero_si512(), c71 = _mm512_setzero_si512();
+
+    const uint64_t* a0 = A;
+    const uint64_t* a1 = (mr > 1) ? A + 1 * lda : A;
+    const uint64_t* a2 = (mr > 2) ? A + 2 * lda : A;
+    const uint64_t* a3 = (mr > 3) ? A + 3 * lda : A;
+    const uint64_t* a4 = (mr > 4) ? A + 4 * lda : A;
+    const uint64_t* a5 = (mr > 5) ? A + 5 * lda : A;
+    const uint64_t* a6 = (mr > 6) ? A + 6 * lda : A;
+    const uint64_t* a7 = (mr > 7) ? A + 7 * lda : A;
+
+    for (size_t p = 0; p < kc; ++p) {
+        __m512i b0 = _mm512_load_si512((const __m512i*)(Bp + p * 16));
+        __m512i b1 = _mm512_load_si512((const __m512i*)(Bp + p * 16 + 8));
+
+        __m512i av;
+        av = _mm512_set1_epi64((long long)a0[p]);
+        c00 = _mm512_add_epi64(c00, _mm512_mullo_epi64(av, b0));
+        c01 = _mm512_add_epi64(c01, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a1[p]);
+        c10 = _mm512_add_epi64(c10, _mm512_mullo_epi64(av, b0));
+        c11 = _mm512_add_epi64(c11, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a2[p]);
+        c20 = _mm512_add_epi64(c20, _mm512_mullo_epi64(av, b0));
+        c21 = _mm512_add_epi64(c21, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a3[p]);
+        c30 = _mm512_add_epi64(c30, _mm512_mullo_epi64(av, b0));
+        c31 = _mm512_add_epi64(c31, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a4[p]);
+        c40 = _mm512_add_epi64(c40, _mm512_mullo_epi64(av, b0));
+        c41 = _mm512_add_epi64(c41, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a5[p]);
+        c50 = _mm512_add_epi64(c50, _mm512_mullo_epi64(av, b0));
+        c51 = _mm512_add_epi64(c51, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a6[p]);
+        c60 = _mm512_add_epi64(c60, _mm512_mullo_epi64(av, b0));
+        c61 = _mm512_add_epi64(c61, _mm512_mullo_epi64(av, b1));
+
+        av = _mm512_set1_epi64((long long)a7[p]);
+        c70 = _mm512_add_epi64(c70, _mm512_mullo_epi64(av, b0));
+        c71 = _mm512_add_epi64(c71, _mm512_mullo_epi64(av, b1));
+    }
+
+    __m512i rows0[8] = {c00, c10, c20, c30, c40, c50, c60, c70};
+    __m512i rows1[8] = {c01, c11, c21, c31, c41, c51, c61, c71};
+    if (nr == 16) {
+        for (size_t r = 0; r < mr; ++r) {
+            uint64_t* cr = C + r * ldc;
+            if (first_k) {
+                _mm512_storeu_si512((__m512i*)cr, rows0[r]);
+                _mm512_storeu_si512((__m512i*)(cr + 8), rows1[r]);
+            } else {
+                _mm512_storeu_si512((__m512i*)cr, _mm512_add_epi64(_mm512_loadu_si512((const __m512i*)cr), rows0[r]));
+                _mm512_storeu_si512((__m512i*)(cr + 8), _mm512_add_epi64(_mm512_loadu_si512((const __m512i*)(cr + 8)), rows1[r]));
+            }
+        }
+    } else {
+        uint64_t tmp[16];
+        for (size_t r = 0; r < mr; ++r) {
+            _mm512_storeu_si512((__m512i*)tmp, rows0[r]);
+            _mm512_storeu_si512((__m512i*)(tmp + 8), rows1[r]);
+            uint64_t* cr = C + r * ldc;
+            if (first_k) {
+                for (size_t c = 0; c < nr; ++c) cr[c] = tmp[c];
+            } else {
+                for (size_t c = 0; c < nr; ++c) cr[c] += tmp[c];
+            }
+        }
+    }
+}
+
+__attribute__((target("avx512f,avx512dq")))
+static void gemm_u64_avx512(const uint64_t* ua, const uint64_t* ub, uint64_t* uo,
+                            size_t B_a, size_t eff_B, size_t eff_M, size_t K, size_t N,
+                            int nthreads) {
+    const size_t KC = 256;
+    const size_t NR = 16;
+    const size_t MR = 8;
+    const size_t MC = (eff_M >= 64) ? 64 : eff_M;
+    const size_t n_panels = (N + NR - 1) / NR;
+    const size_t m_tiles = (eff_M + MC - 1) / MC;
+    const size_t tiles_per_b = m_tiles * n_panels;
+    const ptrdiff_t total_jobs = (ptrdiff_t)(eff_B * tiles_per_b);
+    const int nt = (nthreads > 1 && total_jobs > 1) ? nthreads : 1;
+
+#if defined(_OPENMP)
+    #pragma omp parallel num_threads(nt) if (nt > 1)
+    {
+        uint64_t Bp[256 * 16] __attribute__((aligned(64)));
+        #pragma omp for schedule(static)
+        for (ptrdiff_t job = 0; job < total_jobs; ++job) {
+#else
+    (void)nt;
+    {
+        uint64_t Bp[256 * 16] __attribute__((aligned(64)));
+        for (ptrdiff_t job = 0; job < total_jobs; ++job) {
+#endif
+            size_t bi = (size_t)job / tiles_per_b;
+            size_t rem = (size_t)job % tiles_per_b;
+            size_t mt = rem / n_panels;
+            size_t np = rem % n_panels;
+            size_t i0 = mt * MC;
+            size_t mc = (i0 + MC <= eff_M) ? MC : (eff_M - i0);
+            size_t j0 = np * NR;
+            size_t nr = (j0 + NR <= N) ? NR : (N - j0);
+            const uint64_t* A = (B_a == 1 && eff_B > 1) ? ua : (ua + bi * eff_M * K);
+            const uint64_t* B = ub + bi * K * N;
+            uint64_t* C = uo + bi * eff_M * N;
+            for (size_t k0 = 0; k0 < K; k0 += KC) {
+                size_t kc = (k0 + KC <= K) ? KC : (K - k0);
+                prix_pack_b_u64(B, Bp, N, k0, kc, j0, nr, NR);
+                for (size_t i = 0; i < mc; i += MR) {
+                    size_t mr = (i + MR <= mc) ? MR : (mc - i);
+                    micro_8x16_avx512(kc, A + (i0 + i) * K + k0, K, Bp,
+                                      C + (i0 + i) * N + j0, N, mr, nr, k0 == 0);
+                }
+            }
+        }
+    }
+}
+
+__attribute__((target("avx2")))
+static void micro_1x8_avx2(size_t kc, const uint64_t* A, const uint64_t* Bp,
+                           uint64_t* C, size_t nr, int first_k) {
+    __m256i l0 = _mm256_setzero_si256(), h0 = _mm256_setzero_si256();
+    __m256i l1 = _mm256_setzero_si256(), h1 = _mm256_setzero_si256();
+    for (size_t p = 0; p < kc; ++p) {
+        uint64_t v = A[p];
+        __m256i alo = _mm256_set1_epi64x((long long)v);
+        __m256i ahi = _mm256_set1_epi64x((long long)(v >> 32));
+        __m256i b0 = _mm256_load_si256((const __m256i*)(Bp + p * 8));
+        __m256i b1 = _mm256_load_si256((const __m256i*)(Bp + p * 8 + 4));
+        __m256i b0hi = _mm256_srli_epi64(b0, 32);
+        __m256i b1hi = _mm256_srli_epi64(b1, 32);
+        l0 = _mm256_add_epi64(l0, _mm256_mul_epu32(alo, b0));
+        h0 = _mm256_add_epi64(h0, _mm256_mul_epu32(alo, b0hi));
+        h0 = _mm256_add_epi64(h0, _mm256_mul_epu32(ahi, b0));
+        l1 = _mm256_add_epi64(l1, _mm256_mul_epu32(alo, b1));
+        h1 = _mm256_add_epi64(h1, _mm256_mul_epu32(alo, b1hi));
+        h1 = _mm256_add_epi64(h1, _mm256_mul_epu32(ahi, b1));
+    }
+    __m256i r0 = _mm256_add_epi64(l0, _mm256_slli_epi64(h0, 32));
+    __m256i r1 = _mm256_add_epi64(l1, _mm256_slli_epi64(h1, 32));
+    if (nr == 8) {
+        if (first_k) {
+            _mm256_storeu_si256((__m256i*)C, r0);
+            _mm256_storeu_si256((__m256i*)(C + 4), r1);
+        } else {
+            _mm256_storeu_si256((__m256i*)C, _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)C), r0));
+            _mm256_storeu_si256((__m256i*)(C + 4), _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)(C + 4)), r1));
+        }
+    } else {
+        uint64_t tmp[8];
+        _mm256_storeu_si256((__m256i*)tmp, r0);
+        _mm256_storeu_si256((__m256i*)(tmp + 4), r1);
+        if (first_k) {
+            for (size_t c = 0; c < nr; ++c) C[c] = tmp[c];
+        } else {
+            for (size_t c = 0; c < nr; ++c) C[c] += tmp[c];
+        }
+    }
+}
+
+__attribute__((target("avx2")))
+static void micro_4x4_avx2(size_t kc, const uint64_t* A, size_t lda,
+                           const uint64_t* Bp, uint64_t* C, size_t ldc,
+                           size_t mr, size_t nr, int first_k) {
+    __m256i l0 = _mm256_setzero_si256(), h0 = _mm256_setzero_si256();
+    __m256i l1 = _mm256_setzero_si256(), h1 = _mm256_setzero_si256();
+    __m256i l2 = _mm256_setzero_si256(), h2 = _mm256_setzero_si256();
+    __m256i l3 = _mm256_setzero_si256(), h3 = _mm256_setzero_si256();
+
+    const uint64_t* a0 = A;
+    const uint64_t* a1 = (mr > 1) ? A + 1 * lda : A;
+    const uint64_t* a2 = (mr > 2) ? A + 2 * lda : A;
+    const uint64_t* a3 = (mr > 3) ? A + 3 * lda : A;
+
+    for (size_t p = 0; p < kc; ++p) {
+        __m256i b = _mm256_load_si256((const __m256i*)(Bp + p * 4));
+        __m256i bhi = _mm256_srli_epi64(b, 32);
+
+        uint64_t v;
+        __m256i alo, ahi;
+
+        v = a0[p];
+        alo = _mm256_set1_epi64x((long long)v);
+        ahi = _mm256_set1_epi64x((long long)(v >> 32));
+        l0 = _mm256_add_epi64(l0, _mm256_mul_epu32(alo, b));
+        h0 = _mm256_add_epi64(h0, _mm256_mul_epu32(alo, bhi));
+        h0 = _mm256_add_epi64(h0, _mm256_mul_epu32(ahi, b));
+
+        v = a1[p];
+        alo = _mm256_set1_epi64x((long long)v);
+        ahi = _mm256_set1_epi64x((long long)(v >> 32));
+        l1 = _mm256_add_epi64(l1, _mm256_mul_epu32(alo, b));
+        h1 = _mm256_add_epi64(h1, _mm256_mul_epu32(alo, bhi));
+        h1 = _mm256_add_epi64(h1, _mm256_mul_epu32(ahi, b));
+
+        v = a2[p];
+        alo = _mm256_set1_epi64x((long long)v);
+        ahi = _mm256_set1_epi64x((long long)(v >> 32));
+        l2 = _mm256_add_epi64(l2, _mm256_mul_epu32(alo, b));
+        h2 = _mm256_add_epi64(h2, _mm256_mul_epu32(alo, bhi));
+        h2 = _mm256_add_epi64(h2, _mm256_mul_epu32(ahi, b));
+
+        v = a3[p];
+        alo = _mm256_set1_epi64x((long long)v);
+        ahi = _mm256_set1_epi64x((long long)(v >> 32));
+        l3 = _mm256_add_epi64(l3, _mm256_mul_epu32(alo, b));
+        h3 = _mm256_add_epi64(h3, _mm256_mul_epu32(alo, bhi));
+        h3 = _mm256_add_epi64(h3, _mm256_mul_epu32(ahi, b));
+    }
+
+    __m256i rows[4] = {
+        _mm256_add_epi64(l0, _mm256_slli_epi64(h0, 32)),
+        _mm256_add_epi64(l1, _mm256_slli_epi64(h1, 32)),
+        _mm256_add_epi64(l2, _mm256_slli_epi64(h2, 32)),
+        _mm256_add_epi64(l3, _mm256_slli_epi64(h3, 32)),
+    };
+    if (nr == 4) {
+        for (size_t r = 0; r < mr; ++r) {
+            uint64_t* cr = C + r * ldc;
+            if (first_k) {
+                _mm256_storeu_si256((__m256i*)cr, rows[r]);
+            } else {
+                _mm256_storeu_si256((__m256i*)cr, _mm256_add_epi64(_mm256_loadu_si256((const __m256i*)cr), rows[r]));
+            }
+        }
+    } else {
+        uint64_t tmp[4];
+        for (size_t r = 0; r < mr; ++r) {
+            _mm256_storeu_si256((__m256i*)tmp, rows[r]);
+            uint64_t* cr = C + r * ldc;
+            if (first_k) {
+                for (size_t c = 0; c < nr; ++c) cr[c] = tmp[c];
+            } else {
+                for (size_t c = 0; c < nr; ++c) cr[c] += tmp[c];
+            }
+        }
+    }
+}
+
+__attribute__((target("avx2")))
+static void gemm_u64_avx2(const uint64_t* ua, const uint64_t* ub, uint64_t* uo,
+                          size_t B_a, size_t eff_B, size_t eff_M, size_t K, size_t N,
+                          int nthreads) {
+    const size_t KC = 256;
+    const size_t NR = (eff_M == 1) ? 8 : 4;
+    const size_t MR = 4;
+    const size_t MC = (eff_M >= 64) ? 64 : eff_M;
+    const size_t n_panels = (N + NR - 1) / NR;
+    const size_t m_tiles = (eff_M + MC - 1) / MC;
+    const size_t tiles_per_b = m_tiles * n_panels;
+    const ptrdiff_t total_jobs = (ptrdiff_t)(eff_B * tiles_per_b);
+    const int nt = (nthreads > 1 && total_jobs > 1) ? nthreads : 1;
+
+#if defined(_OPENMP)
+    #pragma omp parallel num_threads(nt) if (nt > 1)
+    {
+        uint64_t Bp[256 * 8] __attribute__((aligned(32)));
+        #pragma omp for schedule(static)
+        for (ptrdiff_t job = 0; job < total_jobs; ++job) {
+#else
+    (void)nt;
+    {
+        uint64_t Bp[256 * 8] __attribute__((aligned(32)));
+        for (ptrdiff_t job = 0; job < total_jobs; ++job) {
+#endif
+            size_t bi = (size_t)job / tiles_per_b;
+            size_t rem = (size_t)job % tiles_per_b;
+            size_t mt = rem / n_panels;
+            size_t np = rem % n_panels;
+            size_t i0 = mt * MC;
+            size_t mc = (i0 + MC <= eff_M) ? MC : (eff_M - i0);
+            size_t j0 = np * NR;
+            size_t nr = (j0 + NR <= N) ? NR : (N - j0);
+            const uint64_t* A = (B_a == 1 && eff_B > 1) ? ua : (ua + bi * eff_M * K);
+            const uint64_t* B = ub + bi * K * N;
+            uint64_t* C = uo + bi * eff_M * N;
+            for (size_t k0 = 0; k0 < K; k0 += KC) {
+                size_t kc = (k0 + KC <= K) ? KC : (K - k0);
+                prix_pack_b_u64(B, Bp, N, k0, kc, j0, nr, NR);
+                if (eff_M == 1) {
+                    micro_1x8_avx2(kc, A + k0, Bp, C + j0, nr, k0 == 0);
+                } else {
+                    for (size_t i = 0; i < mc; i += MR) {
+                        size_t mr = (i + MR <= mc) ? MR : (mc - i);
+                        micro_4x4_avx2(kc, A + (i0 + i) * K + k0, K, Bp,
+                                       C + (i0 + i) * N + j0, N, mr, nr, k0 == 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#endif
+
+static void gemm_u64_scalar(const uint64_t* ua, const uint64_t* ub, uint64_t* uo,
+                            size_t B_a, size_t eff_B, size_t eff_M, size_t K, size_t N) {
+    const ptrdiff_t total_rows = (ptrdiff_t)(eff_B * eff_M);
+    PRIX_PARALLEL_RANGE_BEGIN(_r_beg, _r_end, total_rows, total_rows * (ptrdiff_t)K >= 4096) {
+        for (ptrdiff_t rr = _r_beg; rr < _r_end; ++rr) {
+            size_t bi = (size_t)rr / eff_M;
+            size_t i = (size_t)rr % eff_M;
+            const uint64_t* a_row = ((B_a == 1 && eff_B > 1) ? ua : (ua + bi * eff_M * K)) + i * K;
+            const uint64_t* B = ub + bi * K * N;
+            uint64_t* c_row = uo + (bi * eff_M + i) * N;
+            memset(c_row, 0, N * sizeof(uint64_t));
+            for (size_t k = 0; k < K; ++k) {
+                uint64_t av = a_row[k];
+                const uint64_t* b_row = B + k * N;
+                for (size_t j = 0; j < N; ++j) {
+                    c_row[j] += av * b_row[j];
+                }
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+}
+
+int prix_cpu_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
+                          size_t B_a, size_t B_b, size_t M, size_t K, size_t N,
+                          int isa_override, int max_threads) {
+    if (!a || !b || !out) return -2;
+    if (B_a != B_b && B_a != 1 && B_b != 1) return -1;
+    if (B_a == 0 || B_b == 0 || M == 0 || N == 0) return 0;
+    size_t eff_B = (B_a > B_b) ? B_a : B_b;
+    size_t eff_M = M;
+    if (B_b == 1) {
+        eff_M = B_a * M;
+        eff_B = 1;
+    }
+    if (K == 0) {
+        memset(out, 0, eff_B * eff_M * N * sizeof(int64_t));
+        return 0;
+    }
+
+    int avail_isa = prix_cpu_matmul_isa();
+    int isa = (isa_override == 0) ? avail_isa
+              : ((isa_override < 0) ? 0 : (isa_override <= avail_isa ? isa_override : avail_isa));
+
+    int nt = max_threads;
+    if (nt <= 0) nt = __atomic_load_n(&g_matmul_threads, __ATOMIC_RELAXED);
+    if (nt <= 0) nt = __atomic_load_n(&g_prix_threads, __ATOMIC_RELAXED);
+    if (nt < 1) nt = 1;
+    // Scale thread count down for small matmuls / GEMVs to avoid OpenMP barrier overhead.
+    uint64_t ops = (uint64_t)eff_B * (uint64_t)eff_M * (uint64_t)K * (uint64_t)N;
+    if (ops < (1ULL << 18)) {
+        nt = 1;
+    } else if (ops < (1ULL << 22) && nt > 4) {
+        nt = 4;
+    } else if (eff_M == 1 && ops < (1ULL << 24) && nt > 8) {
+        nt = 8;
+    }
+
+    const uint64_t* ua = (const uint64_t*)a;
+    const uint64_t* ub = (const uint64_t*)b;
+    uint64_t* uo = (uint64_t*)out;
+
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    if (isa == 2) {
+        gemm_u64_avx512(ua, ub, uo, B_a, eff_B, eff_M, K, N, nt);
+        return 0;
+    }
+    if (isa == 1) {
+        gemm_u64_avx2(ua, ub, uo, B_a, eff_B, eff_M, K, N, nt);
+        return 0;
+    }
+#endif
+    gemm_u64_scalar(ua, ub, uo, B_a, eff_B, eff_M, K, N);
+    return 0;
+}
+
+#ifdef PRIX_HAS_XLA_FFI
+#include <xla/ffi/api/c_api.h>
+
+static XLA_FFI_Error* prix_ffi_make_error(XLA_FFI_CallFrame* cf,
+                                          XLA_FFI_Error_Code errc,
+                                          const char* message) {
+    if (!cf || !cf->api || !cf->api->XLA_FFI_Error_Create) return NULL;
+    XLA_FFI_Error_Create_Args args;
+    args.struct_size = XLA_FFI_Error_Create_Args_STRUCT_SIZE;
+    args.extension_start = NULL;
+    args.message = message;
+    args.errc = errc;
+    return cf->api->XLA_FFI_Error_Create(&args);
+}
+
+static inline int prix_ffi_is_i64(XLA_FFI_DataType dt) {
+    return dt == XLA_FFI_DataType_S64 || dt == XLA_FFI_DataType_U64;
+}
+
+static XLA_FFI_Error* prix_cpu_int64_matmul_ffi_dispatch(XLA_FFI_CallFrame* cf, int isa_override) {
+    for (XLA_FFI_InternalExtension* ext = cf->extension_start; ext != NULL; ext = ext->next) {
+        if (ext->type == XLA_FFI_Extension_Metadata) {
+            XLA_FFI_Metadata_Extension* mext = (XLA_FFI_Metadata_Extension*)ext;
+            mext->metadata->api_version.major_version = XLA_FFI_API_MAJOR;
+            mext->metadata->api_version.minor_version = XLA_FFI_API_MINOR;
+            mext->metadata->traits = 0;
+            return NULL;
+        }
+    }
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 2 || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_cpu_int64_matmul expects 2 buffer args and 1 buffer ret");
+    }
+    const XLA_FFI_Buffer* a = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!a || !b || !out || a->rank != 3 || b->rank != 3 || out->rank != 3 ||
+        !prix_ffi_is_i64(a->dtype) || !prix_ffi_is_i64(b->dtype) ||
+        !prix_ffi_is_i64(out->dtype)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_cpu_int64_matmul expects rank-3 S64/U64 buffers");
+    }
+    if (a->dims[2] != b->dims[1] || out->dims[1] != a->dims[1] ||
+        out->dims[2] != b->dims[2]) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_cpu_int64_matmul dimension mismatch");
+    }
+    size_t B_a = (size_t)a->dims[0];
+    size_t M = (size_t)a->dims[1];
+    size_t K = (size_t)a->dims[2];
+    size_t B_b = (size_t)b->dims[0];
+    size_t N = (size_t)b->dims[2];
+    size_t B_out = (B_a > B_b) ? B_a : B_b;
+    if ((size_t)out->dims[0] != B_out) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_cpu_int64_matmul batch dimension mismatch");
+    }
+    int rc = prix_cpu_int64_matmul((const int64_t*)a->data, (const int64_t*)b->data,
+                                   (int64_t*)out->data, B_a, B_b, M, K, N, isa_override, 0);
+    if (rc != 0) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_cpu_int64_matmul failed");
+    }
+    return NULL;
+}
+
+XLA_FFI_Error* prix_cpu_int64_matmul_ffi_auto(XLA_FFI_CallFrame* cf) {
+    return prix_cpu_int64_matmul_ffi_dispatch(cf, 0);
+}
+
+XLA_FFI_Error* prix_cpu_int64_matmul_ffi_avx2(XLA_FFI_CallFrame* cf) {
+    return prix_cpu_int64_matmul_ffi_dispatch(cf, 1);
+}
+
+XLA_FFI_Error* prix_cpu_int64_matmul_ffi_avx512(XLA_FFI_CallFrame* cf) {
+    return prix_cpu_int64_matmul_ffi_dispatch(cf, 2);
+}
+
+int prix_cpu_matmul_has_ffi(void) { return 1; }
+#else
+int prix_cpu_matmul_has_ffi(void) { return 0; }
+#endif

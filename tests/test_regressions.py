@@ -2655,5 +2655,204 @@ class TestWaveFullWindowParities(unittest.TestCase):
                 self.assertLess(err, tol, f"{dlr}:{name}:max_err={err:.3e}")
 
 
+def _ring_simd_2pc_worker(impl):
+    os.environ["PRIX_MATMUL_IMPL"] = impl
+    rng = np.random.default_rng(7)
+    x_np = rng.standard_normal((16, 64)).astype(np.float32) * 0.5
+    w_np = rng.standard_normal((64, 96)).astype(np.float32) * 0.5
+    x = prix.array(x_np, src=0)
+    w = prix.array(w_np, src=1)
+    y = x @ w
+    return np.asarray(y.reconstruct(), dtype=np.float64), (x_np @ w_np).astype(
+        np.float64
+    )
+
+
+class TestCpuSimdAndBalancedRingMatmul(unittest.TestCase):
+    def test_balanced_22b_f64_bit_exact_extremes_and_large_k(self):
+        import jax
+        import jax.numpy as jnp
+
+        from prix.ring import _int64_matmul
+        from prix.ring import _split_s22_f64
+
+        extremes = np.array(
+            [
+                0,
+                1,
+                -1,
+                (1 << 63) - 1,
+                -(1 << 63),
+                -(1 << 21),
+                -(1 << 21) - 1,
+                (1 << 21) - 1,
+                (1 << 21),
+                (1 << 44) - 1,
+                -(1 << 44),
+            ],
+            dtype=np.int64,
+        )
+        d0, d1, d2 = _split_s22_f64(jnp.asarray(extremes))
+        recon = (
+            d0.astype(jnp.int64).astype(jnp.uint64)
+            + (d1.astype(jnp.int64).astype(jnp.uint64) << jnp.uint64(22))
+            + (d2.astype(jnp.int64).astype(jnp.uint64) << jnp.uint64(44))
+        ).view(jnp.int64)
+        np.testing.assert_array_equal(np.asarray(recon), extremes)
+
+        rng = np.random.default_rng(42)
+        info = np.iinfo(np.int64)
+        old = os.environ.get("PRIX_MATMUL_IMPL")
+        os.environ["PRIX_MATMUL_IMPL"] = "f64"
+        try:
+            shapes = [
+                ((7, 768), (768, 13)),
+                ((5, 2048), (2048, 9)),
+                ((4, 3072), (3072, 7)),
+                ((3, 5, 768), (1, 768, 11)),
+                ((2, 3, 19, 64), (2, 3, 64, 17)),
+                ((1, 768), (768, 19)),
+            ]
+            j_mm = jax.jit(_int64_matmul)
+            for sa, sb in shapes:
+                a_np = rng.integers(
+                    info.min, info.max, size=sa, dtype=np.int64, endpoint=True
+                )
+                b_np = rng.integers(
+                    info.min, info.max, size=sb, dtype=np.int64, endpoint=True
+                )
+                a_np.flat[: len(extremes)] = extremes[: a_np.size]
+                b_np.flat[: len(extremes)] = extremes[: b_np.size]
+                ref = np.matmul(a_np, b_np)
+                got_e = np.asarray(
+                    _int64_matmul(jnp.asarray(a_np), jnp.asarray(b_np)),
+                    dtype=np.int64,
+                )
+                got_j = np.asarray(
+                    j_mm(jnp.asarray(a_np), jnp.asarray(b_np)),
+                    dtype=np.int64,
+                )
+                np.testing.assert_array_equal(got_e, ref)
+                np.testing.assert_array_equal(got_j, ref)
+        finally:
+            if old is None:
+                os.environ.pop("PRIX_MATMUL_IMPL", None)
+            else:
+                os.environ["PRIX_MATMUL_IMPL"] = old
+
+    def test_cpu_simd_int64_matmul_bit_exact_all_isas(self):
+        import jax
+        import jax.numpy as jnp
+
+        from prix.ring import _int64_matmul
+        from prix.runtime.csrc_loader import cpu_matmul_isa
+
+        isa = cpu_matmul_isa()
+        if isa == 0:
+            self.skipTest("x86-64 AVX2/AVX-512DQ CPU SIMD not available")
+
+        rng = np.random.default_rng(123)
+        info = np.iinfo(np.int64)
+        impls = ["simd", "avx2"] + (["avx512"] if isa >= 2 else [])
+        shapes = [
+            ((1, 768), (768, 37)),
+            ((1, 17), (17, 19)),
+            ((19, 273), (273, 35)),
+            ((64, 512), (512, 64)),
+            ((3, 17, 65), (1, 65, 33)),
+            ((1, 13, 41), (3, 41, 19)),
+            ((2, 3, 19, 64), (2, 3, 64, 21)),
+            ((768,), (768, 25)),
+            ((13, 64), (64,)),
+            ((64,), (64,)),
+            ((0, 16), (16, 8)),
+            ((8, 0), (0, 8)),
+        ]
+        old = os.environ.get("PRIX_MATMUL_IMPL")
+        try:
+            for impl in impls:
+                os.environ["PRIX_MATMUL_IMPL"] = impl
+                j_mm = jax.jit(_int64_matmul)
+                for sa, sb in shapes:
+                    a_np = rng.integers(
+                        info.min,
+                        info.max,
+                        size=sa,
+                        dtype=np.int64,
+                        endpoint=True,
+                    )
+                    b_np = rng.integers(
+                        info.min,
+                        info.max,
+                        size=sb,
+                        dtype=np.int64,
+                        endpoint=True,
+                    )
+                    ref = np.matmul(a_np, b_np)
+                    got_e = np.asarray(
+                        _int64_matmul(jnp.asarray(a_np), jnp.asarray(b_np)),
+                        dtype=np.int64,
+                    )
+                    got_j = np.asarray(
+                        j_mm(jnp.asarray(a_np), jnp.asarray(b_np)),
+                        dtype=np.int64,
+                    )
+                    np.testing.assert_array_equal(
+                        got_e, ref, f"{impl} eager {sa}@{sb}"
+                    )
+                    np.testing.assert_array_equal(
+                        got_j, ref, f"{impl} jit {sa}@{sb}"
+                    )
+            os.environ["PRIX_MATMUL_IMPL"] = "simd"
+            # Transposed RHS under jit and int32/uint64 inputs.
+            a_t = rng.integers(
+                info.min, info.max, size=(32, 64), dtype=np.int64, endpoint=True
+            )
+            w_t = rng.integers(
+                info.min, info.max, size=(48, 64), dtype=np.int64, endpoint=True
+            )
+            got_t = np.asarray(
+                jax.jit(lambda x, w: _int64_matmul(x, w.T))(
+                    jnp.asarray(a_t), jnp.asarray(w_t)
+                ),
+                dtype=np.int64,
+            )
+            np.testing.assert_array_equal(got_t, np.matmul(a_t, w_t.T))
+            got_u = np.asarray(
+                _int64_matmul(
+                    jnp.asarray(a_t.view(np.uint64)),
+                    jnp.asarray(w_t.T.copy().view(np.uint64)),
+                ),
+                dtype=np.int64,
+            )
+            np.testing.assert_array_equal(got_u, np.matmul(a_t, w_t.T))
+            a32 = np.ones((32, 64), dtype=np.int32)
+            b32 = np.full((64, 32), 3, dtype=np.int32)
+            got32 = np.asarray(
+                _int64_matmul(jnp.asarray(a32), jnp.asarray(b32)),
+                dtype=np.int64,
+            )
+            np.testing.assert_array_equal(
+                got32, np.full((32, 32), 192, dtype=np.int64)
+            )
+        finally:
+            if old is None:
+                os.environ.pop("PRIX_MATMUL_IMPL", None)
+            else:
+                os.environ["PRIX_MATMUL_IMPL"] = old
+
+    def test_cpu_simd_and_f64_2pc_online_dealer_parity(self):
+        for impl in ("auto", "f64"):
+            got, ref = prix.run(
+                _ring_simd_2pc_worker,
+                impl,
+                world_size=2,
+                mode="spline",
+                timeout=180,
+            )
+            err = float(np.abs(got - ref).max())
+            self.assertLess(err, 1e-2, f"impl={impl}: max_err={err:.3e}")
+
+
 if __name__ == "__main__":
     unittest.main()
