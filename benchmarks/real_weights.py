@@ -111,7 +111,8 @@ def merge_variant_sessions(sess_runs, ref_abs_mean=None):
     for r in sess_runs[1:]:
         for k, v in r.items():
             if isinstance(v, list) and (
-                k.endswith("_samples") or k in ("mae_all", "max_err_all")
+                k.endswith("_samples")
+                or k in ("mae_all", "nmae_all", "max_err_all")
             ):
                 out[k] = list(out.get(k, [])) + list(v)
     bfm.summarize(out)

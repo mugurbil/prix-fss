@@ -132,11 +132,117 @@ def _key_cmp(ratio):
     return f"{abs(v):.0f}\\% {'smaller' if v >= 0 else 'larger'}"
 
 
+def _has_nmae(items):
+    """Return True if all non-empty dicts provide a non-None `nmae`."""
+    valid = [p for p in items if isinstance(p, dict)]
+    return bool(valid) and all(p.get("nmae") is not None for p in valid)
+
+
+def _err_val(p, use_nmae):
+    """Return NMAE when `use_nmae` is True, else MAE."""
+    if not isinstance(p, dict):
+        return None
+    return p.get("nmae") if use_nmae else p.get("mae")
+
+
+def _fmt_err_tex(
+    val, is_nmae=False, bold_fail=False, mae_fmt=".5f", math_sci=False
+):
+    """Format an error value safely for LaTeX tables."""
+    if val is None:
+        return "--"
+    v = float(val)
+    if not math.isfinite(v) or abs(v) >= 1e9:
+        return r"\textbf{div.}" if bold_fail else "div."
+    if abs(v) >= 1e4:
+        s = f"{v:.1e}".replace("e+0", "e").replace("e+", "e")
+        return rf"\textbf{{{s}}}" if bold_fail else s
+    fail = bold_fail and v > 0.05
+    if math_sci:
+        t = texsci(v)
+        return rf"$\boldsymbol{{{t}}}$" if fail else f"${t}$"
+    if is_nmae:
+        if v < 0.01:
+            s = f"{v:.4f}"
+        elif v < 0.1:
+            s = f"{v:.3f}"
+        elif v < 10.0:
+            s = f"{v:.2f}"
+        else:
+            s = f"{v:.1e}".replace("e+0", "e").replace("e+", "e")
+    else:
+        s = format(v, mae_fmt)
+    return rf"\textbf{{{s}}}" if fail else s
+
+
+def _fmt_err_md(val, is_nmae=False, fmt=None):
+    """Format an error value safely for Markdown tables."""
+    if val is None:
+        return "n/a"
+    v = float(val)
+    if not math.isfinite(v) or abs(v) >= 1e9:
+        return "div."
+    if abs(v) >= 1e4:
+        return f"{v:.1e}".replace("e+0", "e").replace("e+", "e")
+    if fmt is not None:
+        return format(v, fmt)
+    if is_nmae:
+        return (
+            f"{v:.4f}" if v < 0.01 else (f"{v:.3f}" if v < 0.1 else f"{v:.2f}")
+        )
+    return f"{v:.4f}"
+
+
+def _fmt_err_macro(val, is_nmae=False, mae_fmt=".4f", math_sci=False):
+    r"""Format an error value safely for prose \res{...} macros."""
+    if val is None:
+        return None
+    v = float(val)
+    if not math.isfinite(v) or abs(v) >= 1e9:
+        return "div."
+    if abs(v) >= 1e4:
+        return f"{v:.1e}".replace("e+0", "e").replace("e+", "e")
+    if math_sci:
+        return rf"\ensuremath{{{texsci(v)}}}"
+    if is_nmae:
+        if v < 0.01:
+            return f"{v:.4f}"
+        if v < 0.1:
+            return f"{v:.3f}"
+        if v < 10.0:
+            return f"{v:.2f}"
+        return f"{v:.1e}".replace("e+0", "e").replace("e+", "e")
+    return format(v, mae_fmt)
+
+
+def _fmt_ratio_x(num, den, int_small=False):
+    r"""Format ratio `num / den` safely for \res{...}X macros."""
+    if num is None or den is None:
+        return None
+    num, den = float(num), float(den)
+    if not math.isfinite(den) or den <= 0.0:
+        return None
+    if not math.isfinite(num):
+        return "div."
+    r = num / den
+    if not math.isfinite(r) or r >= 1e9:
+        return "div."
+    if r >= 1e4:
+        return rf"\ensuremath{{{texsci(r)}}}"
+    if int_small or r >= 100.0:
+        return f"{r:.0f}"
+    return f"{r:.1f}"
+
+
 def md_fss_claims():
     """Return README + docs §2.1 summary comparing spline with SIGMA."""
     if "fss_vs_sigma" not in CLAIMS:
         return None, None
-    cl, tx, mae_f, mae_s = CLAIMS["fss_vs_sigma"]
+    cl, tx, mae_f, mae_s, *rest = CLAIMS["fss_vs_sigma"]
+    use_nmae = bool(rest[0]) if rest else False
+    err_lbl = "NMAE" if use_nmae else "MAE"
+    f_s = _fmt_err_md(mae_f, is_nmae=use_nmae, fmt=None if use_nmae else ".2g")
+    s_s = _fmt_err_md(mae_s, is_nmae=use_nmae, fmt=None if use_nmae else ".2g")
     parts = (
         f"{_pct(cl['Rounds'])} rounds, "
         f"{_pct(cl['Online'], 'less', 'more')} online traffic, "
@@ -145,8 +251,8 @@ def md_fss_claims():
     )
     readme = (
         f"- **Accurate and cheap.** On a BERT-base block SplineX (`spline`) "
-        f"needs {parts} than SIGMA, with lower block error (MAE "
-        f"{mae_f:.2g} vs. {mae_s:.2g}) "
+        f"needs {parts} than SIGMA, with lower block error ({err_lbl} "
+        f"{f_s} vs. {s_s}) "
         f"([details](docs/benchmarks.md))."
     )
     sigma_pct = MACROS.get("SigmaGeluKeyMatchPct", "?")
@@ -154,7 +260,7 @@ def md_fss_claims():
         f"- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's "
         f"communication and key sizes within {sigma_pct}% (Tables 2/5 of their "
         f"paper). Against `sigma`, SplineX (`spline`) needs **{parts}** "
-        f"(block MAE {mae_f:.2g} vs. {mae_s:.2g})."
+        f"(block {err_lbl} {f_s} vs. {s_s})."
     )
     return readme, docs
 
@@ -876,11 +982,12 @@ def fss_tables(d, d_online=None, net_runs=None):
             P = [d[k]["sublayers"].get(sub) for k in ks]
             if not P or any(p is None for p in P):
                 continue
+            sub_nmae = _has_nmae(P)
             rds = [p["rounds"] for p in P]
             ob = [p["online_bytes_1p"] / 1e6 for p in P]
             kb = [p["key_bytes_1p_l128"] / 1e9 for p in P]
             tm = [p["time_s"] for p in P]
-            mae = [p["mae"] for p in P]
+            errs = [_err_val(p, sub_nmae) for p in P]
             out_lines += r3(
                 label,
                 [
@@ -899,10 +1006,13 @@ def fss_tables(d, d_online=None, net_runs=None):
                         bold_best(kb, [f"{v:.3f}" for v in kb]),
                     ),
                     (
-                        "Time / MAE",
+                        "Time / NMAE" if sub_nmae else "Time / MAE",
                         [
-                            f"${t:.2f}\\,\\text{{s}}$ / ${texsci(m)}$"
-                            for t, m in zip(tm, mae, strict=True)
+                            f"${t:.2f}\\,\\text{{s}}$ / "
+                            + _fmt_err_tex(
+                                m, is_nmae=sub_nmae, math_sci=not sub_nmae
+                            )
+                            for t, m in zip(tm, errs, strict=True)
                         ],
                     ),
                 ],
@@ -911,11 +1021,12 @@ def fss_tables(d, d_online=None, net_runs=None):
             P = [d[k]["models"].get(mod) for k in ks]
             if not P or any(p is None for p in P):
                 continue
+            mod_nmae = _has_nmae(P)
             rds = [p["total_rounds"] for p in P]
             ob = [p["total_online_gb_1p"] for p in P]
             kb = [p["total_key_gb_1p_l128"] for p in P]
             tm = [p["total_time_s"] for p in P]
-            mae = [p.get("mae") for p in P]
+            errs = [_err_val(p, mod_nmae) for p in P]
             rows_ = [
                 (
                     "Rounds / Online 1P (GB)",
@@ -936,10 +1047,24 @@ def fss_tables(d, d_online=None, net_runs=None):
                     bold_best(tm, [f"${v:.1f}\\,\\text{{s}}$" for v in tm]),
                 ),
             ]
-            if all(m is not None for m in mae):
-                rows_.append(
-                    ("Block MAE", bold_best(mae, [f"${v:.4f}$" for v in mae]))
-                )
+            if all(m is not None for m in errs):
+                if mod_nmae:
+                    rows_.append(
+                        (
+                            "Block NMAE",
+                            [
+                                _fmt_err_tex(m, is_nmae=True, bold_fail=True)
+                                for m in errs
+                            ],
+                        )
+                    )
+                else:
+                    rows_.append(
+                        (
+                            "Block MAE",
+                            bold_best(errs, [f"${v:.4f}$" for v in errs]),
+                        )
+                    )
             out_lines += r3(label, rows_)
         if not out_lines:
             return None
@@ -962,6 +1087,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         )
 
     P_bb = [d[k]["models"].get("bert_base") for k in keys]
+    use_bb_nmae = _has_nmae([p for p in P_bb if p is not None])
     if P_bb and all(p is not None for p in P_bb):
         for k, p in zip(keys, P_bb, strict=True):
             K = k.replace("_", " ").title().replace(" ", "")
@@ -988,9 +1114,16 @@ def fss_tables(d, d_online=None, net_runs=None):
                     f"BertBase{K}KeyShipWanMin",
                     f"{ship['wan_100mbps'] / 60:.0f}",
                 )
-            if p.get("mae") is not None:
-                macro(f"BertBase{K}MAE", f"{p['mae']:.4f}")
-                macro(f"BertBase{K}BlockMAE", f"{p['mae']:.2g}")
+            ev = _err_val(p, use_bb_nmae)
+            if ev is not None:
+                macro(
+                    f"BertBase{K}MAE",
+                    _fmt_err_macro(ev, is_nmae=use_bb_nmae, mae_fmt=".4f"),
+                )
+                macro(
+                    f"BertBase{K}BlockMAE",
+                    _fmt_err_macro(ev, is_nmae=use_bb_nmae, mae_fmt=".2g"),
+                )
             if p.get("block_rounds") is not None:
                 macro(f"BertBase{K}BlockRounds", f"{p['block_rounds']:,}")
             if p.get("online_bytes_1p") is not None:
@@ -1005,12 +1138,13 @@ def fss_tables(d, d_online=None, net_runs=None):
                 )
         base = dict(zip(keys, P_bb, strict=True)).get("spline")
         for k, p in zip(keys, P_bb, strict=True):
-            if k != "spline" and base and p.get("mae") and base.get("mae"):
-                K = k.replace("_", " ").title().replace(" ", "")
-                macro(
-                    f"BertBase{K}VsSplineMaeX",
-                    f"{p['mae'] / base['mae']:.1f}",
+            if k != "spline" and base:
+                rx = _fmt_ratio_x(
+                    _err_val(p, use_bb_nmae), _err_val(base, use_bb_nmae)
                 )
+                if rx is not None:
+                    K = k.replace("_", " ").title().replace(" ", "")
+                    macro(f"BertBase{K}VsSplineMaeX", rx)
         if (
             d_online
             and "bert_base" in d_online.get("spline", {}).get("models", {})
@@ -1055,8 +1189,11 @@ def fss_tables(d, d_online=None, net_runs=None):
             "SplineVsSigmaTimeX",
             f"{sig_m['total_time_s'] / fss_m['total_time_s']:.1f}",
         )
-        if fss_m.get("mae") and sig_m.get("mae"):
-            macro("SplineVsSigmaMaeX", f"{sig_m['mae'] / fss_m['mae']:.1f}")
+        rx = _fmt_ratio_x(
+            _err_val(sig_m, use_bb_nmae), _err_val(fss_m, use_bb_nmae)
+        )
+        if rx is not None:
+            macro("SplineVsSigmaMaeX", rx)
     if _bb("fusefss", "sigma"):
         fuse_m, sig_m = (
             d["fusefss"]["models"]["bert_base"],
@@ -1134,9 +1271,13 @@ def fss_tables(d, d_online=None, net_runs=None):
             d["step"]["models"]["bert_base"],
             d["curl"]["models"]["bert_base"],
         )
-        macro(
-            "StepVsCurlMaeX", f"{crl_m['mae'] / max(stp_m['mae'], 1e-30):.0f}"
+        rx = _fmt_ratio_x(
+            _err_val(crl_m, use_bb_nmae),
+            max(float(_err_val(stp_m, use_bb_nmae) or 0.0), 1e-30),
+            int_small=True,
         )
+        if rx is not None:
+            macro("StepVsCurlMaeX", rx)
         macro(
             "StepVsCurlRoundsX",
             f"{stp_m['total_rounds'] / crl_m['total_rounds']:.2f}",
@@ -1177,8 +1318,9 @@ def fss_tables(d, d_online=None, net_runs=None):
         CLAIMS["fss_vs_sigma"] = (
             cl,
             b["total_time_s"] / a["total_time_s"],
-            a["mae"],
-            b["mae"],
+            _err_val(a, use_bb_nmae),
+            _err_val(b, use_bb_nmae),
+            use_bb_nmae,
         )
     if "gelu" in d.get("sigma", {}).get("primitives", {}):
         g = d["sigma"]["primitives"]["gelu"]["key_bytes_per_elem_l128"]
@@ -1220,15 +1362,6 @@ def fss_tables(d, d_online=None, net_runs=None):
     wan_times = {}
     gpu_on_times = {}
     tpu_on_times = {}
-
-    def _fmt_real_nmae(val):
-        if val < 0.01:
-            return f"{val:.4f}"
-        if val < 0.1:
-            return f"{val:.3f}"
-        if val < 10.0:
-            return f"{val:.2f}"
-        return f"{val:.1e}".replace("e+0", "e").replace("e+", "e")
 
     rw_max = {}
     rw_d = load("real_weights_cpu.json")
@@ -1317,7 +1450,10 @@ def fss_tables(d, d_online=None, net_runs=None):
         on_mb = p["online_bytes_1p"] / 1e6
         key_gb = p["key_bytes_1p_l128"] / 1e9
         cpu_t = p["block_time_s"]
-        mae = p.get("mae", 0.0)
+        err_v = _err_val(p, use_bb_nmae)
+        err_cell = _fmt_err_tex(
+            err_v, is_nmae=use_bb_nmae, bold_fail=use_bb_nmae, mae_fmt=".5f"
+        )
         K = k.replace("_", " ").title().replace(" ", "")
         macro(f"CpuBertBase{K}BlockTimeS", f"{cpu_t:.2f}")
         off_m = (
@@ -1376,19 +1512,21 @@ def fss_tables(d, d_online=None, net_runs=None):
         accel_str = "".join(f"{accel_vals[tag]} & " for tag, _ in accel_cols)
         row_s = (
             f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
-            f"{net_cols}{accel_str}{mae:.5f} \\\\"
+            f"{net_cols}{accel_str}{err_cell} \\\\"
         )
         tex_rows.append(row_s)
         if k != "spline":
             prix_row = (
                 f"{lab} & {key_gb:.2f} & {off_s} & {rds} & {on_mb:.1f} & "
-                f"{net_cols}{accel_str}{mae:.5f}"
+                f"{net_cols}{accel_str}{err_cell}"
             )
             if rw_max:
                 if k in rw_max:
-                    rn = _fmt_real_nmae(rw_max[k])
+                    rn = _fmt_err_macro(rw_max[k], is_nmae=True)
                     macro(f"RwMaxNmae{K}", rn)
-                    rn_cell = f"\\textbf{{{rn}}}" if rw_max[k] > 0.05 else rn
+                    rn_cell = _fmt_err_tex(
+                        rw_max[k], is_nmae=True, bold_fail=True
+                    )
                 else:
                     rn_cell = "--"
                 prix_row += f" & {rn_cell}"
@@ -1427,6 +1565,9 @@ def fss_tables(d, d_online=None, net_runs=None):
     fss_n_r = 2 + online_span + 1
     fss_colspec = "@{}l" + "r" * fss_n_r + "@{}"
     accel_hdr = "".join(f"{hdr} & " for _, hdr in accel_cols)
+    fss_err_hdr = (
+        r"\textbf{Block NMAE} \\" if use_bb_nmae else r"\textbf{Block MAE} \\"
+    )
     fss_header = (
         r" & \multicolumn{2}{c}{\textbf{Offline}} & "
         f"\\multicolumn{{{online_span}}}{{c}}{{\\textbf{{Online}}}} & \\\\\n"
@@ -1434,7 +1575,7 @@ def fss_tables(d, d_online=None, net_runs=None):
         r"\textbf{Preset} & \textbf{Key (GB)} & \textbf{CPU (s)} & "
         r"\textbf{Rounds} & \textbf{Comm (MB)} & "
         f"{net_hdr}{accel_hdr}"
-        "\\textbf{Block MAE} \\\\\n"
+        f"{fss_err_hdr}\n"
         "\\midrule\n"
     )
     write(
@@ -1445,11 +1586,18 @@ def fss_tables(d, d_online=None, net_runs=None):
         n_r = 2 + online_span + (2 if rw_max else 1)
         prix_colspec = "@{}l" + "r" * n_r + "@{}"
         tail_top = "& & \\\\" if rw_max else "& \\\\"
-        mae_hdr = (
-            r"\textbf{Synth.\ MAE} & \textbf{Real NMAE} \\"
-            if rw_max
-            else r"\textbf{Block MAE} \\"
-        )
+        if rw_max:
+            mae_hdr = (
+                r"\textbf{BERT NMAE} & \textbf{5-Model NMAE} \\"
+                if use_bb_nmae
+                else r"\textbf{Synth.\ MAE} & \textbf{Real NMAE} \\"
+            )
+        else:
+            mae_hdr = (
+                r"\textbf{Block NMAE} \\"
+                if use_bb_nmae
+                else r"\textbf{Block MAE} \\"
+            )
         prix_header = (
             r" & \multicolumn{2}{c}{\textbf{Offline}} & "
             f"\\multicolumn{{{online_span}}}{{c}}{{\\textbf{{Online}}}} "
@@ -1501,25 +1649,37 @@ def fss_tables(d, d_online=None, net_runs=None):
     P = {k: p for k, p in P.items() if p}
     if not P:
         return None
+    md_nmae = _has_nmae(list(P.values()))
+    err_key = "nmae" if md_nmae else "mae"
     best = {
-        m: (min if m != "x" else max)(p[m] for p in P.values())
+        m: min(
+            (
+                p[m]
+                for p in P.values()
+                if p.get(m) is not None and math.isfinite(float(p[m]))
+            ),
+            default=None,
+        )
         for m in (
             "total_rounds",
             "total_online_gb_1p",
             "total_key_gb_1p_l128",
             "total_time_s",
-            "mae",
+            err_key,
         )
     }
 
     def c(k, m, fmt):
         v = P[k][m]
-        t = fmt.format(v)
-        return f"**{t}**" if v == best[m] else t
+        if m == err_key:
+            t = _fmt_err_md(v, is_nmae=md_nmae)
+        else:
+            t = fmt.format(v)
+        return f"**{t}**" if best[m] is not None and v == best[m] else t
 
     md = [
         "| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | "
-        "CPU time | Block MAE |",
+        f"CPU time | {'Block NMAE' if md_nmae else 'Block MAE'} |",
         "|---|---|---:|---:|---:|---:|---:|",
     ]
     for k in keys:
@@ -1530,7 +1690,7 @@ def fss_tables(d, d_online=None, net_runs=None):
                 f"{c(k, 'total_online_gb_1p', '{:.2f} GB')} | "
                 f"{c(k, 'total_key_gb_1p_l128', '{:.1f} GB')} | "
                 f"{c(k, 'total_time_s', '{:.1f} s')} | "
-                f"{c(k, 'mae', '{:.4f}')} |"
+                f"{c(k, err_key, '{:.4f}')} |"
             )
     return "\n".join(md)
 
@@ -1655,6 +1815,12 @@ def fss_ablation_table(d):
         return m.get("block_time_s", m.get("time_s"))
 
     label_map = dict(keys)
+    ab_items = [
+        (d.get(k) or {}).get("models", {}).get("bert_base")
+        for k, _ in keys
+        if k in d and isinstance(d.get(k), dict)
+    ]
+    use_ab_nmae = _has_nmae([m for m in ab_items if m])
 
     def _fmt_ab_row(k):
         m1 = d[k].get("models", {}).get("bert_base", {})
@@ -1673,8 +1839,14 @@ def fss_ablation_table(d):
         )
         t_val = _blk_time(m1)
         t_str = f"{t_val:.2f}" if t_val is not None else "--"
-        mae1 = f"${texsci(m1['mae'])}$" if "mae" in m1 else "--"
-        mae12 = f"${texsci(m12['mae'])}$" if "mae" in m12 else "--"
+        e1 = _err_val(m1, use_ab_nmae)
+        e12 = _err_val(m12, use_ab_nmae)
+        if use_ab_nmae:
+            mae1 = _fmt_err_tex(e1, is_nmae=True, bold_fail=True)
+            mae12 = _fmt_err_tex(e12, is_nmae=True, bold_fail=True)
+        else:
+            mae1 = f"${texsci(e1)}$" if e1 is not None else "--"
+            mae12 = f"${texsci(e12)}$" if e12 is not None else "--"
         return (
             f"{label_map[k]} & {rds} & {on_mb} & {key_gb} & {t_str} & "
             f"{mae1} & {mae12} \\\\"
@@ -1823,11 +1995,25 @@ def fss_ablation_table(d):
             macro("SigmaBigBlockKeyGB", f"{sb['key_bytes_1p_l128'] / 1e9:.2f}")
         if _blk_time(sb) is not None:
             macro("SigmaBigBlockTimeS", f"{_blk_time(sb):.2f}")
-        if "mae" in sb:
-            macro("SigmaBigBlockMAE", texsci(sb["mae"]))
+        if _err_val(sb, use_ab_nmae) is not None:
+            macro(
+                "SigmaBigBlockMAE",
+                _fmt_err_macro(
+                    _err_val(sb, use_ab_nmae),
+                    is_nmae=use_ab_nmae,
+                    math_sci=not use_ab_nmae,
+                ),
+            )
     sb_full = (d.get("sigma_big") or {}).get("models", {}).get("bert_base_full")
-    if sb_full and "mae" in sb_full:
-        macro("SigmaBigFullMAE", texsci(sb_full["mae"]))
+    if sb_full and _err_val(sb_full, use_ab_nmae) is not None:
+        macro(
+            "SigmaBigFullMAE",
+            _fmt_err_macro(
+                _err_val(sb_full, use_ab_nmae),
+                is_nmae=use_ab_nmae,
+                math_sci=not use_ab_nmae,
+            ),
+        )
 
     sp = _bb_m("spline")
     if sp and sb:
@@ -1838,7 +2024,7 @@ def fss_ablation_table(d):
             on_r = sp["online_bytes_1p"] / sb["online_bytes_1p"]
             macro("SplineVsSigmaBigOnlinePct", f"{100 * (1 - on_r):.0f}")
         if sp.get("key_bytes_1p_l128") and sb.get("key_bytes_1p_l128"):
-            k_ratio = sp["key_bytes_1p_l128"] / sb["key_bytes_1p_l128"]
+            k_ratio = sp["key_bytes_1p_l128"] / sb.get("key_bytes_1p_l128")
             macro("SplineVsSigmaBigKeyPct", f"{100 * (1 - k_ratio):.0f}")
             macro("SplineVsSigmaBigKeyCmp", _key_cmp(k_ratio))
             macro(
@@ -1848,8 +2034,9 @@ def fss_ablation_table(d):
         sp_t, sb_t = _blk_time(sp), _blk_time(sb)
         if sp_t and sb_t:
             macro("SplineVsSigmaBigTimeX", f"{sb_t / sp_t:.1f}")
-        if sp.get("mae") and sb.get("mae"):
-            macro("SplineVsSigmaBigMaeX", f"{sb['mae'] / sp['mae']:.1f}")
+        rx = _fmt_ratio_x(_err_val(sb, use_ab_nmae), _err_val(sp, use_ab_nmae))
+        if rx is not None:
+            macro("SplineVsSigmaBigMaeX", rx)
 
     se = _bb_m("spline_prob")
     sg = _bb_m("sigma")
@@ -1891,26 +2078,48 @@ def fss_ablation_table(d):
             macro("AblCurlGmwRounds", f"{int(_blk_rds(cg))}")
         if cg.get("online_bytes_1p") is not None:
             macro("AblCurlGmwOnlineMB", f"{cg['online_bytes_1p'] / 1e6:.1f}")
-        if cg.get("mae") is not None:
-            macro("AblCurlGmwMAE", f"{cg['mae']:.5f}")
+        if _err_val(cg, use_ab_nmae) is not None:
+            macro(
+                "AblCurlGmwMAE",
+                _fmt_err_macro(
+                    _err_val(cg, use_ab_nmae),
+                    is_nmae=use_ab_nmae,
+                    mae_fmt=".5f",
+                ),
+            )
         if st_ab and st_ab.get("online_bytes_1p"):
             macro(
                 "AblCurlGmwVsStepOnlineX",
                 f"{cg['online_bytes_1p'] / st_ab['online_bytes_1p']:.2f}",
             )
     if cp:
-        if cp.get("mae") is not None:
-            macro("AblCurlProbMAE", f"{cp['mae']:.5f}")
-        if st_ab and st_ab.get("mae"):
+        if _err_val(cp, use_ab_nmae) is not None:
             macro(
-                "AblCurlProbVsStepMaeX",
-                f"{cp['mae'] / st_ab['mae']:.0f}",
+                "AblCurlProbMAE",
+                _fmt_err_macro(
+                    _err_val(cp, use_ab_nmae),
+                    is_nmae=use_ab_nmae,
+                    mae_fmt=".5f",
+                ),
             )
+        if st_ab:
+            rx = _fmt_ratio_x(
+                _err_val(cp, use_ab_nmae),
+                _err_val(st_ab, use_ab_nmae),
+                int_small=True,
+            )
+            if rx is not None:
+                macro("AblCurlProbVsStepMaeX", rx)
 
+    err_cols_hdr = (
+        r"\textbf{1L NMAE} & \textbf{12L NMAE} \\"
+        if use_ab_nmae
+        else r"\textbf{1L MAE} & \textbf{12L MAE} \\"
+    )
     header = (
         r"\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & "
         r"\textbf{Key GB} & \textbf{Time (s)} & "
-        r"\textbf{1L MAE} & \textbf{12L MAE} \\"
+        f"{err_cols_hdr}"
         "\n\\midrule\n"
     )
     write(
@@ -2113,6 +2322,7 @@ def md_fss_sublayers(d):
         ("layernorm_128x768", "LayerNorm `(1,128,768)`"),
     ]:
         P = [d[c[0]]["sublayers"][sub] for c in cols]
+        sub_nmae = _has_nmae(P)
         out.append(
             f"| **{label}** | rounds / online 1P | "
             + " | ".join(
@@ -2123,11 +2333,17 @@ def md_fss_sublayers(d):
         )
         key_cells = [
             f"{p['key_bytes_1p_l128'] / 1e6:.0f} MB / {p['time_s']:.2f} s / "
-            f"{p['mae']:.1e}"
+            + _fmt_err_md(
+                _err_val(p, sub_nmae),
+                is_nmae=sub_nmae,
+                fmt=None if sub_nmae else ".1e",
+            )
             for p in P
         ]
         out.append(
-            "| | key 1P (λ=128) / time / MAE | " + " | ".join(key_cells) + " |"
+            f"| | key 1P (λ=128) / time / {'NMAE' if sub_nmae else 'MAE'} | "
+            + " | ".join(key_cells)
+            + " |"
         )
     for mod, label in [
         ("bert_base", "`BERT-base` (12L, L=128)"),
@@ -2138,6 +2354,7 @@ def md_fss_sublayers(d):
         P = [d[c[0]]["models"].get(mod) for c in cols]
         if any(p is None for p in P):
             continue
+        mod_nmae = _has_nmae(P)
         out.append(
             f"| **{label}** | rounds / online 1P | "
             + " | ".join(
@@ -2148,11 +2365,12 @@ def md_fss_sublayers(d):
         )
         mod_cells = [
             f"{p['total_key_gb_1p_l128']:.2f} GB / {p['total_time_s']:.1f} s / "
-            f"{p['mae']:.4f}"
+            + _fmt_err_md(_err_val(p, mod_nmae), is_nmae=mod_nmae)
             for p in P
         ]
         out.append(
-            "| | key 1P (λ=128) / time / block MAE | "
+            "| | key 1P (λ=128) / time / "
+            f"{'block NMAE' if mod_nmae else 'block MAE'} | "
             + " | ".join(mod_cells)
             + " |"
         )
@@ -2220,10 +2438,13 @@ def md_fss_gpu(gpu, cpu, gpu_online=None, cpu_online=None):
                 + " | ".join(f"{p['total_time_s']:.1f} s" for p in GO)
                 + " |"
             )
+        gpu_err_items = [src_gpu[c[0]]["models"][mod] for c in keys]
+        gpu_nmae = _has_nmae(gpu_err_items)
         out.append(
-            "| | block MAE (GPU) | "
+            f"| | block {'NMAE' if gpu_nmae else 'MAE'} (GPU) | "
             + " | ".join(
-                f"{src_gpu[c[0]]['models'][mod]['mae']:.4f}" for c in keys
+                _fmt_err_md(_err_val(item, gpu_nmae), is_nmae=gpu_nmae)
+                for item in gpu_err_items
             )
             + " |"
         )
@@ -2451,9 +2672,15 @@ def net_tables():
         "run_network.sh (benchmark_fss_modes.py)",
         runs["wan"],
     )
+    net_items = [
+        runs["local"][v]["models"]["bert_base"]
+        for v, _ in NET_VARIANTS
+        if all(v in runs[p] for p, _ in NET_PROFILES)
+    ]
+    use_net_nmae = _has_nmae(net_items)
     md = [
         "| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | "
-        "Block MAE |",
+        f"{'Block NMAE' if use_net_nmae else 'Block MAE'} |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     times = {}
@@ -2475,6 +2702,10 @@ def net_tables():
         )
         for (p, _), t in zip(NET_PROFILES, ts, strict=True):
             macro(f"Net{tag}{p.title()}S", f"{t:.2f}")
+        ev = _err_val(m, use_net_nmae)
+        err_s = _fmt_err_md(
+            ev, is_nmae=use_net_nmae, fmt=None if use_net_nmae else ".2g"
+        )
         row = (
             [
                 str(m["block_rounds"]),
@@ -2482,7 +2713,7 @@ def net_tables():
                 f"{m['key_bytes_1p_l128'] / 1e9:.2f}",
             ]
             + [f"{t:.2f}" for t in ts]
-            + [f"{m['mae']:.2g}"]
+            + [err_s]
         )
         md.append(f"| {label} | " + " | ".join(row) + " |")
     if "spline" in times and "shaft" in times:
@@ -2599,6 +2830,14 @@ def modern_tables():
         "docs §2.7, tab:modern", "benchmark_fss_modes.py (modern models)", d
     )
     cols = [(k, lab) for k, lab in MODERN_COLS if k in d]
+    use_mod_nmae = _has_nmae(
+        [
+            d[k]["models"].get(m)
+            for m, _ in MODERN_ROWS
+            for k, _ in cols
+            if d[k]["models"].get(m) is not None
+        ]
+    )
     md = [
         "| Model | " + " | ".join(lab for _, lab in cols) + " |",
         "|---|" + "---:|" * len(cols),
@@ -2612,9 +2851,18 @@ def modern_tables():
                 cells_md.append("n/a")
                 cells_tex.append("--")  # noqa: E702
                 continue
-            t, e = r["block_time_s"], r["mae"]
-            cells_md.append(f"{t:.2f} / {e:.2g}")
-            et = f"{e:.2g}" if e < 0.1 else f"\\textbf{{{e:.2g}}}"
+            t, e = r["block_time_s"], _err_val(r, use_mod_nmae)
+            cells_md.append(
+                f"{t:.2f} / "
+                + _fmt_err_md(
+                    e,
+                    is_nmae=use_mod_nmae,
+                    fmt=None if use_mod_nmae else ".2g",
+                )
+            )
+            et = _fmt_err_tex(
+                e, is_nmae=use_mod_nmae, bold_fail=True, mae_fmt=".2g"
+            )
             cells_tex.append(f"{t:.1f} / {et}")
             tag = _dw(
                 label.split(",")[0]
@@ -2626,7 +2874,9 @@ def modern_tables():
             tag += "Full" if m.endswith("_full") else ""
             ktag = k.title().replace("_", "")
             macro(f"Modern{tag}{ktag}S", f"{t:.2f}")
-            macro(f"Modern{tag}{ktag}Mae", f"{e:.2g}")
+            em = _fmt_err_macro(e, is_nmae=use_mod_nmae, mae_fmt=".2g")
+            if em is not None:
+                macro(f"Modern{tag}{ktag}Mae", em)
         md.append(f"| {label} | " + " | ".join(cells_md) + " |")
         tex.append(f"{label} & " + " & ".join(cells_tex) + r" \\")
     write(
@@ -3567,15 +3817,17 @@ def hardware_tables(docs=None):
     if not per_doc or not ok:
         return None
 
+    use_hw_nmae = _has_nmae([(d.get("block") or {}) for _, _, d, _ in per_doc])
     rows = []
     for (fn, d), (_, tag) in zip(items, item_ids, strict=True):
         meta = d.get("_meta") or {}
         blk = d.get("block") or {}
         mm = d.get("matmuls") or {}
         ffn = mm.get("ffn_up") or next(iter(mm.values()), {})
+        env = blk.get("_env") or env_of(d) or {}
         label = _fmt_hw_backend_label(
             meta.get("label") or meta.get("device") or fn,
-            env=blk.get("_env") or env_of(d) or {},
+            env=env,
         ).replace("_", r"\_")
         impl = str(meta.get("matmul_impl") or ffn.get("impl") or "--").replace(
             "_", r"\_"
@@ -3590,9 +3842,12 @@ def hardware_tables(docs=None):
         )
         bt = blk.get("block_time_s")
         bt_cell = f"{bt:.2f}" if bt is not None else "--"
-        mae = blk.get("mae")
-        mae_cell = f"{mae:.5f}" if mae is not None else "--"
-        env = blk.get("_env") or env_of(d) or {}
+        mae_cell = _fmt_err_tex(
+            _err_val(blk, use_hw_nmae),
+            is_nmae=use_hw_nmae,
+            bold_fail=use_hw_nmae,
+            mae_fmt=".5f",
+        )
         _, prg_tag = _prov.env_prg_secure(env)
         prg_cell = str(prg_tag).replace("_", r"\_")
         rows.append(
@@ -3624,10 +3879,11 @@ def hardware_tables(docs=None):
         blk_hdr = rf"\textbf{{Block (\texttt{{{mode_lbl}}}, s)}}"
     else:
         blk_hdr = r"\textbf{Block (s)}"
+    hw_err_hdr = r"\textbf{NMAE}" if use_hw_nmae else r"\textbf{MAE}"
     hdr = (
         r"\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & "
         rf"\textbf{{FFN MatMul ms ($\times$ fp32)}} & {blk_hdr} & "
-        r"\textbf{MAE} & \textbf{PRG} \\"
+        f"{hw_err_hdr} & \\textbf{{PRG}} \\\\"
         "\n\\midrule\n"
     )
     write(

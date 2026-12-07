@@ -59,6 +59,7 @@ from benchmark_fss_modes import TransformerBlock  # noqa: E402
 from benchmark_fss_modes import all_variant_keys  # noqa: E402
 from benchmark_fss_modes import apply_variant  # noqa: E402
 from benchmark_fss_modes import variant_spec  # noqa: E402
+import model_registry as _reg  # noqa: E402
 import provenance  # noqa: E402
 
 import prix  # noqa: E402
@@ -319,6 +320,17 @@ def _annotate_scaling(grid: dict, metric_key: str) -> dict:
     }
 
 
+def _prefill_checkpoint_name(name: str, seq_len: int):
+    """Map a prefill model + sequence length to a cached HF checkpoint."""
+    if name == "bert_base" and seq_len == 16:
+        return "bert_base_16"
+    if name in ("bert_base", "bert_base_16", "bert_base_full") and (
+        seq_len == PREFILL_MODELS[name]["seq_len"]
+    ):
+        return name
+    return None
+
+
 def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
     """Benchmark prefill/encoder throughput across `(B, M)` inside a party."""
     c = prix.comm.get()
@@ -329,14 +341,64 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
     meas_layers = int(spec["measured_layers"])
     scale_layers = n_layers / max(1, meas_layers)
 
-    plain_mod = _build_prefill_module(spec, seed=args.seed)
-    priv_mod = _build_prefill_module(spec, seed=args.seed).make_private(src=0)
-    priv_mod.eval()
-
     pairs = valid_grid(args.batch_sizes, args.microbatches)
     max_b = max(b for b, _ in pairs)
-    rng = np.random.default_rng(args.seed + 101)
-    x_pool = rng.normal(0.0, 0.4, size=(max_b, seq_len, dim)).astype(np.float32)
+    ckpt_name = _prefill_checkpoint_name(name, seq_len)
+    ckpt_meta = None
+    prescale = {}
+    if ckpt_name is not None:
+        import jax
+
+        ckpt = _reg.load_benchmark_checkpoint(ckpt_name)
+        ckpt_meta = dict(ckpt["meta"])
+        eps = float(ckpt_meta["eps"])
+        n_meas = int(spec["measured_layers"])
+        plain_blocks = [
+            TransformerBlock(spec["dim"], spec["heads"], spec["ffn"], eps=eps)
+            for _ in range(n_meas)
+        ]
+        priv_blocks = [
+            TransformerBlock(spec["dim"], spec["heads"], spec["ffn"], eps=eps)
+            for _ in range(n_meas)
+        ]
+        plain_mod = (
+            plain_blocks[0] if n_meas == 1 else nn.Sequential(*plain_blocks)
+        )
+        priv_mod = (
+            priv_blocks[0] if n_meas == 1 else nn.Sequential(*priv_blocks)
+        )
+        _reg.apply_checkpoint_weights(plain_mod, ckpt)
+        _reg.apply_checkpoint_weights(priv_mod, ckpt)
+        x_single = np.asarray(ckpt["x"], dtype=np.float32)
+        x_cal = np.asarray(ckpt["x_cal"], dtype=np.float32)
+        y_ref = np.asarray(ckpt["y_ref"], dtype=np.float64)
+        with jax.default_device(jax.devices("cpu")[0]):
+            ref_single = np.asarray(plain_mod(x_single), dtype=np.float64)
+            rel = float(
+                np.abs(ref_single - y_ref).max()
+                / max(float(np.abs(y_ref).max()), 1e-12)
+            )
+            assert rel < 2e-5, (
+                f"{name} prefill plaintext parity drift {rel:.3e} >= 2e-5"
+            )
+            prescale = {
+                k: int(v[1])
+                for k, v in nn.calibrate_norm_prescale(priv_mod, x_cal).items()
+                if v[1] > 0
+            }
+        priv_mod.make_private(src=0)
+        priv_mod.eval()
+        x_pool = np.repeat(x_single, max_b, axis=0)
+    else:
+        plain_mod = _build_prefill_module(spec, seed=args.seed)
+        priv_mod = _build_prefill_module(spec, seed=args.seed).make_private(
+            src=0
+        )
+        priv_mod.eval()
+        rng = np.random.default_rng(args.seed + 101)
+        x_pool = rng.normal(0.0, 0.4, size=(max_b, seq_len, dim)).astype(
+            np.float32
+        )
 
     import gc
 
@@ -365,7 +427,8 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             del pre_w
 
         times = []
-        rounds_list, bytes_list, key_list, key_l128_list, maes = (
+        rounds_list, bytes_list, key_list, key_l128_list, maes, nmaes = (
+            [],
             [],
             [],
             [],
@@ -401,7 +464,11 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             key_list.append(int(pre_st.get("bytes", 0)))
             key_l128_list.append(int(pre_st.get("bytes_l128", 0)))
             got = np.asarray(out.reconstruct(), dtype=np.float64)
-            maes.append(float(np.mean(np.abs(got - ref))))
+            diff = np.abs(got - ref)
+            mae = float(np.mean(diff))
+            ref_mean = float(np.mean(np.abs(ref)))
+            maes.append(mae)
+            nmaes.append(mae / ref_mean if ref_mean > 0.0 else mae)
             del out
         del x_enc, ref
         jax.clear_caches()
@@ -427,6 +494,7 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
             "key_bytes_1p": float(np.median(key_list)),
             "key_bytes_1p_l128": float(np.median(key_l128_list)),
             "mae": float(np.median(maes)),
+            "nmae": float(np.median(nmaes)),
             **_bandwidth_metrics(med_bytes, med_t, bw_mbps),
             "_env": env_rec,
         }
@@ -445,7 +513,7 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
         )
 
     peak = _annotate_scaling(grid, "tokens_per_min")
-    return {
+    out = {
         "model": name,
         "seq_len": seq_len,
         "dim": dim,
@@ -455,6 +523,16 @@ def _run_prefill_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
         "grid": grid,
         "peak": peak,
     }
+    if ckpt_meta is not None:
+        out["checkpoint"] = ckpt_meta["repo"]
+        out["checkpoint_layer"] = int(ckpt_meta["layer_start"])
+        if int(ckpt_meta["layer_end"]) - int(ckpt_meta["layer_start"]) > 1:
+            out["checkpoint_layers"] = [
+                int(ckpt_meta["layer_start"]),
+                int(ckpt_meta["layer_end"]),
+            ]
+        out["prescale"] = prescale
+    return out
 
 
 def _run_decode_model(name: str, spec: dict, args, bw_mbps, env_rec: dict):
@@ -815,6 +893,17 @@ def main(argv=None):
     load = provenance.check_load(
         args.max_load, args.ignore_load, what="throughput benchmark"
     )
+    ckpt_models = [
+        name
+        for m in args.prefill_models
+        for name in (
+            _prefill_checkpoint_name(
+                m, int(args.seq_len or PREFILL_MODELS[m]["seq_len"])
+            ),
+        )
+        if name is not None
+    ]
+    _reg.ensure_benchmark_checkpoints(ckpt_models)
     t_start = time.perf_counter()
     results = {
         "_meta": {

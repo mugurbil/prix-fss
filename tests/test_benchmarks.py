@@ -2595,7 +2595,19 @@ def test_fss_run_variant_streams_progress_incrementally(monkeypatch):
     monkeypatch.setattr(bfm, "_timed", _fake_timed)
     monkeypatch.setattr(bfm, "apply_variant", _fake_apply)
     monkeypatch.setattr(
-        bfm, "_build_model", lambda m: (_FakeBlk(), 8, 4, 12, None)
+        bfm,
+        "_load_model_workload",
+        lambda m: (
+            _FakeBlk(),
+            8,
+            4,
+            12,
+            None,
+            np.zeros((1, 4, 8), dtype=np.float32),
+            None,
+            None,
+            None,
+        ),
     )
     monkeypatch.setattr(prix.comm, "get", lambda: _FakeComm())
     monkeypatch.setattr(prix, "array", lambda *a, **k: _FakeArr())
@@ -5813,6 +5825,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
     assert isinstance(bert_blk, bfm.TransformerBlock)
 
     assert ("qwen3_06b", "sigma") not in ra.CASES
+    assert ("gemma2_2b", "sigma") not in ra.CASES
     assert ("gemma3_270m", "spline") in ra.GEMMA_CASES
 
     import benchmark_finetuning as bf
@@ -7286,3 +7299,502 @@ def test_make_tables_tpu_and_gpu_coexistence_and_multidevice_spec(
     ]
     assert "Backend" in tp_tex and "CPU" in tp_tex and "TPU v6e" in tp_tex
     assert mt.MACROS["TpuTputPreBertBaseStepLanPeakTokMin"] == "9,000"
+
+
+def test_checkpoint_pack_and_apply_parity_offline():
+    """Verify offline checkpoint weight packing/loading parity without HF."""
+    import importlib
+
+    import benchmark_fss_modes as bfm
+    import model_registry as _reg
+
+    import prix
+    from prix.models.gpt import GPTBlock
+
+    run_sigma = importlib.import_module("baselines.sigma.run_sigma_cpu")
+
+    rng = np.random.default_rng(7)
+    d, h, ffn, L = 16, 2, 32, 6
+
+    # 1. BERT 2-layer packing + plaintext parity vs PriX TransformerBlock
+    bert_weights = {}
+    for li in range(2):
+        pfx = f"l{li}_"
+        for k, shape in (
+            ("q_w", (d, d)),
+            ("k_w", (d, d)),
+            ("v_w", (d, d)),
+            ("o_w", (d, d)),
+            ("fc1_w", (ffn, d)),
+            ("fc2_w", (d, ffn)),
+        ):
+            bert_weights[f"{pfx}{k}"] = rng.normal(0.0, 0.2, size=shape).astype(
+                np.float32
+            )
+        for k, sz in (
+            ("q_b", d),
+            ("k_b", d),
+            ("v_b", d),
+            ("o_b", d),
+            ("ln1_w", d),
+            ("ln1_b", d),
+            ("fc1_b", ffn),
+            ("fc2_b", d),
+            ("ln2_w", d),
+            ("ln2_b", d),
+        ):
+            is_ln_w = k.endswith(("ln1_w", "ln2_w"))
+            bert_weights[f"{pfx}{k}"] = (
+                np.ones((sz,), dtype=np.float32)
+                if is_ln_w
+                else rng.normal(0.0, 0.05, size=(sz,)).astype(np.float32)
+            )
+    x_bert = rng.normal(0.0, 1.0, size=(1, L, d)).astype(np.float32)
+    bert_ckpt = {
+        "weights": bert_weights,
+        "x": x_bert,
+        "x_cal": x_bert,
+        "meta": {
+            "kind": "bert_full",
+            "repo": "synthetic/bert",
+            "layer_start": 0,
+            "layer_end": 2,
+            "eps": 1e-12,
+        },
+    }
+    layers, flat = _reg.pack_sytorch_weights(bert_ckpt)
+    assert len(layers) == 2 and flat.dtype == np.dtype("<f4")
+    np.testing.assert_allclose(
+        layers[0]["c_attn_w"],
+        np.concatenate(
+            [
+                bert_weights["l0_q_w"].T,
+                bert_weights["l0_k_w"].T,
+                bert_weights["l0_v_w"].T,
+            ],
+            axis=1,
+        ),
+    )
+    blk_bert = prix.nn.Sequential(
+        bfm.TransformerBlock(d, h, ffn, eps=1e-12),
+        bfm.TransformerBlock(d, h, ffn, eps=1e-12),
+    )
+    _reg.apply_checkpoint_weights(blk_bert, bert_ckpt)
+    y_prix = np.asarray(blk_bert(x_bert), dtype=np.float64)
+    y_sigma = run_sigma._eval_transformer_ref(
+        "bert", x_bert[0], layers, h, eps=1e-12, approx_gelu=False
+    )[None, ...]
+    assert (
+        np.abs(y_prix - y_sigma).max()
+        / max(float(np.abs(y_sigma).max()), 1e-12)
+        < 1e-5
+    )
+
+    # 2. GPT-2 packing + PyTorch Curl GPTLinear (in, out) loading + approx GELU
+    gpt_weights = {}
+    for k, shape in (
+        ("c_attn_w", (3 * d, d)),
+        ("c_proj_w", (d, d)),
+        ("mlp_fc_w", (ffn, d)),
+        ("mlp_proj_w", (d, ffn)),
+    ):
+        gpt_weights[f"l0_{k}"] = rng.normal(0.0, 0.2, size=shape).astype(
+            np.float32
+        )
+    for k, sz in (
+        ("ln1_w", d),
+        ("ln1_b", d),
+        ("c_attn_b", 3 * d),
+        ("c_proj_b", d),
+        ("ln2_w", d),
+        ("ln2_b", d),
+        ("mlp_fc_b", ffn),
+        ("mlp_proj_b", d),
+    ):
+        gpt_weights[f"l0_{k}"] = rng.normal(0.0, 0.1, size=(sz,)).astype(
+            np.float32
+        )
+    x_gpt = rng.normal(0.0, 2.0, size=(1, L, d)).astype(np.float32)
+    gpt_ckpt = {
+        "weights": gpt_weights,
+        "x": x_gpt,
+        "x_cal": x_gpt,
+        "meta": {
+            "kind": "gpt2",
+            "repo": "synthetic/gpt2",
+            "layer_start": 6,
+            "layer_end": 7,
+            "eps": 1e-5,
+        },
+    }
+    glayers, _ = _reg.pack_sytorch_weights(gpt_ckpt)
+    blk_gpt = GPTBlock(d, h, approximate_gelu=True)
+    _reg.apply_checkpoint_weights(blk_gpt, gpt_ckpt)
+    yg_prix = np.asarray(blk_gpt(x_gpt), dtype=np.float64)
+    yg_sigma = run_sigma._eval_transformer_ref(
+        "gpt2", x_gpt[0], glayers, h, eps=1e-5, approx_gelu=True
+    )[None, ...]
+    assert (
+        np.abs(yg_prix - yg_sigma).max()
+        / max(float(np.abs(yg_sigma).max()), 1e-12)
+        < 1e-5
+    )
+
+    # 3. PyTorch Curl-like non-iterable Sequential + (in, out) GPTLinear
+    import types
+
+    import benchmark_prix_vs_crypten as bpc
+    import torch
+
+    class _SeqNoIter:
+        def __init__(self, items):
+            self._modules = {str(i): it for i, it in enumerate(items)}
+
+    def _pt_lin(in_f, out_f):
+        return types.SimpleNamespace(
+            weight=torch.zeros(out_f, in_f),
+            bias=torch.zeros(out_f),
+        )
+
+    def _pt_ln(dim):
+        return types.SimpleNamespace(
+            weight=torch.ones(dim), bias=torch.zeros(dim), eps=1e-5
+        )
+
+    fake_bert_layers = []
+    for _ in range(2):
+        sa = types.SimpleNamespace(
+            n_heads=h,
+            head_size=d // h,
+            query=_pt_lin(d, d),
+            key=_pt_lin(d, d),
+            value=_pt_lin(d, d),
+        )
+        attn = types.SimpleNamespace(
+            self=sa,
+            output=types.SimpleNamespace(
+                dense=_pt_lin(d, d), LayerNorm=_pt_ln(d)
+            ),
+        )
+        fake_bert_layers.append(
+            types.SimpleNamespace(
+                attention=attn,
+                intermediate=types.SimpleNamespace(dense=_pt_lin(d, ffn)),
+                output=types.SimpleNamespace(
+                    dense=_pt_lin(ffn, d), LayerNorm=_pt_ln(d)
+                ),
+            )
+        )
+    fake_bert = types.SimpleNamespace(
+        full=False, encoder=types.SimpleNamespace(layer=fake_bert_layers)
+    )
+    _reg.apply_checkpoint_weights_pytorch(fake_bert, bert_ckpt)
+    yb_pt = (
+        bpc._pytorch_plain_ref(fake_bert, torch.from_numpy(x_bert))
+        .numpy()
+        .astype(np.float64)
+    )
+    assert (
+        np.abs(yb_pt - y_prix).max() / max(float(np.abs(y_prix).max()), 1e-12)
+        < 1e-5
+    )
+
+    gpt_blk = types.SimpleNamespace(
+        ln_1=_pt_ln(d),
+        ln_2=_pt_ln(d),
+        attn=types.SimpleNamespace(
+            c_attn=types.SimpleNamespace(
+                weight=torch.zeros(d, 3 * d), bias=torch.zeros(3 * d)
+            ),
+            c_proj=types.SimpleNamespace(
+                weight=torch.zeros(d, d), bias=torch.zeros(d)
+            ),
+        ),
+        mlp=types.SimpleNamespace(
+            c_fc=types.SimpleNamespace(
+                weight=torch.zeros(d, ffn), bias=torch.zeros(ffn)
+            ),
+            c_proj=types.SimpleNamespace(
+                weight=torch.zeros(ffn, d), bias=torch.zeros(d)
+            ),
+        ),
+    )
+    fake_gpt = types.SimpleNamespace(
+        transformer=types.SimpleNamespace(h=_SeqNoIter([gpt_blk]))
+    )
+    _reg.apply_checkpoint_weights_pytorch(fake_gpt, gpt_ckpt)
+    np.testing.assert_allclose(
+        gpt_blk.attn.c_attn.weight.numpy(),
+        gpt_weights["l0_c_attn_w"].T,
+    )
+    assert gpt_blk.ln_1.eps == 1e-5
+
+    bad_pt_bert = types.SimpleNamespace(
+        full=False, encoder=types.SimpleNamespace(layer=fake_bert_layers[:1])
+    )
+    with pytest.raises(ValueError, match="Expected 2 BERT layers"):
+        _reg.apply_checkpoint_weights_pytorch(bad_pt_bert, bert_ckpt)
+    bad_prix_bert = types.SimpleNamespace(
+        encoder=types.SimpleNamespace(layer=fake_bert_layers[:1])
+    )
+    with pytest.raises(ValueError, match="Expected 2 BERT layers"):
+        _reg.apply_checkpoint_weights(bad_prix_bert, bert_ckpt)
+
+
+def test_nmae_summarize_and_session_merge():
+    """Verify `_err`, `summarize`, and `merge_sessions` pool `nmae_all`."""
+    import benchmark_fss_modes as bfm
+    import real_weights as rw
+
+    ref = np.array([[2.0, -2.0]], dtype=np.float64)
+    got = np.array([[2.2, -1.8]], dtype=np.float64)
+    err = bfm._err(got, ref)
+    assert np.isclose(err["mae"], 0.2)
+    assert np.isclose(err["nmae"], 0.1)
+
+    s1 = {
+        "time_samples": [1.0, 2.0],
+        "rounds_samples": [10, 10],
+        "online_bytes_1p_samples": [100.0, 100.0],
+        "key_bytes_1p_samples": [200.0, 200.0],
+        "key_bytes_1p_l128_samples": [200.0, 200.0],
+        "mae_all": [0.2, 0.4],
+        "nmae_all": [0.1, 0.2],
+        "max_err_all": [0.3, 0.5],
+        "seq_len": 4,
+        "d_model": 8,
+        "n_layers": 1,
+        "measured_layers": 1,
+    }
+    s2 = {
+        **s1,
+        "time_samples": [3.0, 4.0],
+        "mae_all": [0.6, 0.8],
+        "nmae_all": [0.3, 0.4],
+        "max_err_all": [0.7, 0.9],
+    }
+    doc1 = {
+        "_env": {"timestamp": "2026-01-01T00:00:00"},
+        "spline": {
+            "_env": {
+                "cfg_hash": "h1",
+                "loadavg": 0.1,
+                "timestamp": "2026-01-01T00:00:00",
+            },
+            "primitives": {},
+            "sublayers": {},
+            "models": {"bert_base": dict(s1)},
+        },
+    }
+    doc2 = {
+        "_env": {"timestamp": "2026-01-01T00:01:00"},
+        "spline": {
+            "_env": {
+                "cfg_hash": "h1",
+                "loadavg": 0.2,
+                "timestamp": "2026-01-01T00:01:00",
+            },
+            "primitives": {},
+            "sublayers": {},
+            "models": {"bert_base": dict(s2)},
+        },
+    }
+    merged = bfm.merge_sessions([doc1, doc2])
+    bb = merged["spline"]["models"]["bert_base"]
+    assert np.isclose(bb["nmae"], 0.25)
+    assert np.isclose(bb["nmae_p10"], np.percentile([0.1, 0.2, 0.3, 0.4], 10))
+    rw_m = rw.merge_variant_sessions([dict(s1), dict(s2)])
+    assert np.isclose(rw_m["nmae"], 0.25)
+
+
+def test_tables_and_pareto_nmae_divergence_formatting(tmp_path, monkeypatch):
+    """Verify NMAE columns, `div.` formatting, and `y_cap` scatter plotting."""
+    import make_tables as mt
+    import plot_paper as pp
+    import tables_fidelity as tf
+
+    assert tf._fmt_x(None) == "--"
+    assert tf._fmt_x(float("inf")) == "div."
+    assert tf._fmt_x(1.5e5) == r"\ensuremath{1.50\text{e}5}"
+
+    tables_dir = tmp_path / "tables"
+    figs_dir = tmp_path / "figures"
+    tables_dir.mkdir()
+    figs_dir.mkdir()
+    monkeypatch.setattr(mt, "TABLES", str(tables_dir))
+    monkeypatch.setattr(mt, "CHECK_OUTPUTS", {})
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "guard", lambda *a, **k: True)
+    monkeypatch.setattr(mt, "prov_row", lambda *a, **k: None)
+    monkeypatch.setattr(mt, "load", lambda name: None)
+
+    def _mk_var(nmae, full_nmae=0.002):
+        mod = {
+            "total_rounds": 40,
+            "block_rounds": 40,
+            "total_online_gb_1p": 0.12,
+            "online_bytes_1p": 1e7,
+            "total_key_gb_1p_l128": 2.4,
+            "key_bytes_1p_l128": 2e8,
+            "total_time_s": 12.0,
+            "block_time_s": 1.0,
+            "mae": nmae,
+            "nmae": nmae,
+            "n_layers": 12,
+        }
+        full = dict(mod, mae=full_nmae, nmae=full_nmae)
+        return {
+            "_env": {"prg": {"prng_effective": "aes128"}},
+            "primitives": {},
+            "sublayers": {},
+            "models": {"bert_base": mod, "bert_base_full": full},
+        }
+
+    d = {
+        "_env": {"prg": {"prng_effective": "aes128"}},
+        "spline": _mk_var(0.0012),
+        "step": _mk_var(0.0020),
+        "sigma": _mk_var(0.0080),
+        "curl": _mk_var(2.5e5, full_nmae=float("inf")),
+        "crypten": _mk_var(float("nan"), full_nmae=float("inf")),
+    }
+    md_out = mt.fss_tables(d)
+    assert "Block NMAE" in md_out
+    assert "2.5e5" in md_out and "div." in md_out
+    fss_tex = mt.CHECK_OUTPUTS[str(tables_dir / "fss_bert_base.tex")]
+    assert r"\textbf{Block NMAE}" in fss_tex
+    assert r"\textbf{div.}" in fss_tex
+    assert r"\text{div.}" not in fss_tex
+    assert r"\textbf{2.5e5}" in fss_tex
+    assert r"\textbf{$" not in fss_tex
+    assert mt._fmt_err_tex(1.5, math_sci=True, bold_fail=True) == (
+        r"$\boldsymbol{1.50\text{e}0}$"
+    )
+    assert mt._fmt_err_macro(2.5e5, is_nmae=True) == "2.5e5"
+    assert r"\ensuremath{" in mt.MACROS["StepVsCurlMaeX"]
+
+    assert (
+        tf._fmt_factor_cell(
+            {
+                "Impl": {"mae": float("inf")},
+                "Prot": {"mae": 2.0},
+                "Tot": {"mae": float("inf")},
+            },
+            "mae",
+        )
+        == r"div. / 2.0$\times$ (\textbf{div.})"
+    )
+    assert tf._fmt_factor_cell(
+        {"Impl": {"mae": 1.5e5}, "Tot": {"mae": 1.5e5}}, "mae"
+    ) == (r"$\boldsymbol{1.50\text{e}5\times}$")
+
+    all_div = {
+        "_env": {"prg": {"prng_effective": "aes128"}},
+        "spline": _mk_var(float("inf")),
+        "step": _mk_var(float("nan")),
+    }
+    assert "div." in mt.fss_tables(all_div)
+
+    mt.fss_ablation_table(d)
+    ab_tex = mt.CHECK_OUTPUTS[str(tables_dir / "fss_ablation.tex")]
+    assert r"\textbf{1L NMAE} & \textbf{12L NMAE}" in ab_tex
+    assert r"\textbf{div.}" in ab_tex
+    assert r"\text{div.}" not in ab_tex
+
+    mod_doc = {
+        "_env": {"prg": {"prng_effective": "aes128"}},
+        "spline": {
+            "_env": {"prg": {"prng_effective": "aes128"}},
+            "models": {
+                "gemma3_270m": {
+                    "block_time_s": 1.5,
+                    "mae": 0.002,
+                    "nmae": 0.0012,
+                }
+            },
+        },
+        "curl": {
+            "_env": {"prg": {"prng_effective": "aes128"}},
+            "models": {
+                "gemma3_270m": {
+                    "block_time_s": 1.2,
+                    "mae": float("inf"),
+                    "nmae": float("inf"),
+                }
+            },
+        },
+    }
+    monkeypatch.setattr(
+        mt,
+        "load",
+        lambda name: mod_doc if name == "fss_modern_cpu.json" else None,
+    )
+    md_mod = mt.modern_tables()
+    assert "0.0012" in md_mod and "div." in md_mod
+    mod_tex = mt.CHECK_OUTPUTS[str(tables_dir / "modern.tex")]
+    assert r"\textbf{div.}" in mod_tex
+    assert mt.MACROS["ModernGemmaThreeTwoSevenZeroMCurlMae"] == "div."
+
+    def _base_mod(nmae):
+        return {
+            "total_rounds": 40,
+            "total_online_gb_1p": 0.12,
+            "total_key_gb_1p": 1.8,
+            "total_time_s": 2.5,
+            "mae": nmae,
+            "nmae": nmae,
+        }
+
+    base_sigma_cpu = {
+        "variants": {
+            "sigma_official_cpu": {"models": {"bert_base": _base_mod(0.01)}}
+        }
+    }
+    base_prix_doc = {
+        "sigma": {"models": {"bert_base": _base_mod(float("inf"))}},
+        "fusefss": {"models": {"bert_base": _base_mod(0.02)}},
+    }
+    base_tex, base_macros = tf.fss_baseline_rows(
+        base_prix_doc, base_sigma_cpu, {}, include_spline=False
+    )
+    assert "block NMAE" in base_tex and "div." in base_tex
+    assert base_macros["BaseOfficialSigmaBertMae"] == "0.01"
+
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in pp.PRESETS}
+    cap = pp._draw_pareto_panel(
+        ax,
+        ["curl"],
+        {"curl": [(0.0, 2.0, 120.0), (1.0, 4.0, 0.02)]},
+        style,
+        y_cap=5.0,
+    )
+    assert cap is True and len(ax.texts) == 1
+    assert ax.texts[0].get_text() == "Curl (120)"
+    assert tuple(ax.texts[0].xy) == (2.0, 5.0)
+    plt.close(fig)
+
+    monkeypatch.setattr(pp, "FIGS", str(figs_dir))
+    pareto_d = {
+        "spline@0": _mk_var(0.0015),
+        "spline@1": _mk_var(0.0010),
+        "curl@0": _mk_var(1.2),
+        "curl@1": _mk_var(120.0),
+    }
+    monkeypatch.setattr(
+        pp,
+        "load_json",
+        lambda name: (
+            pareto_d
+            if name == "fss_pareto_cpu.json"
+            else (d if name == "fss_modes_cpu.json" else None)
+        ),
+    )
+    assert pp.plot_fig_tradeoff() is True
+    assert pp.plot_fig_pareto() is True
+    assert (figs_dir / "fig_tradeoff.pdf").exists()
+    assert (figs_dir / "fig_pareto.pdf").exists()

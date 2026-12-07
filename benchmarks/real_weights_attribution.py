@@ -89,7 +89,6 @@ CASES = {
         "silu with tails": {"functions.silu.method": "spline_lut"}
     },
     # Gemma 2's attention-logit soft-capping cap * tanh(x / cap).
-    ("gemma2_2b", "sigma"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
     ("gemma2_2b", "fusefss"): {"tail-safe sigmoid/tanh spline": TANH_SPLINE},
     ("qwen3_06b", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},
     ("vit_b16", "curl"): {"range-extended LayerNorm": EXT_LN_CURL},

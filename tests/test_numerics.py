@@ -245,6 +245,14 @@ class TestPresetConfigs(unittest.TestCase):
         self.assertEqual(
             (cfg.encoder.precision_bits, cfg.mpc.fss_bits), (16, 64)
         )
+        self.assertEqual(
+            (
+                cfg.functions.sigmoid_tanh.haar_size_bits,
+                cfg.functions.sigmoid_tanh.sigmoid_lut_max_bits,
+                cfg.functions.sigmoid_tanh.tanh_lut_max_bits,
+            ),
+            (14, 4, 3),
+        )
         _, cfg = _load("wave")
         self.assertEqual(cfg.encoder.truncation, "sigma_ars")
         self.assertEqual(

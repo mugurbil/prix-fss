@@ -527,12 +527,12 @@ class TestRegressions(unittest.TestCase):
             np.testing.assert_allclose(
                 res["sigmoid"], sig_ref, atol=atol, err_msg=f"{mode}:sigmoid"
             )
-            # sigma: SIGMA-faithful left-sampled 0th-order tables: the error is
-            # up to slope * bin width (~0.10 tanh, ~0.11 erf), not bin-mean err.
-            zeroth_atol = 0.12 if mode == "sigma" else atol
+            # sigma: SIGMA-faithful left-sampled 0th-order tables (tanh uses
+            # SIGMA's 14-bit LUT, while erf stays 8-bit with error up to ~0.11).
             np.testing.assert_allclose(
-                res["tanh"], tanh_ref, atol=zeroth_atol, err_msg=f"{mode}:tanh"
+                res["tanh"], tanh_ref, atol=atol, err_msg=f"{mode}:tanh"
             )
+            zeroth_atol = 0.12 if mode == "sigma" else atol
             np.testing.assert_allclose(
                 res["erf"], erf_ref, atol=zeroth_atol, err_msg=f"{mode}:erf"
             )

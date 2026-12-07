@@ -62,7 +62,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
 sys.path.insert(0, HERE)
 
+import model_registry as _reg  # noqa: E402
+
 import prix  # noqa: E402
+import prix.nn as nn  # noqa: E402
 
 MODES = {  # key: (preset, overrides)
     "spline": ("spline", {}),
@@ -89,35 +92,73 @@ NETS = (
 SECURE = {"mpc.prng": "auto", "mpc.fss_prg": "auto"}
 
 
-def _block(d, h, ffn):
+def _load_dealer_workload(model):
+    """Build block and return real checkpoint or seeded workload + CPU ref."""
     from benchmark_fss_modes import TransformerBlock
+    import jax
 
-    return TransformerBlock(d, h, ffn)
-
-
-def _trace_step(model):
-    d, h, ffn, L = MODELS[model]
-    np.random.seed(123)
-    blk = _block(d, h, ffn)
-    blk.make_private(src=0)
-    blk.eval()
-    return blk(
-        prix.array(np.zeros((1, L, d), dtype=np.float32), src=1)
-    ).reconstruct()
-
-
-def _party(model, n):
-    import prix.dealer as dealer
+    from prix.models.gpt import GPTBlock
 
     d, h, ffn, L = MODELS[model]
     np.random.seed(123)
-    blk = _block(d, h, ffn)
+    if model.startswith("gpt2"):
+        blk = GPTBlock(d, h, approximate_gelu=True)
+    else:
+        eps = 1e-12 if model.startswith("bert") else 1e-5
+        blk = TransformerBlock(d, h, ffn, eps=eps)
+    if _reg.has_benchmark_checkpoint(model):
+        ckpt = _reg.load_benchmark_checkpoint(model)
+        _reg.apply_checkpoint_weights(blk, ckpt)
+        x_np = np.asarray(ckpt["x"], dtype=np.float32)
+        x_cal = np.asarray(ckpt["x_cal"], dtype=np.float32)
+        y_ref = np.asarray(ckpt["y_ref"], dtype=np.float64)
+        with jax.default_device(jax.devices("cpu")[0]):
+            plain = np.asarray(blk(x_np), dtype=np.float64)
+        rel = float(
+            np.abs(plain - y_ref).max() / max(float(np.abs(y_ref).max()), 1e-12)
+        )
+        assert rel < 2e-5, (
+            f"{model} dealer plaintext relative parity drift {rel:.3e} >= 2e-5"
+        )
+        return blk, x_np, x_cal, plain, dict(ckpt["meta"])
     x_np = (
         np.random.default_rng(0)
         .normal(0.0, 0.5, size=(1, L, d))
         .astype(np.float32)
     )
-    ref = np.asarray(blk(x_np), dtype=np.float64)
+    with jax.default_device(jax.devices("cpu")[0]):
+        ref = np.asarray(blk(x_np), dtype=np.float64)
+    return blk, x_np, None, ref, None
+
+
+def _trace_step(model):
+    import jax
+
+    blk, x_np, x_cal, _, _ = _load_dealer_workload(model)
+    if x_cal is not None:
+        with jax.default_device(jax.devices("cpu")[0]):
+            nn.calibrate_norm_prescale(blk, x_cal)
+    blk.make_private(src=0)
+    blk.eval()
+    return blk(
+        prix.array(np.zeros_like(x_np, dtype=np.float32), src=1)
+    ).reconstruct()
+
+
+def _party(model, n):
+    import jax
+
+    import prix.dealer as dealer
+
+    blk, x_np, x_cal, ref, ckpt_meta = _load_dealer_workload(model)
+    prescale = {}
+    if x_cal is not None:
+        with jax.default_device(jax.devices("cpu")[0]):
+            prescale = {
+                k: int(v[1])
+                for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
+                if v[1] > 0
+            }
     blk.make_private(src=0)
     blk.eval()
     c = prix.comm.get()
@@ -161,14 +202,22 @@ def _party(model, n):
     rows = rows[1:]
     med = {k: float(np.median([r[k] for r in rows])) for k in rows[0]}
     meta = pre.meta
+    diff = np.abs(y - ref)
+    mae = float(diff.mean())
+    ref_mean = float(np.abs(ref).mean())
     med.update(
         setup_mb_1p=setup.nbytes / 1e6,
         setup_recv_s=t_setup,
         bind_s=t_bind,
         key_mb_1p=meta["key_bytes_1p"] / 1e6,
         key_mb_1p_l128=meta["key_bytes_1p_l128"] / 1e6,
-        mae=float(np.abs(y - ref).mean()),
+        mae=mae,
+        nmae=mae / ref_mean if ref_mean > 0.0 else mae,
     )
+    if ckpt_meta is not None:
+        med["checkpoint"] = ckpt_meta["repo"]
+        med["checkpoint_layer"] = int(ckpt_meta["layer_start"])
+        med["prescale"] = prescale
     # Inside the party: the config / PRG that actually ran.
     import provenance
 
@@ -261,6 +310,7 @@ def main():
         a.models.split(","),
         a.net.split(","),
     )
+    _reg.ensure_benchmark_checkpoints(models)
     for mode in modes:
         for model in models:
             key = f"{mode}/{model}"
@@ -278,7 +328,7 @@ def main():
                 f"(key {r['key_mb_1p_l128']:7.1f} MB) | "
                 f"recv {r['recv_s']:6.2f} s | "
                 f"online {r['online_s']:6.2f} s, {r['rounds']} rds | "
-                f"MAE {r['mae']:.1e}",
+                f"NMAE {r['nmae']:.2e} (MAE {r['mae']:.1e})",
                 flush=True,
             )
     try:

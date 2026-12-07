@@ -23,8 +23,8 @@ Figures produced (paper/figures/):
 - fig_prix_tradeoff.pdf: 9-preset counterpart (without SplineX) for PriX
 - fig_tradeoff_prob.pdf: block error vs rounds, key size, and online link
   latency under cutoff-revealing TruncPr (*_prob) on BERT-base
-- fig_pareto.pdf: 10-preset (incl. SplineX) resolution sweeps on synthetic
-  BERT-base vs real checkpoint (Qwen3-0.6B layer 6)
+- fig_pareto.pdf: 10-preset (incl. SplineX) resolution sweeps on real
+  checkpoints (BERT-base layer 6 vs Qwen3-0.6B layer 6)
 - fig_trunc_prob.pdf: standard vs cutoff-revealing TruncPr (*_prob) dumbbell
   comparison (key size, rounds, online LAN/WAN latency) on BERT-base
 - fig_prix_trunc_prob.pdf: 9-preset counterpart (without SplineX) for PriX
@@ -34,6 +34,7 @@ Figures produced (paper/figures/):
 
 import glob
 import json
+import math
 import os
 import sys
 
@@ -1062,25 +1063,61 @@ def _load_net_pair(pts, dev_tag):
     return docs if n_ok >= 3 else None
 
 
+def _fmt_nmae_cap(val):
+    """Short annotation tag for capped/divergent error points in plots."""
+    v = float(val)
+    if not math.isfinite(v) or v >= 1e9:
+        return "div."
+    if v >= 1e4:
+        return f"{v:.0e}".replace("e+0", "e").replace("e+", "e")
+    if v >= 100.0:
+        return f"{v:.0f}"
+    return f"{v:.1f}"
+
+
 def _draw_tradeoff_scatter(
     ax, pts, x_fn, label_offsets, xticks_cand, xlabel, title=None
 ):
-    """Draw a log-log Block MAE vs cost scatter panel."""
+    """Draw a log-log Block error (NMAE when available, else MAE) scatter."""
+    use_nmae = bool(pts) and all(
+        m.get("nmae") is not None for _, _, _, _, m in pts
+    )
+    err_key = "nmae" if use_nmae else "mae"
+    y_cap = 5.0 if use_nmae else None
     valid = []
     for k, lab, col, mk, m in pts:
         xv = x_fn(m)
-        if not xv or xv <= 0:
+        ev = m.get(err_key)
+        if not xv or xv <= 0 or ev is None:
             continue
-        valid.append((k, lab, col, mk, float(xv), float(m["mae"])))
+        raw_y = float(ev)
+        if not math.isfinite(raw_y) and not use_nmae:
+            continue
+        capped = y_cap is not None and (
+            not math.isfinite(raw_y) or raw_y > y_cap
+        )
+        plot_y = y_cap if capped else raw_y
+        if plot_y <= 0:
+            continue
+        valid.append((k, lab, col, mk, float(xv), raw_y, plot_y, capped))
     if not valid:
         return
-    for k, lab, col, mk, rx, ry in valid:
+    capped_items = sorted(
+        (v for v in valid if v[7]),
+        key=lambda v: v[4],
+    )
+    cap_tier_offsets = [(-6, 7), (-20, 15), (-4, -13), (-24, 23)]
+    cap_offsets = {
+        v[0]: cap_tier_offsets[i % len(cap_tier_offsets)]
+        for i, v in enumerate(capped_items)
+    }
+    for k, lab, col, mk, rx, raw_y, py, capped in valid:
         is_spline = k in ("spline", "spline_prob")
         is_wave = k in ("wave", "wave_prob")
         sz = 64 if mk == "*" else 44
         ax.scatter(
             rx,
-            ry,
+            py,
             s=sz,
             color=col,
             marker=mk,
@@ -1088,24 +1125,46 @@ def _draw_tradeoff_scatter(
             linewidth=0.3 if mk == "*" else 0.8,
             zorder=4 if is_spline else 3,
         )
-        dx, dy = label_offsets.get(k, (5, 3))
+        if capped:
+            dx, dy = cap_offsets[k]
+            ann_txt = f"{lab} ({_fmt_nmae_cap(raw_y)})"
+        else:
+            dx, dy = label_offsets.get(k, (5, 3))
+            ann_txt = lab
         ax.annotate(
-            lab,
-            (rx, ry),
+            ann_txt,
+            (rx, py),
             xytext=(dx, dy),
             textcoords="offset points",
-            fontsize=6.8,
+            fontsize=6.5 if capped else 6.8,
             fontweight="bold" if is_spline else "normal",
             color=col if not is_wave else "#9c6800",
         )
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ymin = min(v[5] for v in valid) * 0.52
-    ymax = max(v[5] for v in valid) * 1.6
+    ymin = min(v[6] for v in valid) * 0.52
+    ymax = max(v[6] for v in valid) * (3.4 if capped_items else 1.6)
+    if use_nmae:
+        ymin = min(ymin, 1.5e-4)
+        ymax = max(ymax, 0.15)
+        ax.axhspan(0.05, ymax, color="#fdf0f0", zorder=0)
+        ax.axhline(
+            0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
+        )
+        ax.text(
+            0.98,
+            0.056,
+            "0.05 (fail)",
+            transform=ax.get_yaxis_transform(),
+            ha="right",
+            va="bottom",
+            fontsize=6.3,
+            color="#c0392b",
+        )
     ax.set_ylim(ymin, ymax)
     x_min = min(v[4] for v in valid)
     x_max = max(v[4] for v in valid)
-    ax.set_xlim(x_min * 0.76, x_max * 1.38)
+    ax.set_xlim(x_min * 0.76, x_max * 1.48 if capped_items else x_max * 1.38)
     xticks = [t for t in xticks_cand if 0.8 * x_min <= t <= 1.25 * x_max]
     if len(xticks) >= 2:
         ax.set_xticks(xticks)
@@ -1115,7 +1174,7 @@ def _draw_tradeoff_scatter(
     ax.minorticks_off()
     ax.tick_params(axis="y", labelsize=7.4)
     ax.set_xlabel(xlabel, fontsize=8.2)
-    ax.set_ylabel("Block MAE", fontsize=8.2)
+    ax.set_ylabel("Block NMAE" if use_nmae else "Block MAE", fontsize=8.2)
     if title:
         ax.set_title(title, fontsize=8.5, fontweight="bold")
     _style(ax)
@@ -1227,22 +1286,24 @@ def _plot_tradeoff_presets(
     rounds_offsets=None,
     key_offsets=None,
 ):
-    """Block MAE vs rounds / key size and online LAN/WAN time on BERT-base."""
+    """Block NMAE/MAE vs rounds, key size, and LAN/WAN latency on BERT-base."""
     d = load_json(source_json)
     if not d:
         return False
-    # Every coordinate is per block: rounds and MAE of the same run.
+    # Every coordinate is per block: rounds and error of the same run.
     # A preset missing either is left out rather than drawn at a default.
-    need = ("block_rounds", "mae")
     tag = os.path.splitext(filename)[0]
     pts = []
     for k, lab, col, mk, _ in presets:
         m = d.get(k, {}).get("models", {}).get("bert_base")
-        if m and all(m.get(f) for f in need):
+        if (
+            m
+            and m.get("block_rounds")
+            and (m.get("nmae") is not None or m.get("mae") is not None)
+        ):
             pts.append((k, lab, col, mk, m))
         elif m:
-            missing = [f for f in need if not m.get(f)]
-            print(f"{tag}: skipping {k} (missing {missing})")
+            print(f"{tag}: skipping {k} (missing block_rounds or mae/nmae)")
     if not pts:
         return False
 
@@ -1490,53 +1551,83 @@ def _load_pareto_backend(pareto_name, modes_name, hw_label):
     if not d:
         return None
     style_keys = {k for k, *_ in PRESETS}
-    curves = {}
-    online_flags = []
+    modes_d = load_json(modes_name) if modes_name else None
+    raw_items = []
     for name, entry in d.items():
         if name.startswith("_") or not isinstance(entry, dict):
             continue
         m = entry.get("models", {}).get("bert_base")
-        if not m or not all(m.get(f) for f in ("block_time_s", "mae")):
+        if not m or not m.get("block_time_s"):
             continue
         preset, lvl = variants_sweep.sweep_level(name)
         if preset not in style_keys:
             continue
+        raw_items.append((preset, lvl, m, entry.get("_env") or {}))
+    if not raw_items:
+        return None
+    fixed_items = []
+    if modes_d:
+        seen_presets = {p for p, _, _, _ in raw_items}
+        for preset in PARETO_FIXED:
+            if preset in seen_presets:
+                continue
+            m = (modes_d.get(preset) or {}).get("models", {}).get("bert_base")
+            if m and m.get("block_time_s"):
+                fixed_items.append((preset, 0.0, m, {}))
+    all_ms = [it[2] for it in raw_items + fixed_items]
+    use_nmae = all(m.get("nmae") is not None for m in all_ms)
+    err_key = "nmae" if use_nmae else "mae"
+
+    curves = {}
+    online_flags = []
+    for preset, lvl, m, env in raw_items + fixed_items:
+        ev = m.get(err_key)
+        if ev is None:
+            continue
+        fev = float(ev)
+        if not math.isfinite(fev) and not use_nmae:
+            continue
         curves.setdefault(preset, []).append(
-            (lvl, float(m["block_time_s"]), float(m["mae"]))
+            (lvl, float(m["block_time_s"]), fev)
         )
-        env = entry.get("_env") or {}
         if "online_only" in env:
             online_flags.append(bool(env["online_only"]))
     if not any(len(v) >= 2 for v in curves.values()):
         return None
-    modes_d = load_json(modes_name) if modes_name else None
-    if modes_d:
-        for preset in PARETO_FIXED:
-            if preset in curves:
-                continue
-            m = (modes_d.get(preset) or {}).get("models", {}).get("bert_base")
-            if m and all(m.get(f) for f in ("block_time_s", "mae")):
-                curves[preset] = [
-                    (0.0, float(m["block_time_s"]), float(m["mae"]))
-                ]
     is_online = bool(online_flags) and all(online_flags)
     xlbl = (
         f"{hw_label} online time per block (s)"
         if is_online
         else f"{hw_label} time per block (s)"
     )
-    return (hw_label, xlbl, curves)
+    return (hw_label, xlbl, curves, use_nmae)
 
 
-def _draw_pareto_panel(ax, keys, curves, style):
+def _draw_pareto_panel(ax, keys, curves, style, y_cap=None):
     """Plot swept curves and fixed-preset markers on one Pareto subplot."""
+    capped_pts = []
     for k in keys:
         pts = sorted(curves.get(k, []))
         if not pts:
             continue
         lab, col, mk, ls = style[k]
         xs = [p[1] for p in pts]
-        ys = [p[2] for p in pts]
+        raw_ys = [float(p[2]) for p in pts]
+        if y_cap is not None:
+            ys = [
+                y_cap if (not math.isfinite(y) or y > y_cap) else y
+                for y in raw_ys
+            ]
+            capped_idxs = [
+                i
+                for i, y in enumerate(raw_ys)
+                if not math.isfinite(y) or y > y_cap
+            ]
+            if capped_idxs:
+                ci = capped_idxs[-1]
+                capped_pts.append((k, lab, col, xs[ci], raw_ys[ci]))
+        else:
+            ys = raw_ys
         if len(pts) >= 2:
             ax.plot(
                 xs,
@@ -1554,9 +1645,12 @@ def _draw_pareto_panel(ax, keys, curves, style):
             )
             base = [p for p in pts if p[0] == 0.0]
             if base:
+                by = float(base[0][2])
+                if y_cap is not None:
+                    by = y_cap if (not math.isfinite(by) or by > y_cap) else by
                 ax.plot(
                     [base[0][1]],
-                    [base[0][2]],
+                    [by],
                     marker=mk,
                     ms=7.5,
                     color=col,
@@ -1577,6 +1671,19 @@ def _draw_pareto_panel(ax, keys, curves, style):
                 linestyle="none",
                 label=lab,
                 zorder=4,
+            )
+    if capped_pts:
+        capped_pts.sort(key=lambda it: it[3])
+        tiers = [(-6, 5), (-18, 12), (-4, -11), (-20, 19)]
+        for i, (_k, lab, col, cx, raw_y) in enumerate(capped_pts):
+            dx, dy = tiers[i % len(tiers)]
+            ax.annotate(
+                f"{lab} ({_fmt_nmae_cap(raw_y)})",
+                (cx, y_cap),
+                xytext=(dx, dy),
+                textcoords="offset points",
+                fontsize=6.0,
+                color=col,
             )
     ax.set_xscale("log")
     ax.set_yscale("log")
@@ -1599,6 +1706,7 @@ def _draw_pareto_panel(ax, keys, curves, style):
     ax.grid(True, which="minor", color="#ebebeb", linewidth=0.45)
     ax.set_axisbelow(True)
     ax.tick_params(labelsize=7)
+    return bool(capped_pts)
 
 
 def _load_cpu_tpu_pairs(keys):
@@ -1751,7 +1859,7 @@ def plot_fig_pareto():
     """Combined 10-preset Pareto sweeps (incl. SplineX): BERT-base vs Qwen3.
 
     When real-checkpoint sweep data (`real_weights_pareto_cpu.json`) exists,
-    pairs synthetic BERT-base resolution sweeps with Qwen3-0.6B layer-6 sweeps.
+    pairs BERT-base layer-6 sweeps with Qwen3-0.6B layer-6 sweeps.
     Otherwise renders side-by-side CPU and GPU BERT-base sweeps (or a single
     CPU panel if GPU sweep results are absent).
     """
@@ -1766,25 +1874,63 @@ def plot_fig_pareto():
     style = {k: (lab, col, mk, ls) for k, lab, col, mk, ls in PRESETS}
     all_keys = PARETO_FSS + PARETO_NONFSS
 
+    def _add_fail_band(ax, any_capped):
+        ylo, yhi = ax.get_ylim()
+        yhi = max(yhi, 14.0 if any_capped else 0.9)
+        ax.set_ylim(min(ylo, 1.5e-4), yhi)
+        ax.axhspan(0.05, yhi, color="#fdf0f0", zorder=0)
+        ax.axhline(
+            0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
+        )
+        ax.text(
+            0.98,
+            0.056,
+            "0.05 (fail)",
+            transform=ax.get_yaxis_transform(),
+            ha="right",
+            va="bottom",
+            fontsize=6.5,
+            color="#c0392b",
+        )
+
     rw_curves = _load_real_weights_pareto()
     if rw_curves is not None and cpu is not None:
-        _, _, cpu_curves = cpu
+        _, _, cpu_curves, cpu_use_nmae = cpu
         fig, axes = plt.subplots(
             1, 2, figsize=(7.2, 2.85), dpi=300, squeeze=False
         )
         axes_row = axes[0]
 
-        _draw_pareto_panel(axes_row[0], all_keys, cpu_curves, style)
-        axes_row[0].set_title(
-            r"(a) Synthetic BERT-base ($N(0,1)$ inputs)",
-            fontsize=8.5,
-            fontweight="bold",
-            loc="left",
+        cap0 = _draw_pareto_panel(
+            axes_row[0],
+            all_keys,
+            cpu_curves,
+            style,
+            y_cap=5.0 if cpu_use_nmae else None,
         )
-        axes_row[0].set_xlabel("CPU time per block (s)", fontsize=8.0)
-        axes_row[0].set_ylabel("Block MAE", fontsize=8.0)
+        if cpu_use_nmae:
+            axes_row[0].set_title(
+                "(a) Real checkpoint (BERT-base, layer 6)",
+                fontsize=8.5,
+                fontweight="bold",
+                loc="left",
+            )
+            axes_row[0].set_xlabel("CPU time per block (s)", fontsize=8.0)
+            axes_row[0].set_ylabel("Layer-6 NMAE", fontsize=8.0)
+            _add_fail_band(axes_row[0], cap0)
+        else:
+            axes_row[0].set_title(
+                r"(a) Synthetic BERT-base ($N(0,1)$ inputs)",
+                fontsize=8.5,
+                fontweight="bold",
+                loc="left",
+            )
+            axes_row[0].set_xlabel("CPU time per block (s)", fontsize=8.0)
+            axes_row[0].set_ylabel("Block MAE", fontsize=8.0)
 
-        _draw_pareto_panel(axes_row[1], all_keys, rw_curves, style)
+        cap1 = _draw_pareto_panel(
+            axes_row[1], all_keys, rw_curves, style, y_cap=5.0
+        )
         axes_row[1].set_title(
             "(b) Real checkpoint (Qwen3-0.6B, layer 6)",
             fontsize=8.5,
@@ -1793,25 +1939,9 @@ def plot_fig_pareto():
         )
         axes_row[1].set_xlabel("CPU time per layer (s)", fontsize=8.0)
         axes_row[1].set_ylabel("Layer-6 NMAE", fontsize=8.0)
-        ylo, yhi = axes_row[1].get_ylim()
-        yhi = max(yhi, 0.9)
-        axes_row[1].set_ylim(min(ylo, 1.5e-4), yhi)
-        axes_row[1].axhspan(0.05, yhi, color="#fdf0f0", zorder=0)
-        axes_row[1].axhline(
-            0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
-        )
-        axes_row[1].text(
-            0.98,
-            0.056,
-            "0.05 (fail)",
-            transform=axes_row[1].get_yaxis_transform(),
-            ha="right",
-            va="bottom",
-            fontsize=6.5,
-            color="#c0392b",
-        )
+        _add_fail_band(axes_row[1], cap1)
         curl_pts = sorted(rw_curves.get("curl", []))
-        if curl_pts:
+        if curl_pts and not cap1 and curl_pts[-1][2] < 4.5:
             tx, ty = curl_pts[-1][1], curl_pts[-1][2]
             axes_row[1].annotate(
                 "Curl (16x LUT sweep):\ndomain clipped",
@@ -1860,18 +1990,26 @@ def plot_fig_pareto():
         )
         axes_row = axes[0]
         tags = ("(a)", "(b)")
-        for c, (hw_lbl, xlbl, curves) in enumerate(backends):
+        for c, (hw_lbl, xlbl, curves, u_nmae) in enumerate(backends):
             ax = axes_row[c]
-            _draw_pareto_panel(ax, all_keys, curves, style)
+            cap = _draw_pareto_panel(
+                ax, all_keys, curves, style, y_cap=5.0 if u_nmae else None
+            )
             ax.set_title(
-                f"{tags[c]} Resolution sweeps ({hw_lbl})",
+                f"{tags[c]} Real checkpoint ({hw_lbl}, BERT-base L6)"
+                if u_nmae
+                else f"{tags[c]} Resolution sweeps ({hw_lbl})",
                 fontsize=8.5,
                 fontweight="bold",
                 loc="left",
             )
             ax.set_xlabel(xlbl, fontsize=8.0)
             if c == 0:
-                ax.set_ylabel("Block MAE", fontsize=8.0)
+                ax.set_ylabel(
+                    "Layer-6 NMAE" if u_nmae else "Block MAE", fontsize=8.0
+                )
+            if u_nmae:
+                _add_fail_band(ax, cap)
         handles, labels = axes_row[0].get_legend_handles_labels()
         fig.legend(
             handles,
@@ -1886,20 +2024,26 @@ def plot_fig_pareto():
         )
         fig.tight_layout(rect=[0, 0, 1, 0.84], w_pad=1.1)
     else:
-        hw_lbl, xlbl, curves = backends[0]
+        hw_lbl, xlbl, curves, u_nmae = backends[0]
         fig, axes = plt.subplots(
             1, 1, figsize=(4.8, 3.05), dpi=300, squeeze=False
         )
         ax0 = axes[0, 0]
-        _draw_pareto_panel(ax0, all_keys, curves, style)
+        cap = _draw_pareto_panel(
+            ax0, all_keys, curves, style, y_cap=5.0 if u_nmae else None
+        )
         ax0.set_title(
-            f"Resolution sweeps ({hw_lbl})",
+            f"Real checkpoint ({hw_lbl}, BERT-base L6)"
+            if u_nmae
+            else f"Resolution sweeps ({hw_lbl})",
             fontsize=8.5,
             fontweight="bold",
             loc="left",
         )
         ax0.set_xlabel(xlbl, fontsize=8.0)
-        ax0.set_ylabel("Block MAE", fontsize=8.0)
+        ax0.set_ylabel("Layer-6 NMAE" if u_nmae else "Block MAE", fontsize=8.0)
+        if u_nmae:
+            _add_fail_band(ax0, cap)
         handles, labels = ax0.get_legend_handles_labels()
         fig.legend(
             handles,

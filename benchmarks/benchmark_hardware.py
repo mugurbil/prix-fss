@@ -65,10 +65,60 @@ BLOCK_MODELS = {
 }
 
 
-def _block(d, h, ffn):
+def _block(d, h, ffn, eps=1e-5):
     from benchmark_fss_modes import TransformerBlock
 
-    return TransformerBlock(d, h, ffn)
+    return TransformerBlock(d, h, ffn, eps=eps)
+
+
+def _load_hardware_workload(model_name, calibrate=True):
+    """Build block, load real HF checkpoint if registered, and calibrate."""
+    import jax
+    import model_registry as _reg
+
+    from prix.models.gpt import GPTBlock
+    import prix.nn as nn
+
+    d, h, ffn, L = BLOCK_MODELS[model_name]
+    np.random.seed(123)
+    if model_name.startswith("gpt2"):
+        blk = GPTBlock(d, h, approximate_gelu=True)
+    else:
+        eps = 1e-12 if model_name.startswith("bert") else 1e-5
+        blk = _block(d, h, ffn, eps=eps)
+    if _reg.has_benchmark_checkpoint(model_name):
+        ckpt = _reg.load_benchmark_checkpoint(model_name)
+        _reg.apply_checkpoint_weights(blk, ckpt)
+        x_np = np.asarray(ckpt["x"], dtype=np.float32)
+        x_cal = np.asarray(ckpt["x_cal"], dtype=np.float32)
+        y_ref = np.asarray(ckpt["y_ref"], dtype=np.float64)
+        with jax.default_device(jax.devices("cpu")[0]):
+            ref = np.asarray(blk(x_np), dtype=np.float64)
+            rel = float(
+                np.abs(ref - y_ref).max()
+                / max(float(np.abs(y_ref).max()), 1e-12)
+            )
+            assert rel < 2e-5, (
+                f"{model_name} hardware parity drift {rel:.3e} >= 2e-5"
+            )
+            prescale = (
+                {
+                    k: int(v[1])
+                    for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
+                    if v[1] > 0
+                }
+                if calibrate
+                else {}
+            )
+        return blk, x_np, ref, dict(ckpt["meta"]), prescale
+    x_np = (
+        np.random.default_rng(0)
+        .normal(0.0, 0.5, size=(1, L, d))
+        .astype(np.float32)
+    )
+    with jax.default_device(jax.devices("cpu")[0]):
+        ref = np.asarray(blk(x_np), dtype=np.float64)
+    return blk, x_np, ref, None, {}
 
 
 def _rand_i64(rng, shape):
@@ -196,17 +246,9 @@ def _block_party(model_name, mode, repeats, online_only):
     import prix.communicator as comm
     import prix.dealer as dealer
 
-    d, h, ffn, L = BLOCK_MODELS[model_name]
-    np.random.seed(123)
-    blk = _block(d, h, ffn)
-    x_np = (
-        np.random.default_rng(0)
-        .normal(0.0, 0.5, size=(1, L, d))
-        .astype(np.float32)
+    blk, x_np, ref, ckpt_meta, prescale = _load_hardware_workload(
+        model_name, calibrate=True
     )
-    # Plaintext reference on CPU so TPU BF16 / GPU TF32 never skew MAE.
-    with jax.default_device(jax.devices("cpu")[0]):
-        ref = np.asarray(blk(x_np), dtype=np.float64)
     blk.make_private(src=0)
     blk.eval()
     x_enc = prix.array(x_np, src=1)
@@ -220,7 +262,10 @@ def _block_party(model_name, mode, repeats, online_only):
 
     # Warmup / compile pass
     y0 = _run_forward().reconstruct()
-    mae = float(np.mean(np.abs(np.asarray(y0, dtype=np.float64) - ref)))
+    diff = np.abs(np.asarray(y0, dtype=np.float64) - ref)
+    mae = float(np.mean(diff))
+    ref_mean = float(np.mean(np.abs(ref)))
+    nmae = mae / ref_mean if ref_mean > 0.0 else mae
 
     times = []
     rounds = 0
@@ -257,7 +302,7 @@ def _block_party(model_name, mode, repeats, online_only):
             rounds = int(st.get("rounds", 0))
             online_bytes_1p = int(st.get("bytes", 0))
 
-    return {
+    out = {
         "model": model_name,
         "mode": mode,
         "online_only": bool(online_only),
@@ -266,22 +311,21 @@ def _block_party(model_name, mode, repeats, online_only):
         "rounds": rounds,
         "online_bytes_1p": online_bytes_1p,
         "mae": mae,
+        "nmae": nmae,
         "_env": _prov.variant_env(),
     }
+    if ckpt_meta is not None:
+        out["checkpoint"] = ckpt_meta["repo"]
+        out["checkpoint_layer"] = int(ckpt_meta["layer_start"])
+        out["prescale"] = prescale
+    return out
 
 
 def _compile_party(model_name):
     """Single-session 2PC worker used to time cold vs cached XLA runs."""
     import prix
 
-    d, h, ffn, L = BLOCK_MODELS[model_name]
-    np.random.seed(123)
-    blk = _block(d, h, ffn)
-    x_np = (
-        np.random.default_rng(0)
-        .normal(0.0, 0.5, size=(1, L, d))
-        .astype(np.float32)
-    )
+    blk, x_np, _, _, _ = _load_hardware_workload(model_name, calibrate=True)
     blk.make_private(src=0)
     blk.eval()
     x_enc = prix.array(x_np, src=1)
@@ -390,6 +434,9 @@ def run_hardware(args):
     _prov.use_simulated_dealer(True)
     prg_ov = _prg_overrides(args)
     model = "tiny" if args.smoke else args.model
+    import model_registry as _reg
+
+    _reg.ensure_benchmark_checkpoints([model])
     dev = None if args.device == "auto" else args.device
 
     block_res = _run_with_mode_and_prg(
@@ -408,7 +455,8 @@ def run_hardware(args):
         "_meta": {
             "bench": "hardware",
             "device": args.device,
-            "label": args.label or args.device,
+            "label": args.label
+            or ("CPU" if args.device == "cpu" else args.device),
             "matmul_impl": impl,
             "all_bit_exact": all_exact,
         },
@@ -450,6 +498,9 @@ def run_compile(args):
         if args.smoke
         else [m.strip() for m in args.compile_modes.split(",") if m.strip()]
     )
+    import model_registry as _reg
+
+    _reg.ensure_benchmark_checkpoints(models)
     runs = {}
     env0 = None
 
@@ -507,7 +558,8 @@ def run_compile(args):
         "_meta": {
             "bench": "compile",
             "device": args.device,
-            "label": args.label or args.device,
+            "label": args.label
+            or ("CPU" if args.device == "cpu" else args.device),
         },
         "runs": runs,
         "_env": env0 or _prov.host_info(),

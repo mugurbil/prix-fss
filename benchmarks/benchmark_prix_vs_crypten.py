@@ -96,6 +96,11 @@ _LLM_LABELS = (
     "Llama (1-Block, d=768, seq=16)",
     "ModernBert (1-Block, seq=16)",
 )
+_LLM_CHECKPOINTS = {
+    "BertTiny (2-Block, seq=16)": "bert_tiny_16",
+    "BertBase (1-Block, seq=16)": "bert_base_16",
+    "GPT2 (1-Block, seq=16)": "gpt2_16",
+}
 SHAFT_BASELINE_LABEL = (
     "SHAFT baseline runs against official upstream andeskyl/SHAFT repository "
     "(NDSS 2025); TFP simulated dealer"
@@ -782,6 +787,7 @@ def _llm_specs(is_prix=True):
         from prix.models.modern_bert import ModernBertModel
 
         llama_head_kw = {"n_heads": 12}
+        gpt_kw = {"approximate_gelu": True}
     else:
         from examples.llms.models.bert import BertModel
         from examples.llms.models.bert import BertTiny
@@ -790,6 +796,7 @@ def _llm_specs(is_prix=True):
         from examples.llms.models.modern_bert import ModernBertModel
 
         llama_head_kw = {"head_dim": 12}
+        gpt_kw = {}
 
     specs = [
         (
@@ -818,6 +825,7 @@ def _llm_specs(is_prix=True):
                 vocab_size=50257,
                 seq_len=16,
                 full=False,
+                **gpt_kw,
             ),
             (1, 16, 768),
         ),
@@ -1031,11 +1039,31 @@ def _run_workload(
             for label, builder, shape in llm_specs:
                 raw_m = builder().to(a["device"])
                 raw_m.eval()
-                x_np = (
-                    np.random.RandomState(123)
-                    .uniform(-1.0, 1.0, size=shape)
-                    .astype(np.float32)
-                )
+                ckpt = None
+                ckpt_meta = None
+                if label in _LLM_CHECKPOINTS:
+                    bench_dir = os.path.dirname(os.path.abspath(__file__))
+                    prix_root = a.get("prix_root") or os.path.dirname(bench_dir)
+                    for p in (prix_root, bench_dir):
+                        if p not in sys.path:
+                            sys.path.insert(0, p)
+                    import model_registry as _reg
+
+                    ckpt = _reg.load_benchmark_checkpoint(
+                        _LLM_CHECKPOINTS[label]
+                    )
+                    ckpt_meta = dict(ckpt["meta"])
+                    if fw.startswith("prix"):
+                        _reg.apply_checkpoint_weights(raw_m, ckpt)
+                    else:
+                        _reg.apply_checkpoint_weights_pytorch(raw_m, ckpt)
+                    x_np = np.asarray(ckpt["x"], dtype=np.float32)
+                else:
+                    x_np = (
+                        np.random.RandomState(123)
+                        .uniform(-1.0, 1.0, size=shape)
+                        .astype(np.float32)
+                    )
                 ref_np, ref_err = None, None
                 try:
                     if fw.startswith("prix"):
@@ -1047,6 +1075,8 @@ def _run_workload(
                             jax.block_until_ready(ref_x)
                             ref_np = np.asarray(ref_x, dtype=np.float64)
                             del ref_x
+                    elif ckpt is not None and not hasattr(raw_m, "encoder"):
+                        ref_np = np.asarray(ckpt["y_ref"], dtype=np.float64)
                     else:
                         import torch
 
@@ -1058,6 +1088,18 @@ def _run_workload(
                                 ref_x.detach().cpu().numpy().astype(np.float64)
                             )
                             del ref_x
+                    if ckpt is not None and (
+                        fw.startswith("prix") or hasattr(raw_m, "encoder")
+                    ):
+                        y_ref_64 = np.asarray(ckpt["y_ref"], dtype=np.float64)
+                        rel = float(
+                            np.abs(ref_np - y_ref_64).max()
+                            / max(float(np.abs(y_ref_64).max()), 1e-12)
+                        )
+                        assert rel < 2e-5, (
+                            f"{label} plaintext relative parity drift "
+                            f"{rel:.3e} >= 2e-5"
+                        )
                 except Exception as e:
                     ref_err = f"plaintext reference failed: {e!r}"
                     if rank == 0:
@@ -1078,10 +1120,30 @@ def _run_workload(
                         val_np = _reveal_np(last_out)
                         if rank == 0:
                             err = np.abs(val_np.astype(np.float64) - ref_np)
-                            out["accuracy"]["llm"][label] = {
-                                "mae": float(np.mean(err)),
+                            mae = float(np.mean(err))
+                            ref_mean = float(np.mean(np.abs(ref_np)))
+                            acc_rec = {
+                                "mae": mae,
+                                "nmae": (
+                                    mae / ref_mean if ref_mean > 0.0 else mae
+                                ),
                                 "max_abs_err": float(np.max(err)),
                             }
+                            if ckpt_meta is not None:
+                                acc_rec["checkpoint"] = ckpt_meta["repo"]
+                                acc_rec["checkpoint_layer"] = int(
+                                    ckpt_meta["layer_start"]
+                                )
+                                if (
+                                    int(ckpt_meta["layer_end"])
+                                    - int(ckpt_meta["layer_start"])
+                                    > 1
+                                ):
+                                    acc_rec["checkpoint_layers"] = [
+                                        int(ckpt_meta["layer_start"]),
+                                        int(ckpt_meta["layer_end"]),
+                                    ]
+                            out["accuracy"]["llm"][label] = acc_rec
                     except Exception as e:
                         if rank == 0:
                             out["accuracy"]["llm"][label] = {"error": str(e)}
@@ -2082,6 +2144,38 @@ if __name__ == "__main__":
             elif len(entry.get("llm", {})) != N_LLM_SPECS:
                 return False
         return True
+
+    if args.framework != "report" and args.llm_repeats > 0:
+        idxs = (
+            list(range(N_LLM_SPECS))
+            if llm_indices is None
+            else list(llm_indices)
+        )
+        ckpts = [
+            _LLM_CHECKPOINTS[_LLM_LABELS[i]]
+            for i in idxs
+            if _LLM_LABELS[i] in _LLM_CHECKPOINTS
+        ]
+        if ckpts:
+            bench_dir = os.path.dirname(os.path.abspath(__file__))
+            env = os.environ.copy()
+            env.setdefault("JAX_PLATFORMS", "cpu")
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import sys; "
+                        f"sys.path.insert(0, {args.prix_root!r}); "
+                        f"sys.path.insert(0, {bench_dir!r}); "
+                        "import model_registry as mr; "
+                        "mr.ensure_benchmark_checkpoints(sys.argv[1:])"
+                    ),
+                    *ckpts,
+                ],
+                check=True,
+                env=env,
+            )
 
     if args.framework == "rotate":
         # Controlled session: for each mode, run PriX and CrypTen back to back,

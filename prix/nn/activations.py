@@ -116,15 +116,16 @@ class ReLU(Module):
 class GELU(Module):
     """Gaussian Error Linear Unit activation."""
 
-    def __init__(self, inplace=False):
+    def __init__(self, inplace=False, approximate=False):
         super().__init__()
+        self.approximate = bool(approximate)
 
     def forward(self, x):
         """Applies GELU activation to `x`."""
         if isinstance(x, prix.Array):
             return x.gelu()
         observe_activation_input("gelu", x)
-        return jax.nn.gelu(x, approximate=False)
+        return jax.nn.gelu(x, approximate=self.approximate)
 
 
 class SiLU(Module):

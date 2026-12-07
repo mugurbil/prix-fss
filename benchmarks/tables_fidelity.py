@@ -615,10 +615,6 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu, include_spline=True):
     macros = {}
     if m_key:
         seq = 128 if m_key == "bert_base" else 16
-        lines.append(
-            f"\\multicolumn{{7}}{{@{{}}l}}{{\\textit{{12-layer BERT-base "
-            f"($L = {seq}$; 1P online MB, 1P key GB, CPU s, block MAE)}}}} \\\\"
-        )
         mod_systems = [
             ("Official SIGMA C++", sigma_v),
             (r"PriX \texttt{sigma\_paper}", prix_doc.get("sigma_paper", {})),
@@ -629,16 +625,33 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu, include_spline=True):
             mod_systems.append(
                 (r"PriX \texttt{spline}", prix_doc.get("spline", {}))
             )
+        mod_stats = [
+            (sname, (body.get("models") or {}).get(m_key))
+            for sname, body in mod_systems
+            if (body.get("models") or {}).get(m_key)
+        ]
+        use_mod_nmae = bool(mod_stats) and all(
+            st.get("nmae") is not None for _, st in mod_stats
+        )
+        err_lbl = "NMAE" if use_mod_nmae else "MAE"
+        lines.append(
+            f"\\multicolumn{{7}}{{@{{}}l}}{{\\textit{{12-layer BERT-base "
+            f"($L = {seq}$; 1P online MB, 1P key GB, CPU s, "
+            f"block {err_lbl})}}}} \\\\"
+        )
         mgroup = []
-        for sname, body in mod_systems:
-            st = (body.get("models") or {}).get(m_key)
-            if not st:
-                continue
+        for sname, st in mod_stats:
             rds = int(_ext_val(st, "total_rounds"))
             on_mb = float(_ext_val(st, "total_online_gb_1p")) * 1000.0
             key_gb = float(_ext_val(st, "total_key_gb_1p"))
             t_s = float(_ext_val(st, "total_time_s"))
-            mae = float(st["mae"])
+            err = float(st["nmae"] if use_mod_nmae else st["mae"])
+            if not math.isfinite(err) or abs(err) >= 1e9:
+                err_cell = "div."
+                err_macro = "div."
+            else:
+                err_cell = f"${texsci(err)}$"
+                err_macro = texsci(err)
             mgroup.append(
                 (
                     sname,
@@ -646,7 +659,7 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu, include_spline=True):
                     f"{on_mb:.1f} MB",
                     f"{key_gb:.2f} GB",
                     f"{t_s:.2f} s",
-                    f"${texsci(mae)}$",
+                    err_cell,
                 )
             )
             if sname == "Official SIGMA C++":
@@ -654,7 +667,7 @@ def fss_baseline_rows(prix_doc, sigma_cpu, fusefss_cpu, include_spline=True):
                 macros["BaseOfficialSigmaBertOnlineMB"] = f"{on_mb:.0f}"
                 macros["BaseOfficialSigmaBertKeyGB"] = f"{key_gb:.2f}"
                 macros["BaseOfficialSigmaBertTimeS"] = f"{t_s:.1f}"
-                macros["BaseOfficialSigmaBertMae"] = texsci(mae)
+                macros["BaseOfficialSigmaBertMae"] = err_macro
                 sig_st = sigma_prix_mods.get(m_key)
                 if sig_st:
                     sig_rds = float(_ext_val(sig_st, "total_rounds"))
@@ -745,6 +758,12 @@ def _ratio(num, den):
 def _fmt_x(val):
     if val is None:
         return "--"
+    val = float(val)
+    if not math.isfinite(val) or val >= 1e9:
+        return "div."
+    if val >= 1e4:
+        m, e = f"{val:.2e}".split("e")
+        return rf"\ensuremath{{{m}\text{{e}}{int(e)}}}"
     if val >= 100.0:
         return f"{val:.0f}"
     if val >= 1.0:
@@ -1222,17 +1241,30 @@ def _fmt_rec_cells(rec, include_gpu=True):
     return tuple(cells)
 
 
+def _fmt_factor_val(v, bold=False):
+    """Format a single factor ratio without appending ``x`` to ``div.``."""
+    if v is None:
+        return "--"
+    s = _fmt_x(v)
+    if s == "div.":
+        return r"\textbf{div.}" if bold else "div."
+    if bold:
+        if s.startswith(r"\ensuremath{") and s.endswith("}"):
+            inner = s[len(r"\ensuremath{") : -1]
+            return rf"$\boldsymbol{{{inner}\times}}$"
+        return rf"\textbf{{{s}$\times$}}"
+    return rf"{s}$\times$"
+
+
 def _fmt_factor_cell(ratios, metric):
     vals = [r[metric] for name, r in ratios.items() if name != "Tot"]
     if all(v is None for v in vals):
         return "--"
     tot = ratios["Tot"][metric]
-    tot_s = "--" if tot is None else rf"\textbf{{{_fmt_x(tot)}$\times$}}"
+    tot_s = _fmt_factor_val(tot, bold=True)
     if len(vals) == 1:
         return tot_s
-    parts = " / ".join(
-        "--" if v is None else rf"{_fmt_x(v)}$\times$" for v in vals
-    )
+    parts = " / ".join(_fmt_factor_val(v) for v in vals)
     return f"{parts} ({tot_s})"
 
 

@@ -31,9 +31,9 @@ functions:
     mantissa_bits: 7
   sigmoid_tanh:
     method: "haar"
-    haar_size_bits: 8
-    sigmoid_lut_max_bits: 6
-    tanh_lut_max_bits: 5
+    haar_size_bits: 14      # SIGMA's published 14-bit LUT (api.cpp:2282)
+    sigmoid_lut_max_bits: 4
+    tanh_lut_max_bits: 3
   trigonometry:
     method: "haar"
     haar_size_bits: 8

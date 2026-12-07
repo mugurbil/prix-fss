@@ -310,14 +310,14 @@ MODELS = {
 class TransformerBlock(nn.Module):
     """Standard Transformer encoder block (MHA + LN + FFN + LN)."""
 
-    def __init__(self, embed_dim, num_heads, ffn_dim):
+    def __init__(self, embed_dim, num_heads, ffn_dim, eps=1e-5):
         super().__init__()
         self.attn = nn.MultiheadAttention(embed_dim, num_heads)
-        self.ln1 = nn.LayerNorm(embed_dim)
+        self.ln1 = nn.LayerNorm(embed_dim, eps=eps)
         self.fc1 = nn.Linear(embed_dim, ffn_dim)
         self.act = nn.GELU()
         self.fc2 = nn.Linear(ffn_dim, embed_dim)
-        self.ln2 = nn.LayerNorm(embed_dim)
+        self.ln2 = nn.LayerNorm(embed_dim, eps=eps)
 
     def forward(self, x):
         """Run the Transformer block forward pass."""
@@ -394,6 +394,17 @@ def summarize(st):
             }
         )
         st["max_err"] = float(np.max(st["max_err_all"]))
+    if st.get("nmae_all"):
+        nmae = _summary(st["nmae_all"], "nmae")
+        st.update(
+            {
+                "nmae": nmae["nmae"],
+                "nmae_p10": nmae["nmae_p10"],
+                "nmae_p90": nmae["nmae_p90"],
+                "nmae_p25": nmae["nmae_p25"],
+                "nmae_p75": nmae["nmae_p75"],
+            }
+        )
     if st.get("time_offline_samples"):
         st.update(_summary(st["time_offline_samples"], "time_offline_s"))
         st["preproc_held_bytes_1p"] = float(
@@ -470,6 +481,7 @@ def _timed(fn, repeats, c, ref=None):
             "key_bytes_1p_samples",
             "key_bytes_1p_l128_samples",
             "mae_all",
+            "nmae_all",
             "max_err_all",
         )
     }
@@ -515,6 +527,7 @@ def _timed(fn, repeats, c, ref=None):
         if ref is not None:
             e = _err(out.reconstruct(), ref)
             st["mae_all"].append(e["mae"])
+            st["nmae_all"].append(e["nmae"])
             st["max_err_all"].append(e["max_err"])
         if idx + 1 < n_rep:
             out = None
@@ -524,9 +537,13 @@ def _timed(fn, repeats, c, ref=None):
 def _err(got, ref):
     got = np.asarray(got, dtype=np.float64)
     ref = np.asarray(ref, dtype=np.float64)
+    diff = np.abs(got - ref)
+    mae = float(np.mean(diff))
+    ref_mean = float(np.mean(np.abs(ref)))
     return {
-        "mae": float(np.mean(np.abs(got - ref))),
-        "max_err": float(np.max(np.abs(got - ref))),
+        "mae": mae,
+        "nmae": mae / ref_mean if ref_mean > 0.0 else mae,
+        "max_err": float(np.max(diff)),
     }
 
 
@@ -555,11 +572,12 @@ def _build_model(mname):
         from prix.models.gpt import GPTBlock
 
         def make_blk():
-            return GPTBlock(d, h)
+            return GPTBlock(d, h, approximate_gelu=True)
     else:
+        eps = 1e-12 if base.startswith("bert") else 1e-5
 
         def make_blk():
-            return TransformerBlock(d, h, ffn)
+            return TransformerBlock(d, h, ffn, eps=eps)
 
     if full:
         return (
@@ -570,6 +588,31 @@ def _build_model(mname):
             n_layers,
         )
     return make_blk(), d, L, n_layers, None
+
+
+def _load_model_workload(mname):
+    """Build model, load real HF checkpoint if registered, and return inputs."""
+    if _reg.has_benchmark_checkpoint(mname):
+        ckpt = _reg.load_benchmark_checkpoint(mname)
+        meta = dict(ckpt["meta"])
+        if meta.get("kind") == "modern":
+            _, d, L, n_layers, _ = MODERN_BLOCKS[mname]
+            n_layers = _LAYER_PLAN.get(mname, {}).get("n_moe_layers", n_layers)
+            measured = None
+            blk = _reg.build_block(mname, meta)
+        else:
+            blk, d, L, n_layers, measured = _build_model(mname)
+        _reg.apply_checkpoint_weights(blk, ckpt)
+        x_np = np.asarray(ckpt["x"], dtype=np.float32)
+        x_cal = np.asarray(ckpt["x_cal"], dtype=np.float32)
+        return blk, d, L, n_layers, measured, x_np, x_cal, ckpt["y_ref"], meta
+    blk, d, L, n_layers, measured = _build_model(mname)
+    x_np = (
+        np.random.RandomState(model_input_seed(mname))
+        .normal(0.0, 0.5, size=(1, L, d))
+        .astype(np.float32)
+    )
+    return blk, d, L, n_layers, measured, x_np, None, None, None
 
 
 def _fmt_primitive(name, st):
@@ -586,12 +629,13 @@ def _fmt_primitive(name, st):
 
 def _fmt_sublayer(name, st):
     """Format one sublayer benchmark summary line."""
+    err = f"NMAE {st['nmae']:.2e}" if "nmae" in st else f"MAE {st['mae']:.2e}"
     return (
         f"  {name:18s}: {st['rounds']:3d} rds | "
         f"{st['online_bytes_1p'] / 1e6:7.2f} MB | "
         f"key {st['key_bytes_1p'] / 1e9:6.3f} GB "
         f"({st['key_bytes_1p_l128'] / 1e9:6.3f} GB @l128) | "
-        f"{st['time_s']:7.3f} s | MAE {st['mae']:.2e}"
+        f"{st['time_s']:7.3f} s | {err}"
     )
 
 
@@ -599,6 +643,7 @@ def _fmt_model(name, st):
     """Format one model benchmark summary line."""
     sfx = "" if st["measured"] else "_extrapolated"
     tag_m = " (extrapolated)" if sfx else " (measured)"
+    metric = "nmae" if "nmae" in st else "mae"
     return (
         f"  {name:14s}: {st['total_rounds' + sfx]:5d} rds | "
         f"online {st['total_online_gb_1p' + sfx]:6.3f} GB 1P | "
@@ -606,8 +651,8 @@ def _fmt_model(name, st):
         f"{st['total_time_s' + sfx]:7.2f} s{tag_m} "
         f"({st['block_time_s']:.2f} s/blk, "
         f"IQR {st['time_s_iqr']:.2f}) | "
-        f"MAE {st['mae']:.2e} "
-        f"[p10 {st['mae_p10']:.2e}, p90 {st['mae_p90']:.2e}]"
+        f"{metric.upper()} {st[metric]:.2e} "
+        f"[p10 {st[f'{metric}_p10']:.2e}, p90 {st[f'{metric}_p90']:.2e}]"
     )
 
 
@@ -705,22 +750,26 @@ def run_variant(
                 print(_fmt_primitive(name, st), flush=True)
         gc.collect()
 
-    if not skip_sublayers:  # every sublayer has its own input RNG
-        g_np = (
-            np.random.RandomState(42)
-            .uniform(-3.5, 3.5, size=(1, 128, 3072))
-            .astype(np.float32)
-        )
+    if not skip_sublayers:  # real Layer-6 BERT-base activations
+        import jax
+        import jax.numpy as jnp
+
+        ckpt_sub = _reg.load_benchmark_checkpoint("bert_base")
+        sub_meta = ckpt_sub["meta"]
+        subs = ckpt_sub["sublayers"]
+
+        g_np = np.asarray(subs["sub_gelu_in"], dtype=np.float32)
         g = prix.array(g_np, src=0)
-        g_ref = (
-            0.5
-            * g_np.astype(np.float64)
-            * (1.0 + erf(g_np.astype(np.float64) / np.sqrt(2.0)))
-        )
+        g_64 = g_np.astype(np.float64)
+        g_ref = 0.5 * g_64 * (1.0 + erf(g_64 / np.sqrt(2.0)))
         _, res["sublayers"]["gelu_128x3072"] = _timed(
             lambda: g.gelu(), repeats, c, ref=g_ref
         )
-        del g, g_np, g_ref
+        res["sublayers"]["gelu_128x3072"]["checkpoint"] = sub_meta["repo"]
+        res["sublayers"]["gelu_128x3072"]["checkpoint_layer"] = int(
+            sub_meta["layer_start"]
+        )
+        del g, g_np, g_64, g_ref
         if is_rank0:
             print(
                 _fmt_sublayer(
@@ -729,20 +778,21 @@ def run_variant(
                 flush=True,
             )
 
-        s_np = (
-            np.random.RandomState(43)
-            .uniform(-4.0, 4.0, size=(1, 12, 128, 128))
-            .astype(np.float32)
-        )
+        s_np = np.asarray(subs["sub_softmax_in"], dtype=np.float32)
         s = prix.array(s_np, src=0)
-        e = np.exp(s_np.astype(np.float64) - s_np.max(axis=-1, keepdims=True))
+        s_64 = s_np.astype(np.float64)
+        e = np.exp(s_64 - s_64.max(axis=-1, keepdims=True))
         _, res["sublayers"]["softmax_12x128x128"] = _timed(
             lambda: s.softmax(axis=-1),
             repeats,
             c,
             ref=e / e.sum(axis=-1, keepdims=True),
         )
-        del s, s_np, e
+        res["sublayers"]["softmax_12x128x128"]["checkpoint"] = sub_meta["repo"]
+        res["sublayers"]["softmax_12x128x128"]["checkpoint_layer"] = int(
+            sub_meta["layer_start"]
+        )
+        del s, s_np, s_64, e
         if is_rank0:
             print(
                 _fmt_sublayer(
@@ -752,20 +802,37 @@ def run_variant(
                 flush=True,
             )
 
-        l_np = (
-            np.random.RandomState(44)
-            .normal(0.0, 1.0, size=(1, 128, 768))
-            .astype(np.float32)
-        )
-        ln = nn.LayerNorm(768)
+        l_np = np.asarray(subs["sub_ln_in"], dtype=np.float32)
+        l_cal = np.asarray(subs["sub_ln_cal"], dtype=np.float32)
+        ln_eps = float(sub_meta["eps"])
+        ln_w = np.asarray(subs["sub_ln_w"], dtype=np.float32)
+        ln_b = np.asarray(subs["sub_ln_b"], dtype=np.float32)
+        ln = nn.LayerNorm(768, eps=ln_eps)
+        ln.set_parameter("weight", jnp.asarray(ln_w, dtype=jnp.float32))
+        ln.set_parameter("bias", jnp.asarray(ln_b, dtype=jnp.float32))
+        with jax.default_device(jax.devices("cpu")[0]):
+            ln_prescale = {
+                k: int(v[1])
+                for k, v in nn.calibrate_norm_prescale(ln, l_cal).items()
+                if v[1] > 0
+            }
         ln.make_private()
         lx = prix.array(l_np, src=0)
-        mu = l_np.astype(np.float64).mean(-1, keepdims=True)
-        var = l_np.astype(np.float64).var(-1, keepdims=True)
+        l_64 = l_np.astype(np.float64)
+        mu = l_64.mean(-1, keepdims=True)
+        var = l_64.var(-1, keepdims=True)
+        ln_ref = (l_64 - mu) / np.sqrt(var + ln_eps) * ln_w.astype(
+            np.float64
+        ) + ln_b.astype(np.float64)
         _, res["sublayers"]["layernorm_128x768"] = _timed(
-            lambda: ln(lx), repeats, c, ref=(l_np - mu) / np.sqrt(var + 1e-5)
+            lambda: ln(lx), repeats, c, ref=ln_ref
         )
-        del ln, lx, l_np, mu, var
+        res["sublayers"]["layernorm_128x768"]["checkpoint"] = sub_meta["repo"]
+        res["sublayers"]["layernorm_128x768"]["checkpoint_layer"] = int(
+            sub_meta["layer_start"]
+        )
+        res["sublayers"]["layernorm_128x768"]["prescale"] = ln_prescale
+        del ln, lx, l_np, l_cal, l_64, mu, var, ln_w, ln_b, ln_ref
         if is_rank0:
             print(
                 _fmt_sublayer(
@@ -777,21 +844,37 @@ def run_variant(
         gc.collect()
 
     for mname in models:
-        blk, d, L, n_layers, measured = _build_model(mname)
-        x_np = (
-            np.random.RandomState(model_input_seed(mname))
-            .normal(0.0, 0.5, size=(1, L, d))
-            .astype(np.float32)
+        blk, d, L, n_layers, measured, x_np, x_cal, y_ref, ckpt_meta = (
+            _load_model_workload(mname)
         )
         # Plaintext reference on CPU so TPU BF16 / GPU TF32 never skew MAE.
         import jax
 
         with jax.default_device(jax.devices("cpu")[0]):
             blk_ref = np.asarray(blk(x_np), dtype=np.float64)
+            if y_ref is not None:
+                y_ref_64 = np.asarray(y_ref, dtype=np.float64)
+                parity_rel = float(
+                    np.abs(blk_ref - y_ref_64).max()
+                    / max(float(np.abs(y_ref_64).max()), 1e-12)
+                )
+                assert parity_rel < 2e-5, (
+                    f"{mname} plaintext relative parity drift "
+                    f"{parity_rel:.3e} >= 2e-5"
+                )
+            prescale = (
+                {
+                    k: int(v[1])
+                    for k, v in nn.calibrate_norm_prescale(blk, x_cal).items()
+                    if v[1] > 0
+                }
+                if x_cal is not None
+                else {}
+            )
         blk.make_private()
         x = prix.array(x_np, src=0)
         _, st = _timed(lambda blk=blk, x=x: blk(x), repeats, c, ref=blk_ref)
-        del blk, x, x_np, blk_ref
+        del blk, x, x_np, x_cal, y_ref, blk_ref
         jax.clear_caches()
         gc.collect()
         st.update(
@@ -799,9 +882,20 @@ def run_variant(
                 "seq_len": L,
                 "d_model": d,
                 "n_layers": n_layers,
-                "input_seed": model_input_seed(mname),
+                "input_seed": (
+                    None if ckpt_meta is not None else model_input_seed(mname)
+                ),
             }
         )
+        if ckpt_meta is not None:
+            st["checkpoint"] = ckpt_meta["repo"]
+            st["checkpoint_layer"] = int(ckpt_meta["layer_start"])
+            if int(ckpt_meta["layer_end"]) - int(ckpt_meta["layer_start"]) > 1:
+                st["checkpoint_layers"] = [
+                    int(ckpt_meta["layer_start"]),
+                    int(ckpt_meta["layer_end"]),
+                ]
+            st["prescale"] = prescale
         if mname.removesuffix("_full") in MODEL_NOTES:
             st["note"] = MODEL_NOTES[mname.removesuffix("_full")]
         if mname.removesuffix("_full") in _LAYER_PLAN:
@@ -962,7 +1056,7 @@ def merge_sessions(results):
                     for k, v in other.items():
                         if isinstance(v, list) and (
                             k.endswith("_samples")
-                            or k in ("mae_all", "max_err_all")
+                            or k in ("mae_all", "nmae_all", "max_err_all")
                         ):
                             st[k] = list(st.get(k, [])) + list(v)
                 summarize(st)
@@ -1284,6 +1378,10 @@ def main(argv=None):
     args = parse_args(argv)
     # Cost benchmark: explicit opt-in to the simulated dealer.
     provenance.use_simulated_dealer()
+    ckpt_models = list(args.models)
+    if not args.skip_sublayers and "bert_base" not in ckpt_models:
+        ckpt_models.append("bert_base")
+    _reg.ensure_benchmark_checkpoints(ckpt_models)
     out = args.out or default_out(args.device, "fss_modes")
     if args.peers:
         if args.sessions != 1:

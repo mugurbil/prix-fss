@@ -27,9 +27,13 @@ import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 BASELINES = os.path.dirname(HERE)
+ROOT = os.path.dirname(BASELINES)
 sys.path.insert(0, os.path.join(BASELINES, "common"))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "benchmarks"))
 
 import artifact  # noqa: E402
+import model_registry as _reg  # noqa: E402
 
 TP = os.path.join(BASELINES, "third_party")
 EZPC_DIR = os.path.join(TP, "ezpc")
@@ -61,6 +65,20 @@ def _model_input_seed(mname):
 
 def _gelu(x):
     return 0.5 * x * (1.0 + _erf(x / math.sqrt(2.0)))
+
+
+def _gelu_new(x):
+    x64 = np.asarray(x, dtype=np.float64)
+    return (
+        0.5
+        * x64
+        * (
+            1.0
+            + np.tanh(
+                math.sqrt(2.0 / math.pi) * (x64 + 0.044715 * np.power(x64, 3))
+            )
+        )
+    )
 
 
 def _silu(x):
@@ -181,11 +199,14 @@ def _build_transformer_weights(kind, n_layers, d, ffn_dim, seed=123):
     return layers, np.concatenate(flat)
 
 
-def _eval_transformer_ref(kind, x_np, layers, n_heads):
+def _eval_transformer_ref(
+    kind, x_np, layers, n_heads, eps=1e-5, approx_gelu=False
+):
     h = np.asarray(x_np, dtype=np.float64)
     L, d = h.shape
     dh = d // n_heads
     causal = kind == "gpt2"
+    act = _gelu_new if approx_gelu else _gelu
 
     def mha(inp, w):
         qkv = inp @ w["c_attn_w"].astype(np.float64) + w["c_attn_b"].astype(
@@ -205,7 +226,7 @@ def _eval_transformer_ref(kind, x_np, layers, n_heads):
         )
 
     def ffn(inp, w):
-        mid = _gelu(
+        mid = act(
             inp @ w["up_w"].astype(np.float64) + w["up_b"].astype(np.float64)
         )
         return mid @ w["down_w"].astype(np.float64) + w["down_b"].astype(
@@ -215,11 +236,17 @@ def _eval_transformer_ref(kind, x_np, layers, n_heads):
     for w in layers:
         if kind == "gpt2":
             h_norm = _layernorm(
-                h, w["ln0_a"].astype(np.float64), w["ln0_b"].astype(np.float64)
+                h,
+                w["ln0_a"].astype(np.float64),
+                w["ln0_b"].astype(np.float64),
+                eps=eps,
             )
             h = h + mha(h_norm, w)
             h_norm2 = _layernorm(
-                h, w["ln1_a"].astype(np.float64), w["ln1_b"].astype(np.float64)
+                h,
+                w["ln1_a"].astype(np.float64),
+                w["ln1_b"].astype(np.float64),
+                eps=eps,
             )
             h = h + ffn(h_norm2, w)
         else:
@@ -227,11 +254,13 @@ def _eval_transformer_ref(kind, x_np, layers, n_heads):
                 h + mha(h, w),
                 w["ln0_a"].astype(np.float64),
                 w["ln0_b"].astype(np.float64),
+                eps=eps,
             )
             h = _layernorm(
                 h + ffn(h, w),
                 w["ln1_a"].astype(np.float64),
                 w["ln1_b"].astype(np.float64),
+                eps=eps,
             )
     return h
 
@@ -412,6 +441,7 @@ def _benchmark_item(
     w_arr=None,
 ):
     ref_flat = np.asarray(ref, dtype=np.float64).ravel()
+    ref_mean = float(np.mean(np.abs(ref_flat)))
     for _ in range(warmup):
         port = _pick_free_port(port_box)
         _run_one_pass(
@@ -438,6 +468,7 @@ def _benchmark_item(
     srv_key_samples = []
     cli_key_samples = []
     mae_all = []
+    nmae_all = []
     max_err_all = []
 
     for _ in range(repeats):
@@ -457,6 +488,7 @@ def _benchmark_item(
             w_arr=w_arr,
         )
         diff = np.abs(r["output"] - ref_flat)
+        mae = float(diff.mean())
         time_samples.append(r["time_s"])
         offline_samples.append(r["time_offline_s"])
         rounds_samples.append(r["rounds"])
@@ -465,7 +497,8 @@ def _benchmark_item(
         key_samples.append(r["key_bytes_1p"])
         srv_key_samples.append(r["server_key_bytes"])
         cli_key_samples.append(r["client_key_bytes"])
-        mae_all.append(float(diff.mean()))
+        mae_all.append(mae)
+        nmae_all.append(mae / ref_mean if ref_mean > 0.0 else mae)
         max_err_all.append(float(diff.max()))
 
     st = {
@@ -479,12 +512,14 @@ def _benchmark_item(
         "server_key_bytes": float(statistics.median(srv_key_samples)),
         "client_key_bytes": float(statistics.median(cli_key_samples)),
         "mae_all": mae_all,
+        "nmae_all": nmae_all,
         "max_err_all": max_err_all,
         "max_err": float(max(max_err_all)),
     }
     st.update(_summary(time_samples, "time_s"))
     st.update(_summary(offline_samples, "time_offline_s"))
     st.update(_summary(mae_all, "mae"))
+    st.update(_summary(nmae_all, "nmae"))
     return st
 
 
@@ -593,6 +628,11 @@ def main(argv=None):
         if m not in MODELS:
             raise SystemExit(f"unknown model {m!r}; expected {list(MODELS)}")
 
+    ckpt_models = list(models)
+    if not args.skip_sublayers and "bert_base" not in ckpt_models:
+        ckpt_models.append("bert_base")
+    _reg.ensure_benchmark_checkpoints(ckpt_models)
+
     port_box = [args.port]
     res = {
         "title": "SIGMA Official (EzPC GPU-MPC/ext/sytorch + ext/llama CPU)",
@@ -690,10 +730,12 @@ def main(argv=None):
         )
 
     if not args.skip_sublayers:
-        g_np = (
-            np.random.RandomState(42)
-            .uniform(-3.5, 3.5, size=(128, 3072))
-            .astype(np.float32)
+        ckpt_sub = _reg.load_benchmark_checkpoint("bert_base")
+        sub_meta = ckpt_sub["meta"]
+        subs = ckpt_sub["sublayers"]
+
+        g_np = np.asarray(subs["sub_gelu_in"], dtype=np.float32).reshape(
+            128, 3072
         )
         res["sublayers"]["gelu_128x3072"] = _benchmark_item(
             args.bin,
@@ -706,18 +748,20 @@ def main(argv=None):
             _gelu(g_np.astype(np.float64)),
             in_arr=g_np,
         )
+        res["sublayers"]["gelu_128x3072"]["checkpoint"] = sub_meta["repo"]
+        res["sublayers"]["gelu_128x3072"]["checkpoint_layer"] = int(
+            sub_meta["layer_start"]
+        )
         print(
             f"[sigma-cpu] gelu_128x3072     : "
             f"{res['sublayers']['gelu_128x3072']['rounds']} rds | "
             f"{res['sublayers']['gelu_128x3072']['time_s']:.3f} s | "
-            f"MAE {res['sublayers']['gelu_128x3072']['mae']:.2e}",
+            f"NMAE {res['sublayers']['gelu_128x3072']['nmae']:.2e}",
             flush=True,
         )
 
-        s_np = (
-            np.random.RandomState(43)
-            .uniform(-4.0, 4.0, size=(12 * 128, 128))
-            .astype(np.float32)
+        s_np = np.asarray(subs["sub_softmax_in"], dtype=np.float32).reshape(
+            12 * 128, 128
         )
         res["sublayers"]["softmax_12x128x128"] = _benchmark_item(
             args.bin,
@@ -730,25 +774,22 @@ def main(argv=None):
             _softmax(s_np),
             in_arr=s_np,
         )
+        res["sublayers"]["softmax_12x128x128"]["checkpoint"] = sub_meta["repo"]
+        res["sublayers"]["softmax_12x128x128"]["checkpoint_layer"] = int(
+            sub_meta["layer_start"]
+        )
         print(
             f"[sigma-cpu] softmax_12x128x128: "
             f"{res['sublayers']['softmax_12x128x128']['rounds']} rds | "
             f"{res['sublayers']['softmax_12x128x128']['time_s']:.3f} s | "
-            f"MAE {res['sublayers']['softmax_12x128x128']['mae']:.2e}",
+            f"NMAE {res['sublayers']['softmax_12x128x128']['nmae']:.2e}",
             flush=True,
         )
 
-        l_np = (
-            np.random.RandomState(44)
-            .normal(0.0, 1.0, size=(128, 768))
-            .astype(np.float32)
-        )
-        ln_wb = np.concatenate(
-            [
-                np.ones((768,), dtype=np.float32),
-                np.zeros((768,), dtype=np.float32),
-            ]
-        )
+        l_np = np.asarray(subs["sub_ln_in"], dtype=np.float32).reshape(128, 768)
+        ln_w = np.asarray(subs["sub_ln_w"], dtype=np.float32)
+        ln_b = np.asarray(subs["sub_ln_b"], dtype=np.float32)
+        ln_wb = np.concatenate([ln_w, ln_b])
         res["sublayers"]["layernorm_128x768"] = _benchmark_item(
             args.bin,
             "layernorm_128x768",
@@ -757,15 +798,24 @@ def main(argv=None):
             args.timeout,
             args.warmup,
             args.repeats,
-            _layernorm(l_np, 1.0, 0.0),
+            _layernorm(
+                l_np,
+                ln_w.astype(np.float64),
+                ln_b.astype(np.float64),
+                eps=float(sub_meta["eps"]),
+            ),
             in_arr=l_np,
             w_arr=ln_wb,
+        )
+        res["sublayers"]["layernorm_128x768"]["checkpoint"] = sub_meta["repo"]
+        res["sublayers"]["layernorm_128x768"]["checkpoint_layer"] = int(
+            sub_meta["layer_start"]
         )
         print(
             f"[sigma-cpu] layernorm_128x768 : "
             f"{res['sublayers']['layernorm_128x768']['rounds']} rds | "
             f"{res['sublayers']['layernorm_128x768']['time_s']:.3f} s | "
-            f"MAE {res['sublayers']['layernorm_128x768']['mae']:.2e}",
+            f"NMAE {res['sublayers']['layernorm_128x768']['nmae']:.2e}",
             flush=True,
         )
 
@@ -773,15 +823,39 @@ def main(argv=None):
         op, d, n_heads, ffn_dim, seq_len, n_layers, measured, bw = MODELS[mname]
         run_layers = measured if measured else 1
         kind = "gpt2" if op == "gpt2" else "bert"
-        w_layers, w_flat = _build_transformer_weights(
-            kind, run_layers, d, ffn_dim
-        )
-        x_np = (
-            np.random.RandomState(_model_input_seed(mname))
-            .normal(0.0, 0.5, size=(seq_len, d))
-            .astype(np.float32)
-        )
-        ref = _eval_transformer_ref(kind, x_np, w_layers, n_heads)
+        ckpt_meta = None
+        if _reg.has_benchmark_checkpoint(mname):
+            ckpt = _reg.load_benchmark_checkpoint(mname)
+            ckpt_meta = dict(ckpt["meta"])
+            w_layers, w_flat = _reg.pack_sytorch_weights(ckpt)
+            x_np = np.asarray(ckpt["x"][0], dtype=np.float32)
+            eps = float(ckpt_meta["eps"])
+            ref = _eval_transformer_ref(
+                kind,
+                x_np,
+                w_layers,
+                n_heads,
+                eps=eps,
+                approx_gelu=(kind == "gpt2"),
+            )
+            y_ref = np.asarray(ckpt["y_ref"][0], dtype=np.float64)
+            rel = float(
+                np.abs(ref - y_ref).max()
+                / max(float(np.abs(y_ref).max()), 1e-12)
+            )
+            assert rel < 2e-5, (
+                f"{mname} SIGMA plaintext parity drift {rel:.3e} >= 2e-5"
+            )
+        else:
+            w_layers, w_flat = _build_transformer_weights(
+                kind, run_layers, d, ffn_dim
+            )
+            x_np = (
+                np.random.RandomState(_model_input_seed(mname))
+                .normal(0.0, 0.5, size=(seq_len, d))
+                .astype(np.float32)
+            )
+            ref = _eval_transformer_ref(kind, x_np, w_layers, n_heads)
         st = _benchmark_item(
             args.bin,
             op,
@@ -804,9 +878,19 @@ def main(argv=None):
                 "n_layers": n_layers,
                 "bw": bw,
                 "scale": 12,
-                "input_seed": _model_input_seed(mname),
+                "input_seed": (
+                    None if ckpt_meta is not None else _model_input_seed(mname)
+                ),
             }
         )
+        if ckpt_meta is not None:
+            st["checkpoint"] = ckpt_meta["repo"]
+            st["checkpoint_layer"] = int(ckpt_meta["layer_start"])
+            if int(ckpt_meta["layer_end"]) - int(ckpt_meta["layer_start"]) > 1:
+                st["checkpoint_layers"] = [
+                    int(ckpt_meta["layer_start"]),
+                    int(ckpt_meta["layer_end"]),
+                ]
         res["models"][mname] = _add_model_totals(st, n_layers, measured)
         sfx = "" if measured else "_extrapolated"
         m_row = res["models"][mname]
@@ -816,7 +900,7 @@ def main(argv=None):
             f"online {m_row['total_online_gb_1p' + sfx]:6.3f} GB | "
             f"key {m_row['total_key_gb_1p' + sfx]:7.3f} GB | "
             f"{m_row['total_time_s' + sfx]:7.2f} s | "
-            f"MAE {m_row['mae']:.2e}",
+            f"NMAE {m_row['nmae']:.2e} (MAE {m_row['mae']:.2e})",
             flush=True,
         )
 

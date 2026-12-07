@@ -105,8 +105,6 @@ MODE_TOL = {
     "poly": {"log": 0.05, "tanh": 0.03},
     "shaft": {"sigmoid": 0.1, "tanh": 0.15, "erf": 0.1, "log": 0.05},
     "sigma": {
-        "sigmoid": 0.05,
-        "tanh": 0.1,
         "erf": 0.08,
         "inv_sqrt": 0.05,
         "log": 0.15,

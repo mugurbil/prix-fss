@@ -102,10 +102,10 @@ class Attention(nn.Module):
 class GPTMLP(nn.Module):
     """Feed-forward network for a GPT block."""
 
-    def __init__(self, embed_dim):
+    def __init__(self, embed_dim, approximate_gelu=False):
         super().__init__()
         self.c_fc = nn.Linear(embed_dim, embed_dim * 4)
-        self.gelu = nn.GELU()
+        self.gelu = nn.GELU(approximate=approximate_gelu)
         self.c_proj = nn.Linear(embed_dim * 4, embed_dim)
 
     def forward(self, x):
@@ -119,12 +119,12 @@ class GPTMLP(nn.Module):
 class GPTBlock(nn.Module):
     """Pre-norm Transformer decoder block for GPT."""
 
-    def __init__(self, embed_dim, num_heads):
+    def __init__(self, embed_dim, num_heads, approximate_gelu=False):
         super().__init__()
         self.ln_1 = nn.LayerNorm(embed_dim)
         self.ln_2 = nn.LayerNorm(embed_dim)
         self.attn = Attention(embed_dim, num_heads)
-        self.mlp = GPTMLP(embed_dim)
+        self.mlp = GPTMLP(embed_dim, approximate_gelu=approximate_gelu)
 
     def forward(self, x):
         """Run self-attention and MLP residual sublayers."""
@@ -137,13 +137,25 @@ class Transformer(nn.Module):
     """Stack of GPT decoder blocks with optional embeddings and final norm."""
 
     def __init__(
-        self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full
+        self,
+        embed_dim,
+        num_heads,
+        num_blocks,
+        vocab_size,
+        seq_len,
+        full,
+        approximate_gelu=False,
     ):
         super().__init__()
         self.full = full
         self.embed_dim = embed_dim
         self.h = nn.Sequential(
-            *[GPTBlock(embed_dim, num_heads) for _ in range(num_blocks)]
+            *[
+                GPTBlock(
+                    embed_dim, num_heads, approximate_gelu=approximate_gelu
+                )
+                for _ in range(num_blocks)
+            ]
         )
         if full:
             self.wte = nn.Embedding(vocab_size, embed_dim)
@@ -169,13 +181,26 @@ class GPT(nn.Module):
     """GPT decoder model with optional language modeling head."""
 
     def __init__(
-        self, embed_dim, num_heads, num_blocks, vocab_size, seq_len, full=True
+        self,
+        embed_dim,
+        num_heads,
+        num_blocks,
+        vocab_size,
+        seq_len,
+        full=True,
+        approximate_gelu=False,
     ):
         super().__init__()
         self.full = full
         self.embed_dim = embed_dim
         self.transformer = Transformer(
-            embed_dim, num_heads, num_blocks, vocab_size, seq_len, full
+            embed_dim,
+            num_heads,
+            num_blocks,
+            vocab_size,
+            seq_len,
+            full,
+            approximate_gelu=approximate_gelu,
         )
         if full:
             self.lm_head = nn.Linear(embed_dim, vocab_size, bias=False)

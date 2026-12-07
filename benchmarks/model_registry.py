@@ -17,6 +17,9 @@ import gc
 import hashlib
 import io
 import json
+import os
+import subprocess
+import sys
 import urllib.request
 
 import numpy as np
@@ -897,8 +900,821 @@ def load_inkling_layer(name, layer, seq_len=16, text=None, lazy_experts=False):
     return weights, to_numpy(x), to_numpy(h), meta
 
 
+BENCHMARK_CHECKPOINTS = {
+    # name: (repo, kind, layer_start, layer_end, seq_len, eps)
+    "bert_base": (
+        "textattack/bert-base-uncased-SST-2",
+        "bert",
+        6,
+        7,
+        128,
+        1e-12,
+    ),
+    "bert_base_16": (
+        "textattack/bert-base-uncased-SST-2",
+        "bert",
+        6,
+        7,
+        16,
+        1e-12,
+    ),
+    "bert_base_full": (
+        "textattack/bert-base-uncased-SST-2",
+        "bert_full",
+        0,
+        12,
+        128,
+        1e-12,
+    ),
+    "bert_tiny": (
+        "M-FAC/bert-tiny-finetuned-sst2",
+        "bert_full",
+        0,
+        2,
+        128,
+        1e-12,
+    ),
+    "bert_tiny_16": (
+        "M-FAC/bert-tiny-finetuned-sst2",
+        "bert_full",
+        0,
+        2,
+        16,
+        1e-12,
+    ),
+    "bert_large": (
+        "google-bert/bert-large-uncased",
+        "bert",
+        12,
+        13,
+        128,
+        1e-12,
+    ),
+    "gpt2_16": ("openai-community/gpt2", "gpt2", 6, 7, 16, 1e-5),
+    "gpt2_64": ("openai-community/gpt2", "gpt2", 6, 7, 64, 1e-5),
+    "gpt2_128": ("openai-community/gpt2", "gpt2", 6, 7, 128, 1e-5),
+    "gemma3_270m": (REPOS["gemma3_270m"], "modern", 6, 7, 128, None),
+    "gemma2_2b": (REPOS["gemma2_2b"], "modern", 6, 7, 128, None),
+    "qwen3_06b": (REPOS["qwen3_06b"], "modern", 6, 7, 128, None),
+    "smollm2_135m": (REPOS["smollm2_135m"], "modern", 6, 7, 128, None),
+    "vit_b16": (REPOS["vit_b16"], "modern", 6, 7, 197, None),
+}
+
+
+def has_benchmark_checkpoint(mname):
+    """Return True if ``mname`` maps to a real HF benchmark checkpoint."""
+    return mname in BENCHMARK_CHECKPOINTS
+
+
+def checkpoint_cache_path(mname):
+    """Return the path to the `.npz` cache file for ``mname``."""
+    cache_dir = os.environ.get(
+        "PRIX_CHECKPOINT_CACHE_DIR",
+        os.path.expanduser("~/.cache/prix/checkpoints"),
+    )
+    return os.path.join(cache_dir, f"{mname}_v1.npz")
+
+
+def _bert_token_ids(tok, seq_len, text):
+    """Tokenize ``text`` as ``[CLS] + tokens[:seq_len-2] + [SEP]``."""
+    import torch
+
+    ids = tok(text, add_special_tokens=False)["input_ids"]
+    if not ids:
+        raise ValueError("tokenizer produced empty token list")
+    need = max(0, int(seq_len) - 2)
+    while len(ids) < need:
+        ids = ids + ids
+    seq = [tok.cls_token_id] + ids[:need] + [tok.sep_token_id]
+    return torch.tensor([seq], dtype=torch.long)
+
+
+def _extract_bert_layer(lay, prefix):
+    """Extract one HF BertLayer weights as float32 `(out, in)` numpy arrays."""
+    sa = lay.attention.self
+    ao = lay.attention.output
+    im = lay.intermediate
+    oo = lay.output
+    return {
+        f"{prefix}q_w": to_numpy(sa.query.weight),
+        f"{prefix}q_b": to_numpy(sa.query.bias),
+        f"{prefix}k_w": to_numpy(sa.key.weight),
+        f"{prefix}k_b": to_numpy(sa.key.bias),
+        f"{prefix}v_w": to_numpy(sa.value.weight),
+        f"{prefix}v_b": to_numpy(sa.value.bias),
+        f"{prefix}o_w": to_numpy(ao.dense.weight),
+        f"{prefix}o_b": to_numpy(ao.dense.bias),
+        f"{prefix}ln1_w": to_numpy(ao.LayerNorm.weight),
+        f"{prefix}ln1_b": to_numpy(ao.LayerNorm.bias),
+        f"{prefix}fc1_w": to_numpy(im.dense.weight),
+        f"{prefix}fc1_b": to_numpy(im.dense.bias),
+        f"{prefix}fc2_w": to_numpy(oo.dense.weight),
+        f"{prefix}fc2_b": to_numpy(oo.dense.bias),
+        f"{prefix}ln2_w": to_numpy(oo.LayerNorm.weight),
+        f"{prefix}ln2_b": to_numpy(oo.LayerNorm.bias),
+    }
+
+
+def _extract_gpt2_layer(lay, prefix):
+    """Extract one HF GPT2Block's weights with `(out, in)` linear layout."""
+    return {
+        f"{prefix}ln1_w": to_numpy(lay.ln_1.weight),
+        f"{prefix}ln1_b": to_numpy(lay.ln_1.bias),
+        f"{prefix}c_attn_w": to_numpy(lay.attn.c_attn.weight.T),
+        f"{prefix}c_attn_b": to_numpy(lay.attn.c_attn.bias),
+        f"{prefix}c_proj_w": to_numpy(lay.attn.c_proj.weight.T),
+        f"{prefix}c_proj_b": to_numpy(lay.attn.c_proj.bias),
+        f"{prefix}ln2_w": to_numpy(lay.ln_2.weight),
+        f"{prefix}ln2_b": to_numpy(lay.ln_2.bias),
+        f"{prefix}mlp_fc_w": to_numpy(lay.mlp.c_fc.weight.T),
+        f"{prefix}mlp_fc_b": to_numpy(lay.mlp.c_fc.bias),
+        f"{prefix}mlp_proj_w": to_numpy(lay.mlp.c_proj.weight.T),
+        f"{prefix}mlp_proj_b": to_numpy(lay.mlp.c_proj.bias),
+    }
+
+
+def _assign_prix_linear(lin, w, b):
+    """Copy numpy `(out, in)` weight and `(out,)` bias into `nn.Linear`."""
+    import jax.numpy as jnp
+
+    lin.set_parameter("weight", jnp.asarray(w, dtype=jnp.float32))
+    if b is not None and "bias" in lin._parameters:
+        lin.set_parameter("bias", jnp.asarray(b, dtype=jnp.float32))
+
+
+def _assign_prix_ln(ln, w, b, eps):
+    """Copy numpy weight, bias, and eps into `nn.LayerNorm`."""
+    import jax.numpy as jnp
+
+    ln.eps = float(eps)
+    ln.set_parameter("weight", jnp.asarray(w, dtype=jnp.float32))
+    if b is not None and "bias" in ln._parameters:
+        ln.set_parameter("bias", jnp.asarray(b, dtype=jnp.float32))
+
+
+def apply_checkpoint_weights(module, ckpt):
+    """Load extracted benchmark checkpoint weights into a PriX module."""
+    meta = ckpt["meta"]
+    kind = meta["kind"]
+    weights = ckpt["weights"]
+    eps = meta.get("eps")
+    if kind == "modern":
+        target = module
+        if hasattr(module, "layers") and len(module.layers) == 1:
+            target = module.layers[0]
+        elif isinstance(module, nn.Sequential) and len(module) == 1:
+            target = module[0]
+        set_weights(target, weights)
+        if (
+            eps is not None
+            and hasattr(target, "ln1")
+            and hasattr(target, "ln2")
+        ):
+            target.ln1.eps = float(eps)
+            target.ln2.eps = float(eps)
+        return module
+
+    n_blocks = int(meta["layer_end"]) - int(meta["layer_start"])
+    if kind in ("bert", "bert_full"):
+        if hasattr(module, "encoder") and hasattr(module.encoder, "layer"):
+            if len(module.encoder.layer) != n_blocks:
+                raise ValueError(
+                    f"Expected {n_blocks} BERT layers, got "
+                    f"{len(module.encoder.layer)}"
+                )
+            for idx in range(n_blocks):
+                pfx = f"l{idx}_"
+                lay = module.encoder.layer[idx]
+                sa = lay.attention.self
+                _assign_prix_linear(
+                    sa.query, weights[f"{pfx}q_w"], weights[f"{pfx}q_b"]
+                )
+                _assign_prix_linear(
+                    sa.key, weights[f"{pfx}k_w"], weights[f"{pfx}k_b"]
+                )
+                _assign_prix_linear(
+                    sa.value, weights[f"{pfx}v_w"], weights[f"{pfx}v_b"]
+                )
+                _assign_prix_linear(
+                    lay.attention.output.dense,
+                    weights[f"{pfx}o_w"],
+                    weights[f"{pfx}o_b"],
+                )
+                _assign_prix_ln(
+                    lay.attention.output.LayerNorm,
+                    weights[f"{pfx}ln1_w"],
+                    weights[f"{pfx}ln1_b"],
+                    eps,
+                )
+                _assign_prix_linear(
+                    lay.intermediate.dense,
+                    weights[f"{pfx}fc1_w"],
+                    weights[f"{pfx}fc1_b"],
+                )
+                _assign_prix_linear(
+                    lay.output.dense,
+                    weights[f"{pfx}fc2_w"],
+                    weights[f"{pfx}fc2_b"],
+                )
+                _assign_prix_ln(
+                    lay.output.LayerNorm,
+                    weights[f"{pfx}ln2_w"],
+                    weights[f"{pfx}ln2_b"],
+                    eps,
+                )
+            return module
+
+        blocks = list(module) if isinstance(module, nn.Sequential) else [module]
+        if len(blocks) != n_blocks:
+            raise ValueError(
+                f"expected {n_blocks} BERT block(s), got {len(blocks)}"
+            )
+        for idx, blk in enumerate(blocks):
+            pfx = f"l{idx}_"
+            _assign_prix_linear(
+                blk.attn.q_proj, weights[f"{pfx}q_w"], weights[f"{pfx}q_b"]
+            )
+            _assign_prix_linear(
+                blk.attn.k_proj, weights[f"{pfx}k_w"], weights[f"{pfx}k_b"]
+            )
+            _assign_prix_linear(
+                blk.attn.v_proj, weights[f"{pfx}v_w"], weights[f"{pfx}v_b"]
+            )
+            _assign_prix_linear(
+                blk.attn.out_proj, weights[f"{pfx}o_w"], weights[f"{pfx}o_b"]
+            )
+            _assign_prix_ln(
+                blk.ln1, weights[f"{pfx}ln1_w"], weights[f"{pfx}ln1_b"], eps
+            )
+            _assign_prix_linear(
+                blk.fc1, weights[f"{pfx}fc1_w"], weights[f"{pfx}fc1_b"]
+            )
+            _assign_prix_linear(
+                blk.fc2, weights[f"{pfx}fc2_w"], weights[f"{pfx}fc2_b"]
+            )
+            _assign_prix_ln(
+                blk.ln2, weights[f"{pfx}ln2_w"], weights[f"{pfx}ln2_b"], eps
+            )
+        return module
+
+    if kind == "gpt2":
+        if hasattr(module, "transformer") and hasattr(module.transformer, "h"):
+            blocks = list(module.transformer.h)
+        elif isinstance(module, nn.Sequential):
+            blocks = list(module)
+        else:
+            blocks = [module]
+        if len(blocks) != n_blocks:
+            raise ValueError(
+                f"expected {n_blocks} GPT-2 block(s), got {len(blocks)}"
+            )
+        for idx, blk in enumerate(blocks):
+            pfx = f"l{idx}_"
+            _assign_prix_ln(
+                blk.ln_1, weights[f"{pfx}ln1_w"], weights[f"{pfx}ln1_b"], eps
+            )
+            _assign_prix_linear(
+                blk.attn.c_attn,
+                weights[f"{pfx}c_attn_w"],
+                weights[f"{pfx}c_attn_b"],
+            )
+            _assign_prix_linear(
+                blk.attn.c_proj,
+                weights[f"{pfx}c_proj_w"],
+                weights[f"{pfx}c_proj_b"],
+            )
+            _assign_prix_ln(
+                blk.ln_2, weights[f"{pfx}ln2_w"], weights[f"{pfx}ln2_b"], eps
+            )
+            _assign_prix_linear(
+                blk.mlp.c_fc,
+                weights[f"{pfx}mlp_fc_w"],
+                weights[f"{pfx}mlp_fc_b"],
+            )
+            _assign_prix_linear(
+                blk.mlp.c_proj,
+                weights[f"{pfx}mlp_proj_w"],
+                weights[f"{pfx}mlp_proj_b"],
+            )
+        return module
+
+    raise ValueError(f"unsupported checkpoint kind {kind!r}")
+
+
+def _copy_torch_param(tensor, arr):
+    import torch
+
+    src = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))
+    with torch.no_grad():
+        if tuple(tensor.shape) != tuple(src.shape):
+            raise ValueError(
+                f"PyTorch shape {tuple(tensor.shape)} != checkpoint "
+                f"{tuple(src.shape)}"
+            )
+        tensor.data.copy_(src.to(dtype=tensor.dtype, device=tensor.device))
+
+
+def apply_checkpoint_weights_pytorch(module, ckpt):
+    """Load extracted checkpoint weights into a PyTorch Curl/SHAFT model."""
+    meta = ckpt["meta"]
+    kind = meta["kind"]
+    weights = ckpt["weights"]
+    eps = float(meta["eps"])
+    n_blocks = int(meta["layer_end"]) - int(meta["layer_start"])
+
+    if kind in ("bert", "bert_full"):
+        if len(module.encoder.layer) != n_blocks:
+            raise ValueError(
+                f"Expected {n_blocks} BERT layers, got "
+                f"{len(module.encoder.layer)}"
+            )
+        for idx in range(n_blocks):
+            pfx = f"l{idx}_"
+            lay = module.encoder.layer[idx]
+            sa = lay.attention.self
+            for lin, wk, bk in (
+                (sa.query, "q_w", "q_b"),
+                (sa.key, "k_w", "k_b"),
+                (sa.value, "v_w", "v_b"),
+                (lay.attention.output.dense, "o_w", "o_b"),
+                (lay.intermediate.dense, "fc1_w", "fc1_b"),
+                (lay.output.dense, "fc2_w", "fc2_b"),
+            ):
+                _copy_torch_param(lin.weight, weights[f"{pfx}{wk}"])
+                _copy_torch_param(lin.bias, weights[f"{pfx}{bk}"])
+            for ln, wk, bk in (
+                (lay.attention.output.LayerNorm, "ln1_w", "ln1_b"),
+                (lay.output.LayerNorm, "ln2_w", "ln2_b"),
+            ):
+                ln.eps = eps
+                _copy_torch_param(ln.weight, weights[f"{pfx}{wk}"])
+                _copy_torch_param(ln.bias, weights[f"{pfx}{bk}"])
+        return module
+
+    if kind == "gpt2":
+        seq = module.transformer.h
+        blocks = (
+            list(seq)
+            if hasattr(seq, "__iter__")
+            else list(seq._modules.values())
+        )
+        if len(blocks) != n_blocks:
+            raise ValueError(
+                f"expected {n_blocks} GPT-2 block(s), got {len(blocks)}"
+            )
+        for idx, blk in enumerate(blocks):
+            pfx = f"l{idx}_"
+            # Curl's GPTLinear stores (in, out) because forward runs x @ W.
+            for lin, wk, bk in (
+                (blk.attn.c_attn, "c_attn_w", "c_attn_b"),
+                (blk.attn.c_proj, "c_proj_w", "c_proj_b"),
+                (blk.mlp.c_fc, "mlp_fc_w", "mlp_fc_b"),
+                (blk.mlp.c_proj, "mlp_proj_w", "mlp_proj_b"),
+            ):
+                _copy_torch_param(lin.weight, weights[f"{pfx}{wk}"].T)
+                _copy_torch_param(lin.bias, weights[f"{pfx}{bk}"])
+            for ln, wk, bk in (
+                (blk.ln_1, "ln1_w", "ln1_b"),
+                (blk.ln_2, "ln2_w", "ln2_b"),
+            ):
+                ln.eps = eps
+                _copy_torch_param(ln.weight, weights[f"{pfx}{wk}"])
+                _copy_torch_param(ln.bias, weights[f"{pfx}{bk}"])
+        return module
+
+    raise ValueError(f"unsupported PyTorch checkpoint kind {kind!r}")
+
+
+def pack_sytorch_weights(ckpt):
+    """Pack checkpoint weights in `bench_sigma_cpu.cpp` node order.
+
+    Returns ``(layers, flat_f32)`` matching ``SigmaCpuBackend`` and
+    ``run_sigma_cpu._eval_transformer_ref``.
+    """
+    meta = ckpt["meta"]
+    kind = meta["kind"]
+    w = ckpt["weights"]
+    n_blocks = int(meta["layer_end"]) - int(meta["layer_start"])
+    layers = []
+    flat = []
+    for idx in range(n_blocks):
+        pfx = f"l{idx}_"
+        if kind == "gpt2":
+            layer = {
+                "c_attn_w": np.ascontiguousarray(
+                    w[f"{pfx}c_attn_w"].T, dtype=np.float32
+                ),
+                "c_attn_b": np.ascontiguousarray(
+                    w[f"{pfx}c_attn_b"], dtype=np.float32
+                ),
+                "c_proj_w": np.ascontiguousarray(
+                    w[f"{pfx}c_proj_w"].T, dtype=np.float32
+                ),
+                "c_proj_b": np.ascontiguousarray(
+                    w[f"{pfx}c_proj_b"], dtype=np.float32
+                ),
+                "ln0_a": np.ascontiguousarray(
+                    w[f"{pfx}ln1_w"], dtype=np.float32
+                ),
+                "ln0_b": np.ascontiguousarray(
+                    w[f"{pfx}ln1_b"], dtype=np.float32
+                ),
+                "up_w": np.ascontiguousarray(
+                    w[f"{pfx}mlp_fc_w"].T, dtype=np.float32
+                ),
+                "up_b": np.ascontiguousarray(
+                    w[f"{pfx}mlp_fc_b"], dtype=np.float32
+                ),
+                "down_w": np.ascontiguousarray(
+                    w[f"{pfx}mlp_proj_w"].T, dtype=np.float32
+                ),
+                "down_b": np.ascontiguousarray(
+                    w[f"{pfx}mlp_proj_b"], dtype=np.float32
+                ),
+                "ln1_a": np.ascontiguousarray(
+                    w[f"{pfx}ln2_w"], dtype=np.float32
+                ),
+                "ln1_b": np.ascontiguousarray(
+                    w[f"{pfx}ln2_b"], dtype=np.float32
+                ),
+            }
+            seq_arrs = [
+                layer["ln0_a"],
+                layer["ln0_b"],
+                layer["c_attn_w"],
+                layer["c_attn_b"],
+                layer["c_proj_w"],
+                layer["c_proj_b"],
+                layer["ln1_a"],
+                layer["ln1_b"],
+                layer["up_w"],
+                layer["up_b"],
+                layer["down_w"],
+                layer["down_b"],
+            ]
+        elif kind in ("bert", "bert_full"):
+            c_attn_w = np.concatenate(
+                [w[f"{pfx}q_w"].T, w[f"{pfx}k_w"].T, w[f"{pfx}v_w"].T],
+                axis=1,
+            )
+            c_attn_b = np.concatenate(
+                [w[f"{pfx}q_b"], w[f"{pfx}k_b"], w[f"{pfx}v_b"]],
+                axis=0,
+            )
+            layer = {
+                "c_attn_w": np.ascontiguousarray(c_attn_w, dtype=np.float32),
+                "c_attn_b": np.ascontiguousarray(c_attn_b, dtype=np.float32),
+                "c_proj_w": np.ascontiguousarray(
+                    w[f"{pfx}o_w"].T, dtype=np.float32
+                ),
+                "c_proj_b": np.ascontiguousarray(
+                    w[f"{pfx}o_b"], dtype=np.float32
+                ),
+                "ln0_a": np.ascontiguousarray(
+                    w[f"{pfx}ln1_w"], dtype=np.float32
+                ),
+                "ln0_b": np.ascontiguousarray(
+                    w[f"{pfx}ln1_b"], dtype=np.float32
+                ),
+                "up_w": np.ascontiguousarray(
+                    w[f"{pfx}fc1_w"].T, dtype=np.float32
+                ),
+                "up_b": np.ascontiguousarray(
+                    w[f"{pfx}fc1_b"], dtype=np.float32
+                ),
+                "down_w": np.ascontiguousarray(
+                    w[f"{pfx}fc2_w"].T, dtype=np.float32
+                ),
+                "down_b": np.ascontiguousarray(
+                    w[f"{pfx}fc2_b"], dtype=np.float32
+                ),
+                "ln1_a": np.ascontiguousarray(
+                    w[f"{pfx}ln2_w"], dtype=np.float32
+                ),
+                "ln1_b": np.ascontiguousarray(
+                    w[f"{pfx}ln2_b"], dtype=np.float32
+                ),
+            }
+            seq_arrs = [
+                layer["c_attn_w"],
+                layer["c_attn_b"],
+                layer["c_proj_w"],
+                layer["c_proj_b"],
+                layer["ln0_a"],
+                layer["ln0_b"],
+                layer["up_w"],
+                layer["up_b"],
+                layer["down_w"],
+                layer["down_b"],
+                layer["ln1_a"],
+                layer["ln1_b"],
+            ]
+        else:
+            raise ValueError(f"pack_sytorch_weights: unsupported kind {kind!r}")
+        layers.append(layer)
+        for arr in seq_arrs:
+            flat.append(np.ascontiguousarray(arr, dtype="<f4").ravel())
+    return layers, np.concatenate(flat)
+
+
+def _verify_plaintext_parity(mname, ckpt):
+    """Verify PriX plaintext module reproduces HF `y_ref` within < 2e-5."""
+    import jax
+
+    from prix.models.gpt import GPTBlock
+
+    meta = ckpt["meta"]
+    kind = meta["kind"]
+    if kind == "modern":
+        blk = build_block(mname, meta)
+        set_weights(blk, ckpt["weights"])
+    elif kind == "gpt2":
+        blk = GPTBlock(
+            int(meta["d_model"]),
+            int(meta["n_heads"]),
+            approximate_gelu=True,
+        )
+        apply_checkpoint_weights(blk, ckpt)
+    else:
+        from benchmark_fss_modes import TransformerBlock
+
+        d = int(meta["d_model"])
+        h = int(meta["n_heads"])
+        ffn = int(meta["ffn_dim"])
+        eps = float(meta["eps"])
+        n_blocks = int(meta["layer_end"]) - int(meta["layer_start"])
+        if n_blocks == 1:
+            blk = TransformerBlock(d, h, ffn, eps=eps)
+        else:
+            blk = nn.Sequential(
+                *[TransformerBlock(d, h, ffn, eps=eps) for _ in range(n_blocks)]
+            )
+        apply_checkpoint_weights(blk, ckpt)
+
+    with jax.default_device(jax.devices("cpu")[0]):
+        plain = np.asarray(blk(ckpt["x"]), dtype=np.float64)
+    y_ref = ckpt["y_ref"]
+    rel = float(np.abs(plain - y_ref).max() / max(np.abs(y_ref).max(), 1e-12))
+    if rel > 2e-5:
+        raise ValueError(
+            f"{mname}: plaintext parity error {rel:.2e} exceeds 2e-5"
+        )
+
+
+def build_benchmark_checkpoint(mname):
+    """Extract, verify (< 2e-5 vs HF), and atomically cache ``mname``."""
+    repo, kind, layer_start, layer_end, seq_len, eps = BENCHMARK_CHECKPOINTS[
+        mname
+    ]
+    import torch
+
+    weights = {}
+    sublayers = {}
+    with torch.no_grad():
+        if kind == "modern":
+            w, x, y_ref, layer_meta = load_layer(
+                mname, layer_start, seq_len=seq_len
+            )
+            _, x_cal, _, _ = load_layer(
+                mname,
+                layer_start,
+                seq_len=seq_len,
+                text=CALIB_TEXT,
+                image_url=CALIB_IMAGE_URL,
+            )
+            weights = w
+            meta = {
+                **layer_meta,
+                "kind": kind,
+                "model_name": mname,
+                "layer_start": layer_start,
+                "layer_end": layer_end,
+                "seq_len": int(x.shape[1]),
+                "d_model": int(x.shape[2]),
+                "n_layers_in_model": int(layer_meta["n_layers_model"]),
+                "text_tag": _text_tag(TEXT),
+                "calib_tag": _text_tag(CALIB_TEXT),
+            }
+        elif kind in ("bert", "bert_full"):
+            from transformers import AutoModel
+            from transformers import AutoTokenizer
+
+            tok = AutoTokenizer.from_pretrained(repo)
+            model = AutoModel.from_pretrained(
+                repo, attn_implementation="eager", **dtype_kw(torch.float32)
+            ).eval()
+            ids = _bert_token_ids(tok, seq_len, TEXT)
+            cal_ids = _bert_token_ids(tok, seq_len, CALIB_TEXT)
+            tt = torch.zeros_like(ids)
+            am = torch.ones_like(ids)
+            hs = model(
+                input_ids=ids,
+                token_type_ids=tt,
+                attention_mask=am,
+                output_hidden_states=True,
+            ).hidden_states
+            hs_cal = model(
+                input_ids=cal_ids,
+                token_type_ids=tt,
+                attention_mask=am,
+                output_hidden_states=True,
+            ).hidden_states
+            x = to_numpy(hs[layer_start])
+            y_ref = to_numpy(hs[layer_end]).astype(np.float64)
+            x_cal = to_numpy(hs_cal[layer_start])
+            for idx, li in enumerate(range(layer_start, layer_end)):
+                weights.update(
+                    _extract_bert_layer(model.encoder.layer[li], f"l{idx}_")
+                )
+            cfg = model.config
+            eps_val = float(getattr(cfg, "layer_norm_eps", eps))
+            meta = {
+                "repo": repo,
+                "kind": kind,
+                "model_name": mname,
+                "layer_start": layer_start,
+                "layer_end": layer_end,
+                "seq_len": int(seq_len),
+                "d_model": int(cfg.hidden_size),
+                "n_heads": int(cfg.num_attention_heads),
+                "ffn_dim": int(cfg.intermediate_size),
+                "eps": eps_val,
+                "n_layers_in_model": int(cfg.num_hidden_layers),
+                "text_tag": _text_tag(TEXT),
+                "calib_tag": _text_tag(CALIB_TEXT),
+            }
+            if mname == "bert_base":
+                lay = model.encoder.layer[layer_start]
+                sa = lay.attention.self
+                n_h = int(cfg.num_attention_heads)
+                hd = int(cfg.hidden_size) // n_h
+
+                def _split_attn_scores(t_x):
+                    q = sa.query(t_x).view(1, seq_len, n_h, hd).transpose(1, 2)
+                    k = sa.key(t_x).view(1, seq_len, n_h, hd).transpose(1, 2)
+                    v = sa.value(t_x).view(1, seq_len, n_h, hd).transpose(1, 2)
+                    sc = torch.matmul(q, k.transpose(-2, -1)) * (hd**-0.5)
+                    pr = torch.softmax(sc, dim=-1)
+                    ct = (
+                        torch.matmul(pr, v)
+                        .transpose(1, 2)
+                        .reshape(1, seq_len, int(cfg.hidden_size))
+                    )
+                    ln_in = lay.attention.output.dense(ct) + t_x
+                    return sc, ln_in
+
+                sc, ln_in = _split_attn_scores(hs[layer_start])
+                _, ln_cal = _split_attn_scores(hs_cal[layer_start])
+                ln1_out = lay.attention.output.LayerNorm(ln_in)
+                gelu_in = lay.intermediate.dense(ln1_out)
+                sublayers = {
+                    "sub_softmax_in": to_numpy(sc),
+                    "sub_ln_in": to_numpy(ln_in),
+                    "sub_ln_cal": to_numpy(ln_cal),
+                    "sub_ln_w": to_numpy(lay.attention.output.LayerNorm.weight),
+                    "sub_ln_b": to_numpy(lay.attention.output.LayerNorm.bias),
+                    "sub_gelu_in": to_numpy(gelu_in),
+                }
+            del model
+        elif kind == "gpt2":
+            from transformers import AutoModel
+            from transformers import AutoTokenizer
+
+            tok = AutoTokenizer.from_pretrained(repo)
+            model = AutoModel.from_pretrained(
+                repo, attn_implementation="eager", **dtype_kw(torch.float32)
+            ).eval()
+            ids = _decoder_inputs(tok, seq_len, TEXT)
+            cal_ids = _decoder_inputs(tok, seq_len, CALIB_TEXT)
+            hs = model(input_ids=ids, output_hidden_states=True).hidden_states
+            hs_cal = model(
+                input_ids=cal_ids, output_hidden_states=True
+            ).hidden_states
+            x = to_numpy(hs[layer_start])
+            y_ref = to_numpy(hs[layer_end]).astype(np.float64)
+            x_cal = to_numpy(hs_cal[layer_start])
+            for idx, li in enumerate(range(layer_start, layer_end)):
+                weights.update(_extract_gpt2_layer(model.h[li], f"l{idx}_"))
+            cfg = model.config
+            eps_val = float(getattr(cfg, "layer_norm_epsilon", eps))
+            meta = {
+                "repo": repo,
+                "kind": kind,
+                "model_name": mname,
+                "layer_start": layer_start,
+                "layer_end": layer_end,
+                "seq_len": int(seq_len),
+                "d_model": int(cfg.n_embd),
+                "n_heads": int(cfg.n_head),
+                "ffn_dim": int(4 * cfg.n_embd),
+                "eps": eps_val,
+                "n_layers_in_model": int(cfg.n_layer),
+                "text_tag": _text_tag(TEXT),
+                "calib_tag": _text_tag(CALIB_TEXT),
+            }
+            del model
+        else:
+            raise ValueError(f"unknown checkpoint kind {kind!r}")
+
+    ckpt = {
+        "weights": weights,
+        "x": np.asarray(x, dtype=np.float32),
+        "x_cal": np.asarray(x_cal, dtype=np.float32),
+        "y_ref": np.asarray(y_ref, dtype=np.float64),
+        "meta": meta,
+        "sublayers": sublayers,
+    }
+    _verify_plaintext_parity(mname, ckpt)
+
+    path = checkpoint_cache_path(mname)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    save_dict = {
+        "x": ckpt["x"],
+        "x_cal": ckpt["x_cal"],
+        "y_ref": ckpt["y_ref"],
+        "meta_json": np.array(json.dumps(meta)),
+    }
+    for k, v in weights.items():
+        save_dict[f"w__{k}"] = np.asarray(v, dtype=np.float32)
+    for k, v in sublayers.items():
+        save_dict[k] = np.asarray(v, dtype=np.float32)
+    tmp = f"{path}.tmp.{os.getpid()}.npz"
+    try:
+        np.savez(tmp, **save_dict)
+        os.replace(tmp, path)
+    except Exception:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
+    return ckpt
+
+
+def ensure_benchmark_checkpoints(mnames):
+    """Ensure every checkpoint in ``mnames`` is cached in a helper process.
+
+    Runs any missing extractions in a short-lived subprocess so the parent
+    benchmark driver never imports ``torch`` or ``jax`` before ``prix.run``.
+    """
+    missing = []
+    seen = set()
+    for raw_name in mnames:
+        if not raw_name or raw_name in seen:
+            continue
+        seen.add(raw_name)
+        if has_benchmark_checkpoint(raw_name) and not os.path.exists(
+            checkpoint_cache_path(raw_name)
+        ):
+            missing.append(raw_name)
+    if not missing:
+        return
+    bench_dir = os.path.dirname(os.path.abspath(__file__))
+    repo_dir = os.path.dirname(bench_dir)
+    cmd = [
+        sys.executable,
+        "-c",
+        (
+            "import sys; "
+            f"sys.path.insert(0, {repo_dir!r}); "
+            f"sys.path.insert(0, {bench_dir!r}); "
+            "import model_registry as mr; "
+            "[mr.build_benchmark_checkpoint(m) for m in sys.argv[1:]]"
+        ),
+        *missing,
+    ]
+    env = os.environ.copy()
+    env.setdefault("JAX_PLATFORMS", "cpu")
+    subprocess.run(cmd, check=True, env=env)
+
+
+def load_benchmark_checkpoint(mname):
+    """Load cached NumPy weights, inputs, and FP64 reference for ``mname``."""
+    if not has_benchmark_checkpoint(mname):
+        raise ValueError(f"unknown benchmark checkpoint {mname!r}")
+    path = checkpoint_cache_path(mname)
+    if not os.path.exists(path):
+        ensure_benchmark_checkpoints([mname])
+    with np.load(path, allow_pickle=False) as f:
+        meta = json.loads(str(f["meta_json"].item()))
+        weights = {}
+        sublayers = {}
+        for k in f.files:
+            if k.startswith("w__"):
+                weights[k[3:]] = np.asarray(f[k], dtype=np.float32)
+            elif k.startswith("sub_"):
+                sublayers[k] = np.asarray(f[k], dtype=np.float32)
+        return {
+            "weights": weights,
+            "x": np.asarray(f["x"], dtype=np.float32),
+            "x_cal": np.asarray(f["x_cal"], dtype=np.float32),
+            "y_ref": np.asarray(f["y_ref"], dtype=np.float64),
+            "meta": meta,
+            "sublayers": sublayers,
+        }
+
+
 __all__ = [
     "BASE_CONFIGS",
+    "BENCHMARK_CHECKPOINTS",
     "BENCH_OVERRIDES",
     "CALIB_IMAGE_URL",
     "CALIB_TEXT",
@@ -916,9 +1732,16 @@ __all__ = [
     "SAMPLE_MODES",
     "TEXT",
     "WIKITEXT",
+    "apply_checkpoint_weights",
+    "apply_checkpoint_weights_pytorch",
+    "build_benchmark_checkpoint",
     "build_block",
+    "checkpoint_cache_path",
     "dtype_kw",
+    "ensure_benchmark_checkpoints",
     "eval_token_windows",
+    "has_benchmark_checkpoint",
+    "load_benchmark_checkpoint",
     "load_bert_classifier",
     "load_decoder_lm",
     "load_glue_dataset",
@@ -927,6 +1750,7 @@ __all__ = [
     "load_layer",
     "load_moe_layer",
     "load_vit_eval_batch",
+    "pack_sytorch_weights",
     "sample_frame",
     "sample_tag",
     "set_weights",
