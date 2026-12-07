@@ -31,17 +31,25 @@ Grotto calls the sign-correction round inherent to DPFs with one-bit outputs
 (Section 8); the spline gate's vector-DCF payload removes it.
 """
 
+import functools
+
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 import prix.communicator as comm
+from prix.fss.comparisons import _dpf_eval_lt_batched_soa
+from prix.fss.comparisons import _dpf_eval_lt_prefix_soa
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
 from prix.fss.primitives import DATATYPE
+from prix.fss.primitives import _fss_eval_lanes
 from prix.fss.primitives import _fss_jit
+from prix.fss.primitives import _static_prefix_plan
+from prix.fss.primitives import _u64_mask
 from prix.fss.primitives import _use_aes_fss
-
-_EVAL_LANES = 1 << 19
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 
 
 def tuple_words(p: int) -> int:
@@ -64,7 +72,7 @@ def grotto_key_bits(n, p, nbits):
 
 
 def _index_mask(nbits: int):
-    return jnp.uint64((1 << nbits) - 1) if nbits < 64 else ~jnp.uint64(0)
+    return _u64_mask(nbits)
 
 
 @_fss_jit(
@@ -126,6 +134,12 @@ def grotto_gen_jit(
     return cw_all, jnp.stack(rows, axis=0)
 
 
+@functools.lru_cache(maxsize=64)
+def _cached_grotto_prefix_plan(starts_bytes: bytes, nbits: int):
+    starts_np = np.frombuffer(starts_bytes, dtype=np.uint64).copy()
+    return _static_prefix_plan(starts_np, int(nbits), int(nbits), leaf_cost=0.0)
+
+
 @_fss_jit(
     static_argnames=(
         "party_id",
@@ -133,10 +147,11 @@ def grotto_gen_jit(
         "index_shift",
         "poly_shift",
         "poly_nbits",
+        "prefix_spec",
     ),
     eager_aes=False,
 )
-def grotto_select_jit(
+def _grotto_select_impl_jit(
     x_hat,
     s_init,
     cw_all,
@@ -147,18 +162,12 @@ def grotto_select_jit(
     a_last,
     party_id: int,
     nbits: int,
-    index_shift: int = 0,
-    poly_shift: int = 0,
-    poly_nbits: int = 64,
+    index_shift: int,
+    poly_shift: int,
+    poly_nbits: int,
+    prefix_spec,
+    prefix_vals,
 ):
-    """Round-1 local step: shares of `(v, w)` from the opened `x_hat` (N,).
-
-    Uses the spline gate's index and polynomial coordinates
-    (`spline_eval_jit`) and its public tables, so `sum_s rho_s v w_s` is the
-    spline gate's output.
-
-    Returns `v` (N,) and `w` (N, p) int64 shares.
-    """
     mask = _index_mask(nbits)
     if poly_shift > 0:
         p_mask = _index_mask(poly_nbits)
@@ -208,9 +217,34 @@ def grotto_select_jit(
                 nbits,
                 shared_prefix=True,
             )
+        elif _use_metal_fss() and z.size >= metal_min_elems():
+            b = dpf_eval_lt_jit(
+                z, s_t[:, None, :], cw_t[:, :, None, :], party_id, nbits
+            )
+        elif prefix_spec is not None:
+            b = _dpf_eval_lt_prefix_soa(
+                xk_t,
+                starts,
+                s_t[0],
+                s_t[1],
+                cw_t[:, 0],
+                cw_t[:, 1],
+                party_id,
+                nbits,
+                False,
+                prefix_spec,
+                prefix_vals,
+            )
         else:
-            b = jax.lax.map(
-                lambda zi: dpf_eval_lt_jit(zi, s_t, cw_t, party_id, nbits), z
+            b = _dpf_eval_lt_batched_soa(
+                z,
+                s_t[0],
+                s_t[1],
+                cw_t[:, 0],
+                cw_t[:, 1],
+                party_id,
+                nbits,
+                False,
             )
         order = jnp.argsort(z, axis=0)
         b_s = jnp.take_along_axis(b, order, axis=0)
@@ -235,7 +269,7 @@ def grotto_select_jit(
             jnp.zeros((0,), dtype=DATATYPE),
             jnp.zeros((0, p), dtype=DATATYPE),
         )
-    tile_n = max(1, _EVAL_LANES // max(m, 1))
+    tile_n = max(1, _fss_eval_lanes() // max(m, 1))
     if n <= tile_n:
         return tile(xk, xh_poly, s_init, cw_all)
     steps = -(-n // tile_n)
@@ -254,8 +288,77 @@ def grotto_select_jit(
         2,
         0,
     )
-    v_t, w_t = jax.lax.map(lambda a: tile(*a), (xk_t, xh_t, s_t, cw_t))
+
+    def scan_body(_, xs):
+        return None, tile(*xs)
+
+    _, (v_t, w_t) = jax.lax.scan(scan_body, None, (xk_t, xh_t, s_t, cw_t))
     return v_t.reshape(-1)[:n], w_t.reshape(-1, p)[:n]
+
+
+def grotto_select_jit(
+    x_hat,
+    s_init,
+    cw_all,
+    starts,
+    W,
+    W_lo,
+    W_hi,
+    a_last,
+    party_id: int,
+    nbits: int,
+    index_shift: int = 0,
+    poly_shift: int = 0,
+    poly_nbits: int = 64,
+):
+    """Round-1 local step: shares of `(v, w)` from the opened `x_hat` (N,).
+
+    Uses the spline gate's index and polynomial coordinates
+    (`spline_eval_jit`) and its public tables, so `sum_s rho_s v w_s` is the
+    spline gate's output.
+
+    Returns `v` (N,) and `w` (N, p) int64 shares.
+    """
+    prefix_spec = None
+    prefix_vals = None
+    if (
+        not _use_aes_fss()
+        and not _use_metal_fss()
+        and not isinstance(starts, jax.core.Tracer)
+    ):
+        starts_np = np.asarray(starts, dtype=np.uint64)
+        prefix_spec, pv_np = _cached_grotto_prefix_plan(
+            starts_np.tobytes(), int(nbits)
+        )
+        if prefix_spec is not None:
+            v0_lo, rest_v_lo, q_rem = pv_np
+            prefix_vals = (
+                jnp.asarray(v0_lo, dtype=jnp.uint64),
+                tuple(jnp.asarray(v, dtype=jnp.uint64) for v in rest_v_lo),
+                jnp.asarray(q_rem, dtype=jnp.uint64),
+            )
+    starts_jax = (
+        starts
+        if isinstance(starts, jax.Array)
+        else jnp.asarray(starts, dtype=jnp.uint64)
+    )
+    return _grotto_select_impl_jit(
+        x_hat,
+        s_init,
+        cw_all,
+        starts_jax,
+        W,
+        W_lo,
+        W_hi,
+        a_last,
+        int(party_id),
+        int(nbits),
+        int(index_shift),
+        int(poly_shift),
+        int(poly_nbits),
+        prefix_spec,
+        prefix_vals,
+    )
 
 
 @jax.jit
@@ -310,8 +413,6 @@ def grotto_eval(
         tuple(shape), *spec, device=device
     )
     x_hat = comm.get().all_reduce(flat + r_sh.reshape(-1), op="sum")
-    import numpy as np
-
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode
 
@@ -323,7 +424,7 @@ def grotto_eval(
         x_hat,
         s_init,
         cw_all,
-        jnp.asarray(starts),
+        np.asarray(starts, dtype=np.uint64),
         jnp.asarray(W),
         jnp.asarray(W_lo),
         jnp.asarray(W_hi),

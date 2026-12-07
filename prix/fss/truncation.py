@@ -19,10 +19,10 @@ from prix.fss.primitives import _aes128_dcf_eval_arith_jax
 from prix.fss.primitives import _aes128_dcf_gen_arith_jax
 from prix.fss.primitives import _bit_at_u32
 from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_block_split
 from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_pack
 from prix.fss.primitives import _fss_jit
-from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _metal_chacha_dcf_eval_arith_jax
 from prix.fss.primitives import _metal_chacha_dcf_gen_arith_jax
 from prix.fss.primitives import _prg4
@@ -236,30 +236,32 @@ def _dcf_eval_arith_xla_jit(
     nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
     nb_u = nb.astype(jnp.uint32)
     rounds = _chacha_rounds()
-    one = jnp.uint64(1)
     zero = jnp.uint64(0)
     one32 = jnp.uint32(1)
     zero32 = jnp.uint32(0)
 
-    s0_lo = jnp.broadcast_to(s_init[0] & _SEED_MASK, x.shape) | (
-        pid.astype(jnp.uint64) & one
-    )
+    s0_lo = jnp.broadcast_to(s_init[0] & _SEED_MASK, x.shape)
     s0_hi = jnp.broadcast_to(s_init[1], x.shape)
-    st = _lane_select(s0_lo, s0_hi)
+    t0_32 = jnp.full(x.shape, pid.astype(jnp.uint32) & one32, dtype=jnp.uint32)
     acc = jnp.zeros(x.shape, dtype=DATATYPE)
     x_lo32, x_hi32 = _u64_to_u32_pair(x)
 
     def body(i, carry):
-        st, acc = carry
-        lo = st[0]
-        t32 = lo.astype(jnp.uint32) & one32
+        s_lo, s_hi, t32, acc = carry
         t_mask = zero - t32.astype(jnp.uint64)
         shift32 = (nb_u - one32 - i.astype(jnp.uint32)) & jnp.uint32(63)
         x_i32 = _bit_at_u32(x_lo32, x_hi32, shift32)
         r_m32 = zero32 - x_i32
         l_m32 = ~r_m32
 
-        w = _chacha_block(st, 0x50524734, rounds)
+        w = _chacha_block_split(
+            s_lo,
+            s_hi,
+            0x50524734,
+            rounds,
+            barrier=True,
+            word_slice=slice(0, 14),
+        )
         w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
         w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
         w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
@@ -282,16 +284,15 @@ def _dcf_eval_arith_xla_jit(
         s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
         s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
         t_next32 = t_nr32 ^ (t32 & t_cw32)
-        st_next = _lane_select(
-            s_next_lo | t_next32.astype(jnp.uint64), s_next_hi
-        )
-        return st_next, acc
+        return s_next_lo, s_next_hi, t_next32, acc
 
     d_lvls = jnp.maximum(jnp.int32(0), nb - jnp.int32(_DCF_ARITH_LEAF_BITS))
-    st_end, acc = jax.lax.fori_loop(jnp.int32(0), d_lvls, body, (st, acc))
-    t_end = st_end[0] & one
-    s_end = _lane_select(st_end[0] & _SEED_MASK, st_end[1])
-    w_leaf = _chacha_block(s_end, _DCF_ARITH_LEAF_NONCE, rounds, barrier=True)
+    s_end_lo, s_end_hi, t_end32, acc = jax.lax.fori_loop(
+        jnp.int32(0), d_lvls, body, (s0_lo, s0_hi, t0_32, acc)
+    )
+    w_leaf = _chacha_block_split(
+        s_end_lo, s_end_hi, _DCF_ARITH_LEAF_NONCE, rounds, barrier=True
+    )
     v_leaf_all = jnp.stack(
         [
             jax.lax.bitcast_convert_type(
@@ -306,8 +307,9 @@ def _dcf_eval_arith_xla_jit(
     x_lo32_leaf = x_lo32 & leaf_mask32
     v_leaf = _select8_xla(v_leaf_all, x_lo32_leaf)
     g_sel = _select8_xla(g_cw, x_lo32_leaf)
-    acc = acc + v_leaf + jnp.where(t_end == one, g_sel, jnp.int64(0))
-    return jnp.where(pid == 1, -acc, acc)
+    acc = acc + v_leaf + jnp.where(t_end32 == one32, g_sel, jnp.int64(0))
+    res = jnp.where(pid == 1, -acc, acc)
+    return jnp.where(nb > jnp.int32(0), res, jnp.int64(0))
 
 
 def dcf_eval_arith_jit(

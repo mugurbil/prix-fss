@@ -24,15 +24,20 @@ from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_dpf_eval_lt_jax
 from prix.fss.primitives import _bit_at_u32
 from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_block_split
 from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _dpf_gen_tree_xla
+from prix.fss.primitives import _expand_prefix_stage
+from prix.fss.primitives import _fss_eval_lanes
 from prix.fss.primitives import _fss_jit
-from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
 from prix.fss.primitives import _metal_chacha_dpf_eval_lt_jax
 from prix.fss.primitives import _metal_chacha_dpf_gen_jax
+from prix.fss.primitives import _np_u64_mask
 from prix.fss.primitives import _smask
+from prix.fss.primitives import _static_prefix_plan
 from prix.fss.primitives import _u64
+from prix.fss.primitives import _u64_mask
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import _use_metal_fss
@@ -151,6 +156,345 @@ def dpf_gen_jit(
     return cw_buf[:lvls]
 
 
+def _dpf_lt_chacha_step_soa(
+    s_lo, s_hi, t32, acc32, x_i32, cw_lo, cw_hi, rounds: int
+):
+    """Advances SoA DPF prefix-comparison state `(s_lo, s_hi, t32, acc32)`."""
+    one32 = jnp.uint32(1)
+    zero32 = jnp.uint32(0)
+    zero = jnp.uint64(0)
+    r_m32 = zero32 - x_i32
+    l_m32 = ~r_m32
+    t_mask = zero - t32.astype(jnp.uint64)
+
+    w = _chacha_block_split(
+        s_lo,
+        s_hi,
+        0x50524734,
+        rounds,
+        barrier=True,
+        word_slice=slice(0, 10),
+    )
+    w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+    w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+    w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+    w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+    w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+    s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+    s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+    t_nr32 = w_t & one32
+
+    t_cw32 = (cw_lo.astype(jnp.uint32) >> x_i32) & one32
+    s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+    s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+    t_next32 = t_nr32 ^ (t32 & t_cw32)
+    acc_next32 = acc32 ^ ((one32 - x_i32) & (t32 ^ t_next32))
+    return s_next_lo, s_next_hi, t_next32, acc_next32
+
+
+def _dpf_lt_chacha_leaf_soa(
+    s_lo, s_hi, t32, acc32, x_lo32, cw_lo_leaf, cw_hi_leaf, rounds: int
+):
+    """Evaluates the 7-bit early-terminated CDF leaf on SoA state."""
+    one32 = jnp.uint32(1)
+    zero32 = jnp.uint32(0)
+    w = _chacha_block_split(
+        s_lo,
+        s_hi,
+        0x4641454C,
+        rounds,
+        barrier=True,
+        word_slice=slice(0, 4),
+    )
+    cw_lo0, cw_lo1 = _u64_to_u32_pair(cw_lo_leaf)
+    cw_hi0, cw_hi1 = _u64_to_u32_pair(cw_hi_leaf)
+    t_m32 = zero32 - t32
+    u0 = w[0] ^ (cw_lo0 & t_m32)
+    u1 = w[1] ^ (cw_lo1 & t_m32)
+    u2 = w[2] ^ (cw_hi0 & t_m32)
+    u3 = w[3] ^ (cw_hi1 & t_m32)
+
+    x_lo = x_lo32 & jnp.uint32(127)
+    pick_hi32 = (x_lo & jnp.uint32(32)) != zero32
+    w_lo = jnp.where(pick_hi32, u1, u0)
+    w_hi = jnp.where(pick_hi32, u3, u2)
+    u_word = jnp.where(x_lo >= jnp.uint32(64), w_hi, w_lo)
+    leaf_bit = (u_word >> (x_lo & jnp.uint32(31))) & one32
+    return ((acc32 ^ leaf_bit) & one32).astype(jnp.uint64)
+
+
+def _dpf_lt_walk_bits_soa(
+    s_lo, s_hi, t32, acc32, cw_lo_st, cw_hi_st, bits_u64, d_bits: int, rounds
+):
+    """Walks `d_bits` tree levels in `N`-minor SoA layout using `lax.scan`."""
+    one32 = jnp.uint32(1)
+    shifts = jnp.arange(d_bits - 1, -1, -1, dtype=jnp.uint32)
+    if d_bits <= 32:
+        bits_32 = bits_u64.astype(jnp.uint32)
+
+        def body(carry, step_in):
+            sh, clo, chi = step_in
+            x_i32 = (bits_32 >> sh) & one32
+            return (
+                _dpf_lt_chacha_step_soa(
+                    carry[0],
+                    carry[1],
+                    carry[2],
+                    carry[3],
+                    x_i32,
+                    clo[None, :],
+                    chi[None, :],
+                    rounds,
+                ),
+                None,
+            )
+    else:
+        b_lo32, b_hi32 = _u64_to_u32_pair(bits_u64)
+
+        def body(carry, step_in):
+            sh, clo, chi = step_in
+            x_i32 = _bit_at_u32(b_lo32, b_hi32, sh)
+            return (
+                _dpf_lt_chacha_step_soa(
+                    carry[0],
+                    carry[1],
+                    carry[2],
+                    carry[3],
+                    x_i32,
+                    clo[None, :],
+                    chi[None, :],
+                    rounds,
+                ),
+                None,
+            )
+
+    carry_out, _ = jax.lax.scan(
+        body, (s_lo, s_hi, t32, acc32), (shifts, cw_lo_st, cw_hi_st)
+    )
+    return carry_out
+
+
+def _dpf_eval_lt_prefix_soa(
+    xk,
+    starts,
+    s0_lo,
+    s0_hi,
+    cw_lo_all,
+    cw_hi_all,
+    party_id,
+    nbits: int,
+    early_term: bool,
+    prefix_spec,
+    prefix_vals,
+):
+    """Evaluates ChaCha DPF-LT at `(xk - starts) mod 2^nbits` via prefix DAG."""
+    n_elems = int(xk.shape[0])
+    one32 = jnp.uint32(1)
+    t0_32 = jnp.asarray(party_id, dtype=jnp.uint32) & one32
+    rounds = _chacha_rounds()
+    use_et = bool(early_term) and int(nbits) >= 8
+    lb = 7 if use_et else 0
+    cw_lvls = int(nbits) - lb
+    prefix_levels, rest_idx, (q_nb_t, q_b_t) = prefix_spec
+    v0_lo, rest_v_lo, q_rem = prefix_vals
+
+    l0 = prefix_levels[0]
+    w0 = int(v0_lo.shape[0])
+    s_lo = jnp.broadcast_to((s0_lo & _SEED_MASK)[None, :], (w0, n_elems))
+    s_hi = jnp.broadcast_to(s0_hi[None, :], (w0, n_elems))
+    t32 = jnp.full((w0, n_elems), t0_32, dtype=jnp.uint32)
+    acc32 = jnp.zeros((w0, n_elems), dtype=jnp.uint32)
+    mask_l0 = _u64_mask(l0)
+    sh0 = int(nbits) - l0
+    x_top = ((xk >> jnp.uint64(sh0)) & mask_l0) if sh0 > 0 else (xk & mask_l0)
+    s_lo, s_hi, t32, acc32 = _dpf_lt_walk_bits_soa(
+        s_lo,
+        s_hi,
+        t32,
+        acc32,
+        cw_lo_all[:l0],
+        cw_hi_all[:l0],
+        (x_top[None, :] - v0_lo[:, None]) & mask_l0,
+        l0,
+        rounds,
+    )
+
+    l_prev = l0
+    for lvl, v_lo, (p_nb_t, p_b_t) in zip(
+        prefix_levels[1:], rest_v_lo, rest_idx, strict=True
+    ):
+        d = lvl - l_prev
+        mask_d = _u64_mask(d)
+        sh_m = int(nbits) - lvl
+        x_mid = (
+            ((xk >> jnp.uint64(sh_m)) & mask_d) if sh_m > 0 else (xk & mask_d)
+        )
+        borrow = x_mid[None, :] < v_lo[:, None]
+        s_lo = _expand_prefix_stage(s_lo, borrow, p_nb_t, p_b_t)
+        s_hi = _expand_prefix_stage(s_hi, borrow, p_nb_t, p_b_t)
+        t32 = _expand_prefix_stage(t32, borrow, p_nb_t, p_b_t)
+        acc32 = _expand_prefix_stage(acc32, borrow, p_nb_t, p_b_t)
+        s_lo, s_hi, t32, acc32 = _dpf_lt_walk_bits_soa(
+            s_lo,
+            s_hi,
+            t32,
+            acc32,
+            cw_lo_all[l_prev:lvl],
+            cw_hi_all[l_prev:lvl],
+            (x_mid[None, :] - v_lo[:, None]) & mask_d,
+            d,
+            rounds,
+        )
+        l_prev = lvl
+
+    s_last = int(nbits) - l_prev
+    if s_last > 0:
+        x_rem = xk & _u64_mask(s_last)
+        q_borrow = x_rem[None, :] < q_rem[:, None]
+    else:
+        q_borrow = jnp.zeros((int(starts.shape[0]), n_elems), dtype=jnp.bool_)
+    s_lo = _expand_prefix_stage(s_lo, q_borrow, q_nb_t, q_b_t)
+    s_hi = _expand_prefix_stage(s_hi, q_borrow, q_nb_t, q_b_t)
+    t32 = _expand_prefix_stage(t32, q_borrow, q_nb_t, q_b_t)
+    acc32 = _expand_prefix_stage(acc32, q_borrow, q_nb_t, q_b_t)
+
+    z = (xk[None, :] - starts[:, None]) & _u64_mask(nbits)
+    if l_prev < cw_lvls:
+        bits_rem = (z >> jnp.uint64(lb)) if lb > 0 else z
+        s_lo, s_hi, t32, acc32 = _dpf_lt_walk_bits_soa(
+            s_lo,
+            s_hi,
+            t32,
+            acc32,
+            cw_lo_all[l_prev:cw_lvls],
+            cw_hi_all[l_prev:cw_lvls],
+            bits_rem,
+            cw_lvls - l_prev,
+            rounds,
+        )
+    if use_et:
+        return _dpf_lt_chacha_leaf_soa(
+            s_lo,
+            s_hi,
+            t32,
+            acc32,
+            z.astype(jnp.uint32),
+            cw_lo_all[cw_lvls][None, :],
+            cw_hi_all[cw_lvls][None, :],
+            rounds,
+        )
+    return acc32.astype(jnp.uint64)
+
+
+def _dpf_eval_lt_batched_soa(
+    x_2d,
+    s0_lo,
+    s0_hi,
+    cw_lo_all,
+    cw_hi_all,
+    party_id,
+    nbits: int,
+    early_term: bool,
+):
+    """Evaluates ChaCha DPF-LT on 2D `(M, N)` queries in SoA layout."""
+    m_queries, n_elems = int(x_2d.shape[0]), int(x_2d.shape[1])
+    one32 = jnp.uint32(1)
+    t0_32 = jnp.asarray(party_id, dtype=jnp.uint32) & one32
+    rounds = _chacha_rounds()
+    use_et = bool(early_term) and int(nbits) >= 8
+    lb = 7 if use_et else 0
+    cw_lvls = int(nbits) - lb
+    x_lo32, x_hi32 = _u64_to_u32_pair(x_2d)
+
+    l_top = (
+        min(cw_lvls, min(6, (m_queries // 2).bit_length() - 1))
+        if (m_queries >= 16 and cw_lvls >= 3)
+        else 0
+    )
+    if l_top >= 2:
+        w_top = 1 << l_top
+        s_lo = jnp.broadcast_to((s0_lo & _SEED_MASK)[None, :], (w_top, n_elems))
+        s_hi = jnp.broadcast_to(s0_hi[None, :], (w_top, n_elems))
+        t32 = jnp.full((w_top, n_elems), t0_32, dtype=jnp.uint32)
+        acc32 = jnp.zeros((w_top, n_elems), dtype=jnp.uint32)
+        pref = jnp.arange(w_top, dtype=jnp.uint64)[:, None]
+        s_lo, s_hi, t32, acc32 = _dpf_lt_walk_bits_soa(
+            s_lo,
+            s_hi,
+            t32,
+            acc32,
+            cw_lo_all[:l_top],
+            cw_hi_all[:l_top],
+            pref,
+            l_top,
+            rounds,
+        )
+        top_shift = int(nbits) - l_top
+        if top_shift >= 32:
+            top_idx_u = x_hi32 >> jnp.uint32(top_shift - 32)
+        else:
+            lo_part = x_lo32 >> jnp.uint32(top_shift)
+            if int(nbits) <= 32:
+                top_idx_u = lo_part
+            else:
+                hi_part = x_hi32 << jnp.uint32(32 - top_shift)
+                top_idx_u = lo_part | hi_part
+        top_idx = (top_idx_u & jnp.uint32(w_top - 1)).astype(jnp.int32)
+        s_lo = jnp.take_along_axis(s_lo, top_idx, axis=0)
+        s_hi = jnp.take_along_axis(s_hi, top_idx, axis=0)
+        t32 = jnp.take_along_axis(t32, top_idx, axis=0)
+        acc32 = jnp.take_along_axis(acc32, top_idx, axis=0)
+    else:
+        s_lo = jnp.broadcast_to(
+            (s0_lo & _SEED_MASK)[None, :], (m_queries, n_elems)
+        )
+        s_hi = jnp.broadcast_to(s0_hi[None, :], (m_queries, n_elems))
+        t32 = jnp.full((m_queries, n_elems), t0_32, dtype=jnp.uint32)
+        acc32 = jnp.zeros((m_queries, n_elems), dtype=jnp.uint32)
+
+    if l_top < cw_lvls:
+        low_shifts = jnp.arange(
+            int(nbits) - 1 - l_top, lb - 1, -1, dtype=jnp.uint32
+        )
+
+        def low_body(carry, step_in):
+            sh, clo, chi = step_in
+            x_i32 = _bit_at_u32(x_lo32, x_hi32, sh)
+            return (
+                _dpf_lt_chacha_step_soa(
+                    carry[0],
+                    carry[1],
+                    carry[2],
+                    carry[3],
+                    x_i32,
+                    clo[None, :],
+                    chi[None, :],
+                    rounds,
+                ),
+                None,
+            )
+
+        (s_lo, s_hi, t32, acc32), _ = jax.lax.scan(
+            low_body,
+            (s_lo, s_hi, t32, acc32),
+            (low_shifts, cw_lo_all[l_top:cw_lvls], cw_hi_all[l_top:cw_lvls]),
+        )
+
+    if use_et:
+        return _dpf_lt_chacha_leaf_soa(
+            s_lo,
+            s_hi,
+            t32,
+            acc32,
+            x_lo32,
+            cw_lo_all[cw_lvls][None, :],
+            cw_hi_all[cw_lvls][None, :],
+            rounds,
+        )
+    return acc32.astype(jnp.uint64)
+
+
 @_fss_jit(static_argnames=("nbits", "early_term", "shared_prefix"))
 def dpf_eval_lt_jit(
     x: jnp.ndarray,
@@ -186,88 +530,49 @@ def dpf_eval_lt_jit(
             x, s_init, cw_all, party_id, nbits, early_term=early_term
         )
 
-    one = jnp.uint64(1)
-    zero = jnp.uint64(0)
     one32 = jnp.uint32(1)
-    zero32 = jnp.uint32(0)
     rounds = _chacha_rounds()
-    nb_m1 = jnp.uint32(nbits - 1)
+    use_et = bool(early_term) and int(nbits) >= 8
+    d = (int(nbits) - 7) if use_et else int(nbits)
 
-    s0_lo = jnp.broadcast_to(s_init[0] & _SEED_MASK, x.shape) | (
-        jnp.asarray(party_id, dtype=jnp.uint64) & one
+    s_lo = jnp.broadcast_to(s_init[0] & _SEED_MASK, x.shape)
+    s_hi = jnp.broadcast_to(s_init[1], x.shape)
+    t32 = jnp.full(
+        x.shape,
+        jnp.asarray(party_id, dtype=jnp.uint32) & one32,
+        dtype=jnp.uint32,
     )
-    s0_hi = jnp.broadcast_to(s_init[1], x.shape)
-    st = _lane_select(s0_lo, s0_hi)
+    acc32 = jnp.zeros(x.shape, dtype=jnp.uint32)
     x_lo32, x_hi32 = _u64_to_u32_pair(x)
+    shifts = jnp.arange(
+        int(nbits) - 1, int(nbits) - 1 - d, -1, dtype=jnp.uint32
+    )
 
-    def body(i, st):
-        lo = st[0]
-        lo32 = lo.astype(jnp.uint32)
-        t32 = lo32 & one32
-        acc_b1 = lo32 & jnp.uint32(2)
-        shift32 = (nb_m1 - jnp.asarray(i, dtype=jnp.uint32)) & jnp.uint32(63)
-        x_i32 = _bit_at_u32(x_lo32, x_hi32, shift32)
-        r_m32 = zero32 - x_i32
-        l_m32 = ~r_m32
-        t_mask = zero - t32.astype(jnp.uint64)
-
-        w = _chacha_block(st, 0x50524734, rounds)
-        w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
-        w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
-        w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
-        w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
-        w_t = (w[8] & l_m32) | (w[9] & r_m32)
-
-        s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
-        s_nr_hi = _u64(w_s2_lo, w_s2_hi)
-        t_nr32 = w_t & one32
-
-        cw_lo = cw_all[i, 0]
-        cw_hi = cw_all[i, 1]
-        t_cw32 = (cw_lo.astype(jnp.uint32) >> x_i32) & one32
-
-        s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
-        s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
-        t_next32 = t_nr32 ^ (t32 & t_cw32)
-
-        new_acc_b1 = acc_b1 ^ (((one32 - x_i32) & (t32 ^ t_next32)) << one32)
-        st_next_lo = s_next_lo | (new_acc_b1 | t_next32).astype(jnp.uint64)
-        return _lane_select(st_next_lo, s_next_hi)
-
-    if early_term and nbits >= 8:
-        d = nbits - 7
-        st_final = jax.lax.fori_loop(0, d, body, st)
-        lo = st_final[0]
-        lo32 = lo.astype(jnp.uint32)
-        t32 = lo32 & one32
-        acc32 = (lo32 >> one32) & one32
-        s_d = _lane_select(lo & _SEED_MASK, st_final[1])
-
-        w = _chacha_block(
-            s_d,
-            0x4641454C,
-            rounds,
-            barrier=True,
-            word_slice=slice(0, 4),
+    def body(carry, step_in):
+        sh, cw_lo, cw_hi = step_in
+        x_i32 = _bit_at_u32(x_lo32, x_hi32, sh)
+        return (
+            _dpf_lt_chacha_step_soa(
+                carry[0],
+                carry[1],
+                carry[2],
+                carry[3],
+                x_i32,
+                cw_lo,
+                cw_hi,
+                rounds,
+            ),
+            None,
         )
-        cw_lo0, cw_lo1 = _u64_to_u32_pair(cw_all[d, 0])
-        cw_hi0, cw_hi1 = _u64_to_u32_pair(cw_all[d, 1])
-        t_m32 = zero32 - t32
-        u0 = w[0] ^ (cw_lo0 & t_m32)
-        u1 = w[1] ^ (cw_lo1 & t_m32)
-        u2 = w[2] ^ (cw_hi0 & t_m32)
-        u3 = w[3] ^ (cw_hi1 & t_m32)
 
-        x_lo = x_lo32 & jnp.uint32(127)
-        pick_hi32 = (x_lo & jnp.uint32(32)) != zero32
-        w_lo = jnp.where(pick_hi32, u1, u0)
-        w_hi = jnp.where(pick_hi32, u3, u2)
-        u_word = jnp.where(x_lo >= jnp.uint32(64), w_hi, w_lo)
-        leaf_bit = (u_word >> (x_lo & jnp.uint32(31))) & one32
-        return ((acc32 ^ leaf_bit) & one32).astype(jnp.uint64)
-
-    st_final = jax.lax.fori_loop(0, nbits, body, st)
-    return (st_final[0] >> one) & one
+    (s_lo, s_hi, t32, acc32), _ = jax.lax.scan(
+        body, (s_lo, s_hi, t32, acc32), (shifts, cw_all[:d, 0], cw_all[:d, 1])
+    )
+    if use_et:
+        return _dpf_lt_chacha_leaf_soa(
+            s_lo, s_hi, t32, acc32, x_lo32, cw_all[d, 0], cw_all[d, 1], rounds
+        )
+    return acc32.astype(jnp.uint64)
 
 
 @_fss_jit(static_argnames=("nbits", "early_term"))
@@ -287,12 +592,7 @@ def fss_msb_eval_jit(
                  ^ 1{ (~x_hat mod 2^(n-1)) < (-r_in mod 2^(n-1)) }.
     """
     x_hat_u = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
-    low_mask = (
-        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
-        if nbits < 64
-        else ~jnp.uint64(0)
-    )
-    z = (~x_hat_u) & low_mask
+    z = (~x_hat_u) & _u64_mask(nbits)
     lt_sh = dpf_eval_lt_jit(
         z, s_init, cw_all, party_id, nbits, early_term=early_term
     )
@@ -304,6 +604,35 @@ def fss_msb_eval_jit(
         out_sh,
     )
     return out_sh.astype(DATATYPE).reshape(x_hat_i64.shape)
+
+
+def _tile_eval_2d(eval_tile, n: int, m: int, x_1d, s_init, cw_all):
+    """Tiles 1D `(n,)` inputs along `n` to stay inside `_fss_eval_lanes()`."""
+    tile_n = max(1, _fss_eval_lanes() // max(int(m), 1))
+    if n == 0:
+        return jnp.zeros((int(m), 0), dtype=jnp.uint64)
+    if n <= tile_n:
+        return eval_tile(x_1d, s_init[0], s_init[1], cw_all[:, 0], cw_all[:, 1])
+    steps = -(-n // tile_n)
+    pad = steps * tile_n - n
+    x_t = jnp.pad(x_1d, (0, pad)).reshape(steps, tile_n)
+    s0_t = jnp.pad(s_init[0], (0, pad)).reshape(steps, tile_n)
+    s1_t = jnp.pad(s_init[1], (0, pad)).reshape(steps, tile_n)
+    lvls = int(cw_all.shape[0])
+    cw0_t = jnp.pad(cw_all[:, 0], ((0, 0), (0, pad))).reshape(
+        lvls, steps, tile_n
+    )
+    cw1_t = jnp.pad(cw_all[:, 1], ((0, 0), (0, pad))).reshape(
+        lvls, steps, tile_n
+    )
+    cw0_t = jnp.swapaxes(cw0_t, 0, 1)
+    cw1_t = jnp.swapaxes(cw1_t, 0, 1)
+
+    def scan_body(_, xs):
+        return None, eval_tile(*xs)
+
+    _, out_t = jax.lax.scan(scan_body, None, (x_t, s0_t, s1_t, cw0_t, cw1_t))
+    return jnp.swapaxes(out_t, 0, 1).reshape(int(m), steps * tile_n)[:, :n]
 
 
 @_fss_jit(static_argnames=("nbits", "early_term"))
@@ -332,18 +661,117 @@ def fss_msb_eval_3way_jit(
     xh1 = xh0 - w_u
     xh2 = xh0 + w_u - jnp.uint64(1)
 
-    low_mask = (
-        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
-        if nbits < 64
-        else ~jnp.uint64(0)
-    )
-    z_all = (~jnp.stack([xh0, xh1, xh2], axis=0)) & low_mask
-    lanes = _lanes(s_init, xh0)
-    s_b = s_init[:, None, :] if lanes else s_init[None, :]
-    cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
-    acc_all = dpf_eval_lt_jit(
-        z_all, s_b, cw_b, party_id, nbits, early_term=early_term
-    )
+    low_mask = _u64_mask(nbits)
+    if _use_aes_fss() or _use_metal_fss() or int(nbits) == 0:
+        z_all = (~jnp.stack([xh0, xh1, xh2], axis=0)) & low_mask
+        lanes = _lanes(s_init, xh0)
+        s_b = s_init[:, None, :] if lanes else s_init[None, :]
+        cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
+        acc_all = dpf_eval_lt_jit(
+            z_all, s_b, cw_b, party_id, nbits, early_term=early_term
+        )
+    else:
+        use_et = bool(early_term) and int(nbits) >= 8
+        lb = 7 if use_et else 0
+        cw_lvls = int(nbits) - lb
+        rounds = _chacha_rounds()
+        one32 = jnp.uint32(1)
+        t0_32 = jnp.asarray(party_id, dtype=jnp.uint32) & one32
+        split_lo = 25
+        do_share = int(nbits) >= 40 and (int(nbits) - split_lo) < cw_lvls
+
+        def eval_tile(xh_t, s0_lo_t, s0_hi_t, cw0_t, cw1_t):
+            nt = int(xh_t.shape[0])
+            z0 = (~xh_t) & low_mask
+            z1 = (~(xh_t - w_u)) & low_mask
+            z2 = (~(xh_t + w_u - jnp.uint64(1))) & low_mask
+            z_t = jnp.stack([z0, z1, z2], axis=0)
+            if not do_share:
+                return _dpf_eval_lt_batched_soa(
+                    z_t, s0_lo_t, s0_hi_t, cw0_t, cw1_t, party_id, nbits, use_et
+                )
+            split = int(nbits) - split_lo
+            hi_mask = _u64_mask(split)
+            lo_mask = _u64_mask(split_lo)
+            can_share = (w_u >= jnp.uint64(1)) & (
+                w_u <= jnp.uint64(1 << (split_lo - 1))
+            )
+
+            def shared_branch(_):
+                hi0 = (z1 >> jnp.uint64(split_lo)) & hi_mask
+                hi1 = (hi0 - jnp.uint64(1)) & hi_mask
+                hi_pair = jnp.stack([hi0, hi1], axis=0)
+                s_lo2 = jnp.broadcast_to(
+                    (s0_lo_t & _SEED_MASK)[None, :], (2, nt)
+                )
+                s_hi2 = jnp.broadcast_to(s0_hi_t[None, :], (2, nt))
+                t2 = jnp.full((2, nt), t0_32, dtype=jnp.uint32)
+                acc2 = jnp.zeros((2, nt), dtype=jnp.uint32)
+                s_lo2, s_hi2, t2, acc2 = _dpf_lt_walk_bits_soa(
+                    s_lo2,
+                    s_hi2,
+                    t2,
+                    acc2,
+                    cw0_t[:split],
+                    cw1_t[:split],
+                    hi_pair,
+                    split,
+                    rounds,
+                )
+                z1_lo = z1 & lo_mask
+                b0 = z1_lo < w_u
+                b2 = z1_lo < (jnp.uint64(2) * w_u - jnp.uint64(1))
+
+                def expand3(arr):
+                    return jnp.stack(
+                        [
+                            jnp.where(b0, arr[1], arr[0]),
+                            arr[0],
+                            jnp.where(b2, arr[1], arr[0]),
+                        ],
+                        axis=0,
+                    )
+
+                s_lo3 = expand3(s_lo2)
+                s_hi3 = expand3(s_hi2)
+                t3 = expand3(t2)
+                acc3 = expand3(acc2)
+                rem_bits = (z_t >> jnp.uint64(lb)) if lb > 0 else z_t
+                s_lo3, s_hi3, t3, acc3 = _dpf_lt_walk_bits_soa(
+                    s_lo3,
+                    s_hi3,
+                    t3,
+                    acc3,
+                    cw0_t[split:cw_lvls],
+                    cw1_t[split:cw_lvls],
+                    rem_bits,
+                    cw_lvls - split,
+                    rounds,
+                )
+                if use_et:
+                    return _dpf_lt_chacha_leaf_soa(
+                        s_lo3,
+                        s_hi3,
+                        t3,
+                        acc3,
+                        z_t.astype(jnp.uint32),
+                        cw0_t[cw_lvls][None, :],
+                        cw1_t[cw_lvls][None, :],
+                        rounds,
+                    )
+                return acc3.astype(jnp.uint64)
+
+            def full_branch(_):
+                return _dpf_eval_lt_batched_soa(
+                    z_t, s0_lo_t, s0_hi_t, cw0_t, cw1_t, party_id, nbits, use_et
+                )
+
+            return jax.lax.cond(can_share, shared_branch, full_branch, None)
+
+        acc_all = _tile_eval_2d(
+            eval_tile, int(xh0.shape[0]), 3, xh0, s_init, cw_all
+        )
+
     acc0, acc1, acc2 = acc_all[0], acc_all[1], acc_all[2]
 
     b0 = acc0 ^ msb_r_sh
@@ -386,24 +814,168 @@ def fss_msb_eval_multi_jit(
     xh0 = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
     thr_u = jax.lax.bitcast_convert_type(thr_i64.reshape(m, 1), jnp.uint64)
     xh_all = xh0[None, :] - thr_u  # shape (m, n)
-    low_mask = (
-        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
-        if nbits < 64
-        else ~jnp.uint64(0)
-    )
-    z_all = (~xh_all) & low_mask
-    lanes = _lanes(s_init, xh0)
-    s_b = s_init[:, None, :] if lanes else s_init[None, :]
-    cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
-    acc_all = dpf_eval_lt_jit(
-        z_all, s_b, cw_b, party_id, nbits, early_term=early_term
-    )
+    low_mask = _u64_mask(nbits)
+    if _use_aes_fss() or _use_metal_fss() or int(nbits) == 0:
+        z_all = (~xh_all) & low_mask
+        lanes = _lanes(s_init, xh0)
+        s_b = s_init[:, None, :] if lanes else s_init[None, :]
+        cw_b = cw_all[:, :, None, :] if lanes else cw_all[:, None, :]
+        acc_all = dpf_eval_lt_jit(
+            z_all, s_b, cw_b, party_id, nbits, early_term=early_term
+        )
+    else:
+
+        def eval_tile(xh_t, s0_lo_t, s0_hi_t, cw0_t, cw1_t):
+            z_t = (~(xh_t[None, :] - thr_u)) & low_mask
+            return _dpf_eval_lt_batched_soa(
+                z_t,
+                s0_lo_t,
+                s0_hi_t,
+                cw0_t,
+                cw1_t,
+                party_id,
+                nbits,
+                early_term,
+            )
+
+        acc_all = _tile_eval_2d(
+            eval_tile, int(xh0.shape[0]), m, xh0, s_init, cw_all
+        )
     b_all = acc_all ^ msb_r_sh[None, :]
     msb_all = (xh_all >> jnp.uint64(nbits)) & jnp.uint64(1)
     b_all = jnp.where(
         jnp.asarray(party_id, dtype=jnp.int32) == 1, b_all ^ msb_all, b_all
     )
     return b_all.astype(DATATYPE).reshape((m,) + orig_shape)
+
+
+@_fss_jit(
+    static_argnames=("nbits", "early_term", "prefix_spec"), eager_aes=False
+)
+def _fss_msb_eval_multi_prefix_jit(
+    x_hat_i64: jnp.ndarray,
+    thr_i64: jnp.ndarray,
+    starts_u64: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    msb_r_sh: jnp.ndarray,
+    party_id: int,
+    nbits: int,
+    early_term: bool,
+    prefix_spec,
+    prefix_vals,
+):
+    """Evaluates M shifted comparisons with a static prefix-sharing DAG."""
+    orig_shape = x_hat_i64.shape
+    m = int(thr_i64.shape[0])
+    xh0 = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
+    thr_u = jax.lax.bitcast_convert_type(thr_i64.reshape(m, 1), jnp.uint64)
+    xh_all = xh0[None, :] - thr_u
+    low_mask = _u64_mask(nbits)
+    xk = (~xh0) & low_mask
+
+    def eval_tile(xk_t, s0_lo_t, s0_hi_t, cw0_t, cw1_t):
+        return _dpf_eval_lt_prefix_soa(
+            xk_t,
+            starts_u64,
+            s0_lo_t,
+            s0_hi_t,
+            cw0_t,
+            cw1_t,
+            party_id,
+            nbits,
+            early_term,
+            prefix_spec,
+            prefix_vals,
+        )
+
+    acc_all = _tile_eval_2d(eval_tile, int(xk.shape[0]), m, xk, s_init, cw_all)
+    b_all = acc_all ^ msb_r_sh[None, :]
+    msb_all = (xh_all >> jnp.uint64(nbits)) & jnp.uint64(1)
+    b_all = jnp.where(
+        jnp.asarray(party_id, dtype=jnp.int32) == 1, b_all ^ msb_all, b_all
+    )
+    return b_all.astype(DATATYPE).reshape((m,) + orig_shape)
+
+
+@functools.lru_cache(maxsize=64)
+def _cached_multi_msb_prefix_plan(
+    starts_bytes: bytes, nbits: int, early_term: bool
+):
+    starts_np = np.frombuffer(starts_bytes, dtype=np.uint64).copy()
+    use_et = bool(early_term) and int(nbits) >= 8
+    cw_lvls = int(nbits) - (7 if use_et else 0)
+    return _static_prefix_plan(
+        starts_np,
+        int(nbits),
+        cw_lvls,
+        leaf_cost=1.0 if use_et else 0.0,
+    )
+
+
+def fss_msb_eval_multi_const(
+    x_hat_i64: jnp.ndarray,
+    thr_i64: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    msb_r_sh: jnp.ndarray,
+    party_id: int,
+    nbits: int = 63,
+    early_term: bool = True,
+):
+    """Evaluates M constant-threshold comparisons with prefix sharing on XLA."""
+    if (
+        _use_aes_fss()
+        or _use_metal_fss()
+        or int(nbits) == 0
+        or isinstance(thr_i64, jax.core.Tracer)
+    ):
+        return fss_msb_eval_multi_jit(
+            x_hat_i64,
+            jnp.asarray(thr_i64, dtype=DATATYPE),
+            s_init,
+            cw_all,
+            msb_r_sh,
+            party_id,
+            nbits,
+            early_term=early_term,
+        )
+    thr_np = np.asarray(thr_i64, dtype=np.int64).reshape(-1)
+    thr_u = thr_np.view(np.uint64)
+    starts_np = ((~thr_u) + np.uint64(1)) & _np_u64_mask(nbits)
+    prefix_spec, prefix_vals = _cached_multi_msb_prefix_plan(
+        starts_np.tobytes(), int(nbits), bool(early_term)
+    )
+    if prefix_spec is None:
+        return fss_msb_eval_multi_jit(
+            x_hat_i64,
+            jnp.asarray(thr_np, dtype=DATATYPE),
+            s_init,
+            cw_all,
+            msb_r_sh,
+            party_id,
+            nbits,
+            early_term=early_term,
+        )
+    v0_lo, rest_v_lo, q_rem = prefix_vals
+    p_vals_jax = (
+        jnp.asarray(v0_lo, dtype=jnp.uint64),
+        tuple(jnp.asarray(v, dtype=jnp.uint64) for v in rest_v_lo),
+        jnp.asarray(q_rem, dtype=jnp.uint64),
+    )
+    return _fss_msb_eval_multi_prefix_jit(
+        x_hat_i64,
+        jnp.asarray(thr_np, dtype=DATATYPE),
+        jnp.asarray(starts_np, dtype=jnp.uint64),
+        s_init,
+        cw_all,
+        msb_r_sh,
+        party_id,
+        int(nbits),
+        bool(early_term),
+        prefix_spec,
+        p_vals_jax,
+    )
 
 
 @_fss_jit(eager_aes=False)
@@ -711,12 +1283,7 @@ def _fss_msb_xor_pack_jit(
 ):
     """Fuses signed MSB evaluation, XOR with `rB_sh`, and 64-bit packing."""
     x_hat_u = jax.lax.bitcast_convert_type(x_hat_i64.reshape(-1), jnp.uint64)
-    low_mask = (
-        (jnp.uint64(1) << jnp.uint64(nbits)) - jnp.uint64(1)
-        if nbits < 64
-        else ~jnp.uint64(0)
-    )
-    z = (~x_hat_u) & low_mask
+    z = (~x_hat_u) & _u64_mask(nbits)
     lt_sh = dpf_eval_lt_jit(
         z, s_init, cw_all, party_id, nbits, early_term=early_term
     )
@@ -1020,11 +1587,11 @@ def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
     is_rank0 = party_id == 0
 
     if thresholds_are_raw:
-        thr_i64 = jnp.asarray(thresholds, dtype=DATATYPE)
+        thr_i64 = np.asarray(thresholds, dtype=np.int64)
     else:
-        thr_i64 = jnp.asarray(
+        thr_i64 = np.asarray(
             [int(round(float(t) * (1 << x.precision))) for t in thresholds],
-            dtype=DATATYPE,
+            dtype=np.int64,
         )
     m = int(thr_i64.shape[0])
     r_in_sh, s_init, cw_all, msb_r_sh, rA_sh, rB_sh = dealer.generate_dcf_key(
@@ -1043,7 +1610,7 @@ def fss_lt_multi_const(x, thresholds, thresholds_are_raw: bool = False):
             ptype=Ptype.arithmetic,
         )
     x_hat = comm.get().all_reduce(x.share + r_in_sh, op="sum")
-    b_all = fss_msb_eval_multi_jit(
+    b_all = fss_msb_eval_multi_const(
         x_hat, thr_i64, s_init, cw_all, msb_r_sh, party_id, nbits
     )
     z_all = reveal_packed_bits(b_all ^ rB_sh)

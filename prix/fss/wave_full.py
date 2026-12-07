@@ -16,25 +16,25 @@ from prix.config import cfg
 from prix.diagnostics import ringprobe
 from prix.encoder import to_jax
 from prix.fss import wave as _wave
+from prix.fss.comparisons import _dpf_eval_lt_batched_soa
 from prix.fss.comparisons import dpf_eval_lt_jit
 from prix.fss.comparisons import dpf_gen_jit
 from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_grotto_window_parities_jax
 from prix.fss.primitives import _bit_at_u32
-from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_block_split
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _cw_unpack
+from prix.fss.primitives import _dpf_expand_full_tree_soa_xla
 from prix.fss.primitives import _fss_jit
-from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _metal_chacha_grotto_window_parities_jax
-from prix.fss.primitives import _prg2
-from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
+from prix.fss.primitives import _u64_mask
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
+from prix.fss.truncation import _dcf_eval_arith_xla_jit
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.wave import _bior_coeffs
@@ -44,24 +44,6 @@ from prix.fss.wave import _lut_output
 from prix.fss.wave import _lut_scale_bits
 from prix.fss.wave import _split_wave_open_jit
 from prix.fss.wave import _wave_bior_r2_jit
-
-
-def _dpf_children(s, t, cw_lvl):
-    """Corrected children `(sL, tL, sR, tR)` of DPF nodes `s` (2, W, N)."""
-    zero = jnp.uint64(0)
-    sL, tL, sR, tR = _prg2(s, True, barrier=True)
-    s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_lvl[..., None, :], True)
-    on = t == jnp.uint64(1)
-    return (
-        sL ^ jnp.where(on, s_cw, zero),
-        tL ^ (t & t_cw_L),
-        sR ^ jnp.where(on, s_cw, zero),
-        tR ^ (t & t_cw_R),
-    )
-
-
-def _u64_mask(bits: int):
-    return jnp.uint64((1 << bits) - 1) if bits < 64 else ~jnp.uint64(0)
 
 
 @_fss_jit(static_argnames=("party_id", "nbits", "J", "j_depth"))
@@ -74,6 +56,148 @@ def _grotto_window_parities_aes_jit(
     )
 
 
+def _grotto_window_parities_soa_xla(
+    e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
+):
+    """SoA XLA window parity evaluation on the active `2^J + 1` window nodes."""
+    zero = jnp.uint64(0)
+    one = jnp.uint64(1)
+    zero32 = jnp.uint32(0)
+    one32 = jnp.uint32(1)
+    rounds = _chacha_rounds()
+    up = int(nbits) - int(J) - int(j_depth)
+    n = int(e_val.shape[0])
+    e = jax.lax.bitcast_convert_type(e_val, jnp.uint64) & _u64_mask(nbits)
+    e_lo = e & _u64_mask(j_depth) if j_depth > 0 else jnp.zeros_like(e)
+    e_hi = e >> jnp.uint64(j_depth) if j_depth > 0 else e
+    off = (e_hi & _u64_mask(J)).astype(jnp.int32)
+
+    s0_lo_base = s_init[0] & _SEED_MASK
+    s0_hi_base = s_init[1]
+    t_init32 = jnp.uint32(int(party_id) & 1)
+    s_lo = jnp.broadcast_to(s0_lo_base[None, :], (2, n))
+    s_hi = jnp.broadcast_to(s0_hi_base[None, :], (2, n))
+    t32 = jnp.full((2, n), t_init32, dtype=jnp.uint32)
+
+    if up > 0:
+        blk0 = e_hi >> jnp.uint64(J)
+        blks = jnp.stack([blk0, blk0 + one]) & _u64_mask(up)  # (2, n)
+        blks_lo32, blks_hi32 = _u64_to_u32_pair(blks)
+        up_shifts = jnp.arange(up - 1, -1, -1, dtype=jnp.uint32)
+
+        def down_body(carry, step_in):
+            s_lo_k, s_hi_k, t32_k = carry
+            sh, clo, chi = step_in
+            t_mask = zero - t32_k.astype(jnp.uint64)
+            go_r32 = _bit_at_u32(blks_lo32, blks_hi32, sh)
+            r_m32 = zero32 - go_r32
+            l_m32 = ~r_m32
+
+            w = _chacha_block_split(
+                s_lo_k,
+                s_hi_k,
+                0x50524734,
+                rounds,
+                barrier=True,
+                word_slice=slice(0, 10),
+            )
+            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+            w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+            s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+            t_nr32 = w_t & one32
+
+            cw_lo = clo[None, :]
+            cw_hi = chi[None, :]
+            t_cw32 = (cw_lo.astype(jnp.uint32) >> go_r32) & one32
+            s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+            t_next32 = t_nr32 ^ (t32_k & t_cw32)
+            return (s_next_lo, s_next_hi, t_next32), None
+
+        (s_lo, s_hi, t32), _ = jax.lax.scan(
+            down_body,
+            (s_lo, s_hi, t32),
+            (up_shifts, cw_all[:up, 0], cw_all[:up, 1]),
+        )
+
+    s_lo, s_hi, t32 = _dpf_expand_full_tree_soa_xla(
+        s_lo, s_hi, t32, cw_all[up : up + J, 0], cw_all[up : up + J, 1], J
+    )
+
+    # Slice the `2^J + 1` active window nodes BEFORE the `j_depth` loop
+    # (halving the low-level ChaCha evaluations vs evaluating all `2^(J+1)`).
+    win_len = (1 << J) + 1
+    idx_win = off[None, :] + jnp.arange(win_len, dtype=jnp.int32)[:, None]
+    P32 = jnp.take_along_axis(t32, idx_win, axis=0)
+
+    if j_depth > 0:
+        s_lo_w = jnp.take_along_axis(s_lo, idx_win, axis=0)
+        s_hi_w = jnp.take_along_axis(s_hi, idx_win, axis=0)
+        e_lo32, e_hi32 = _u64_to_u32_pair(e_lo)
+        low_shifts = jnp.arange(j_depth - 1, -1, -1, dtype=jnp.uint32)
+        beta0 = jnp.zeros_like(P32)
+
+        def low_body(carry, step_in):
+            s_lo_k, s_hi_k, t32_k, beta_k = carry
+            sh, clo, chi = step_in
+            t_mask = zero - t32_k.astype(jnp.uint64)
+            go_r32 = _bit_at_u32(e_lo32, e_hi32, sh)[None, :]
+            r_m32 = zero32 - go_r32
+            l_m32 = ~r_m32
+
+            w = _chacha_block_split(
+                s_lo_k,
+                s_hi_k,
+                0x50524734,
+                rounds,
+                barrier=True,
+                word_slice=slice(0, 10),
+            )
+            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
+            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
+            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
+            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
+            w_t = (w[8] & l_m32) | (w[9] & r_m32)
+
+            s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
+            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
+            t_nr32 = w_t & one32
+
+            cw_lo = clo[None, :]
+            cw_hi = chi[None, :]
+            cw_lo32 = cw_lo.astype(jnp.uint32)
+            t_cw32 = (cw_lo32 >> go_r32) & one32
+            t_cw_r32 = (cw_lo32 >> one32) & one32
+
+            s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
+            t_next32 = t_nr32 ^ (t32_k & t_cw32)
+            t_r32 = (w[9] & one32) ^ (t32_k & t_cw_r32)
+            beta_next = beta_k ^ ((one32 - go_r32) & t_r32)
+            return (s_next_lo, s_next_hi, t_next32, beta_next), None
+
+        (_, _, t_end32, beta_end), _ = jax.lax.scan(
+            low_body,
+            (s_lo_w, s_hi_w, P32, beta0),
+            (
+                low_shifts,
+                cw_all[up + J : up + J + j_depth, 0],
+                cw_all[up + J : up + J + j_depth, 1],
+            ),
+        )
+        B32 = (beta_end ^ t_end32) & one32
+    else:
+        B32 = P32
+
+    out32 = B32[:-1] ^ P32[1:] ^ B32[1:]
+    return out32.astype(jnp.bool_) if J > 5 else out32.astype(jnp.uint64)
+
+
 @_fss_jit(
     static_argnames=("party_id", "nbits", "J", "j_depth"), eager_aes=False
 )
@@ -81,140 +205,9 @@ def _grotto_window_parities_xla_jit(
     e_val, s_init, cw_all, party_id: int, nbits: int, J: int, j_depth: int
 ):
     """XLA implementation of `grotto_window_parities_jit` for ChaCha / TPU."""
-    zero = jnp.uint64(0)
-    one = jnp.uint64(1)
-    zero32 = jnp.uint32(0)
-    one32 = jnp.uint32(1)
-    rounds = _chacha_rounds()
-    up = int(nbits) - int(J) - int(j_depth)
-    n = e_val.shape[0]
-    e = jax.lax.bitcast_convert_type(e_val, jnp.uint64) & _u64_mask(nbits)
-    e_lo = e & _u64_mask(j_depth) if j_depth > 0 else jnp.zeros_like(e)
-    e_hi = e >> jnp.uint64(j_depth) if j_depth > 0 else e
-    off = (e_hi & _u64_mask(J)).astype(jnp.int32)
-
-    # Both block roots descend together (width 2) with control bit `t` packed
-    # into bit 0 of `st[0]` (matching `_grotto_segment_parities_xla_jit`).
-    s_masked = _smask(s_init, True)
-    t_init = jnp.uint64(int(party_id) & 1)
-    if up > 0:
-        blk0 = e_hi >> jnp.uint64(J)
-        blks = jnp.stack([blk0, blk0 + one]) & _u64_mask(up)  # (2, n)
-        blks_lo32, blks_hi32 = _u64_to_u32_pair(blks)
-        st = _lane_select(
-            jnp.broadcast_to((s_masked[0] | t_init)[None, :], (2, n)),
-            jnp.broadcast_to(s_masked[1][None, :], (2, n)),
-        )
-
-        def down(k, st_k):
-            lo = st_k[0]
-            t32 = lo.astype(jnp.uint32) & one32
-            t_mask = zero - t32.astype(jnp.uint64)
-            shift32 = (jnp.uint32(up - 1) - k.astype(jnp.uint32)) & jnp.uint32(
-                63
-            )
-            go_r32 = _bit_at_u32(blks_lo32, blks_hi32, shift32)
-            r_m32 = zero32 - go_r32
-            l_m32 = ~r_m32
-
-            w = _chacha_block(st_k, 0x50524734, rounds)
-            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
-            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
-            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
-            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
-            w_t = (w[8] & l_m32) | (w[9] & r_m32)
-
-            s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
-            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
-            t_nr32 = w_t & one32
-
-            cw = jax.lax.dynamic_index_in_dim(cw_all, k, 0, keepdims=False)
-            cw_lo = cw[0][None, :]
-            cw_hi = cw[1][None, :]
-            t_cw32 = (cw_lo.astype(jnp.uint32) >> go_r32) & one32
-
-            s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
-            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
-            t_next32 = t_nr32 ^ (t32 & t_cw32)
-            return _lane_select(
-                s_next_lo | t_next32.astype(jnp.uint64), s_next_hi
-            )
-
-        st = jax.lax.fori_loop(0, up, down, st)
-        s = _lane_select(st[0] & _SEED_MASK, st[1])
-        t = st[0] & one
-    else:
-        s = jnp.broadcast_to(s_masked[..., None, :], (2, 2, n))
-        t = jnp.full((2, n), t_init)
-
-    for k in range(J):  # node m's children go to 2m, 2m + 1
-        sL, tL, sR, tR = _dpf_children(s, t, cw_all[up + k])
-        w_sz = 2 << (k + 1)
-        s = jnp.stack([sL, sR], axis=2).reshape(2, w_sz, -1)
-        t = jnp.stack([tL, tR], axis=1).reshape(w_sz, -1)
-
-    P32 = t.astype(jnp.uint32) & one32  # (2^(J + 1), n): block 0 then block 1
-    if j_depth > 0:
-        e_lo32, e_hi32 = _u64_to_u32_pair(e_lo)
-        # Pack `t` in bit 0 and `beta` (initially 0) in bit 1 of `st[0]`.
-        st_lo = _lane_select((s[0] & _SEED_MASK) | t, s[1])
-
-        def low(k, st_k):
-            lo = st_k[0]
-            lo32 = lo.astype(jnp.uint32)
-            t32 = lo32 & one32
-            beta_b1 = lo32 & jnp.uint32(2)
-            t_mask = zero - t32.astype(jnp.uint64)
-            shift32 = (
-                jnp.uint32(j_depth - 1) - k.astype(jnp.uint32)
-            ) & jnp.uint32(63)
-            go_r32 = _bit_at_u32(e_lo32, e_hi32, shift32)[None, :]
-            r_m32 = zero32 - go_r32
-            l_m32 = ~r_m32
-
-            w = _chacha_block(st_k, 0x50524734, rounds)
-            w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
-            w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
-            w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
-            w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
-            w_t = (w[8] & l_m32) | (w[9] & r_m32)
-
-            s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
-            s_nr_hi = _u64(w_s2_lo, w_s2_hi)
-            t_nr32 = w_t & one32
-
-            cw = jax.lax.dynamic_index_in_dim(
-                cw_all, up + J + k, 0, keepdims=False
-            )
-            cw_lo = cw[0][None, :]
-            cw_hi = cw[1][None, :]
-            cw_lo32 = cw_lo.astype(jnp.uint32)
-            t_cw32 = (cw_lo32 >> go_r32) & one32
-            t_cw_r32 = (cw_lo32 >> one32) & one32
-
-            s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
-            s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
-            t_next32 = t_nr32 ^ (t32 & t_cw32)
-            t_r32 = (w[9] & one32) ^ (t32 & t_cw_r32)
-            beta_next_b1 = beta_b1 ^ (((one32 - go_r32) & t_r32) << one32)
-            st_next_lo = s_next_lo | (beta_next_b1 | t_next32).astype(
-                jnp.uint64
-            )
-            return _lane_select(st_next_lo, s_next_hi)
-
-        st_end = jax.lax.fori_loop(0, j_depth, low, st_lo)
-        lo32_end = st_end[0].astype(jnp.uint32)
-        B32 = ((lo32_end >> one32) ^ lo32_end) & one32
-    else:
-        B32 = P32
-
-    idx = off[None, :] + jnp.arange(1 << J, dtype=jnp.int32)[:, None]
-    out32 = (
-        jnp.take_along_axis(B32, idx, axis=0)
-        ^ jnp.take_along_axis(P32, idx + 1, axis=0)
-        ^ jnp.take_along_axis(B32, idx + 1, axis=0)
+    return _grotto_window_parities_soa_xla(
+        e_val, s_init, cw_all, party_id, nbits, J, j_depth
     )
-    return out32.astype(jnp.bool_) if J > 5 else out32.astype(jnp.uint64)
 
 
 def grotto_window_parities_jit(
@@ -396,6 +389,100 @@ def _wave_full_r1_tail_jit(
     if linear:
         rows.append(d_sh + t_sh[8])
     return jnp.stack(rows, axis=0)
+
+
+@_fss_jit(
+    static_argnames=("party_id", "nbits", "J", "j_depth", "linear", "chunk"),
+    eager_aes=False,
+)
+def _wave_full_r1_xla_jit(
+    x_open,
+    r_lo_sh,
+    s_dpf,
+    cw_dpf,
+    s_dcf,
+    cw_dcf,
+    v_cw_dcf,
+    g_cw_dcf,
+    c0_aug,
+    c1_aug,
+    d_aug,
+    t_sh,
+    party_id: int,
+    nbits: int,
+    J: int,
+    j_depth: int,
+    linear: bool,
+    chunk: int,
+):
+    """Fused XLA Round 1 scanning VMEM-sized tiles inside one compiled call."""
+    n = int(x_open.shape[0])
+    out_rows = 5 if linear else 4
+
+    def eval_tile(xo, rl, sp, cw, sd, cwd, vd, gd, t):
+        v_win, v_half, e, qs, x_lo, z_lo = _wave_full_pre_jit(
+            xo, int(nbits), int(J), int(j_depth)
+        )
+        seg = _grotto_window_parities_soa_xla(
+            xo, sp, cw, int(party_id), int(nbits), int(J), int(j_depth)
+        )
+        lts = _dpf_eval_lt_batched_soa(
+            qs,
+            sp[0],
+            sp[1],
+            cw[:, 0],
+            cw[:, 1],
+            int(party_id),
+            int(nbits),
+            False,
+        )
+        if int(j_depth) == 0:
+            borrow_sh = jnp.zeros(z_lo.shape, dtype=DATATYPE)
+        else:
+            if int(cwd.shape[0]) == 0:
+                cwd_use = jnp.zeros((1,) + cwd.shape[1:], dtype=cwd.dtype)
+                vd_use = jnp.zeros((1,) + vd.shape[1:], dtype=vd.dtype)
+            else:
+                cwd_use, vd_use = cwd, vd
+            borrow_sh = _dcf_eval_arith_xla_jit(
+                z_lo, sd, cwd_use, vd_use, gd, int(party_id), np.int32(j_depth)
+            )
+        return _wave_full_r1_tail_jit(
+            seg,
+            lts,
+            v_win,
+            v_half,
+            e,
+            x_lo,
+            rl,
+            borrow_sh,
+            c0_aug,
+            c1_aug,
+            d_aug,
+            t,
+            np.int32(j_depth),
+            int(party_id),
+            int(J),
+            bool(linear),
+        )
+
+    return _wave._scan_last_axis(
+        eval_tile,
+        (
+            x_open,
+            r_lo_sh,
+            s_dpf,
+            cw_dpf,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            t_sh,
+        ),
+        n,
+        int(chunk),
+        out_rows,
+    )
 
 
 def _wave_full_r1_jit(
@@ -581,29 +668,43 @@ def wave_bior_full_lut(x, luts, truncation, left, right):
         )
     x_open = comm.get().all_reduce(r_sh.reshape(-1) - x_flat, op="sum")
     chunk = _lut_chunk(size)
-    hat_sh = _wave._map_chunks(
-        lambda xo, rl, sp, cw, sd, cwd, vd, gd, t: _wave_full_r1_jit(
-            xo,
-            rl,
-            sp,
-            cw,
-            sd,
-            cwd,
-            vd,
-            gd,
-            c0_aug,
-            c1_aug,
-            d_aug,
-            t,
-            party_id,
-            nbits,
-            J,
-            j_depth,
-            linear,
-        ),
-        int(x_flat.size),
-        chunk,
-        [
+    if _use_aes_fss() or _use_metal_fss():
+        hat_sh = _wave._map_chunks(
+            lambda xo, rl, sp, cw, sd, cwd, vd, gd, t: _wave_full_r1_jit(
+                xo,
+                rl,
+                sp,
+                cw,
+                sd,
+                cwd,
+                vd,
+                gd,
+                c0_aug,
+                c1_aug,
+                d_aug,
+                t,
+                party_id,
+                nbits,
+                J,
+                j_depth,
+                linear,
+            ),
+            int(x_flat.size),
+            chunk,
+            [
+                x_open,
+                r_lo_sh,
+                s_dpf,
+                cw_dpf,
+                s_dcf,
+                cw_dcf,
+                v_cw_dcf,
+                g_cw_dcf,
+                t_sh,
+            ],
+        )
+    else:
+        hat_sh = _wave_full_r1_xla_jit(
             x_open,
             r_lo_sh,
             s_dpf,
@@ -612,9 +713,17 @@ def wave_bior_full_lut(x, luts, truncation, left, right):
             cw_dcf,
             v_cw_dcf,
             g_cw_dcf,
+            c0_aug,
+            c1_aug,
+            d_aug,
             t_sh,
-        ],
-    )
+            int(party_id),
+            int(nbits),
+            int(J),
+            int(j_depth),
+            bool(linear),
+            int(chunk),
+        )
     hat = comm.get().all_reduce(hat_sh, op="sum")
     y_raw = _wave_full_r2_jit(
         hat, x_open, r_sh.reshape(-1), t_sh, is_rank0, linear

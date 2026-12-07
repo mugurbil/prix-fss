@@ -947,3 +947,550 @@ class TestWaveTpuPaths(unittest.TestCase):
             np.asarray(_shift_round_i64(vals, np.int64(2))),
             (np.asarray(vals) + 2) >> 2,
         )
+
+
+def _sigma_grotto_chacha_party():
+    x = prix.array(_GROTTO_X[:24], src=0)
+    p = prix.array(_GROTTO_P[:24], src=0)
+    return (
+        np.asarray(x.gelu().reconstruct()),
+        np.asarray((-p).exp().reconstruct()),
+        np.asarray(p.inv_sqrt().reconstruct()),
+    )
+
+
+class TestXlaChaChaOptimizations(unittest.TestCase):
+    """Exactness and tiling tests for SoA and prefix-shared XLA FSS kernels."""
+
+    def test_msb_3way_and_multi_prefix_chacha_exact(self):
+        from unittest import mock
+
+        import jax.numpy as jnp
+
+        from prix.fss import comparisons as cmp_mod
+        from prix.fss import primitives as fss_prim
+
+        rng = np.random.default_rng(31415)
+        n = 45
+        with prix.cfg.temp_override({"mpc.fss_prg": "chacha"}):
+            for nbits in (48, 63):
+                mask = (1 << nbits) - 1
+                x_s = rng.integers(
+                    -(1 << 22), 1 << 22, size=(n,), dtype=np.int64
+                )
+                r_in = rng.integers(
+                    -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                )
+                x_hat = (x_s + r_in).astype(np.int64)
+                neg_r_u = (-r_in).view(np.uint64)
+                alpha = neg_r_u & np.uint64(mask)
+                msb_r = (neg_r_u >> np.uint64(nbits)) & np.uint64(1)
+                msb_r0 = rng.integers(0, 2, size=(n,), dtype=np.uint64)
+                msb_r1 = msb_r0 ^ msb_r
+                k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                cw = cmp_mod.dpf_gen_jit(
+                    jnp.asarray(alpha),
+                    jnp.asarray(k0),
+                    jnp.asarray(k1),
+                    nbits,
+                    early_term=True,
+                )
+
+                # Test 3-way with both prefix-shared (1 <= w <= 2^24) and
+                # fallback (w == 0, w > 2^24) + tiled execution.
+                with mock.patch.object(fss_prim, "_EVAL_LANES", 3 * 16):
+                    for w_int in (1, 4 << 16, 1 << 24, 0, (1 << 24) + 1):
+                        b0 = np.asarray(
+                            cmp_mod.fss_msb_eval_3way_jit(
+                                jnp.asarray(x_hat),
+                                w_int,
+                                jnp.asarray(k0),
+                                cw,
+                                jnp.asarray(msb_r0),
+                                0,
+                                nbits,
+                                early_term=True,
+                            )
+                        )
+                        b1 = np.asarray(
+                            cmp_mod.fss_msb_eval_3way_jit(
+                                jnp.asarray(x_hat),
+                                w_int,
+                                jnp.asarray(k1),
+                                cw,
+                                jnp.asarray(msb_r1),
+                                1,
+                                nbits,
+                                early_term=True,
+                            )
+                        )
+                        got = (b0 ^ b1) & 1
+                        exp_ltz = (x_s < 0).astype(np.int64)
+                        exp_chk = ((x_s < w_int) & (x_s >= -w_int + 1)).astype(
+                            np.int64
+                        )
+                        np.testing.assert_array_equal(got[0], exp_ltz)
+                        np.testing.assert_array_equal(got[1], exp_chk)
+
+            # Multi-threshold prefix-shared path on 63 power-of-2 thresholds
+            # (SIGMA inv_sqrt normalization) + tiled execution.
+            nbits = 63
+            mask = (1 << nbits) - 1
+            x_pos = rng.integers(1, 1 << 30, size=(n,), dtype=np.int64)
+            r_in = rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            x_hat = (x_pos + r_in).astype(np.int64)
+            neg_r_u = (-r_in).view(np.uint64)
+            alpha = neg_r_u & np.uint64(mask)
+            msb_r = (neg_r_u >> np.uint64(nbits)) & np.uint64(1)
+            msb_r0 = rng.integers(0, 2, size=(n,), dtype=np.uint64)
+            msb_r1 = msb_r0 ^ msb_r
+            k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            cw = cmp_mod.dpf_gen_jit(
+                jnp.asarray(alpha),
+                jnp.asarray(k0),
+                jnp.asarray(k1),
+                nbits,
+                early_term=True,
+            )
+            thrs = np.array([1 << k for k in range(62)], dtype=np.int64)
+            starts_np = ((~thrs.view(np.uint64)) + np.uint64(1)) & np.uint64(
+                mask
+            )
+            prefix_spec, _ = cmp_mod._cached_multi_msb_prefix_plan(
+                starts_np.tobytes(), nbits, True
+            )
+            self.assertIsNotNone(prefix_spec)
+            with mock.patch.object(fss_prim, "_EVAL_LANES", 62 * 16):
+                m0 = np.asarray(
+                    cmp_mod.fss_msb_eval_multi_const(
+                        jnp.asarray(x_hat),
+                        thrs,
+                        jnp.asarray(k0),
+                        cw,
+                        jnp.asarray(msb_r0),
+                        0,
+                        nbits,
+                        early_term=True,
+                    )
+                )
+                m1 = np.asarray(
+                    cmp_mod.fss_msb_eval_multi_const(
+                        jnp.asarray(x_hat),
+                        thrs,
+                        jnp.asarray(k1),
+                        cw,
+                        jnp.asarray(msb_r1),
+                        1,
+                        nbits,
+                        early_term=True,
+                    )
+                )
+            got_m = (m0 ^ m1) & 1
+            exp_m = (x_pos[None, :] < thrs[:, None]).astype(np.int64)
+            np.testing.assert_array_equal(got_m, exp_m)
+
+    def test_wave_j0_fast_path_and_wave_full_scan_chunking(self):
+        import jax.numpy as jnp
+
+        from prix.fss.comparisons import dpf_gen_jit
+        from prix.fss.wave import grotto_segment_parities_jit
+        from prix.fss.wave_full import _wave_full_r1_jit
+        from prix.fss.wave_full import _wave_full_r1_xla_jit
+        from prix.fss.wave_full import wave_full_gen_jit
+
+        rng = np.random.default_rng(2718)
+        n = 53  # deliberately not a multiple of chunk
+        with prix.cfg.temp_override({"mpc.fss_prg": "chacha"}):
+            # 1. j_depth == 0 fast path (SIGMA Haar LUTs).
+            for j_bits in (4, 7):
+                mask_j = (1 << j_bits) - 1
+                alpha = rng.integers(0, 1 << j_bits, size=(n,), dtype=np.uint64)
+                a_val = rng.integers(0, 1 << j_bits, size=(n,), dtype=np.uint64)
+                x_j = (alpha - a_val) & np.uint64(mask_j)
+                k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                cw = dpf_gen_jit(
+                    jnp.asarray(alpha),
+                    jnp.asarray(k0),
+                    jnp.asarray(k1),
+                    j_bits,
+                )
+                z0 = jnp.zeros((n,), dtype=jnp.uint64)
+                p0 = np.asarray(
+                    grotto_segment_parities_jit(
+                        jnp.asarray(x_j), z0, jnp.asarray(k0), cw, 0, j_bits, 0
+                    )
+                )
+                p1 = np.asarray(
+                    grotto_segment_parities_jit(
+                        jnp.asarray(x_j), z0, jnp.asarray(k1), cw, 1, j_bits, 0
+                    )
+                )
+                got = (p0.astype(np.uint8) ^ p1.astype(np.uint8)) & 1
+                exp = (
+                    np.arange(1 << j_bits, dtype=np.uint64)[:, None]
+                    == a_val[None, :]
+                ).astype(np.uint8)
+                np.testing.assert_array_equal(got, exp)
+
+            # 2. _wave_full_r1_xla_jit scanned across chunk < n matches direct.
+            nbits, j_bits, j_depth = 32, 6, 8
+            size = 1 << j_bits
+            r = rng.integers(-(1 << 30), 1 << 30, size=(n,), dtype=np.int64)
+            x_open = rng.integers(
+                -(1 << 30), 1 << 30, size=(n,), dtype=np.int64
+            )
+            k0_p = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            k1_p = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            k0_c = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            k1_c = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            masks = rng.integers(
+                -(1 << 40), 1 << 40, size=(5, n), dtype=np.int64
+            )
+            c0 = jnp.asarray(
+                rng.integers(-(1 << 20), 1 << 20, size=(size + 2,)),
+                dtype=jnp.int64,
+            )
+            c1 = jnp.asarray(
+                rng.integers(-(1 << 20), 1 << 20, size=(size + 2,)),
+                dtype=jnp.int64,
+            )
+            d_aug = jnp.asarray(
+                rng.integers(-(1 << 10), 1 << 10, size=(size + 2,)),
+                dtype=jnp.int64,
+            )
+            for linear in (False, True):
+                cw_p, r_lo, cw_c, vcw_c, gcw_c, rows = wave_full_gen_jit(
+                    jnp.asarray(r),
+                    jnp.asarray(k0_p),
+                    jnp.asarray(k1_p),
+                    jnp.asarray(k0_c),
+                    jnp.asarray(k1_c),
+                    jnp.asarray(masks),
+                    nbits,
+                    j_depth,
+                    linear,
+                )
+                for pid, sp, sc in ((0, k0_p, k0_c), (1, k1_p, k1_c)):
+                    ref = np.asarray(
+                        _wave_full_r1_jit(
+                            jnp.asarray(x_open),
+                            r_lo,
+                            jnp.asarray(sp),
+                            cw_p,
+                            jnp.asarray(sc),
+                            cw_c,
+                            vcw_c,
+                            gcw_c,
+                            c0,
+                            c1,
+                            d_aug,
+                            rows,
+                            pid,
+                            nbits,
+                            j_bits,
+                            j_depth,
+                            linear,
+                        )
+                    )
+                    got = np.asarray(
+                        _wave_full_r1_xla_jit(
+                            jnp.asarray(x_open),
+                            r_lo,
+                            jnp.asarray(sp),
+                            cw_p,
+                            jnp.asarray(sc),
+                            cw_c,
+                            vcw_c,
+                            gcw_c,
+                            c0,
+                            c1,
+                            d_aug,
+                            rows,
+                            pid,
+                            nbits,
+                            j_bits,
+                            j_depth,
+                            linear,
+                            16,
+                        )
+                    )
+                    np.testing.assert_array_equal(got, ref)
+
+    def test_grotto_and_sigma_chacha_end_to_end_online_dealer(self):
+        x = _GROTTO_X[:24].astype(np.float64)
+        p = _GROTTO_P[:24].astype(np.float64)
+        ref_g = 0.5 * x * (1.0 + erf(x / np.sqrt(2.0)))
+        ref_e = np.exp(-p)
+        ref_r = p**-0.5
+
+        for mode in ("grotto", "sigma", "fusefss", "wave"):
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config(mode)
+                prix.cfg.mpc.fss_prg = "chacha"
+                got_g, got_e, got_r = prix.run(
+                    _sigma_grotto_chacha_party, world_size=2, timeout=900
+                )
+            exp_tol = 2e-2 if mode == "wave" else 5e-3
+            np.testing.assert_array_less(np.abs(got_g - ref_g), 5e-3)
+            np.testing.assert_array_less(np.abs(got_e - ref_e), exp_tol)
+            np.testing.assert_array_less(
+                np.abs(got_r - ref_r), 2e-2 * np.abs(ref_r) + 1e-3
+            )
+
+    def test_fusefss_vdcf_tiled_gen_eval_and_wave_scan_r1(self):
+        from unittest import mock
+
+        import jax.numpy as jnp
+
+        from prix.fss import fusefss as fuse_mod
+        from prix.fss import primitives as fss_prim
+        from prix.fss import wave as wave_mod
+        from prix.fss.comparisons import dpf_gen_jit
+        from prix.fss.truncation import dcf_gen_arith_jit
+
+        rng = np.random.default_rng(4242)
+        n = 53
+        with prix.cfg.temp_override({"mpc.fss_prg": "chacha"}):
+            # 1. Tiled SoA vdcf_gen_jit and vdcf_eval_jit for p = 1, 2, 3.
+            with mock.patch.object(fss_prim, "_EVAL_LANES", 32):
+                for p in (1, 2, 3):
+                    nbits = 16
+                    alpha = rng.integers(
+                        0, 1 << nbits, size=(n,), dtype=np.uint64
+                    )
+                    beta = rng.integers(
+                        -(1 << 40), 1 << 40, size=(n, p), dtype=np.int64
+                    )
+                    x_q = rng.integers(
+                        0, 1 << nbits, size=(n,), dtype=np.uint64
+                    )
+                    k0 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                    k1 = rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                    cw, vcw, gcw = fuse_mod.vdcf_gen_jit(
+                        jnp.asarray(alpha),
+                        jnp.asarray(beta),
+                        jnp.asarray(k0),
+                        jnp.asarray(k1),
+                        nbits,
+                    )
+                    d0 = np.asarray(
+                        fuse_mod.vdcf_eval_jit(
+                            jnp.asarray(x_q),
+                            jnp.asarray(k0),
+                            cw,
+                            vcw,
+                            gcw,
+                            0,
+                            nbits,
+                        ),
+                        dtype=np.uint64,
+                    )
+                    d1 = np.asarray(
+                        fuse_mod.vdcf_eval_jit(
+                            jnp.asarray(x_q),
+                            jnp.asarray(k1),
+                            cw,
+                            vcw,
+                            gcw,
+                            1,
+                            nbits,
+                        ),
+                        dtype=np.uint64,
+                    )
+                    got = (d0 + d1).view(np.int64)
+                    exp = (x_q < alpha)[:, None].astype(np.int64) * beta
+                    np.testing.assert_array_equal(got, exp)
+
+            # 2. Fused scan Wave Haar (j=0, j>0) and Bior R1 match direct R1.
+            j_bits, j_depth = 6, 8
+            size = 1 << j_bits
+            x_open = jnp.asarray(
+                rng.integers(-(1 << 30), 1 << 30, size=(n,), dtype=np.int64)
+            )
+            r_lo = jnp.asarray(
+                rng.integers(0, 1 << j_depth, size=(n,), dtype=np.int64)
+            )
+            x_lsb = jnp.asarray(
+                rng.integers(0, 1 << j_depth, size=(n,), dtype=np.int64)
+            )
+            k0 = jnp.asarray(
+                rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            )
+            k1 = jnp.asarray(
+                rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+            )
+            alpha_p = jnp.asarray(
+                rng.integers(
+                    0, 1 << (j_bits + j_depth), size=(n,), dtype=np.uint64
+                )
+            )
+            alpha_j0 = jnp.asarray(
+                rng.integers(0, 1 << j_bits, size=(n,), dtype=np.uint64)
+            )
+            cw_p = dpf_gen_jit(alpha_p, k0, k1, j_bits + j_depth)
+            cw_j0 = dpf_gen_jit(alpha_j0, k0, k1, j_bits)
+            cw_c, vcw_c, gcw_c = dcf_gen_arith_jit(
+                jnp.asarray(
+                    rng.integers(0, 1 << j_depth, size=(n,), dtype=np.uint64)
+                ),
+                k0,
+                k1,
+                j_depth,
+            )
+            lut_1d = jnp.asarray(
+                rng.integers(-(1 << 20), 1 << 20, size=(size,), dtype=np.int64)
+            )
+            tbl_2d = jnp.asarray(
+                rng.integers(
+                    -(1 << 20), 1 << 20, size=(2, size), dtype=np.int64
+                )
+            )
+            bvr_h = jnp.asarray(
+                rng.integers(-(1 << 20), 1 << 20, size=(3, n), dtype=np.int64)
+            )
+            bvr_b = jnp.asarray(
+                rng.integers(-(1 << 20), 1 << 20, size=(8, n), dtype=np.int64)
+            )
+            for pid, s_key in ((0, k0), (1, k1)):
+                for jd, cw_use in ((0, cw_j0), (j_depth, cw_p)):
+                    ref_h = np.asarray(
+                        wave_mod._wave_haar_r1_jit(
+                            x_open,
+                            s_key,
+                            cw_use,
+                            lut_1d,
+                            bvr_h,
+                            pid,
+                            j_bits,
+                            jd,
+                        )
+                    )
+                    got_h = np.asarray(
+                        wave_mod._eval_haar_r1_chunked(
+                            x_open,
+                            s_key,
+                            cw_use,
+                            lut_1d,
+                            bvr_h,
+                            pid,
+                            j_bits,
+                            jd,
+                            16,
+                        )
+                    )
+                    np.testing.assert_array_equal(got_h, ref_h)
+
+                ref_b = np.asarray(
+                    wave_mod._wave_bior_r1_jit(
+                        x_open,
+                        r_lo,
+                        s_key,
+                        cw_p,
+                        s_key,
+                        cw_c,
+                        vcw_c,
+                        gcw_c,
+                        tbl_2d,
+                        bvr_b,
+                        pid,
+                        j_bits,
+                        j_depth,
+                        8,
+                    )
+                )
+                got_b = np.asarray(
+                    wave_mod._eval_bior_r1_chunked(
+                        x_open,
+                        r_lo,
+                        s_key,
+                        cw_p,
+                        s_key,
+                        cw_c,
+                        vcw_c,
+                        gcw_c,
+                        tbl_2d,
+                        bvr_b,
+                        pid,
+                        j_bits,
+                        j_depth,
+                        8,
+                        16,
+                    )
+                )
+                np.testing.assert_array_equal(got_b, ref_b)
+
+                # j_depth == 0 edge case on _eval_bior_r1_chunked.
+                cw_c0 = jnp.zeros((0, 2, n), dtype=jnp.uint64)
+                vcw_c0 = jnp.zeros((0, n), dtype=jnp.int64)
+                ref_b0 = np.asarray(
+                    wave_mod._wave_bior_r1_jit(
+                        x_open,
+                        r_lo,
+                        s_key,
+                        cw_j0,
+                        s_key,
+                        cw_c0,
+                        vcw_c0,
+                        gcw_c,
+                        tbl_2d,
+                        bvr_b,
+                        pid,
+                        j_bits,
+                        0,
+                        8,
+                    )
+                )
+                got_b0 = np.asarray(
+                    wave_mod._eval_bior_r1_chunked(
+                        x_open,
+                        r_lo,
+                        s_key,
+                        cw_j0,
+                        s_key,
+                        cw_c0,
+                        vcw_c0,
+                        gcw_c,
+                        tbl_2d,
+                        bvr_b,
+                        pid,
+                        j_bits,
+                        0,
+                        8,
+                        16,
+                    )
+                )
+                np.testing.assert_array_equal(got_b0, ref_b0)
+
+                ref_tr = np.asarray(
+                    wave_mod._wave_bior_tr_r1_jit(
+                        x_open,
+                        x_lsb,
+                        s_key,
+                        cw_j0,
+                        tbl_2d,
+                        bvr_b,
+                        pid,
+                        j_bits,
+                        j_depth,
+                        8,
+                    )
+                )
+                got_tr = np.asarray(
+                    wave_mod._eval_bior_tr_r1_chunked(
+                        x_open,
+                        x_lsb,
+                        s_key,
+                        cw_j0,
+                        tbl_2d,
+                        bvr_b,
+                        pid,
+                        j_bits,
+                        j_depth,
+                        8,
+                        16,
+                    )
+                )
+                np.testing.assert_array_equal(got_tr, ref_tr)

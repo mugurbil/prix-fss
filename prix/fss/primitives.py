@@ -2016,32 +2016,243 @@ def _dpf_gen_tree_xla(
     )
 
 
-def _dpf_expand_full_tree_xla(
-    s_init: jnp.ndarray,
-    cw_pad: jnp.ndarray,
-    party_id,
-    J: int,
-    n_ref: jnp.ndarray,
-):
-    """Expands top `J` DPF levels into `(s_tree, t_tree)` of `2^J` nodes."""
-    one = jnp.uint64(1)
-    zero = jnp.uint64(0)
-    s_tree = _smask(s_init, True)[..., None, :]
-    t_tree = jnp.full_like(
-        n_ref[None, :], jnp.asarray(party_id, dtype=jnp.uint64) & one
+def _u64_mask(bits: int):
+    """Returns a `uint64` mask with the low `bits` bits set."""
+    b = int(bits)
+    if b <= 0:
+        return jnp.uint64(0)
+    return jnp.uint64((1 << b) - 1) if b < 64 else ~jnp.uint64(0)
+
+
+_EVAL_LANES = 1 << 19
+_EVAL_LANES_TPU = 1 << 17
+_STATIC_EXPAND_MAX = 64
+
+
+def _fss_eval_lanes() -> int:
+    """Tile lane budget; smaller on TPU so live ChaCha state fits in VMEM."""
+    if jax.default_backend() == "tpu":
+        return min(_EVAL_LANES, _EVAL_LANES_TPU)
+    return _EVAL_LANES
+
+
+def _expand_prefix_stage(arr, borrow, p_nb_t, p_b_t):
+    """Expands `(W_prev, tile_n)` along axis 0 without a batched gather.
+
+    For `W_next <= _STATIC_EXPAND_MAX`, uses static row slices + `jnp.where` +
+    `jnp.stack`, emitting zero `stablehlo.gather` ops; for larger tables
+    (`inv_sqrt`, `m=391`), uses 1D row indexing + `jnp.where` (no 3D batched
+    `take_along_axis`).
+    """
+    if len(p_nb_t) <= _STATIC_EXPAND_MAX:
+        rows = [
+            arr[nb] if nb == b else jnp.where(borrow[q], arr[b], arr[nb])
+            for q, (nb, b) in enumerate(zip(p_nb_t, p_b_t, strict=True))
+        ]
+        return jnp.stack(rows, axis=0)
+    return jnp.where(
+        borrow,
+        arr[jnp.asarray(p_b_t, dtype=jnp.int32)],
+        arr[jnp.asarray(p_nb_t, dtype=jnp.int32)],
     )
-    for lvl in range(J):
-        sL, tL, sR, tR = _prg2(s_tree, True, barrier=True)
-        s_cw, t_cw_L, t_cw_R = _cw_unpack(cw_pad[lvl][..., None, :], True)
-        t_is_1 = t_tree == one
-        sL_next = sL ^ jnp.where(t_is_1, s_cw, zero)
-        sR_next = sR ^ jnp.where(t_is_1, s_cw, zero)
-        tL_next = tL ^ (t_tree & t_cw_L)
-        tR_next = tR ^ (t_tree & t_cw_R)
-        s_tree = jnp.stack([sL_next, sR_next], axis=2).reshape(
-            2, 1 << (lvl + 1), -1
+
+
+def _np_u64_mask(bits: int) -> np.uint64:
+    b = int(bits)
+    if b <= 0:
+        return np.uint64(0)
+    return np.uint64((1 << b) - 1) if b < 64 else ~np.uint64(0)
+
+
+def _static_prefix_plan(
+    starts,
+    nbits: int,
+    cw_lvls: int,
+    max_stages: int = 3,
+    gather_cost: float = 1.5,
+    leaf_cost: float = 1.0,
+):
+    """Precomputes a static multi-stage prefix-sharing schedule for `starts`.
+
+    For shifted queries `z_q = (xk - starts[q]) mod 2^nbits`, at any depth
+    `L in [1, cw_lvls]` with `S = nbits - L`, the top `L` bits of every `z_q`
+    equal `((xk >> S) - v) mod 2^L` for some offset `v` in the static set
+    `V_L = {a_q >> S} U {(a_q >> S) + 1 : a_q mod 2^S > 0} (mod 2^L)`.
+    Every element of `V_{L_s}` maps to one of two static parent indices in
+    `V_{L_{s-1}}` determined solely by a single unsigned borrow comparison.
+
+    Returns `(prefix_spec, prefix_vals)` where `prefix_spec` is a hashable
+    static tuple `(prefix_levels, rest_idx_tuples, (q_noborrow, q_borrow))`
+    (or `None` when prefix sharing does not reduce work) and `prefix_vals` is a
+    pytree of NumPy uint64 arrays `(v0_lo, rest_v_lo, q_rem)` or `None`.
+    """
+    nb = int(nbits)
+    cw_l = int(cw_lvls)
+    starts_np = np.asarray(starts, dtype=np.uint64)
+    if nb < 64:
+        starts_np = starts_np & _np_u64_mask(nb)
+    m = int(starts_np.shape[0])
+    if cw_l < 3 or m < 3 or max_stages < 1:
+        return None, None
+
+    v_by_l = {}
+    for lvl in range(1, cw_l + 1):
+        shift = nb - lvl
+        mask_l = _np_u64_mask(lvl)
+        mask_s = _np_u64_mask(shift)
+        u = (
+            (starts_np >> np.uint64(shift)) & mask_l
+            if shift > 0
+            else (starts_np & mask_l)
         )
-        t_tree = jnp.stack([tL_next, tR_next], axis=1).reshape(
-            1 << (lvl + 1), -1
+        rem = starts_np & mask_s
+        has_rem = rem > np.uint64(0)
+        if np.any(has_rem):
+            v = np.unique(
+                np.concatenate([u, (u[has_rem] + np.uint64(1)) & mask_l])
+            )
+        else:
+            v = np.unique(u)
+        if int(v.shape[0]) < m:
+            v_by_l[lvl] = v
+    if not v_by_l:
+        return None, None
+
+    cand_ls = sorted(v_by_l)
+    best_cost = float(m * (cw_l + leaf_cost))
+    best_ls = ()
+    dp = {0: (0.0, ())}
+    for _ in range(int(max_stages)):
+        new_dp = {}
+        for lvl in cand_ls:
+            w = int(v_by_l[lvl].shape[0])
+            best_here = None
+            for l_prev, (c_prev, path) in dp.items():
+                if l_prev >= lvl:
+                    continue
+                if l_prev > 0 and int(v_by_l[l_prev].shape[0]) >= w:
+                    continue
+                step = (lvl - l_prev) * w + (
+                    gather_cost * w if l_prev > 0 else 0.0
+                )
+                cand_c = c_prev + step
+                if best_here is None or cand_c < best_here[0]:
+                    best_here = (cand_c, path + (lvl,))
+            if best_here is not None:
+                new_dp[lvl] = best_here
+                total = (
+                    best_here[0]
+                    + (cw_l + leaf_cost - lvl) * m
+                    + gather_cost * m
+                )
+                if total < best_cost:
+                    best_cost = total
+                    best_ls = best_here[1]
+        dp = new_dp
+
+    if not best_ls:
+        return None, None
+
+    v0_lo = v_by_l[best_ls[0]]
+    rest_v_lo = []
+    rest_idx = []
+    for idx in range(1, len(best_ls)):
+        l_prev = best_ls[idx - 1]
+        lvl = best_ls[idx]
+        d = lvl - l_prev
+        mask_d = _np_u64_mask(d)
+        mask_prev = _np_u64_mask(l_prev)
+        v_prev = v_by_l[l_prev]
+        v_cur = v_by_l[lvl]
+        v_lo = v_cur & mask_d
+        v_hi = (v_cur >> np.uint64(d)) & mask_prev
+        p_noborrow = tuple(int(x) for x in np.searchsorted(v_prev, v_hi))
+        v_hi_b = np.where(
+            v_lo > np.uint64(0), (v_hi + np.uint64(1)) & mask_prev, v_hi
         )
-    return s_tree, t_tree
+        p_borrow = tuple(int(x) for x in np.searchsorted(v_prev, v_hi_b))
+        rest_v_lo.append(v_lo)
+        rest_idx.append((p_noborrow, p_borrow))
+
+    l_last = best_ls[-1]
+    s_last = nb - l_last
+    mask_s = _np_u64_mask(s_last)
+    mask_last = _np_u64_mask(l_last)
+    v_last = v_by_l[l_last]
+    q_rem = starts_np & mask_s
+    q_hi = (
+        (starts_np >> np.uint64(s_last)) & mask_last
+        if s_last > 0
+        else (starts_np & mask_last)
+    )
+    q_noborrow = tuple(int(x) for x in np.searchsorted(v_last, q_hi))
+    q_hi_b = np.where(
+        q_rem > np.uint64(0), (q_hi + np.uint64(1)) & mask_last, q_hi
+    )
+    q_borrow = tuple(int(x) for x in np.searchsorted(v_last, q_hi_b))
+    prefix_spec = (best_ls, tuple(rest_idx), (q_noborrow, q_borrow))
+    prefix_vals = (v0_lo, tuple(rest_v_lo), q_rem)
+    return prefix_spec, prefix_vals
+
+
+def _dpf_expand_full_tree_soa_xla(
+    s_lo: jnp.ndarray,
+    s_hi: jnp.ndarray,
+    t32: jnp.ndarray,
+    cw_lo_lvls: jnp.ndarray,
+    cw_hi_lvls: jnp.ndarray,
+    J: int,
+):
+    """Expands `J` DPF levels from `(W0, N)` roots into `(W0 * 2^J, N)` SoA.
+
+    Args:
+        s_lo: `(W0, N)` uint64 masked low seed lanes (`& _SEED_MASK`).
+        s_hi: `(W0, N)` uint64 high seed lanes.
+        t32: `(W0, N)` uint32 control bits in `{0, 1}`.
+        cw_lo_lvls: `(>= J, N)` uint64 packed low CW lanes for the `J` levels.
+        cw_hi_lvls: `(>= J, N)` uint64 high CW lanes for the `J` levels.
+        J: Number of tree levels to expand.
+
+    Returns:
+        `(s_lo, s_hi, t32)` of shape `(W0 * 2^J, N)`.
+    """
+    one32 = jnp.uint32(1)
+    zero = jnp.uint64(0)
+    rounds = _chacha_rounds()
+    w_cur = int(s_lo.shape[0])
+    for lvl in range(int(J)):
+        w = _chacha_block_split(
+            s_lo,
+            s_hi,
+            0x50524734,
+            rounds,
+            barrier=True,
+            word_slice=slice(0, 10),
+        )
+        sL_lo = _u64(w[0], w[1]) & _SEED_MASK
+        sL_hi = _u64(w[2], w[3])
+        sR_lo = _u64(w[4], w[5]) & _SEED_MASK
+        sR_hi = _u64(w[6], w[7])
+        tL32 = w[8] & one32
+        tR32 = w[9] & one32
+
+        cw_lo = cw_lo_lvls[lvl][None, :]
+        cw_hi = cw_hi_lvls[lvl][None, :]
+        cw_lo_m = cw_lo & _SEED_MASK
+        cw_lo32 = cw_lo.astype(jnp.uint32)
+        t_cw_L32 = cw_lo32 & one32
+        t_cw_R32 = (cw_lo32 >> one32) & one32
+        t_mask = zero - t32.astype(jnp.uint64)
+
+        sL_lo = sL_lo ^ (cw_lo_m & t_mask)
+        sL_hi = sL_hi ^ (cw_hi & t_mask)
+        sR_lo = sR_lo ^ (cw_lo_m & t_mask)
+        sR_hi = sR_hi ^ (cw_hi & t_mask)
+        tL32 = tL32 ^ (t32 & t_cw_L32)
+        tR32 = tR32 ^ (t32 & t_cw_R32)
+
+        w_cur *= 2
+        s_lo = jnp.stack([sL_lo, sR_lo], axis=1).reshape(w_cur, -1)
+        s_hi = jnp.stack([sL_hi, sR_hi], axis=1).reshape(w_cur, -1)
+        t32 = jnp.stack([tL32, tR32], axis=1).reshape(w_cur, -1)
+    return s_lo, s_hi, t32

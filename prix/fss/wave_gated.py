@@ -18,7 +18,7 @@ from prix.fss import wave as _wave
 from prix.fss.comparisons import _ltz_abs_lt_combine_jit
 from prix.fss.comparisons import fss_msb_eval_3way_jit
 from prix.fss.comparisons import fss_msb_eval_jit
-from prix.fss.comparisons import fss_msb_eval_multi_jit
+from prix.fss.comparisons import fss_msb_eval_multi_const
 from prix.fss.comparisons import get_fss_nbits
 from prix.fss.primitives import DATATYPE
 from prix.fss.wave import _FIRST_ORDER_KINDS
@@ -26,10 +26,7 @@ from prix.fss.wave import _bior_coeffs
 from prix.fss.wave import _lut_chunk
 from prix.fss.wave import _lut_final_shift
 from prix.fss.wave import _lut_scale_bits
-from prix.fss.wave import _wave_bior_r1_jit
 from prix.fss.wave import _wave_bior_r2_jit
-from prix.fss.wave import _wave_bior_tr_r1_jit
-from prix.fss.wave import _wave_haar_r1_jit
 from prix.fss.wave import _wave_haar_r2_jit
 
 
@@ -183,13 +180,18 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             party_id,
             nbits,
         )
-        hat_lut_sh = _wave._map_chunks(
-            lambda xo, xl, sd, cw, b: _wave_bior_tr_r1_jit(
-                xo, xl, sd, cw, lut_jax, b, party_id, J, j_depth, s_out
-            ),
-            n_per,
+        hat_lut_sh = _wave._eval_bior_tr_r1_chunked(
+            x_open_lut,
+            x_lsb_sh,
+            s_dpf_lut,
+            cw_dpf_lut,
+            lut_jax,
+            bvr_sh_lut,
+            party_id,
+            J,
+            j_depth,
+            s_out,
             chunk,
-            [x_open_lut, x_lsb_sh, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
         )
         h_cmp_r2 = reveal_packed_bits(b_both ^ rB_cmp_sh, async_op=True)
         h_lut_r2 = comm.get().all_reduce(hat_lut_sh, op="sum", async_op=True)
@@ -341,13 +343,16 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             tbl_1d, _ = _bior_coeffs(lut_jax[0], lut_jax[1], 0, s_out, base_j=0)
         else:
             tbl_1d = lut_jax
-        hat_lut_sh = _wave._map_chunks(
-            lambda xo, s, cw, b: _wave_haar_r1_jit(
-                xo, s, cw, tbl_1d, b, party_id, J, j_depth
-            ),
-            n_per,
+        hat_lut_sh = _wave._eval_haar_r1_chunked(
+            x_open_lut,
+            s_dpf_lut,
+            cw_dpf_lut,
+            tbl_1d,
+            bvr_sh_lut,
+            party_id,
+            J,
+            j_depth,
             chunk,
-            [x_open_lut, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
         )
     else:
         (
@@ -360,36 +365,22 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
             g_cw_dcf_lut,
             bvr_sh_lut,
         ) = wkey
-        hat_lut_sh = _wave._map_chunks(
-            lambda xo, rl, sp, cw, sd, cwd, vd, gd, b: _wave_bior_r1_jit(
-                xo,
-                rl,
-                sp,
-                cw,
-                sd,
-                cwd,
-                vd,
-                gd,
-                lut_jax,
-                b,
-                party_id,
-                J,
-                j_depth,
-                s_out,
-            ),
-            n_per,
+        hat_lut_sh = _wave._eval_bior_r1_chunked(
+            x_open_lut,
+            r_lo_sh_lut,
+            s_dpf_lut,
+            cw_dpf_lut,
+            s_dcf_lut,
+            cw_dcf_lut,
+            v_cw_dcf_lut,
+            g_cw_dcf_lut,
+            lut_jax,
+            bvr_sh_lut,
+            party_id,
+            J,
+            j_depth,
+            s_out,
             chunk,
-            [
-                x_open_lut,
-                r_lo_sh_lut,
-                s_dpf_lut,
-                cw_dpf_lut,
-                s_dcf_lut,
-                cw_dcf_lut,
-                v_cw_dcf_lut,
-                g_cw_dcf_lut,
-                bvr_sh_lut,
-            ],
         )
 
     h_cmp_r2 = reveal_packed_bits(b_cmp ^ rB_cmp_sh, async_op=True)
@@ -477,9 +468,9 @@ def fss_multi_lut_and_lt(
     party_id = comm.get().get_rank()
     is_rank0 = party_id == 0
 
-    thr_i64 = jnp.asarray(
+    thr_i64 = np.asarray(
         [int(round(float(t) * (1 << x.precision))) for t in cmp_thresholds],
-        dtype=DATATYPE,
+        dtype=np.int64,
     )
     m = int(thr_i64.shape[0])
 
@@ -566,7 +557,7 @@ def fss_multi_lut_and_lt(
             return ys_arr, lt_arr
         x_open_lut = (-x_hat_cmp).reshape(-1)
 
-        b_all = fss_msb_eval_multi_jit(
+        b_all = fss_msb_eval_multi_const(
             x_hat_cmp,
             thr_i64,
             s_init_cmp,
@@ -592,13 +583,16 @@ def fss_multi_lut_and_lt(
                     )
                 else:
                     tbl_k = tables_jax[k]
-                hat_k_sh = _wave._map_chunks(
-                    lambda xo, s, cw, b, t=tbl_k, j_k=jk: _wave_haar_r1_jit(
-                        xo, s, cw, t, b, party_id, J, j_k
-                    ),
-                    n_per,
+                hat_k_sh = _wave._eval_haar_r1_chunked(
+                    x_open_lut,
+                    s_dpf_k,
+                    cw_dpf_k,
+                    tbl_k,
+                    bvr_sh_k,
+                    party_id,
+                    J,
+                    jk,
                     chunk,
-                    [x_open_lut, s_dpf_k, cw_dpf_k, bvr_sh_k],
                 )
             else:
                 (
@@ -611,53 +605,23 @@ def fss_multi_lut_and_lt(
                     g_cw_k,
                     bvr_sh_k,
                 ) = wkey
-
-                def _eval_k(
-                    xo,
-                    rl,
-                    sp,
-                    cw,
-                    sd,
-                    cwd,
-                    vd,
-                    gd,
-                    b,
-                    t=tables_jax[k],
-                    j_k=jk,
-                ):
-                    return _wave_bior_r1_jit(
-                        xo,
-                        rl,
-                        sp,
-                        cw,
-                        sd,
-                        cwd,
-                        vd,
-                        gd,
-                        t,
-                        b,
-                        party_id,
-                        J,
-                        j_k,
-                        s_out,
-                        base_j=base_j,
-                    )
-
-                hat_k_sh = _wave._map_chunks(
-                    _eval_k,
-                    n_per,
+                hat_k_sh = _wave._eval_bior_r1_chunked(
+                    x_open_lut,
+                    r_lo_k,
+                    s_dpf_k,
+                    cw_dpf_k,
+                    s_dcf_k,
+                    cw_dcf_k,
+                    v_cw_k,
+                    g_cw_k,
+                    tables_jax[k],
+                    bvr_sh_k,
+                    party_id,
+                    J,
+                    jk,
+                    s_out,
                     chunk,
-                    [
-                        x_open_lut,
-                        r_lo_k,
-                        s_dpf_k,
-                        cw_dpf_k,
-                        s_dcf_k,
-                        cw_dcf_k,
-                        v_cw_k,
-                        g_cw_k,
-                        bvr_sh_k,
-                    ],
+                    base_j=base_j,
                 )
             hat_sh_list.append(hat_k_sh)
 
@@ -822,7 +786,7 @@ def fss_multi_lut_and_lt(
             )
         return ys_arr, lt_arr
 
-    b_all = fss_msb_eval_multi_jit(
+    b_all = fss_msb_eval_multi_const(
         x_hat_cmp,
         thr_i64,
         s_init_cmp,
@@ -832,59 +796,46 @@ def fss_multi_lut_and_lt(
         nbits,
     )
 
-    def _eval_windows(fn_r1, per_elem):
+    def _eval_windows(run_fn, per_elem):
         if K == 1:
-            return _wave._map_chunks(
-                lambda *args: fn_r1(*args, tables_jax[0]),
-                n_per,
-                chunk,
-                per_elem,
-            )
+            return run_fn(*per_elem, tables_jax[0])
         if int(xs_flat.size) <= chunk:
-            return fn_r1(*per_elem, tables_jax)
+            return run_fn(*per_elem, tables_jax)
         outs = []
         for k in range(K):
             sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]
-            outs.append(
-                _wave._map_chunks(
-                    lambda *args, tbl=tables_jax[k]: fn_r1(*args, tbl),
-                    n_per,
-                    chunk,
-                    sl,
-                )
-            )
+            outs.append(run_fn(*sl, tables_jax[k]))
         return jnp.concatenate(outs, axis=-1)
 
     if kind in _FIRST_ORDER_KINDS:
         if cfg.encoder.lut_indexing == "sigma":
             hat_lut_sh = _eval_windows(
-                lambda xo, xl, sd, cw, b, tbl: _wave_bior_tr_r1_jit(
-                    xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out
+                lambda xo, xl, sd, cw, b, tbl: _wave._eval_bior_tr_r1_chunked(
+                    xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out, chunk
                 ),
                 [x_open_lut, x_lsb_sh, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
             )
         else:
-
-            def _eval_bior(xo, rl, sp, cw, sd, cwd, vd, gd, b, tbl):
-                return _wave_bior_r1_jit(
-                    xo,
-                    rl,
-                    sp,
-                    cw,
-                    sd,
-                    cwd,
-                    vd,
-                    gd,
-                    tbl,
-                    b,
-                    party_id,
-                    J,
-                    j_depth,
-                    s_out,
-                )
-
             hat_lut_sh = _eval_windows(
-                _eval_bior,
+                lambda xo, rl, sp, cw, sd, cwd, vd, gd, b, tbl: (
+                    _wave._eval_bior_r1_chunked(
+                        xo,
+                        rl,
+                        sp,
+                        cw,
+                        sd,
+                        cwd,
+                        vd,
+                        gd,
+                        tbl,
+                        b,
+                        party_id,
+                        J,
+                        j_depth,
+                        s_out,
+                        chunk,
+                    )
+                ),
                 [
                     x_open_lut,
                     r_lo_sh_lut,
@@ -899,8 +850,8 @@ def fss_multi_lut_and_lt(
             )
     else:
         hat_lut_sh = _eval_windows(
-            lambda xo, s, cw, b, tbl: _wave_haar_r1_jit(
-                xo, s, cw, tbl, b, party_id, J, j_depth
+            lambda xo, s, cw, b, tbl: _wave._eval_haar_r1_chunked(
+                xo, s, cw, tbl, b, party_id, J, j_depth, chunk
             ),
             [x_open_lut, s_dpf_lut, cw_dpf_lut, bvr_sh_lut],
         )

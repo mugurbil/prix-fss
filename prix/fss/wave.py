@@ -21,11 +21,11 @@ from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_grotto_parities_jax
 from prix.fss.primitives import _bit_at_u32
-from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_block_split
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _dpf_expand_full_tree_xla
+from prix.fss.primitives import _dpf_expand_full_tree_soa_xla
+from prix.fss.primitives import _fss_eval_lanes
 from prix.fss.primitives import _fss_jit
-from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _metal_chacha_grotto_parities_jax
 from prix.fss.primitives import _pad_dpf_cw
 from prix.fss.primitives import _u64
@@ -56,6 +56,41 @@ def _grotto_segment_parities_aes_jit(
 
 
 @_fss_jit(static_argnames=("J",), eager_aes=False)
+def _grotto_segment_parities_j0_xla_jit(
+    x_J: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_all: jnp.ndarray,
+    party_id: int,
+    J: int,
+):
+    """Fast path for `j_depth == 0` (SIGMA Haar LUTs, bior_tr): no low loop."""
+    one32 = jnp.uint32(1)
+    s0_lo = (s_init[0] & _SEED_MASK)[None, :]
+    s0_hi = s_init[1][None, :]
+    t0_32 = jnp.full(
+        (1, x_J.shape[0]),
+        jnp.asarray(party_id, dtype=jnp.uint32) & one32,
+        dtype=jnp.uint32,
+    )
+    _, _, q = _dpf_expand_full_tree_soa_xla(
+        s0_lo, s0_hi, t0_32, cw_all[:J, 0], cw_all[:J, 1], J
+    )
+    x_J_lo32, _ = _u64_to_u32_pair(x_J)
+    two_J = 1 << J
+    idx = (
+        jnp.arange(two_J, dtype=jnp.uint32)[:, None]
+        + (x_J_lo32[None, :] & jnp.uint32(two_J - 1))
+    ) & jnp.uint32(two_J - 1)
+    if J > 5:
+        return jnp.take_along_axis(
+            q.astype(jnp.bool_), idx.astype(jnp.int32), axis=0
+        )
+    return jnp.take_along_axis(q, idx.astype(jnp.int32), axis=0).astype(
+        jnp.uint64
+    )
+
+
+@_fss_jit(static_argnames=("J",), eager_aes=False)
 def _grotto_segment_parities_xla_jit(
     x_J: jnp.ndarray,
     z_lo: jnp.ndarray,
@@ -70,27 +105,39 @@ def _grotto_segment_parities_xla_jit(
     zero32 = jnp.uint32(0)
     rounds = _chacha_rounds()
 
-    s_tree, t_tree = _dpf_expand_full_tree_xla(s_init, cw_pad, party_id, J, x_J)
+    s0_lo = (s_init[0] & _SEED_MASK)[None, :]
+    s0_hi = s_init[1][None, :]
+    t0_32 = jnp.full(
+        (1, x_J.shape[0]),
+        jnp.asarray(party_id, dtype=jnp.uint32) & one32,
+        dtype=jnp.uint32,
+    )
+    s_lo, s_hi, t_top32 = _dpf_expand_full_tree_soa_xla(
+        s0_lo, s0_hi, t0_32, cw_pad[:J, 0], cw_pad[:J, 1], J
+    )
 
-    t_top32 = t_tree.astype(jnp.uint32) & one32
-    st_tree = _lane_select((s_tree[0] & _SEED_MASK) | t_tree, s_tree[1])
     jd = jnp.asarray(j_depth_i32, dtype=jnp.int32)
     jd_u = jd.astype(jnp.uint32)
     z_lo32, z_hi32 = _u64_to_u32_pair(z_lo)
     x_J_lo32, _ = _u64_to_u32_pair(x_J)
+    beta0 = jnp.zeros_like(t_top32)
 
-    def low_body(k, st):
-        lo = st[0]
-        lo32 = lo.astype(jnp.uint32)
-        t32 = lo32 & one32
-        beta_b1 = lo32 & jnp.uint32(2)
+    def low_body(k, carry):
+        s_lo_k, s_hi_k, t32, beta32 = carry
         t_mask = zero - t32.astype(jnp.uint64)
         shift32 = (jd_u - one32 - k.astype(jnp.uint32)) & jnp.uint32(63)
         z_k32 = _bit_at_u32(z_lo32, z_hi32, shift32)[None, :]
         r_m32 = zero32 - z_k32
         l_m32 = ~r_m32
 
-        w = _chacha_block(st, 0x50524734, rounds)
+        w = _chacha_block_split(
+            s_lo_k,
+            s_hi_k,
+            0x50524734,
+            rounds,
+            barrier=True,
+            word_slice=slice(0, 10),
+        )
         w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
         w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
         w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
@@ -109,12 +156,12 @@ def _grotto_segment_parities_xla_jit(
         s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
         s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
         t_next32 = t_nr32 ^ (t32 & t_cw32)
-        beta_next_b1 = beta_b1 ^ (((one32 - z_k32) & (t32 ^ t_next32)) << one32)
-        st_next_lo = s_next_lo | (beta_next_b1 | t_next32).astype(jnp.uint64)
-        return _lane_select(st_next_lo, s_next_hi)
+        beta_next32 = beta32 ^ ((one32 - z_k32) & (t32 ^ t_next32))
+        return s_next_lo, s_next_hi, t_next32, beta_next32
 
-    st_end = jax.lax.fori_loop(jnp.int32(0), jd, low_body, st_tree)
-    beta32 = (st_end[0].astype(jnp.uint32) >> one32) & one32
+    _, _, _, beta32 = jax.lax.fori_loop(
+        jnp.int32(0), jd, low_body, (s_lo, s_hi, t_top32, beta0)
+    )
     q = jnp.where(
         jd > jnp.int32(0),
         t_top32 ^ beta32 ^ jnp.roll(beta32, shift=-1, axis=0),
@@ -169,6 +216,10 @@ def grotto_segment_parities_jit(
     ):
         return _metal_chacha_grotto_parities_jax(
             x_J, z_lo, s_init, cw_all, int(party_id), int(J), int(j_depth)
+        )
+    if int(j_depth) == 0:
+        return _grotto_segment_parities_j0_xla_jit(
+            x_J, s_init, cw_all, int(party_id), int(J)
         )
     return _grotto_segment_parities_xla_jit(
         x_J,
@@ -280,6 +331,60 @@ def _haar_r1_tail_jit(
     return jnp.stack([u_sh + bvr_sh[0], ip_sh + bvr_sh[1]], axis=0)
 
 
+def _scan_last_axis(eval_tile, per_elem, n: int, chunk: int, out_rows: int):
+    """Scans `eval_tile` over `chunk`-sized tiles of the last axis in XLA."""
+    if n <= chunk:
+        return eval_tile(*per_elem)
+    steps = -(-n // chunk)
+    pad = steps * chunk - n
+
+    def _tile_last(arr):
+        if pad:
+            arr = jnp.pad(arr, [(0, 0)] * (arr.ndim - 1) + [(0, pad)])
+        arr = arr.reshape(arr.shape[:-1] + (steps, chunk))
+        return jnp.moveaxis(arr, -2, 0)
+
+    tiles = tuple(_tile_last(a) for a in per_elem)
+
+    def scan_body(_, xs):
+        return None, eval_tile(*xs)
+
+    _, out_t = jax.lax.scan(scan_body, None, tiles)
+    return jnp.swapaxes(out_t, 0, 1).reshape(out_rows, steps * chunk)[:, :n]
+
+
+@_fss_jit(static_argnames=("J", "j_depth", "chunk"), eager_aes=False)
+def _wave_haar_r1_xla_jit(
+    x_open: jnp.ndarray,
+    s_dpf: jnp.ndarray,
+    cw_dpf: jnp.ndarray,
+    lut: jnp.ndarray,
+    bvr_sh: jnp.ndarray,
+    party_id: int,
+    J: int,
+    j_depth: int,
+    chunk: int,
+):
+    """Fused XLA Wave/SIGMA Haar LUT Round 1 scanning tiles via `lax.scan`."""
+    n = int(x_open.shape[0])
+    jd_i32 = np.int32(j_depth)
+
+    def eval_tile(xo, s, cw, b):
+        if j_depth == 0:
+            x_J, _, _ = _split_wave_open_jit(xo, int(J), np.int32(0))
+            p = _grotto_segment_parities_j0_xla_jit(x_J, s, cw, party_id, J)
+        else:
+            x_J, _, z_lo = _split_wave_open_jit(xo, int(J), jd_i32)
+            p = _grotto_segment_parities_xla_jit(
+                x_J, z_lo, s, cw, party_id, J, jd_i32
+            )
+        return _haar_r1_tail_jit(p, lut, b, party_id, J)
+
+    return _scan_last_axis(
+        eval_tile, (x_open, s_dpf, cw_dpf, bvr_sh), n, int(chunk), 2
+    )
+
+
 def _wave_haar_r1_jit(
     x_open: jnp.ndarray,
     s_dpf: jnp.ndarray,
@@ -314,13 +419,17 @@ def _lut_chunk(size):
 
     Evaluating a 2^J-entry table expands a (2^J, n) DPF domain plus multiple
     same-sized temporaries inside `grotto_segment_parities_jit`, so large n
-    is processed in chunks (default budget 256 MiB per call; PRIX_LUT_MEM_MB
-    or PRIX_LUT_CHUNK override it).
+    is processed in chunks (default budget 256 MiB on CPU/GPU; TPU caps
+    `size * chunk <= _fss_eval_lanes()` so live ChaCha state fits in VMEM;
+    `PRIX_LUT_MEM_MB` or `PRIX_LUT_CHUNK` override it).
     """
     v = os.environ.get("PRIX_LUT_CHUNK")
     if v:
         return max(1, int(v))
-    budget = int(float(os.environ.get("PRIX_LUT_MEM_MB", "256")) * (1 << 20))
+    mem_env = os.environ.get("PRIX_LUT_MEM_MB")
+    if mem_env is None and jax.default_backend() == "tpu":
+        return max(32, _fss_eval_lanes() // max(int(size), 1))
+    budget = int(float(mem_env or "256") * (1 << 20))
     return max(256, budget // (128 * int(size)))
 
 
@@ -457,6 +566,83 @@ def _bior_r1_tail_jit(
     )
 
 
+@_fss_jit(static_argnames=("J", "j_depth", "chunk"), eager_aes=False)
+def _wave_bior_r1_xla_jit(
+    x_open: jnp.ndarray,
+    r_lo_sh: jnp.ndarray,
+    s_dpf: jnp.ndarray,
+    cw_dpf: jnp.ndarray,
+    s_dcf: jnp.ndarray,
+    cw_dcf: jnp.ndarray,
+    v_cw_dcf: jnp.ndarray,
+    g_cw_dcf: jnp.ndarray,
+    table_2d: jnp.ndarray,
+    bvr_sh: jnp.ndarray,
+    sh0: jnp.ndarray,
+    sh1: jnp.ndarray,
+    zero_c1: jnp.ndarray,
+    party_id: int,
+    J: int,
+    j_depth: int,
+    chunk: int,
+):
+    """Fused XLA Wave bior(5,3) LUT Round 1 scanning tiles via `lax.scan`."""
+    from prix.fss.truncation import _dcf_eval_arith_xla_jit
+
+    n = int(x_open.shape[0])
+    jd_i32 = np.int32(j_depth)
+
+    def eval_tile(xo, rl, sp, cw, sd, cwd, vd, gd, b):
+        x_J, x_lo, z_lo = _split_wave_open_jit(xo, int(J), jd_i32)
+        if j_depth == 0:
+            p = _grotto_segment_parities_j0_xla_jit(x_J, sp, cw, party_id, J)
+            borrow_sh = jnp.zeros(z_lo.shape, dtype=DATATYPE)
+        else:
+            p = _grotto_segment_parities_xla_jit(
+                x_J, z_lo, sp, cw, party_id, J, jd_i32
+            )
+            if int(cwd.shape[0]) == 0:
+                cwd_use = jnp.zeros((1,) + cwd.shape[1:], dtype=cwd.dtype)
+                vd_use = jnp.zeros((1,) + vd.shape[1:], dtype=vd.dtype)
+            else:
+                cwd_use, vd_use = cwd, vd
+            borrow_sh = _dcf_eval_arith_xla_jit(
+                z_lo, sd, cwd_use, vd_use, gd, party_id, jd_i32
+            )
+        return _bior_r1_tail_jit(
+            p,
+            table_2d,
+            x_lo,
+            rl,
+            borrow_sh,
+            b,
+            sh0,
+            sh1,
+            zero_c1,
+            jd_i32,
+            party_id,
+            J,
+        )
+
+    return _scan_last_axis(
+        eval_tile,
+        (
+            x_open,
+            r_lo_sh,
+            s_dpf,
+            cw_dpf,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            bvr_sh,
+        ),
+        n,
+        int(chunk),
+        4,
+    )
+
+
 def _wave_bior_r1_jit(
     x_open: jnp.ndarray,
     r_lo_sh: jnp.ndarray,
@@ -525,6 +711,176 @@ def _bior_tr_r1_tail_jit(
             x_lsb_sh + bvr_sh[3],
         ],
         axis=0,
+    )
+
+
+@_fss_jit(static_argnames=("J", "chunk"), eager_aes=False)
+def _wave_bior_tr_r1_xla_jit(
+    x_open: jnp.ndarray,
+    x_lsb_sh: jnp.ndarray,
+    s_dpf: jnp.ndarray,
+    cw_dpf: jnp.ndarray,
+    table_2d: jnp.ndarray,
+    bvr_sh: jnp.ndarray,
+    sh0: jnp.ndarray,
+    sh1: jnp.ndarray,
+    zero_c1: jnp.ndarray,
+    party_id: int,
+    J: int,
+    chunk: int,
+):
+    """Fused XLA sigma-indexed bior(5,3) LUT Round 1 via `lax.scan`."""
+    n = int(x_open.shape[0])
+
+    def eval_tile(xo, xl, sp, cw, b):
+        x_J, _, _ = _split_wave_open_jit(xo, int(J), np.int32(0))
+        p = _grotto_segment_parities_j0_xla_jit(x_J, sp, cw, party_id, J)
+        return _bior_tr_r1_tail_jit(
+            p, table_2d, xl, b, sh0, sh1, zero_c1, party_id, J
+        )
+
+    return _scan_last_axis(
+        eval_tile, (x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh), n, int(chunk), 4
+    )
+
+
+def _eval_haar_r1_chunked(
+    x_open, s_dpf, cw_dpf, lut, bvr_sh, party_id, J, j_depth, chunk
+):
+    """Runs Haar LUT Round 1 via fused XLA `lax.scan` or AES/Metal chunks."""
+    if not _use_aes_fss() and not _use_metal_fss():
+        return _wave_haar_r1_xla_jit(
+            x_open,
+            s_dpf,
+            cw_dpf,
+            lut,
+            bvr_sh,
+            party_id,
+            J,
+            int(j_depth),
+            int(chunk),
+        )
+    return _map_chunks(
+        lambda xo, s, cw, b: _wave_haar_r1_jit(
+            xo, s, cw, lut, b, party_id, J, j_depth
+        ),
+        int(x_open.shape[-1]),
+        chunk,
+        [x_open, s_dpf, cw_dpf, bvr_sh],
+    )
+
+
+def _eval_bior_r1_chunked(
+    x_open,
+    r_lo_sh,
+    s_dpf,
+    cw_dpf,
+    s_dcf,
+    cw_dcf,
+    v_cw_dcf,
+    g_cw_dcf,
+    table_2d,
+    bvr_sh,
+    party_id,
+    J,
+    j_depth,
+    s_out,
+    chunk,
+    base_j=None,
+):
+    """Runs bior(5,3) LUT Round 1 via fused XLA `lax.scan` or AES/Metal."""
+    if not _use_aes_fss() and not _use_metal_fss():
+        sh0, sh1, zero_c1 = _bior_scale_params(j_depth, s_out, base_j=base_j)
+        return _wave_bior_r1_xla_jit(
+            x_open,
+            r_lo_sh,
+            s_dpf,
+            cw_dpf,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            table_2d,
+            bvr_sh,
+            sh0,
+            sh1,
+            zero_c1,
+            party_id,
+            J,
+            int(j_depth),
+            int(chunk),
+        )
+    return _map_chunks(
+        lambda xo, rl, sp, cw, sd, cwd, vd, gd, b: _wave_bior_r1_jit(
+            xo,
+            rl,
+            sp,
+            cw,
+            sd,
+            cwd,
+            vd,
+            gd,
+            table_2d,
+            b,
+            party_id,
+            J,
+            j_depth,
+            s_out,
+            base_j=base_j,
+        ),
+        int(x_open.shape[-1]),
+        chunk,
+        [
+            x_open,
+            r_lo_sh,
+            s_dpf,
+            cw_dpf,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            bvr_sh,
+        ],
+    )
+
+
+def _eval_bior_tr_r1_chunked(
+    x_open,
+    x_lsb_sh,
+    s_dpf,
+    cw_dpf,
+    table_2d,
+    bvr_sh,
+    party_id,
+    J,
+    j_depth,
+    s_out,
+    chunk,
+):
+    """Runs sigma-indexed bior(5,3) Round 1 via fused XLA `lax.scan`."""
+    if not _use_aes_fss() and not _use_metal_fss():
+        sh0, sh1, zero_c1 = _bior_scale_params(j_depth, s_out)
+        return _wave_bior_tr_r1_xla_jit(
+            x_open,
+            x_lsb_sh,
+            s_dpf,
+            cw_dpf,
+            table_2d,
+            bvr_sh,
+            sh0,
+            sh1,
+            zero_c1,
+            party_id,
+            J,
+            int(chunk),
+        )
+    return _map_chunks(
+        lambda xo, xl, sd, cw, b: _wave_bior_tr_r1_jit(
+            xo, xl, sd, cw, table_2d, b, party_id, J, j_depth, s_out
+        ),
+        int(x_open.shape[-1]),
+        chunk,
+        [x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh],
     )
 
 
@@ -697,33 +1053,29 @@ def wave_haar_lut(x, lut, truncation=0):
         )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
     per_elem = [x_open, s_dpf, cw_dpf, bvr_sh]
-    if K == 1:
-        hat_both_sh = _map_chunks(
-            lambda xo, s, cw, b: _wave_haar_r1_jit(
-                xo, s, cw, lut_jax[0], b, party_id, J, j_depth
-            ),
-            n_per,
+
+    def _run_haar(elems, tbl):
+        return _eval_haar_r1_chunked(
+            elems[0],
+            elems[1],
+            elems[2],
+            tbl,
+            elems[3],
+            party_id,
+            J,
+            j_depth,
             chunk,
-            per_elem,
         )
+
+    if K == 1:
+        hat_both_sh = _run_haar(per_elem, lut_jax[0])
     elif int(x_flat.size) <= chunk:
-        hat_both_sh = _wave_haar_r1_jit(
-            x_open, s_dpf, cw_dpf, lut_jax, bvr_sh, party_id, J, j_depth
-        )
+        hat_both_sh = _run_haar(per_elem, lut_jax)
     else:
         outs = []
         for k in range(K):
             sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]
-            outs.append(
-                _map_chunks(
-                    lambda xo, s, cw, b, tbl=lut_jax[k]: _wave_haar_r1_jit(
-                        xo, s, cw, tbl, b, party_id, J, j_depth
-                    ),
-                    n_per,
-                    chunk,
-                    sl,
-                )
-            )
+            outs.append(_run_haar(sl, lut_jax[k]))
         hat_both_sh = jnp.concatenate(outs, axis=-1)
     hat_both = comm.get().all_reduce(hat_both_sh, op="sum")
     y_sh = _wave_haar_r2_jit(hat_both, bvr_sh, is_rank0)
@@ -798,27 +1150,15 @@ def wave_bior_lut(x, luts, truncation):
     n_per = int(x_flat.size) // K
     s_out = _lut_scale_bits(j_depth)
 
-    def _eval_windows(fn_r1, per_elem):
+    def _eval_windows(run_fn, per_elem):
         if K == 1:
-            return _map_chunks(
-                lambda *args: fn_r1(*args, luts_jax[0]),
-                n_per,
-                chunk,
-                per_elem,
-            )
+            return run_fn(*per_elem, luts_jax[0])
         if int(x_flat.size) <= chunk:
-            return fn_r1(*per_elem, luts_jax)
+            return run_fn(*per_elem, luts_jax)
         outs = []
         for k in range(K):
             sl = [a[..., k * n_per : (k + 1) * n_per] for a in per_elem]
-            outs.append(
-                _map_chunks(
-                    lambda *args, tbl=luts_jax[k]: fn_r1(*args, tbl),
-                    n_per,
-                    chunk,
-                    sl,
-                )
-            )
+            outs.append(run_fn(*sl, luts_jax[k]))
         return jnp.concatenate(outs, axis=-1)
 
     if cfg.encoder.lut_indexing == "sigma":
@@ -839,8 +1179,8 @@ def wave_bior_lut(x, luts, truncation):
         x_lsb_sh = x_flat - (x_high_sh << jnp.int64(j_depth))
         x_open = comm.get().all_reduce(r_sh - x_high_sh, op="sum")
         hat_4_sh = _eval_windows(
-            lambda xo, xl, sd, cw, b, tbl: _wave_bior_tr_r1_jit(
-                xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out
+            lambda xo, xl, sd, cw, b, tbl: _eval_bior_tr_r1_chunked(
+                xo, xl, sd, cw, tbl, b, party_id, J, j_depth, s_out, chunk
             ),
             [x_open, x_lsb_sh, s_dpf, cw_dpf, bvr_sh],
         )
@@ -872,8 +1212,22 @@ def wave_bior_lut(x, luts, truncation):
         )
     x_open = comm.get().all_reduce(r_sh - x_flat, op="sum")
     hat_4_sh = _eval_windows(
-        lambda xo, rl, sp, cw, sd, cwd, vd, gd, b, tbl: _wave_bior_r1_jit(
-            xo, rl, sp, cw, sd, cwd, vd, gd, tbl, b, party_id, J, j_depth, s_out
+        lambda xo, rl, sp, cw, sd, cwd, vd, gd, b, tbl: _eval_bior_r1_chunked(
+            xo,
+            rl,
+            sp,
+            cw,
+            sd,
+            cwd,
+            vd,
+            gd,
+            tbl,
+            b,
+            party_id,
+            J,
+            j_depth,
+            s_out,
+            chunk,
         ),
         [
             x_open,

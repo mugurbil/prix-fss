@@ -1340,7 +1340,9 @@ class TestSplineKeyMasking(unittest.TestCase):
             # Grouped evaluation (5 starts per pass, last group padded) on a
             # new shape, so the kernel is retraced with the small budget.
             k = n - 1
-            with mock.patch.object(fss_spline, "_EVAL_LANES", 5 * k):
+            from prix.fss import primitives as fss_prim
+
+            with mock.patch.object(fss_prim, "_EVAL_LANES", 5 * k):
                 y5 = sum(
                     fss_spline.spline_eval_jit(
                         x_hat[:k],
@@ -1734,7 +1736,9 @@ class TestSplineKeyMasking(unittest.TestCase):
                 xh, rho1, k1, cw_all, v_cw_all, g_cw, *tables, 1, nbits, shift
             )
             k_sub = n - 1
-            with mock.patch.object(fss_spline, "_EVAL_LANES", 5 * k_sub):
+            from prix.fss import primitives as fss_prim
+
+            with mock.patch.object(fss_prim, "_EVAL_LANES", 5 * k_sub):
                 y0_grouped = fss_spline.spline_eval_jit(
                     xh[:k_sub],
                     rho0[:k_sub],
@@ -2523,7 +2527,9 @@ class TestSplinePrefixPlan(unittest.TestCase):
                     )
 
                 # Verify zero gathers for small-m gates (GeLU, exp, reciprocal).
-                if m <= fss_spline._STATIC_EXPAND_MAX:
+                from prix.fss import primitives as fss_prim
+
+                if m <= fss_prim._STATIC_EXPAND_MAX:
                     hlo = (
                         jax.jit(
                             fss_spline.spline_eval_jit.__wrapped__,
@@ -2567,7 +2573,9 @@ class TestSplinePrefixPlan(unittest.TestCase):
             # new shape so the kernel is retraced with the smaller lane budget.
             k_sub = n - 1
             self.assertGreater(m * k_sub, 512)
-            with mock.patch.object(fss_spline, "_EVAL_LANES", 512):
+            from prix.fss import primitives as fss_prim
+
+            with mock.patch.object(fss_prim, "_EVAL_LANES", 512):
                 y_tiled = fss_spline.spline_eval_jit(
                     xh[:k_sub],
                     rho1[:k_sub],

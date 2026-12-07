@@ -36,16 +36,19 @@ from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_vdcf_eval_jax
 from prix.fss.primitives import _aes128_vdcf_gen_jax
+from prix.fss.primitives import _bit_at_u32
 from prix.fss.primitives import _chacha_block
+from prix.fss.primitives import _chacha_block_split
 from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_pack
-from prix.fss.primitives import _cw_unpack
+from prix.fss.primitives import _fss_eval_lanes
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _metal_chacha_vdcf_eval_jax
 from prix.fss.primitives import _metal_chacha_vdcf_gen_jax
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
+from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
 from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
@@ -95,7 +98,9 @@ def _select_pow2(vals, idx_u32, n_bits: int):
     return cur[0]
 
 
-def _chacha_vdcf_child(seed, branch, barrier: bool = False):
+def _chacha_vdcf_child(
+    seed, branch, barrier: bool = False, p: int = VDCF_MAX_PAYLOAD
+):
     """Expand tree seeds `(2, ...)` to `(child_seed, child_t, child_v)`."""
     nonce = jnp.uint32(_VCF_BASE_NONCE) + jnp.asarray(branch, dtype=jnp.uint32)
     w = _chacha_block(
@@ -103,13 +108,13 @@ def _chacha_vdcf_child(seed, branch, barrier: bool = False):
         nonce,
         _chacha_rounds(),
         barrier=barrier,
-        word_slice=slice(0, 12),
+        word_slice=slice(0, 6 + 2 * int(p)),
     )
     s = _lane_select(_u64(w[0], w[1]) & _SEED_MASK, _u64(w[2], w[3]))
     t = w[4].astype(jnp.uint64) & jnp.uint64(1)
     bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
     v = jnp.stack(
-        [bc(_u64(w[6], w[7])), bc(_u64(w[8], w[9])), bc(_u64(w[10], w[11]))],
+        [bc(_u64(w[6 + 2 * c], w[7 + 2 * c])) for c in range(int(p))],
         axis=-1,
     )
     return s, t, v
@@ -150,128 +155,192 @@ def vdcf_gen_jit(
     if _use_metal_fss() and alpha.size >= metal_min_elems():
         return _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits, lb)
 
-    p = beta.shape[-1]
+    p = int(beta.shape[-1])
+    rest = alpha.shape
+    m_total = int(np.prod(rest)) if len(rest) > 0 else 1
     cw_lvls = int(nbits) - lb
     n_leaves = 1 << lb
-    s0 = _smask(k0_0, True)
-    s1 = _smask(k1_0, True)
-    t0 = jnp.zeros_like(alpha)
-    t1 = jnp.ones_like(alpha)
-    v_acc = jnp.zeros(beta.shape, dtype=DATATYPE)
-    br = jnp.broadcast_to(
-        jnp.array([0, 1], dtype=jnp.uint32).reshape((1, 2) + (1,) * alpha.ndim),
-        (2, 2) + alpha.shape,
-    )
-
-    def scan_lanes(carry, shift):
-        s0, t0, s1, t1, v_cur = carry
-        alpha_i = (alpha >> shift) & jnp.uint64(1)
-        go_right = alpha_i == jnp.uint64(1)
-        gr = go_right[:, None]
-
-        s_4 = jnp.broadcast_to(
-            jnp.stack([s0, s1], axis=1)[:, :, None], (2, 2, 2) + alpha.shape
+    if m_total == 0:
+        return (
+            jnp.zeros((cw_lvls, 2) + rest, dtype=jnp.uint64),
+            jnp.zeros((cw_lvls,) + rest + (p,), dtype=DATATYPE),
+            jnp.zeros(rest + (n_leaves, p), dtype=DATATYPE),
         )
-        s_ch, t_ch, v_ch = _chacha_vdcf_child(s_4, br, barrier=True)
-        s0_l, s1_l = s_ch[:, 0, 0], s_ch[:, 1, 0]
-        s0_r, s1_r = s_ch[:, 0, 1], s_ch[:, 1, 1]
-        t0_l, t1_l = t_ch[0, 0], t_ch[1, 0]
-        t0_r, t1_r = t_ch[0, 1], t_ch[1, 1]
-        v0_l, v1_l = v_ch[0, 0, ..., :p], v_ch[1, 0, ..., :p]
-        v0_r, v1_r = v_ch[0, 1, ..., :p], v_ch[1, 1, ..., :p]
 
-        s_lose_0 = jnp.where(go_right, s0_l, s0_r)
-        s_lose_1 = jnp.where(go_right, s1_l, s1_r)
-        s_cw = s_lose_0 ^ s_lose_1
-
-        t_cw_l = t0_l ^ t1_l ^ alpha_i ^ jnp.uint64(1)
-        t_cw_r = t0_r ^ t1_r ^ alpha_i
-        cw_packed = _cw_pack(s_cw, t_cw_l, t_cw_r, True)
-
-        v0_lose = jnp.where(gr, v0_l, v0_r)
-        v1_lose = jnp.where(gr, v1_l, v1_r)
-        v0_keep = jnp.where(gr, v0_r, v0_l)
-        v1_keep = jnp.where(gr, v1_r, v1_l)
-
-        sign_t1 = jnp.where(t1 == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))[
-            :, None
-        ]
-        target_lose = alpha_i.astype(DATATYPE)[:, None] * beta
-        v_cw = sign_t1 * (target_lose - v_cur - (v0_lose - v1_lose))
-        v_next = v_cur + (v0_keep - v1_keep) + sign_t1 * v_cw
-
-        s0_keep = jnp.where(go_right, s0_r, s0_l)
-        s1_keep = jnp.where(go_right, s1_r, s1_l)
-        t0_keep = jnp.where(go_right, t0_r, t0_l)
-        t1_keep = jnp.where(go_right, t1_r, t1_l)
-        t_cw_keep = jnp.where(go_right, t_cw_r, t_cw_l)
-
-        s0_next = s0_keep ^ jnp.where(t0 == jnp.uint64(1), s_cw, jnp.uint64(0))
-        s1_next = s1_keep ^ jnp.where(t1 == jnp.uint64(1), s_cw, jnp.uint64(0))
-        t0_next = t0_keep ^ (t0 & t_cw_keep)
-        t1_next = t1_keep ^ (t1 & t_cw_keep)
-        return (s0_next, t0_next, s1_next, t1_next, v_next), (cw_packed, v_cw)
-
-    if cw_lvls > 0:
-        shifts = jnp.arange(nbits - 1, lb - 1, -1, dtype=jnp.uint64)
-        (s0_end, _, s1_end, t1_end, v_end_acc), (cw_all, v_cw_all) = (
-            jax.lax.scan(scan_lanes, (s0, t0, s1, t1, v_acc), shifts)
+    def gen_tile(alpha_t, beta_t, k0_t, k1_t):
+        s0 = _smask(k0_t, True)
+        s1 = _smask(k1_t, True)
+        t0 = jnp.zeros_like(alpha_t)
+        t1 = jnp.ones_like(alpha_t)
+        v_acc = jnp.zeros(beta_t.shape, dtype=DATATYPE)
+        br = jnp.broadcast_to(
+            jnp.array([0, 1], dtype=jnp.uint32).reshape(
+                (1, 2) + (1,) * alpha_t.ndim
+            ),
+            (2, 2) + alpha_t.shape,
         )
-    else:
-        s0_end, s1_end, t1_end, v_end_acc = s0, s1, t1, v_acc
-        cw_all = jnp.zeros((0, 2) + alpha.shape, dtype=jnp.uint64)
-        v_cw_all = jnp.zeros((0,) + alpha.shape + (p,), dtype=DATATYPE)
 
-    pack_bits = vdcf_leaf_pack_bits(p, lb)
-    per_blk = 1 << pack_bits
-    n_blks = n_leaves >> pack_bits
-    br_blk = jnp.broadcast_to(
-        jnp.arange(n_blks, dtype=jnp.uint32).reshape(
-            (1, n_blks) + (1,) * alpha.ndim
-        ),
-        (2, n_blks) + alpha.shape,
-    )
-    s_end_blk = jnp.broadcast_to(
-        jnp.stack([s0_end, s1_end], axis=1)[:, :, None],
-        (2, 2, n_blks) + alpha.shape,
-    )
-    w_leaf = _chacha_block(
-        s_end_blk,
-        jnp.uint32(_VCF_LEAF_NONCE) + br_blk,
-        _chacha_rounds(),
-        barrier=True,
-        word_slice=slice(0, 2 * per_blk * p),
-    )
-    bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
-    slot_vals = [
-        jnp.stack(
-            [
-                bc(
-                    _u64(
-                        w_leaf[2 * (slot * p + c)],
-                        w_leaf[2 * (slot * p + c) + 1],
+        def scan_lanes(carry, shift):
+            s0, t0, s1, t1, v_cur = carry
+            alpha_i = (alpha_t >> shift) & jnp.uint64(1)
+            go_right = alpha_i == jnp.uint64(1)
+            gr = go_right[..., None]
+
+            s_4 = jnp.broadcast_to(
+                jnp.stack([s0, s1], axis=1)[:, :, None],
+                (2, 2, 2) + alpha_t.shape,
+            )
+            s_ch, t_ch, v_ch = _chacha_vdcf_child(s_4, br, barrier=True, p=p)
+            s0_l, s1_l = s_ch[:, 0, 0], s_ch[:, 1, 0]
+            s0_r, s1_r = s_ch[:, 0, 1], s_ch[:, 1, 1]
+            t0_l, t1_l = t_ch[0, 0], t_ch[1, 0]
+            t0_r, t1_r = t_ch[0, 1], t_ch[1, 1]
+            v0_l, v1_l = v_ch[0, 0], v_ch[1, 0]
+            v0_r, v1_r = v_ch[0, 1], v_ch[1, 1]
+
+            s_lose_0 = jnp.where(go_right, s0_l, s0_r)
+            s_lose_1 = jnp.where(go_right, s1_l, s1_r)
+            s_cw = s_lose_0 ^ s_lose_1
+
+            t_cw_l = t0_l ^ t1_l ^ alpha_i ^ jnp.uint64(1)
+            t_cw_r = t0_r ^ t1_r ^ alpha_i
+            cw_packed = _cw_pack(s_cw, t_cw_l, t_cw_r, True)
+
+            v0_lose = jnp.where(gr, v0_l, v0_r)
+            v1_lose = jnp.where(gr, v1_l, v1_r)
+            v0_keep = jnp.where(gr, v0_r, v0_l)
+            v1_keep = jnp.where(gr, v1_r, v1_l)
+
+            sign_t1 = jnp.where(
+                t1 == jnp.uint64(1), jnp.int64(-1), jnp.int64(1)
+            )[..., None]
+            target_lose = alpha_i.astype(DATATYPE)[..., None] * beta_t
+            v_cw = sign_t1 * (target_lose - v_cur - (v0_lose - v1_lose))
+            v_next = v_cur + (v0_keep - v1_keep) + sign_t1 * v_cw
+
+            s0_keep = jnp.where(go_right, s0_r, s0_l)
+            s1_keep = jnp.where(go_right, s1_r, s1_l)
+            t0_keep = jnp.where(go_right, t0_r, t0_l)
+            t1_keep = jnp.where(go_right, t1_r, t1_l)
+            t_cw_keep = jnp.where(go_right, t_cw_r, t_cw_l)
+
+            s0_next = s0_keep ^ jnp.where(
+                t0 == jnp.uint64(1), s_cw, jnp.uint64(0)
+            )
+            s1_next = s1_keep ^ jnp.where(
+                t1 == jnp.uint64(1), s_cw, jnp.uint64(0)
+            )
+            t0_next = t0_keep ^ (t0 & t_cw_keep)
+            t1_next = t1_keep ^ (t1 & t_cw_keep)
+            return (s0_next, t0_next, s1_next, t1_next, v_next), (
+                cw_packed,
+                v_cw,
+            )
+
+        if cw_lvls > 0:
+            shifts = jnp.arange(nbits - 1, lb - 1, -1, dtype=jnp.uint64)
+            (s0_end, _, s1_end, t1_end, v_end_acc), (cw_t, vcw_t) = (
+                jax.lax.scan(scan_lanes, (s0, t0, s1, t1, v_acc), shifts)
+            )
+        else:
+            s0_end, s1_end, t1_end, v_end_acc = s0, s1, t1, v_acc
+            cw_t = jnp.zeros((0, 2) + alpha_t.shape, dtype=jnp.uint64)
+            vcw_t = jnp.zeros((0,) + alpha_t.shape + (p,), dtype=DATATYPE)
+
+        pack_bits = vdcf_leaf_pack_bits(p, lb)
+        per_blk = 1 << pack_bits
+        n_blks = n_leaves >> pack_bits
+        br_blk = jnp.broadcast_to(
+            jnp.arange(n_blks, dtype=jnp.uint32).reshape(
+                (1, n_blks) + (1,) * alpha_t.ndim
+            ),
+            (2, n_blks) + alpha_t.shape,
+        )
+        s_end_blk = jnp.broadcast_to(
+            jnp.stack([s0_end, s1_end], axis=1)[:, :, None],
+            (2, 2, n_blks) + alpha_t.shape,
+        )
+        w_leaf = _chacha_block(
+            s_end_blk,
+            jnp.uint32(_VCF_LEAF_NONCE) + br_blk,
+            _chacha_rounds(),
+            barrier=True,
+            word_slice=slice(0, 2 * per_blk * p),
+        )
+        bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
+        slot_vals = [
+            jnp.stack(
+                [
+                    bc(
+                        _u64(
+                            w_leaf[2 * (slot * p + c)],
+                            w_leaf[2 * (slot * p + c) + 1],
+                        )
                     )
-                )
-                for c in range(p)
-            ],
-            axis=-1,
+                    for c in range(p)
+                ],
+                axis=-1,
+            )
+            for slot in range(per_blk)
+        ]
+        v_end = jnp.stack(slot_vals, axis=2).reshape(
+            (2, n_leaves) + alpha_t.shape + (p,)
         )
-        for slot in range(per_blk)
-    ]
-    v_end = jnp.stack(slot_vals, axis=2).reshape(
-        (2, n_leaves) + alpha.shape + (p,)
+        d_leaf = v_end[0] - v_end[1]
+        a_lo = alpha_t & jnp.uint64(n_leaves - 1)
+        b_idx = jnp.arange(n_leaves, dtype=jnp.uint64).reshape(
+            (n_leaves,) + (1,) * alpha_t.ndim
+        )
+        target = (b_idx < a_lo[None]).astype(DATATYPE)[..., None] * beta_t[None]
+        sign_end = jnp.where(
+            t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1)
+        )[..., None]
+        g_t = jnp.moveaxis(
+            sign_end[None] * (target - v_end_acc[None] - d_leaf), 0, -2
+        )
+        return cw_t, vcw_t, g_t
+
+    tile_m = max(1, _fss_eval_lanes() // 4)
+    if m_total <= tile_m:
+        return gen_tile(alpha, beta, k0_0, k1_0)
+
+    # Tile along flattened keys so peak live ChaCha scratch stays bounded on
+    # GPU/TPU even for multi-million-key FuseFSS DMPF layers.
+    steps = -(-m_total // tile_m)
+    pad = steps * tile_m - m_total
+    a_f = jnp.pad(alpha.reshape(m_total), (0, pad)).reshape(steps, tile_m)
+    b_f = jnp.pad(beta.reshape(m_total, p), ((0, pad), (0, 0))).reshape(
+        steps, tile_m, p
     )
-    d_leaf = v_end[0] - v_end[1]
-    a_lo = alpha & jnp.uint64(n_leaves - 1)
-    b_idx = jnp.arange(n_leaves, dtype=jnp.uint64).reshape(
-        (n_leaves,) + (1,) * alpha.ndim
+    k0_f = (
+        jnp.pad(k0_0.reshape(2, m_total), ((0, 0), (0, pad)))
+        .reshape(2, steps, tile_m)
+        .swapaxes(0, 1)
     )
-    target = (b_idx < a_lo[None]).astype(DATATYPE)[..., None] * beta[None]
-    sign_end = jnp.where(t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))[
-        :, None
-    ]
-    g_cw = jnp.moveaxis(
-        sign_end[None] * (target - v_end_acc[None] - d_leaf), 0, -2
+    k1_f = (
+        jnp.pad(k1_0.reshape(2, m_total), ((0, 0), (0, pad)))
+        .reshape(2, steps, tile_m)
+        .swapaxes(0, 1)
+    )
+
+    def scan_tiles(_, xs):
+        return None, gen_tile(*xs)
+
+    _, (cw_s, vcw_s, g_s) = jax.lax.scan(
+        scan_tiles, None, (a_f, b_f, k0_f, k1_f)
+    )
+    cw_all = (
+        jnp.moveaxis(cw_s, 0, 2)
+        .reshape(cw_lvls, 2, steps * tile_m)[:, :, :m_total]
+        .reshape((cw_lvls, 2) + rest)
+    )
+    v_cw_all = (
+        jnp.moveaxis(vcw_s, 0, 1)
+        .reshape(cw_lvls, steps * tile_m, p)[:, :m_total, :]
+        .reshape((cw_lvls,) + rest + (p,))
+    )
+    g_cw = g_s.reshape(steps * tile_m, n_leaves, p)[:m_total].reshape(
+        rest + (n_leaves, p)
     )
     return cw_all, v_cw_all, g_cw
 
@@ -292,72 +361,143 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
             x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits
         )
 
-    p = g_cw.shape[-1]
-    m_total = x.shape[0]
+    p = int(g_cw.shape[-1])
+    m_total = int(x.shape[0])
     if m_total == 0:
         return jnp.zeros((0, p), dtype=DATATYPE)
-
-    s = _smask(s_init, True)
-    pid_u = jnp.asarray(party_id, dtype=jnp.uint64) & jnp.uint64(1)
-    t = jnp.full((m_total,), pid_u, dtype=jnp.uint64)
-    sign_p = jnp.where(pid_u == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))
-    acc = jnp.zeros((m_total, p), dtype=DATATYPE)
-
-    def eval_level(carry, inputs):
-        s_cur, t_cur, acc_cur = carry
-        shift, cw_packed, v_cw = inputs
-        bi = (x >> shift) & jnp.uint64(1)
-        s_ch, t_ch, v_ch = _chacha_vdcf_child(
-            s_cur, bi.astype(jnp.uint32), barrier=True
-        )
-        s_cw, t_cw_l, t_cw_r = _cw_unpack(cw_packed, True)
-        t_cw = jnp.where(bi == jnp.uint64(1), t_cw_r, t_cw_l)
-        t_on = t_cur == jnp.uint64(1)
-        step_v = v_ch[..., :p] + jnp.where(t_on[:, None], v_cw, jnp.int64(0))
-        acc_next = acc_cur + sign_p * step_v
-        s_next = s_ch ^ jnp.where(t_on, s_cw, jnp.uint64(0))
-        t_next = t_ch ^ (t_cur & t_cw)
-        return (s_next, t_next, acc_next), None
 
     n_leaves = int(g_cw.shape[1])
     leaf_bits = n_leaves.bit_length() - 1
     cw_lvls = int(nbits) - leaf_bits
-    if cw_lvls > 0:
-        shifts = jnp.arange(nbits - 1, leaf_bits - 1, -1, dtype=jnp.uint64)
-        (s_end, t_end, acc), _ = jax.lax.scan(
-            eval_level, (s, t, acc), (shifts, cw_all, v_cw_all)
-        )
-    else:
-        s_end, t_end = s, t
-
-    b_lo = (x & jnp.uint64(n_leaves - 1)).astype(jnp.uint32)
     pack_bits = vdcf_leaf_pack_bits(p, leaf_bits)
     per_blk = 1 << pack_bits
-    blk = b_lo >> jnp.uint32(pack_bits)
-    slot = b_lo & jnp.uint32(per_blk - 1)
-    w_leaf = _chacha_block(
-        s_end,
-        jnp.uint32(_VCF_LEAF_NONCE) + blk,
-        _chacha_rounds(),
-        barrier=True,
-        word_slice=slice(0, 2 * per_blk * p),
-    )
+    rounds = _chacha_rounds()
+    one32 = jnp.uint32(1)
+    zero = jnp.uint64(0)
+    pid32 = jnp.asarray(party_id, dtype=jnp.int32)
+    t0_32 = pid32.astype(jnp.uint32) & one32
     bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
-    v_cols = []
-    for c in range(p):
-        cands = [
-            bc(_u64(w_leaf[2 * (sl * p + c)], w_leaf[2 * (sl * p + c) + 1]))
-            for sl in range(per_blk)
-        ]
-        v_cols.append(_select_pow2(cands, slot, pack_bits))
-    v_leaf = jnp.stack(v_cols, axis=-1)
-    g_sel = _select_pow2(
-        [g_cw[:, lb_i] for lb_i in range(n_leaves)], b_lo[:, None], leaf_bits
+
+    def eval_tile(x_t, s_lo_t, s_hi_t, cw0_t, cw1_t, vcw_t, gcw_t):
+        mt = int(x_t.shape[0])
+        s_lo = s_lo_t & _SEED_MASK
+        s_hi = s_hi_t
+        t32 = jnp.full((mt,), t0_32, dtype=jnp.uint32)
+        accs = tuple(jnp.zeros((mt,), dtype=DATATYPE) for _ in range(p))
+        x_lo32, x_hi32 = _u64_to_u32_pair(x_t)
+
+        if cw_lvls > 0:
+            shifts = jnp.arange(nbits - 1, leaf_bits - 1, -1, dtype=jnp.uint32)
+
+            def eval_level(carry, inputs):
+                s_lo_k, s_hi_k, t32_k, accs_k = carry
+                sh, cw_lo, cw_hi, v_cw = inputs
+                b_i32 = _bit_at_u32(x_lo32, x_hi32, sh)
+                t_mask = zero - t32_k.astype(jnp.uint64)
+                t_on = t32_k == one32
+                nonce = jnp.uint32(_VCF_BASE_NONCE) + b_i32
+                w = _chacha_block_split(
+                    s_lo_k,
+                    s_hi_k,
+                    nonce,
+                    rounds,
+                    barrier=True,
+                    word_slice=slice(0, 6 + 2 * p),
+                )
+                s_ch_lo = _u64(w[0], w[1]) & _SEED_MASK
+                s_ch_hi = _u64(w[2], w[3])
+                t_ch32 = w[4] & one32
+                t_cw32 = (cw_lo.astype(jnp.uint32) >> b_i32) & one32
+                s_next_lo = s_ch_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
+                s_next_hi = s_ch_hi ^ (cw_hi & t_mask)
+                t_next32 = t_ch32 ^ (t32_k & t_cw32)
+                accs_next = tuple(
+                    accs_k[c]
+                    + (
+                        bc(_u64(w[6 + 2 * c], w[7 + 2 * c]))
+                        + jnp.where(t_on, v_cw[:, c], jnp.int64(0))
+                    )
+                    for c in range(p)
+                )
+                return (s_next_lo, s_next_hi, t_next32, accs_next), None
+
+            (s_lo, s_hi, t32, accs), _ = jax.lax.scan(
+                eval_level,
+                (s_lo, s_hi, t32, accs),
+                (shifts, cw0_t, cw1_t, vcw_t),
+            )
+
+        b_lo = x_lo32 & jnp.uint32(n_leaves - 1)
+        blk = b_lo >> jnp.uint32(pack_bits)
+        slot = b_lo & jnp.uint32(per_blk - 1)
+        w_leaf = _chacha_block_split(
+            s_lo,
+            s_hi,
+            jnp.uint32(_VCF_LEAF_NONCE) + blk,
+            rounds,
+            barrier=True,
+            word_slice=slice(0, 2 * per_blk * p),
+        )
+        t_on = t32 == one32
+        outs = []
+        for c in range(p):
+            cands = [
+                bc(_u64(w_leaf[2 * (sl * p + c)], w_leaf[2 * (sl * p + c) + 1]))
+                for sl in range(per_blk)
+            ]
+            v_leaf = _select_pow2(cands, slot, pack_bits)
+            g_sel = _select_pow2(
+                [gcw_t[:, lb_i, c] for lb_i in range(n_leaves)],
+                b_lo,
+                leaf_bits,
+            )
+            out_c = accs[c] + (v_leaf + jnp.where(t_on, g_sel, jnp.int64(0)))
+            outs.append(jnp.where(pid32 == 1, -out_c, out_c))
+        return jnp.stack(outs, axis=-1)
+
+    tile_m = _fss_eval_lanes()
+    if m_total <= tile_m:
+        return eval_tile(
+            x, s_init[0], s_init[1], cw_all[:, 0], cw_all[:, 1], v_cw_all, g_cw
+        )
+
+    steps = -(-m_total // tile_m)
+    pad = steps * tile_m - m_total
+    x_s = jnp.pad(x, (0, pad)).reshape(steps, tile_m)
+    s0_s = jnp.pad(s_init[0], (0, pad)).reshape(steps, tile_m)
+    s1_s = jnp.pad(s_init[1], (0, pad)).reshape(steps, tile_m)
+    cw0_s = jnp.swapaxes(
+        jnp.pad(cw_all[:, 0], ((0, 0), (0, pad))).reshape(
+            cw_lvls, steps, tile_m
+        ),
+        0,
+        1,
     )
-    step_leaf = v_leaf + jnp.where(
-        (t_end == jnp.uint64(1))[:, None], g_sel, jnp.int64(0)
+    cw1_s = jnp.swapaxes(
+        jnp.pad(cw_all[:, 1], ((0, 0), (0, pad))).reshape(
+            cw_lvls, steps, tile_m
+        ),
+        0,
+        1,
     )
-    return acc + sign_p * step_leaf
+    vcw_s = jnp.swapaxes(
+        jnp.pad(v_cw_all, ((0, 0), (0, pad), (0, 0))).reshape(
+            cw_lvls, steps, tile_m, p
+        ),
+        0,
+        1,
+    )
+    gcw_s = jnp.pad(g_cw, ((0, pad), (0, 0), (0, 0))).reshape(
+        steps, tile_m, n_leaves, p
+    )
+
+    def scan_tiles(_, xs):
+        return None, eval_tile(*xs)
+
+    _, out_s = jax.lax.scan(
+        scan_tiles, None, (x_s, s0_s, s1_s, cw0_s, cw1_s, vcw_s, gcw_s)
+    )
+    return out_s.reshape(steps * tile_m, p)[:m_total]
 
 
 def _recenter_poly(q_coeffs, shift_s):

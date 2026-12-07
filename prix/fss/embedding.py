@@ -12,10 +12,11 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
+from prix.fss.primitives import _SEED_MASK
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_dpf_one_hot_eval_jax
 from prix.fss.primitives import _aes128_dpf_one_hot_gen_jax
-from prix.fss.primitives import _dpf_expand_full_tree_xla
+from prix.fss.primitives import _dpf_expand_full_tree_soa_xla
 from prix.fss.primitives import _dpf_gen_tree_xla
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _metal_chacha_dpf_one_hot_eval_jax
@@ -99,12 +100,21 @@ def _dpf_one_hot_eval_xla_jit(
     J: int,
     vocab_size: int,
 ):
-    one = jnp.uint64(1)
+    one32 = jnp.uint32(1)
     zero = jnp.uint64(0)
-    s_tree, t_tree = _dpf_expand_full_tree_xla(s_init, cw_pad, party_id, J, x_J)
+    s0_lo = (s_init[0] & _SEED_MASK)[None, :]
+    s0_hi = s_init[1][None, :]
+    t0_32 = jnp.full(
+        (1, x_J.shape[0]),
+        jnp.asarray(party_id, dtype=jnp.uint32) & one32,
+        dtype=jnp.uint32,
+    )
+    _, s_tree_hi, t_tree32 = _dpf_expand_full_tree_soa_xla(
+        s0_lo, s0_hi, t0_32, cw_pad[:J, 0], cw_pad[:J, 1], J
+    )
 
     g_u = jax.lax.bitcast_convert_type(g_cw, jnp.uint64)[None, :]
-    val_u = s_tree[1] + jnp.where(t_tree == one, g_u, zero)
+    val_u = s_tree_hi + jnp.where(t_tree32 == one32, g_u, zero)
     pid = jnp.asarray(party_id, dtype=jnp.int32)
     signed_u = jnp.where(pid == 1, zero - val_u, val_u)
     leaves_i64 = jax.lax.bitcast_convert_type(signed_u, DATATYPE)
