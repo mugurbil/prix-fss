@@ -2345,15 +2345,24 @@ def plot_fig_prix_trunc_prob():
 
 
 def _draw_compile_panel(ax, c_rows, title, show_legend=True):
-    """Draw cold compile vs cached startup vs steady-state bars."""
+    """Draw cold compile vs cached startup vs steady-state bars (log scale)."""
     y1 = np.arange(len(c_rows))
     cold_v = np.array([float(r["cold_s"]) for _, r in c_rows])
     warm_v = np.array([float(r["warm_cache_s"]) for _, r in c_rows])
     stdy_v = np.array([float(r["steady_s"]) for _, r in c_rows])
+    pos_vals = np.concatenate([cold_v, warm_v, stdy_v])
+    pos_vals = pos_vals[pos_vals > 0]
+    min_t1 = float(pos_vals.min()) if pos_vals.size else 0.1
+    max_t1 = float(cold_v.max()) if cold_v.size else 1.0
+    x_min = (
+        0.1 if min_t1 >= 0.15 else (0.05 if min_t1 >= 0.06 else min_t1 * 0.5)
+    )
+    x_max = max(max_t1 * 2.8, float(warm_v.max()) * 25.0)
     h1 = 0.25
     ax.barh(
         y1 - h1,
-        cold_v,
+        np.maximum(cold_v - x_min, 0.0),
+        left=x_min,
         height=h1,
         color="#e15759",
         edgecolor="white",
@@ -2361,7 +2370,8 @@ def _draw_compile_panel(ax, c_rows, title, show_legend=True):
     )
     ax.barh(
         y1,
-        warm_v,
+        np.maximum(warm_v - x_min, 0.0),
+        left=x_min,
         height=h1,
         color="#4e79a7",
         edgecolor="white",
@@ -2369,41 +2379,57 @@ def _draw_compile_panel(ax, c_rows, title, show_legend=True):
     )
     ax.barh(
         y1 + h1,
-        stdy_v,
+        np.maximum(stdy_v - x_min, 0.0),
+        left=x_min,
         height=h1,
         color="#59a14f",
         edgecolor="white",
         label="Steady block",
     )
-    max_t1 = float(cold_v.max())
+    ax.set_xscale("log")
     for idx, (_lab, r) in enumerate(c_rows):
         sp_x = float(r.get("cache_speedup_x", 0.0))
         cmb = float(r.get("cache_mb", 0.0))
         mb_str = f"{cmb:.0f} MB" if cmb >= 100.0 else f"{cmb:.1f} MB"
+        warm_s = max(float(r["warm_cache_s"]), x_min)
+        stdy_s = max(float(r["steady_s"]), x_min)
         ax.text(
-            float(r["warm_cache_s"]) + max_t1 * 0.02,
-            idx + 0.02,
+            warm_s * 1.15,
+            idx + 0.01,
             f"{sp_x:.1f}\u00d7 ({mb_str})",
             va="center",
             ha="left",
-            fontsize=6.6,
+            fontsize=6.4,
             color="#2b4c70",
+        )
+        stdy_txt = f"{stdy_s:.2f}s" if stdy_s < 10.0 else f"{stdy_s:.1f}s"
+        ax.text(
+            stdy_s * 1.15,
+            idx + h1 + 0.01,
+            stdy_txt,
+            va="center",
+            ha="left",
+            fontsize=6.3,
+            color="#2c6b26",
         )
     ax.set_yticks(y1)
     ax.set_yticklabels([lab for lab, _ in c_rows], fontsize=7.6)
     ax.invert_yaxis()
-    ax.set_xlim(0, max_t1 * 1.18)
-    ax.set_xlabel("Time (s)", fontsize=8.2)
+    ax.set_xlim(x_min, x_max)
+    ax.xaxis.set_major_formatter(
+        matplotlib.ticker.FuncFormatter(lambda v, _: f"{v:g}")
+    )
+    ax.set_xlabel("Time (s, log scale)", fontsize=8.2)
     ax.set_title(title, fontsize=8.4, fontweight="bold", loc="left")
     _style(ax)
     ax.grid(False, axis="y")
     if show_legend:
         ax.legend(
             loc="lower right",
-            fontsize=6.8,
+            fontsize=6.6,
             frameon=True,
             facecolor="white",
-            framealpha=0.88,
+            framealpha=0.92,
             edgecolor="none",
         )
 
@@ -2515,10 +2541,14 @@ def plot_fig_prix_systems():
         )
 
     if c_tpu_rows and tpu_pairs:
+        raw_tpu_lbl = str(
+            ((comp_tpu or {}).get("_meta") or {}).get("label") or "TPU"
+        ).strip()
+        tpu_comp_lbl = "TPU" if raw_tpu_lbl.lower() == "tpu" else raw_tpu_lbl
         fig, axes = plt.subplots(
             2,
             2,
-            figsize=(7.2, 4.75),
+            figsize=(7.2, 4.95),
             dpi=300,
             gridspec_kw={
                 "width_ratios": [1.05, 1.0],
@@ -2531,14 +2561,31 @@ def plot_fig_prix_systems():
             tpu_pairs,
             "(b) CPU vs. TPU block time (L=128)",
         )
-        _draw_compile_panel(axes[1, 0], c_rows, "(c) XLA cold vs. cached (CPU)")
+        _draw_compile_panel(
+            axes[1, 0],
+            c_rows,
+            "(c) XLA cold vs. cached (CPU)",
+            show_legend=False,
+        )
         _draw_compile_panel(
             axes[1, 1],
             c_tpu_rows,
-            "(d) XLA cold vs. cached (TPU)",
-            show_legend=True,
+            f"(d) XLA cold vs. cached ({tpu_comp_lbl})",
+            show_legend=False,
         )
-        fig.tight_layout(w_pad=1.3, h_pad=1.2)
+        handles, labels = axes[1, 0].get_legend_handles_labels()
+        fig.legend(
+            handles,
+            labels,
+            loc="lower center",
+            bbox_to_anchor=(0.54, 0.005),
+            ncol=3,
+            frameon=False,
+            fontsize=7.4,
+            handletextpad=0.4,
+            columnspacing=1.5,
+        )
+        fig.tight_layout(rect=[0, 0.055, 1, 1], w_pad=1.3, h_pad=1.2)
     elif c_tpu_rows:
         fig, (ax0, ax1, ax2) = plt.subplots(
             1,
