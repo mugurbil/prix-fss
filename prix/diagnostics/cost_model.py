@@ -1152,15 +1152,14 @@ class _SymbolicDealer(Dealer):
         return tuple(outs)
 
     def generate_spline_key(self, size, *spec, device=None):
-        from prix.fss import fusefss
         from prix.fss import spline as fss_spline
 
         _, _, coeffs, nbits, _ = fss_spline.spec_from_args(*spec)
         s = _norm_shape(size)
         n = _prod(s)
         p = int(coeffs.shape[1])
-        cw_lvls = fusefss.vdcf_cw_levels(nbits)
-        n_leaves = fusefss.vdcf_n_leaves(nbits)
+        cw_lvls = fss_spline.spline_cw_levels(nbits)
+        n_leaves = fss_spline.spline_n_leaves(nbits)
         bits = fss_spline.spline_key_bits(n, p, nbits)
         _acct_compute(
             fss_prg_blocks=2 * n * max(1, cw_lvls + 1), elem_ops=4 * n * p

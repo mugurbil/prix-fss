@@ -51,7 +51,8 @@ from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
 
 VDCF_MAX_PAYLOAD = 3
-_VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (children 0..1, leaves 0..3)
+_VCF_BASE_NONCE = 0x56434630  # Nonce base "VCF0" (internal children 0..1)
+_VCF_LEAF_NONCE = 0x56434640  # Nonce base "VCF@" (packed leaves)
 
 
 def vdcf_leaf_bits(nbits: int) -> int:
@@ -63,15 +64,35 @@ def vdcf_leaf_bits(nbits: int) -> int:
     return 2 if int(nbits) >= 2 else 1
 
 
-def vdcf_cw_levels(nbits: int) -> int:
+def vdcf_leaf_pack_bits(p: int, leaf_bits: int) -> int:
+    """Log2 leaves per 512-bit ChaCha leaf block (`8/4/2` for `p=1/2/3`)."""
+    max_pb = 3 if int(p) == 1 else (2 if int(p) == 2 else 1)
+    return min(int(leaf_bits), max_pb)
+
+
+def vdcf_cw_levels(nbits: int, leaf_bits: int | None = None) -> int:
     """Number of internal tree CW levels in a vector-DCF key."""
     nb = int(nbits)
-    return max(0, nb - vdcf_leaf_bits(nb))
+    lb = vdcf_leaf_bits(nb) if leaf_bits is None else int(leaf_bits)
+    return max(0, nb - lb)
 
 
-def vdcf_n_leaves(nbits: int) -> int:
-    """Number of leaf entries per element in `g_cw` (`2^vdcf_leaf_bits`)."""
-    return 1 << vdcf_leaf_bits(nbits)
+def vdcf_n_leaves(nbits: int, leaf_bits: int | None = None) -> int:
+    """Number of leaf entries per element in `g_cw` (`2^leaf_bits`)."""
+    lb = vdcf_leaf_bits(nbits) if leaf_bits is None else int(leaf_bits)
+    return 1 << lb
+
+
+def _select_pow2(vals, idx_u32, n_bits: int):
+    """Selects `vals[idx_u32]` from `2^n_bits` arrays without a gather."""
+    cur = list(vals)
+    for bit in range(int(n_bits)):
+        cond = (idx_u32 & jnp.uint32(1 << bit)) != jnp.uint32(0)
+        cur = [
+            jnp.where(cond, cur[2 * i + 1], cur[2 * i])
+            for i in range(len(cur) >> 1)
+        ]
+    return cur[0]
 
 
 def _chacha_vdcf_child(seed, branch, barrier: bool = False):
@@ -94,8 +115,15 @@ def _chacha_vdcf_child(seed, branch, barrier: bool = False):
     return s, t, v
 
 
-@_fss_jit(static_argnames=("nbits",), eager_aes=True)
-def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
+@_fss_jit(static_argnames=("nbits", "leaf_bits"), eager_aes=True)
+def vdcf_gen_jit(
+    alpha,
+    beta,
+    k0_0,
+    k1_0,
+    nbits: int,
+    leaf_bits: int | None = None,
+):
     """Generate leaf-folded vector-DCF keys for `beta * 1{x < alpha}`.
 
     Args:
@@ -104,21 +132,27 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         k0_0: (2, M) party 0 root seeds.
         k1_0: (2, M) party 1 root seeds.
         nbits: input bit-width.
+        leaf_bits: trailing bits folded into `g_cw` (`1..4`, default
+            `vdcf_leaf_bits`).
 
     Returns:
         `(cw_all, v_cw_all, g_cw)` of shapes `(cw_lvls, 2, M)`,
         `(cw_lvls, M, p)`, and `(M, n_leaves, p)` where
-        `cw_lvls = vdcf_cw_levels(nbits)` and `n_leaves = vdcf_n_leaves(nbits)`.
+        `cw_lvls = nbits - leaf_bits` and `n_leaves = 1 << leaf_bits`.
     """
+    lb = vdcf_leaf_bits(nbits) if leaf_bits is None else int(leaf_bits)
+    if not 1 <= lb <= min(4, int(nbits)):
+        raise ValueError(
+            f"leaf_bits must be in [1, min(4, nbits={nbits})], got {lb}"
+        )
     if _use_aes_fss():
-        return _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
+        return _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits, lb)
     if _use_metal_fss() and alpha.size >= metal_min_elems():
-        return _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits)
+        return _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits, lb)
 
     p = beta.shape[-1]
-    leaf_bits = vdcf_leaf_bits(nbits)
-    cw_lvls = nbits - leaf_bits
-    n_leaves = 1 << leaf_bits
+    cw_lvls = int(nbits) - lb
+    n_leaves = 1 << lb
     s0 = _smask(k0_0, True)
     s1 = _smask(k1_0, True)
     t0 = jnp.zeros_like(alpha)
@@ -179,7 +213,7 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         return (s0_next, t0_next, s1_next, t1_next, v_next), (cw_packed, v_cw)
 
     if cw_lvls > 0:
-        shifts = jnp.arange(nbits - 1, leaf_bits - 1, -1, dtype=jnp.uint64)
+        shifts = jnp.arange(nbits - 1, lb - 1, -1, dtype=jnp.uint64)
         (s0_end, _, s1_end, t1_end, v_end_acc), (cw_all, v_cw_all) = (
             jax.lax.scan(scan_lanes, (s0, t0, s1, t1, v_acc), shifts)
         )
@@ -188,18 +222,46 @@ def vdcf_gen_jit(alpha, beta, k0_0, k1_0, nbits: int):
         cw_all = jnp.zeros((0, 2) + alpha.shape, dtype=jnp.uint64)
         v_cw_all = jnp.zeros((0,) + alpha.shape + (p,), dtype=DATATYPE)
 
-    br_leaf = jnp.broadcast_to(
-        jnp.arange(n_leaves, dtype=jnp.uint32).reshape(
-            (1, n_leaves) + (1,) * alpha.ndim
+    pack_bits = vdcf_leaf_pack_bits(p, lb)
+    per_blk = 1 << pack_bits
+    n_blks = n_leaves >> pack_bits
+    br_blk = jnp.broadcast_to(
+        jnp.arange(n_blks, dtype=jnp.uint32).reshape(
+            (1, n_blks) + (1,) * alpha.ndim
         ),
-        (2, n_leaves) + alpha.shape,
+        (2, n_blks) + alpha.shape,
     )
-    s_end_leaf = jnp.broadcast_to(
+    s_end_blk = jnp.broadcast_to(
         jnp.stack([s0_end, s1_end], axis=1)[:, :, None],
-        (2, 2, n_leaves) + alpha.shape,
+        (2, 2, n_blks) + alpha.shape,
     )
-    _, _, v_end = _chacha_vdcf_child(s_end_leaf, br_leaf, barrier=True)
-    d_leaf = v_end[0, ..., :p] - v_end[1, ..., :p]
+    w_leaf = _chacha_block(
+        s_end_blk,
+        jnp.uint32(_VCF_LEAF_NONCE) + br_blk,
+        _chacha_rounds(),
+        barrier=True,
+        word_slice=slice(0, 2 * per_blk * p),
+    )
+    bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
+    slot_vals = [
+        jnp.stack(
+            [
+                bc(
+                    _u64(
+                        w_leaf[2 * (slot * p + c)],
+                        w_leaf[2 * (slot * p + c) + 1],
+                    )
+                )
+                for c in range(p)
+            ],
+            axis=-1,
+        )
+        for slot in range(per_blk)
+    ]
+    v_end = jnp.stack(slot_vals, axis=2).reshape(
+        (2, n_leaves) + alpha.shape + (p,)
+    )
+    d_leaf = v_end[0] - v_end[1]
     a_lo = alpha & jnp.uint64(n_leaves - 1)
     b_idx = jnp.arange(n_leaves, dtype=jnp.uint64).reshape(
         (n_leaves,) + (1,) * alpha.ndim
@@ -257,9 +319,9 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         t_next = t_ch ^ (t_cur & t_cw)
         return (s_next, t_next, acc_next), None
 
-    leaf_bits = vdcf_leaf_bits(nbits)
-    cw_lvls = nbits - leaf_bits
-    n_leaves = 1 << leaf_bits
+    n_leaves = int(g_cw.shape[1])
+    leaf_bits = n_leaves.bit_length() - 1
+    cw_lvls = int(nbits) - leaf_bits
     if cw_lvls > 0:
         shifts = jnp.arange(nbits - 1, leaf_bits - 1, -1, dtype=jnp.uint64)
         (s_end, t_end, acc), _ = jax.lax.scan(
@@ -268,21 +330,31 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
     else:
         s_end, t_end = s, t
 
-    b_lo = x & jnp.uint64(n_leaves - 1)
-    _, _, v_leaf = _chacha_vdcf_child(
-        s_end, b_lo.astype(jnp.uint32), barrier=True
+    b_lo = (x & jnp.uint64(n_leaves - 1)).astype(jnp.uint32)
+    pack_bits = vdcf_leaf_pack_bits(p, leaf_bits)
+    per_blk = 1 << pack_bits
+    blk = b_lo >> jnp.uint32(pack_bits)
+    slot = b_lo & jnp.uint32(per_blk - 1)
+    w_leaf = _chacha_block(
+        s_end,
+        jnp.uint32(_VCF_LEAF_NONCE) + blk,
+        _chacha_rounds(),
+        barrier=True,
+        word_slice=slice(0, 2 * per_blk * p),
     )
-    if n_leaves == 4:
-        b0 = ((b_lo & jnp.uint64(1)) == jnp.uint64(1))[:, None]
-        b1 = ((b_lo & jnp.uint64(2)) != jnp.uint64(0))[:, None]
-        g01 = jnp.where(b0, g_cw[:, 1], g_cw[:, 0])
-        g23 = jnp.where(b0, g_cw[:, 3], g_cw[:, 2])
-        g_sel = jnp.where(b1, g23, g01)
-    else:
-        g_sel = jnp.where(
-            (b_lo == jnp.uint64(1))[:, None], g_cw[:, 1], g_cw[:, 0]
-        )
-    step_leaf = v_leaf[..., :p] + jnp.where(
+    bc = functools.partial(jax.lax.bitcast_convert_type, new_dtype=DATATYPE)
+    v_cols = []
+    for c in range(p):
+        cands = [
+            bc(_u64(w_leaf[2 * (sl * p + c)], w_leaf[2 * (sl * p + c) + 1]))
+            for sl in range(per_blk)
+        ]
+        v_cols.append(_select_pow2(cands, slot, pack_bits))
+    v_leaf = jnp.stack(v_cols, axis=-1)
+    g_sel = _select_pow2(
+        [g_cw[:, lb_i] for lb_i in range(n_leaves)], b_lo[:, None], leaf_bits
+    )
+    step_leaf = v_leaf + jnp.where(
         (t_end == jnp.uint64(1))[:, None], g_sel, jnp.int64(0)
     )
     return acc + sign_p * step_leaf

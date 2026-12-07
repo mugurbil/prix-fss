@@ -903,9 +903,10 @@ class TestSplinePreset(unittest.TestCase):
         """spline's degree-1 gates: 1 round, smaller keys than sigma."""
         from scipy.special import expit
 
-        # Degree 1, 29 levels: (28*16 + 30*16 + 24) B vector DCF, output at
-        # 2^(f+14) for the next product's ARS, so no ARS of its own.
-        act_key = exp_key = 952
+        # Degree 1, 29 bits with 4-bit / 16-way leaf: (25*16 + 41*16 + 24) B
+        # vector DCF, output at 2^(f+14) for the next product's ARS, so no ARS
+        # of its own.
+        act_key = exp_key = 1080
         # fn: (reference, core range, MAE bound, key B/elem). Activation MAE
         # bounds sit below sigma's core MAE (gelu 7.0e-4, silu 6.3e-4, erf
         # 1.8e-2, tanh 1.4e-2, sigmoid 8.5e-3) and keys below its 1392-1512 B;
@@ -1232,8 +1233,8 @@ class TestSplineKeyMasking(unittest.TestCase):
             r, k0, k1_alt, nbits, p
         )
         # One DCF per element, whatever the interval count.
-        cw_lvls = fss_spline.vdcf_cw_levels(nbits)
-        n_leaves = fss_spline.vdcf_n_leaves(nbits)
+        cw_lvls = fss_spline.spline_cw_levels(nbits)
+        n_leaves = fss_spline.spline_n_leaves(nbits)
         self.assertEqual(cw.shape, (cw_lvls, 2, n))
         self.assertEqual(v_cw.shape, (cw_lvls, n, p))
         self.assertEqual(g_cw.shape, (n, n_leaves, p))
@@ -2424,20 +2425,24 @@ class TestSplinePrefixPlan(unittest.TestCase):
                 )
                 m = len(starts)
                 p = coeffs.shape[1]
-                levels, tables_np = fss_spline.spline_prefix_plan(starts, nbits)
-                self.assertTrue(levels, f"expected prefix plan for {fn_name}")
-                tables = jax.tree.map(jnp.asarray, tables_np)
+                spec, vals_np = fss_spline.spline_prefix_plan(starts, nbits)
+                self.assertIsNotNone(
+                    spec, f"expected prefix plan for {fn_name}"
+                )
+                levels = spec[0]
+                vals = jax.tree.map(jnp.asarray, vals_np)
 
                 # Confirm prefix plan strictly reduces ChaCha evaluations.
-                v0_lo, rest, _ = tables_np
-                widths = [len(v0_lo)] + [len(st[0]) for st in rest]
+                v0_lo, rest_v_lo, _ = vals_np
+                widths = [len(v0_lo)] + [len(v) for v in rest_v_lo]
+                cw_lvls = fss_spline.spline_cw_levels(nbits)
                 prev = 0
                 pref_work = 0
                 for lvl, w in zip(levels, widths, strict=True):
                     pref_work += (lvl - prev) * w
                     prev = lvl
-                pref_work += (nbits - prev) * m
-                self.assertLess(pref_work, m * nbits, fn_name)
+                pref_work += (cw_lvls + 1 - prev) * m
+                self.assertLess(pref_work, m * (cw_lvls + 1), fn_name)
 
                 mask = (1 << nbits) - 1
                 adv = np.concatenate(
@@ -2508,13 +2513,54 @@ class TestSplinePrefixPlan(unittest.TestCase):
                         jnp.asarray(W_hi),
                         0,
                         64,
-                        levels,
-                        tables,
+                        spec,
+                        vals,
                     )
                     np.testing.assert_array_equal(
                         np.asarray(y_naive),
                         np.asarray(y_pref),
                         err_msg=f"{fn_name} party {pid} mismatch",
+                    )
+
+                # Verify zero gathers for small-m gates (GeLU, exp, reciprocal).
+                if m <= fss_spline._STATIC_EXPAND_MAX:
+                    hlo = (
+                        jax.jit(
+                            fss_spline.spline_eval_jit.__wrapped__,
+                            static_argnames=(
+                                "nbits",
+                                "index_shift",
+                                "poly_shift",
+                                "poly_nbits",
+                                "prefix_spec",
+                            ),
+                        )
+                        .lower(
+                            xh,
+                            rho0,
+                            jnp.asarray(k0),
+                            cw,
+                            vcw,
+                            gcw,
+                            jnp.asarray(starts),
+                            jnp.asarray(W),
+                            jnp.asarray(a_last),
+                            0,
+                            nbits,
+                            0,
+                            jnp.asarray(W_lo),
+                            jnp.asarray(W_hi),
+                            0,
+                            64,
+                            spec,
+                            vals,
+                        )
+                        .as_text()
+                    )
+                    self.assertEqual(
+                        hlo.count("stablehlo.gather"),
+                        0,
+                        f"expected 0 stablehlo.gather for {fn_name}",
                     )
 
             # Tiled execution (m * k_sub > _EVAL_LANES) with prefix plan on a
@@ -2539,14 +2585,14 @@ class TestSplinePrefixPlan(unittest.TestCase):
                     jnp.asarray(W_hi),
                     0,
                     64,
-                    levels,
-                    tables,
+                    spec,
+                    vals,
                 )
                 np.testing.assert_array_equal(
                     np.asarray(y_naive[:k_sub]), np.asarray(y_tiled)
                 )
 
-            # Edge bit-widths: 64-bit ring (d_bits > 32) and L_last == nbits - 1
+            # Edge bit-widths: 64-bit ring (d_bits > 32) and L_last == cw_lvls
             for nbits, starts_arr, gcost in (
                 (
                     64,
@@ -2556,15 +2602,16 @@ class TestSplinePrefixPlan(unittest.TestCase):
                 (12, np.arange(8, dtype=np.uint64), 0.0),
             ):
                 mask = (1 << nbits) - 1 if nbits < 64 else (1 << 64) - 1
-                levels, tables_np = fss_spline.spline_prefix_plan(
+                spec, vals_np = fss_spline.spline_prefix_plan(
                     starts_arr, nbits, gather_cost=gcost
                 )
-                self.assertTrue(levels)
+                self.assertIsNotNone(spec)
+                levels = spec[0]
                 if nbits == 12:
                     self.assertEqual(
-                        levels[-1], fss_spline.vdcf_cw_levels(nbits)
+                        levels[-1], fss_spline.spline_cw_levels(nbits)
                     )
-                tables = jax.tree.map(jnp.asarray, tables_np)
+                vals = jax.tree.map(jnp.asarray, vals_np)
                 n = 32
                 xk = np.concatenate(
                     [
@@ -2591,22 +2638,36 @@ class TestSplinePrefixPlan(unittest.TestCase):
                 z = (
                     jnp.asarray(xk)[None, :] - jnp.asarray(starts_arr)[:, None]
                 ) & jnp.uint64(mask)
+                cw_lo_all = cw[:, 0, :]
+                cw_hi_all = cw[:, 1, :]
+                v_cw_p = tuple(vcw[:, :, c] for c in range(3))
+                lb = fss_spline.spline_leaf_bits(nbits)
+                n_lv = 1 << lb
+                g_cw_lp = tuple(
+                    tuple(gcw[:, li, c] for c in range(3)) for li in range(n_lv)
+                )
                 for pid, k_p in enumerate((k0, k1)):
                     d_naive = fss_spline.vdcf_eval_jit(
                         z, jnp.asarray(k_p), cw, vcw, gcw, pid, nbits
                     )
-                    d_pref = fss_spline._vdcf_eval_prefix(
+                    kp_j = jnp.asarray(k_p)
+                    d_pref_p = fss_spline._vdcf_eval_prefix_soa(
                         jnp.asarray(xk),
                         jnp.asarray(starts_arr),
-                        jnp.asarray(k_p),
-                        cw,
-                        vcw,
-                        gcw,
+                        kp_j[0],
+                        kp_j[1],
+                        cw_lo_all,
+                        cw_hi_all,
+                        v_cw_p,
+                        g_cw_lp,
                         pid,
                         nbits,
-                        levels,
-                        tables,
+                        3,
+                        lb,
+                        spec,
+                        vals,
                     )
+                    d_pref = jnp.stack(d_pref_p, axis=-1)
                     np.testing.assert_array_equal(
                         np.asarray(d_naive),
                         np.asarray(d_pref),
@@ -2725,72 +2786,95 @@ class TestEarlyTermAndVaesParity(unittest.TestCase):
 
         for nbits in (1, 2, 3, 4, 12, 29):
             mask = (1 << nbits) - 1
-            cw_lvls = fusefss.vdcf_cw_levels(nbits)
-            n_leaves = fusefss.vdcf_n_leaves(nbits)
-            for p in (1, 2, 3):
-                n = 19
-                alpha_np = rng.integers(
-                    0, 1 << 63, size=n, dtype=np.uint64
-                ) & np.uint64(mask)
-                beta_np = rng.integers(
-                    -(1 << 50), 1 << 50, size=(n, p), dtype=np.int64
-                )
-                x_np = rng.integers(
-                    0, 1 << 63, size=(3, n), dtype=np.uint64
-                ) & np.uint64(mask)
-                x_np[0] = alpha_np
-                x_np[1] = ((alpha_np.astype(object) - 1) & mask).astype(
-                    np.uint64
-                )
-                expected = (x_np < alpha_np[None, :])[:, :, None].astype(
-                    np.int64
-                ) * beta_np[None, :, :]
-                k0 = jnp.asarray(
-                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
-                )
-                k1 = jnp.asarray(
-                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
-                )
-                for prg in ("aes128-ni", "chacha12"):
-                    with prix.cfg.temp_override({"mpc.fss_prg": prg}):
-                        cw, vcw, gcw = fusefss.vdcf_gen_jit(
-                            jnp.asarray(alpha_np),
-                            jnp.asarray(beta_np),
-                            k0,
-                            k1,
-                            nbits,
-                        )
-                        self.assertEqual(cw.shape, (cw_lvls, 2, n))
-                        self.assertEqual(vcw.shape, (cw_lvls, n, p))
-                        self.assertEqual(gcw.shape, (n, n_leaves, p))
-                        # 2D queries via spline.vdcf_eval_jit
-                        y0 = fss_spline.vdcf_eval_jit(
-                            jnp.asarray(x_np), k0, cw, vcw, gcw, 0, nbits
-                        )
-                        y1 = fss_spline.vdcf_eval_jit(
-                            jnp.asarray(x_np), k1, cw, vcw, gcw, 1, nbits
-                        )
-                        got = (np.asarray(y0) + np.asarray(y1)).astype(np.int64)
-                        np.testing.assert_array_equal(
-                            got,
-                            expected,
-                            err_msg=f"{prg} vdcf 2d nbits={nbits} p={p}",
-                        )
-                        # 1D queries via fusefss.vdcf_eval_jit
-                        y0_1d = fusefss.vdcf_eval_jit(
-                            jnp.asarray(x_np[2]), k0, cw, vcw, gcw, 0, nbits
-                        )
-                        y1_1d = fusefss.vdcf_eval_jit(
-                            jnp.asarray(x_np[2]), k1, cw, vcw, gcw, 1, nbits
-                        )
-                        got_1d = (np.asarray(y0_1d) + np.asarray(y1_1d)).astype(
-                            np.int64
-                        )
-                        np.testing.assert_array_equal(
-                            got_1d,
-                            expected[2],
-                            err_msg=f"{prg} vdcf 1d nbits={nbits} p={p}",
-                        )
+            leaf_opts = sorted({fusefss.vdcf_leaf_bits(nbits), min(4, nbits)})
+            for leaf_bits in leaf_opts:
+                cw_lvls = fusefss.vdcf_cw_levels(nbits, leaf_bits)
+                n_leaves = fusefss.vdcf_n_leaves(nbits, leaf_bits)
+                for p in (1, 2, 3):
+                    n = 19
+                    alpha_np = rng.integers(
+                        0, 1 << 63, size=n, dtype=np.uint64
+                    ) & np.uint64(mask)
+                    beta_np = rng.integers(
+                        -(1 << 50), 1 << 50, size=(n, p), dtype=np.int64
+                    )
+                    x_np = rng.integers(
+                        0, 1 << 63, size=(3, n), dtype=np.uint64
+                    ) & np.uint64(mask)
+                    x_np[0] = alpha_np
+                    x_np[1] = ((alpha_np.astype(object) - 1) & mask).astype(
+                        np.uint64
+                    )
+                    expected = (x_np < alpha_np[None, :])[:, :, None].astype(
+                        np.int64
+                    ) * beta_np[None, :, :]
+                    k0 = jnp.asarray(
+                        rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                    )
+                    k1 = jnp.asarray(
+                        rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                    )
+                    for prg in ("aes128-ni", "chacha12"):
+                        with prix.cfg.temp_override({"mpc.fss_prg": prg}):
+                            cw, vcw, gcw = fusefss.vdcf_gen_jit(
+                                jnp.asarray(alpha_np),
+                                jnp.asarray(beta_np),
+                                k0,
+                                k1,
+                                nbits,
+                                leaf_bits,
+                            )
+                            self.assertEqual(cw.shape, (cw_lvls, 2, n))
+                            self.assertEqual(vcw.shape, (cw_lvls, n, p))
+                            self.assertEqual(gcw.shape, (n, n_leaves, p))
+                            # 2D queries via spline.vdcf_eval_jit
+                            y0 = fss_spline.vdcf_eval_jit(
+                                jnp.asarray(x_np), k0, cw, vcw, gcw, 0, nbits
+                            )
+                            y1 = fss_spline.vdcf_eval_jit(
+                                jnp.asarray(x_np), k1, cw, vcw, gcw, 1, nbits
+                            )
+                            got = (np.asarray(y0) + np.asarray(y1)).astype(
+                                np.int64
+                            )
+                            np.testing.assert_array_equal(
+                                got,
+                                expected,
+                                err_msg=(
+                                    f"{prg} vdcf 2d nbits={nbits} "
+                                    f"lb={leaf_bits} p={p}"
+                                ),
+                            )
+                            # 1D queries via fusefss.vdcf_eval_jit
+                            y0_1d = fusefss.vdcf_eval_jit(
+                                jnp.asarray(x_np[2]),
+                                k0,
+                                cw,
+                                vcw,
+                                gcw,
+                                0,
+                                nbits,
+                            )
+                            y1_1d = fusefss.vdcf_eval_jit(
+                                jnp.asarray(x_np[2]),
+                                k1,
+                                cw,
+                                vcw,
+                                gcw,
+                                1,
+                                nbits,
+                            )
+                            got_1d = (
+                                np.asarray(y0_1d) + np.asarray(y1_1d)
+                            ).astype(np.int64)
+                            np.testing.assert_array_equal(
+                                got_1d,
+                                expected[2],
+                                err_msg=(
+                                    f"{prg} vdcf 1d nbits={nbits} "
+                                    f"lb={leaf_bits} p={p}"
+                                ),
+                            )
 
         if has_vaes:
             # Verify specialized p==2 spline_eval_jit + dpf_eval_lt_et

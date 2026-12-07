@@ -239,26 +239,20 @@ def _chacha_core(init, rounds: int, *, looped: bool = False):
     return [xi + ii for xi, ii in zip(x, init, strict=True)]
 
 
-def _chacha_block(
-    seed,
+def _chacha_block_split(
+    lo,
+    hi,
     nonce: int,
     rounds: int,
     *,
     barrier: bool = False,
     word_slice: slice | None = None,
 ):
-    """Evaluates one ChaCha block keyed by 128-bit seeds `seed`.
-
-    Returns the 16 output words (or `word_slice` thereof) as uint32 arrays of
-    shape `seed.shape[1:]`. When `barrier=True`, prevents XLA from cloning the
-    cipher into each consumer fusion: on CPU this uses a `fori_loop` over
-    double-rounds (since XLA:CPU strips `optimization_barrier` before
-    elementwise fusion); on GPU/TPU it uses `jax.lax.optimization_barrier`.
-    """
-    lo, hi = seed[0] & _SEED_MASK, seed[1]
+    """Evaluates one ChaCha block keyed by split 128-bit seeds `(lo, hi)`."""
+    lo_m = lo & _SEED_MASK
     k = [
-        lo.astype(jnp.uint32),
-        (lo >> jnp.uint64(32)).astype(jnp.uint32),
+        lo_m.astype(jnp.uint32),
+        (lo_m >> jnp.uint64(32)).astype(jnp.uint32),
         hi.astype(jnp.uint32),
         (hi >> jnp.uint64(32)).astype(jnp.uint32),
     ]
@@ -276,6 +270,32 @@ def _chacha_block(
     if barrier and not looped:
         w = jax.lax.optimization_barrier(w)
     return w
+
+
+def _chacha_block(
+    seed,
+    nonce: int,
+    rounds: int,
+    *,
+    barrier: bool = False,
+    word_slice: slice | None = None,
+):
+    """Evaluates one ChaCha block keyed by 128-bit seeds `seed`.
+
+    Returns the 16 output words (or `word_slice` thereof) as uint32 arrays of
+    shape `seed.shape[1:]`. When `barrier=True`, prevents XLA from cloning the
+    cipher into each consumer fusion: on CPU this uses a `fori_loop` over
+    double-rounds (since XLA:CPU strips `optimization_barrier` before
+    elementwise fusion); on GPU/TPU it uses `jax.lax.optimization_barrier`.
+    """
+    return _chacha_block_split(
+        seed[0],
+        seed[1],
+        nonce,
+        rounds,
+        barrier=barrier,
+        word_slice=word_slice,
+    )
 
 
 def _u64(w_lo, w_hi):
@@ -732,13 +752,15 @@ def _aes128_dcf_eval_arith_jax(
     )
 
 
-def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
+def _aes128_vdcf_gen_jax(
+    alpha, beta, k0_0, k1_0, nbits: int, leaf_bits: int | None = None
+):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
     p = int(beta.shape[-1])
-    leaf_bits = 2 if int(nbits) >= 2 else 1
-    cw_lvls = int(nbits) - leaf_bits
-    n_leaves = 1 << leaf_bits
+    lb = (2 if int(nbits) >= 2 else 1) if leaf_bits is None else int(leaf_bits)
+    cw_lvls = int(nbits) - lb
+    n_leaves = 1 << lb
 
     def _cb(a_np, b_np, k0_np, k1_np):
         lib = _require_aes()
@@ -763,6 +785,7 @@ def _aes128_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
                 ctypes.c_size_t(n),
                 ctypes.c_int(nbits),
                 ctypes.c_int(p),
+                ctypes.c_int(lb),
             ),
             "prix_aes128_vdcf_gen",
         )
@@ -792,9 +815,9 @@ def _aes128_vdcf_eval_jax(
     x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
 ):
     p = int(g_cw.shape[-1])
-    leaf_bits = 2 if int(nbits) >= 2 else 1
+    n_leaves = int(g_cw.shape[1])
+    leaf_bits = n_leaves.bit_length() - 1
     cw_lvls = int(nbits) - leaf_bits
-    n_leaves = 1 << leaf_bits
     if x.ndim == 2:
         m_queries, n_elems = int(x.shape[0]), int(x.shape[1])
         is_2d = True
@@ -831,6 +854,7 @@ def _aes128_vdcf_eval_jax(
                 ctypes.c_int(p),
                 ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
+                ctypes.c_int(leaf_bits),
             ),
             "prix_aes128_vdcf_eval",
         )
@@ -878,9 +902,9 @@ def _aes128_spline_eval_jax(
     n_elems = int(x_hat.shape[0])
     m_starts = int(starts.shape[0])
     p = int(rho_sh.shape[-1])
-    leaf_bits = 2 if int(nbits) >= 2 else 1
+    n_leaves = int(g_cw.shape[1])
+    leaf_bits = n_leaves.bit_length() - 1
     cw_lvls = int(nbits) - leaf_bits
-    n_leaves = 1 << leaf_bits
 
     if n_elems == 0:
         return jnp.zeros_like(x_hat)
@@ -935,6 +959,7 @@ def _aes128_spline_eval_jax(
                 ctypes.c_int(p),
                 ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
+                ctypes.c_int(leaf_bits),
                 ctypes.c_int(index_shift),
                 ctypes.c_int(poly_shift),
                 ctypes.c_int(poly_nbits),
@@ -1433,13 +1458,15 @@ def _metal_chacha_dcf_eval_arith_jax(
     )
 
 
-def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
+def _metal_chacha_vdcf_gen_jax(
+    alpha, beta, k0_0, k1_0, nbits: int, leaf_bits: int | None = None
+):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
     p = int(beta.shape[-1])
-    leaf_bits = 2 if int(nbits) >= 2 else 1
-    cw_lvls = int(nbits) - leaf_bits
-    n_leaves = 1 << leaf_bits
+    lb = (2 if int(nbits) >= 2 else 1) if leaf_bits is None else int(leaf_bits)
+    cw_lvls = int(nbits) - lb
+    n_leaves = 1 << lb
     rounds = _chacha_rounds()
 
     def _cb(a_np, b_np, k0_np, k1_np):
@@ -1465,6 +1492,7 @@ def _metal_chacha_vdcf_gen_jax(alpha, beta, k0_0, k1_0, nbits: int):
                 ctypes.c_size_t(n),
                 ctypes.c_int(nbits),
                 ctypes.c_int(p),
+                ctypes.c_int(lb),
                 ctypes.c_int(rounds),
             ),
             "prix_metal_chacha_vdcf_gen",
@@ -1497,9 +1525,9 @@ def _metal_chacha_vdcf_eval_jax(
     x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
 ):
     p = int(g_cw.shape[-1])
-    leaf_bits = 2 if int(nbits) >= 2 else 1
+    n_leaves = int(g_cw.shape[1])
+    leaf_bits = n_leaves.bit_length() - 1
     cw_lvls = int(nbits) - leaf_bits
-    n_leaves = 1 << leaf_bits
     rounds = _chacha_rounds()
     if x.ndim == 2:
         m_queries, n_elems = int(x.shape[0]), int(x.shape[1])
@@ -1536,6 +1564,7 @@ def _metal_chacha_vdcf_eval_jax(
                 ctypes.c_int(p),
                 ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
+                ctypes.c_int(leaf_bits),
                 ctypes.c_int(rounds),
             ),
             "prix_metal_chacha_vdcf_eval",
@@ -1582,9 +1611,9 @@ def _metal_chacha_spline_eval_jax(
     n_elems = int(x_hat.shape[0])
     m_starts = int(starts.shape[0])
     p = int(rho_sh.shape[-1])
-    leaf_bits = 2 if int(nbits) >= 2 else 1
+    n_leaves = int(g_cw.shape[1])
+    leaf_bits = n_leaves.bit_length() - 1
     cw_lvls = int(nbits) - leaf_bits
-    n_leaves = 1 << leaf_bits
     rounds = _chacha_rounds()
 
     if n_elems == 0:
@@ -1639,6 +1668,7 @@ def _metal_chacha_spline_eval_jax(
                 ctypes.c_int(p),
                 ctypes.c_int(pid_i),
                 ctypes.c_int(nbits),
+                ctypes.c_int(leaf_bits),
                 ctypes.c_int(index_shift),
                 ctypes.c_int(poly_shift),
                 ctypes.c_int(poly_nbits),

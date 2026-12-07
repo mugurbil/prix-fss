@@ -135,6 +135,7 @@ struct VdcfParams {
     uint32_t p_width;
     uint32_t party_id;
     uint32_t nbits;
+    uint32_t leaf_bits;
     uint32_t rounds;
 };
 
@@ -146,6 +147,7 @@ struct SplineParams {
     uint32_t p_width;
     uint32_t party_id;
     uint32_t nbits;
+    uint32_t leaf_bits;
     uint32_t index_shift;
     uint32_t poly_shift;
     uint32_t poly_nbits;
@@ -1137,10 +1139,11 @@ int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
 int prix_metal_chacha_vdcf_gen(const uint64_t* alpha, const int64_t* beta,
                                const uint64_t* k0_in, const uint64_t* k1_in,
                                uint64_t* cw_out, int64_t* v_cw_out, int64_t* g_cw_out,
-                               size_t n, int nbits, int p, int rounds) {
-    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || (rounds != 12 && rounds != 20)) return -1;
+                               size_t n, int nbits, int p, int leaf_bits, int rounds) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 ||
+        leaf_bits < 1 || leaf_bits > 4 || leaf_bits > nbits ||
+        (rounds != 12 && rounds != 20)) return -1;
     if (n == 0) return 0;
-    const int leaf_bits = (nbits >= 2) ? 2 : 1;
     const size_t cw_lvls = size_t(nbits - leaf_bits);
     const size_t n_leaves = size_t(1) << leaf_bits;
     if (!alpha || !beta || !k0_in || !k1_in || !g_cw_out) return -2;
@@ -1173,7 +1176,7 @@ int prix_metal_chacha_vdcf_gen(const uint64_t* alpha, const int64_t* beta,
         id<MTLBuffer> bGCW = c.get_scratch("fss_gcw", gcw_bytes);
         if (!bA || !bB || !bK0 || !bK1 || !bCW || !bVCW || !bGCW) return -3;
 
-        VdcfParams vp{1u, uint32_t(n), uint32_t(p), 0u, uint32_t(nbits), uint32_t(rounds)};
+        VdcfParams vp{1u, uint32_t(n), uint32_t(p), 0u, uint32_t(nbits), uint32_t(leaf_bits), uint32_t(rounds)};
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -1204,10 +1207,11 @@ int prix_metal_chacha_vdcf_eval(const uint64_t* x, const uint64_t* s_init,
                                 const uint64_t* cw_all, const int64_t* v_cw_all,
                                 const int64_t* g_cw, int64_t* out,
                                 size_t m_queries, size_t n_elems,
-                                int p, int party_id, int nbits, int rounds) {
-    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || (rounds != 12 && rounds != 20)) return -1;
+                                int p, int party_id, int nbits, int leaf_bits, int rounds) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 ||
+        leaf_bits < 1 || leaf_bits > 4 || leaf_bits > nbits ||
+        (rounds != 12 && rounds != 20)) return -1;
     if (m_queries == 0 || n_elems == 0) return 0;
-    const int leaf_bits = (nbits >= 2) ? 2 : 1;
     const size_t cw_lvls = size_t(nbits - leaf_bits);
     const size_t n_leaves = size_t(1) << leaf_bits;
     if (!x || !s_init || !g_cw || !out) return -2;
@@ -1242,7 +1246,7 @@ int prix_metal_chacha_vdcf_eval(const uint64_t* x, const uint64_t* s_init,
 
         VdcfParams vp{
             uint32_t(m_queries), uint32_t(n_elems), uint32_t(p),
-            uint32_t(party_id), uint32_t(nbits), uint32_t(rounds),
+            uint32_t(party_id), uint32_t(nbits), uint32_t(leaf_bits), uint32_t(rounds),
         };
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
@@ -1274,14 +1278,15 @@ int prix_metal_chacha_spline_eval(const int64_t* x_hat, const int64_t* rho_sh,
                                   const int64_t* W_lo, const int64_t* W_hi,
                                   const int64_t* a_last, int64_t* out_y,
                                   size_t m_starts, size_t n_elems, int p,
-                                  int party_id, int nbits, int index_shift,
+                                  int party_id, int nbits, int leaf_bits, int index_shift,
                                   int poly_shift, int poly_nbits, int rounds) {
-    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || index_shift < 0 || index_shift > 63 ||
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 ||
+        leaf_bits < 1 || leaf_bits > 4 || leaf_bits > nbits ||
+        index_shift < 0 || index_shift > 63 ||
         poly_shift < 0 || poly_shift > 63 || poly_nbits < 1 || poly_nbits > 64 ||
         (poly_shift > 0 && poly_shift + poly_nbits > 64) ||
         (rounds != 12 && rounds != 20)) return -1;
     if (n_elems == 0) return 0;
-    const int leaf_bits = (nbits >= 2) ? 2 : 1;
     const size_t cw_lvls = size_t(nbits - leaf_bits);
     const size_t n_leaves = size_t(1) << leaf_bits;
     if (!x_hat || !rho_sh || !s_init || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
@@ -1346,7 +1351,7 @@ int prix_metal_chacha_spline_eval(const int64_t* x_hat, const int64_t* rho_sh,
                 uint32_t(m_starts), uint32_t(n_elems),
                 uint32_t(off), uint32_t(cur_n),
                 uint32_t(p), uint32_t(party_id),
-                uint32_t(nbits), uint32_t(index_shift),
+                uint32_t(nbits), uint32_t(leaf_bits), uint32_t(index_shift),
                 uint32_t(poly_shift), uint32_t(poly_nbits),
                 uint32_t(rounds),
             };

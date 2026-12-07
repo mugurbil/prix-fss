@@ -376,6 +376,7 @@ constant constexpr uint32_t NONCE_PRG4 = 0x50524734u;  // "PRG4"
 constant constexpr uint32_t NONCE_LEAF = 0x4641454Cu;  // "LEAF"
 constant constexpr uint32_t NONCE_DCFL = 0x4443464Cu;  // "DCFL"
 constant constexpr uint32_t NONCE_VCF0 = 0x56434630u;  // "VCF0"
+constant constexpr uint32_t NONCE_VCF_LEAF = 0x56434640u;  // "VCF@" (packed leaves)
 
 struct DpfGenParams {
     uint n;
@@ -680,6 +681,7 @@ struct VdcfParams {
     uint p_width;
     uint party_id;
     uint nbits;
+    uint leaf_bits;
     uint rounds;
 };
 
@@ -708,7 +710,7 @@ kernel void vdcf_gen_chacha(
         b_u[c] = uint64_t(beta[uint64_t(j) * p.p_width + c]);
     }
 
-    uint leaf_bits = (p.nbits >= 2u) ? 2u : 1u;
+    uint leaf_bits = p.leaf_bits;
     uint cw_lvls = p.nbits - leaf_bits;
     uint n_leaves = 1u << leaf_bits;
     uint64_t leaf_mask = uint64_t(n_leaves - 1u);
@@ -773,19 +775,27 @@ kernel void vdcf_gen_chacha(
         t1 = sel64(ai, t1R, t1L) ^ (t1 & t_cw_keep);
     }
 
-    // Leaf level (2-bit / 4-way for nbits >= 2, 1-bit / 2-way for nbits == 1)
+    // Packed ChaCha leaf: 1 block yields 8/4/2 leaves for p=1/2/3.
     uint64_t a_lo = a & leaf_mask;
     uint64_t g_base = uint64_t(j) * uint64_t(n_leaves) * uint64_t(p.p_width);
-    for (uint lb = 0; lb < n_leaves; ++lb) {
-        chacha_fss_block(s0_lo, s0_hi, NONCE_VCF0 + lb, p.rounds, w0L);
-        chacha_fss_block(s1_lo, s1_hi, NONCE_VCF0 + lb, p.rounds, w1L);
-        uint64_t lt_mask = (uint64_t(lb) < a_lo) ? ~0ull : 0ull;
-        for (uint c = 0; c < p.p_width; ++c) {
-            uint64_t d_lb = pack_u64(w0L[6 + 2 * c], w0L[7 + 2 * c]) -
-                            pack_u64(w1L[6 + 2 * c], w1L[7 + 2 * c]);
-            uint64_t raw = (lt_mask & b_u[c]) - V[c] - d_lb;
-            g_cw_out[g_base + uint64_t(lb) * uint64_t(p.p_width) + c] =
-                int64_t(sel64(t1, 0ull - raw, raw));
+    uint max_pb = (p.p_width == 1u) ? 3u : ((p.p_width == 2u) ? 2u : 1u);
+    uint pack_bits = (leaf_bits < max_pb) ? leaf_bits : max_pb;
+    uint per_blk = 1u << pack_bits;
+    uint n_blks = n_leaves >> pack_bits;
+    for (uint blk = 0; blk < n_blks; ++blk) {
+        chacha_fss_block(s0_lo, s0_hi, NONCE_VCF_LEAF + blk, p.rounds, w0L);
+        chacha_fss_block(s1_lo, s1_hi, NONCE_VCF_LEAF + blk, p.rounds, w1L);
+        for (uint slot = 0; slot < per_blk; ++slot) {
+            uint lb = (blk << pack_bits) | slot;
+            uint64_t lt_mask = (uint64_t(lb) < a_lo) ? ~0ull : 0ull;
+            uint w_off = 2u * slot * p.p_width;
+            for (uint c = 0; c < p.p_width; ++c) {
+                uint64_t d_lb = pack_u64(w0L[w_off + 2u * c], w0L[w_off + 2u * c + 1u]) -
+                                pack_u64(w1L[w_off + 2u * c], w1L[w_off + 2u * c + 1u]);
+                uint64_t raw = (lt_mask & b_u[c]) - V[c] - d_lb;
+                g_cw_out[g_base + uint64_t(lb) * uint64_t(p.p_width) + c] =
+                    int64_t(sel64(t1, 0ull - raw, raw));
+            }
         }
     }
 }
@@ -809,7 +819,7 @@ kernel void vdcf_eval_chacha(
     uint64_t t = uint64_t(p.party_id & 1u);
     uint64_t acc[3] = {0ull, 0ull, 0ull};
 
-    uint leaf_bits = (p.nbits >= 2u) ? 2u : 1u;
+    uint leaf_bits = p.leaf_bits;
     uint cw_lvls = p.nbits - leaf_bits;
     uint n_leaves = 1u << leaf_bits;
 
@@ -841,12 +851,17 @@ kernel void vdcf_eval_chacha(
     }
 
     uint32_t lb = uint32_t(xv & uint64_t(n_leaves - 1u));
-    chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + lb, p.rounds, w);
+    uint max_pb = (p.p_width == 1u) ? 3u : ((p.p_width == 2u) ? 2u : 1u);
+    uint pack_bits = (leaf_bits < max_pb) ? leaf_bits : max_pb;
+    uint32_t blk = lb >> pack_bits;
+    uint32_t slot = lb & ((1u << pack_bits) - 1u);
+    chacha_fss_block(s_lo, s_hi, NONCE_VCF_LEAF + blk, p.rounds, w);
     uint64_t m = 0ull - t;
     uint64_t g_off = (uint64_t(j) * uint64_t(n_leaves) + uint64_t(lb)) * uint64_t(p.p_width);
     uint64_t out_off = uint64_t(gid) * uint64_t(p.p_width);
+    uint w_off = 2u * slot * p.p_width;
     for (uint c = 0; c < p.p_width; ++c) {
-        uint64_t v_leaf = pack_u64(w[6 + 2 * c], w[7 + 2 * c]);
+        uint64_t v_leaf = pack_u64(w[w_off + 2u * c], w[w_off + 2u * c + 1u]);
         uint64_t g_u = uint64_t(g_cw[g_off + c]);
         uint64_t val = acc[c] + (v_leaf + (g_u & m));
         out[out_off + c] = int64_t((p.party_id == 1u) ? (0ull - val) : val);
@@ -861,6 +876,7 @@ struct SplineParams {
     uint p_width;
     uint party_id;
     uint nbits;
+    uint leaf_bits;
     uint index_shift;
     uint poly_shift;
     uint poly_nbits;
@@ -913,7 +929,7 @@ kernel void spline_vdcf_stage(
     uint64_t t = uint64_t(p.party_id & 1u);
     uint64_t acc[3] = {0ull, 0ull, 0ull};
 
-    uint leaf_bits = (p.nbits >= 2u) ? 2u : 1u;
+    uint leaf_bits = p.leaf_bits;
     uint cw_lvls = p.nbits - leaf_bits;
     uint n_leaves = 1u << leaf_bits;
 
@@ -945,12 +961,17 @@ kernel void spline_vdcf_stage(
     }
 
     uint32_t lb = uint32_t(xv & uint64_t(n_leaves - 1u));
-    chacha_fss_block(s_lo, s_hi, NONCE_VCF0 + lb, p.rounds, w);
+    uint max_pb = (p.p_width == 1u) ? 3u : ((p.p_width == 2u) ? 2u : 1u);
+    uint pack_bits = (leaf_bits < max_pb) ? leaf_bits : max_pb;
+    uint32_t blk = lb >> pack_bits;
+    uint32_t slot = lb & ((1u << pack_bits) - 1u);
+    chacha_fss_block(s_lo, s_hi, NONCE_VCF_LEAF + blk, p.rounds, w);
     uint64_t m = 0ull - t;
     uint64_t g_off = (uint64_t(j) * uint64_t(n_leaves) + uint64_t(lb)) * uint64_t(p.p_width);
     uint64_t out_off = uint64_t(gid) * uint64_t(p.p_width);
+    uint w_off = 2u * slot * p.p_width;
     for (uint c = 0; c < p.p_width; ++c) {
-        uint64_t v_leaf = pack_u64(w[6 + 2 * c], w[7 + 2 * c]);
+        uint64_t v_leaf = pack_u64(w[w_off + 2u * c], w[w_off + 2u * c + 1u]);
         uint64_t g_u = uint64_t(g_cw[g_off + c]);
         uint64_t val = acc[c] + (v_leaf + (g_u & m));
         d_buf[out_off + c] = int64_t((p.party_id == 1u) ? (0ull - val) : val);

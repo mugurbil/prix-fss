@@ -473,57 +473,58 @@ class TestMetalGpuKernels(unittest.TestCase):
                 )
                 np.testing.assert_array_equal(dev_m, dev_c)
 
-                # 3. Vector DCF gen & eval (p = 1, 2, 3) + Spline eval
+                # 3. Vector DCF gen & eval (p = 1, 2, 3; leaf_bits = 2, 4)
                 for p_w in (1, 2, 3):
                     beta = jnp.asarray(
                         rng.integers(
                             -(1 << 60), 1 << 60, size=(n, p_w), dtype=np.int64
                         )
                     )
-                    rand.set_session_device("metal")
-                    vcw_m, vvcw_m, vgcw_m = vdcf_gen_jit(
-                        alpha, beta, k0, k1, 24
-                    )
-                    vev_m = np.asarray(
-                        fusefss_vdcf_eval_jit(
-                            x, k1, vcw_m, vvcw_m, vgcw_m, 1, 24
-                        )
-                    )
                     xq = jnp.asarray(
                         rng.integers(0, 1 << 24, size=(5, n), dtype=np.uint64)
                     )
-                    sev_m = np.asarray(
-                        spline_vdcf_eval_jit(
-                            xq, k0, vcw_m, vvcw_m, vgcw_m, 0, 24
+                    for lb in (2, 4):
+                        rand.set_session_device("metal")
+                        vcw_m, vvcw_m, vgcw_m = vdcf_gen_jit(
+                            alpha, beta, k0, k1, 24, lb
                         )
-                    )
-                    rand.set_session_device("cpu")
-                    vcw_c, vvcw_c, vgcw_c = vdcf_gen_jit(
-                        alpha, beta, k0, k1, 24
-                    )
-                    vev_c = np.asarray(
-                        fusefss_vdcf_eval_jit(
-                            x, k1, vcw_c, vvcw_c, vgcw_c, 1, 24
+                        vev_m = np.asarray(
+                            fusefss_vdcf_eval_jit(
+                                x, k1, vcw_m, vvcw_m, vgcw_m, 1, 24
+                            )
                         )
-                    )
-                    sev_c = np.asarray(
-                        spline_vdcf_eval_jit(
-                            xq, k0, vcw_c, vvcw_c, vgcw_c, 0, 24
+                        sev_m = np.asarray(
+                            spline_vdcf_eval_jit(
+                                xq, k0, vcw_m, vvcw_m, vgcw_m, 0, 24
+                            )
                         )
-                    )
-                    np.testing.assert_array_equal(
-                        np.asarray(vcw_m), np.asarray(vcw_c)
-                    )
-                    np.testing.assert_array_equal(
-                        np.asarray(vvcw_m), np.asarray(vvcw_c)
-                    )
-                    np.testing.assert_array_equal(
-                        np.asarray(vgcw_m), np.asarray(vgcw_c)
-                    )
-                    np.testing.assert_array_equal(vev_m, vev_c)
-                    np.testing.assert_array_equal(sev_m, sev_c)
+                        rand.set_session_device("cpu")
+                        vcw_c, vvcw_c, vgcw_c = vdcf_gen_jit(
+                            alpha, beta, k0, k1, 24, lb
+                        )
+                        vev_c = np.asarray(
+                            fusefss_vdcf_eval_jit(
+                                x, k1, vcw_c, vvcw_c, vgcw_c, 1, 24
+                            )
+                        )
+                        sev_c = np.asarray(
+                            spline_vdcf_eval_jit(
+                                xq, k0, vcw_c, vvcw_c, vgcw_c, 0, 24
+                            )
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(vcw_m), np.asarray(vcw_c)
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(vvcw_m), np.asarray(vvcw_c)
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(vgcw_m), np.asarray(vgcw_c)
+                        )
+                        np.testing.assert_array_equal(vev_m, vev_c)
+                        np.testing.assert_array_equal(sev_m, sev_c)
 
-                # 4. Fused spline_eval_jit
+                # 4. Fused spline_eval_jit (leaf_bits = 2, 4)
                 starts = jnp.asarray(
                     np.sort(
                         rng.integers(0, 1 << 16, size=(8,), dtype=np.uint64)
@@ -544,48 +545,49 @@ class TestMetalGpuKernels(unittest.TestCase):
                         -(1 << 20), 1 << 20, size=(n, 3), dtype=np.int64
                     )
                 )
-                rand.set_session_device("cpu")
-                vcw_s, vvcw_s, vgcw_s = vdcf_gen_jit(
-                    alpha & np.uint64((1 << 16) - 1), rho, k0, k1, 16
-                )
-                sp_c = np.asarray(
-                    spline_eval_jit(
-                        xh,
-                        rho,
-                        k0,
-                        vcw_s,
-                        vvcw_s,
-                        vgcw_s,
-                        starts,
-                        jnp.asarray(W),
-                        jnp.asarray(a_last),
-                        0,
-                        16,
-                        0,
-                        jnp.asarray(W_lo),
-                        jnp.asarray(W_hi),
+                for lb in (2, 4):
+                    rand.set_session_device("cpu")
+                    vcw_s, vvcw_s, vgcw_s = vdcf_gen_jit(
+                        alpha & np.uint64((1 << 16) - 1), rho, k0, k1, 16, lb
                     )
-                )
-                rand.set_session_device("metal")
-                sp_m = np.asarray(
-                    spline_eval_jit(
-                        xh,
-                        rho,
-                        k0,
-                        vcw_s,
-                        vvcw_s,
-                        vgcw_s,
-                        starts,
-                        jnp.asarray(W),
-                        jnp.asarray(a_last),
-                        0,
-                        16,
-                        0,
-                        jnp.asarray(W_lo),
-                        jnp.asarray(W_hi),
+                    sp_c = np.asarray(
+                        spline_eval_jit(
+                            xh,
+                            rho,
+                            k0,
+                            vcw_s,
+                            vvcw_s,
+                            vgcw_s,
+                            starts,
+                            jnp.asarray(W),
+                            jnp.asarray(a_last),
+                            0,
+                            16,
+                            0,
+                            jnp.asarray(W_lo),
+                            jnp.asarray(W_hi),
+                        )
                     )
-                )
-                np.testing.assert_array_equal(sp_m, sp_c)
+                    rand.set_session_device("metal")
+                    sp_m = np.asarray(
+                        spline_eval_jit(
+                            xh,
+                            rho,
+                            k0,
+                            vcw_s,
+                            vvcw_s,
+                            vgcw_s,
+                            starts,
+                            jnp.asarray(W),
+                            jnp.asarray(a_last),
+                            0,
+                            16,
+                            0,
+                            jnp.asarray(W_lo),
+                            jnp.asarray(W_hi),
+                        )
+                    )
+                    np.testing.assert_array_equal(sp_m, sp_c)
 
                 # 5. Grotto segment parities (J=4 uint64 and J=6 bool)
                 for J, jd in ((4, 6), (6, 4)):

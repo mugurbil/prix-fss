@@ -147,11 +147,11 @@ def _bind_aes(lib):
             ci,
         ),
         "prix_aes128_vdcf_gen": (
-            [u64_p, i64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci],
+            [u64_p, i64_p, u64_p, u64_p, u64_p, i64_p, i64_p, sz, ci, ci, ci],
             ci,
         ),
         "prix_aes128_vdcf_eval": (
-            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, sz, ci, ci, ci],
+            [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, sz, ci, ci, ci, ci],
             ci,
         ),
         "prix_aes128_spline_eval": (
@@ -170,6 +170,7 @@ def _bind_aes(lib):
                 i64_p,
                 sz,
                 sz,
+                ci,
                 ci,
                 ci,
                 ci,

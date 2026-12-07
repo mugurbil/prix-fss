@@ -2020,13 +2020,15 @@ int prix_aes128_grotto_window_parities(const uint64_t* e_val, const uint64_t* s_
 
 #define PRIX_VDCF_P3_LEAF_TAG 0x56434633ULL
 
-static inline int vdcf_leaf_bits_c(int nbits) { return (nbits >= 2) ? 2 : 1; }
+static inline int vdcf_leaf_bits_valid(int nbits, int leaf_bits) {
+    return leaf_bits >= 1 && leaf_bits <= 4 && leaf_bits <= nbits;
+}
 
 int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint64_t* k0_in, const uint64_t* k1_in,
-                         uint64_t* cw_out, int64_t* v_cw_out, int64_t* g_cw_out, size_t n, int nbits, int p) {
-    if (nbits < 1 || nbits > 64 || p < 1 || p > 3) return -1;
+                         uint64_t* cw_out, int64_t* v_cw_out, int64_t* g_cw_out, size_t n, int nbits, int p,
+                         int leaf_bits) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || !vdcf_leaf_bits_valid(nbits, leaf_bits)) return -1;
     if (n == 0) return 0;
-    const int leaf_bits = vdcf_leaf_bits_c(nbits);
     const int cw_lvls = nbits - leaf_bits;
     const int n_leaves = 1 << leaf_bits;
     if (!alpha || !beta || !k0_in || !k1_in || !g_cw_out) return -2;
@@ -2115,19 +2117,22 @@ int prix_aes128_vdcf_gen(const uint64_t* alpha, const int64_t* beta, const uint6
                 t[p1] = sel64(ai, t1R, t1L) ^ (t[p1] & t_cw_keep);
             }
         }
-        // Early-terminated leaf (`n_leaves` = 4 for nbits >= 2, 2 for nbits == 1).
-        __m128i x_lf[8], y_lf[4][8], y_lf3[2][8];
+        // Early-terminated leaf (`leaf_bits` in 1..4, `n_leaves` in {2, 4, 8, 16}).
+        __m128i x_lf[8], y_lf[16][8], y_lf3[8][8];
         for (int lb = 0; lb < n_leaves; ++lb) {
+            const uint64_t hi_tag = (uint64_t)(lb >> 2);
+            const uint64_t lo_tag = (uint64_t)(lb & 3);
             for (int v = 0; v < 8; ++v) {
-                x_lf[v] = _mm_set_epi64x((long long)s_hi[v], (long long)(s_lo[v] | (uint64_t)lb));
+                x_lf[v] = _mm_set_epi64x((long long)(s_hi[v] ^ hi_tag), (long long)(s_lo[v] | lo_tag));
             }
             aes128_mmo8_same_key(x_lf, rkV_p, y_lf[lb]);
         }
         if (p == 3) {
             for (int pr = 0; pr < (n_leaves >> 1); ++pr) {
+                const uint64_t hi_tag = PRIX_VDCF_P3_LEAF_TAG ^ (uint64_t)(pr >> 2);
+                const uint64_t lo_tag = (uint64_t)(pr & 3);
                 for (int v = 0; v < 8; ++v) {
-                    x_lf[v] = _mm_set_epi64x((long long)(s_hi[v] ^ PRIX_VDCF_P3_LEAF_TAG),
-                                             (long long)(s_lo[v] | (uint64_t)pr));
+                    x_lf[v] = _mm_set_epi64x((long long)(s_hi[v] ^ hi_tag), (long long)(s_lo[v] | lo_tag));
                 }
                 aes128_mmo8_same_key(x_lf, rkV_p, y_lf3[pr]);
             }
@@ -2228,12 +2233,12 @@ static inline void vdcf_frontier_sort(vdcf_frontier_t* F, const uint64_t* zv, si
 
 // Evaluates up to 8 elements' vector DCFs at `m_q <= 64` queries each (`zv[u]`), sharing every
 // internal tree node that several queries of an element pass through, then evaluating the
-// early-terminated `n_leaves`-way leaf (`n_leaves` = 4 for nbits >= 2, 2 for nbits == 1).
+// early-terminated `n_leaves`-way leaf (`leaf_bits` in 1..4).
 static void vdcf_eval_frontier_tile(
     uint64_t zv[8][64], size_t m_q, size_t tile_len,
     const uint64_t* s0_lo, const uint64_t* s0_hi, uint64_t t_init,
     uint64_t cw_lo_tile[8][64], uint64_t cw_hi_tile[8][64], int64_t vcw_tile[8][64 * 3],
-    const int64_t* gcw, int p, int party_id, int nbits,
+    const int64_t* gcw, int p, int party_id, int nbits, int leaf_bits,
     const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11],
     uint64_t out_acc[8][64][3]) {
     enum { CAP = 8 * 64 + 8 };
@@ -2241,7 +2246,6 @@ static void vdcf_eval_frontier_tile(
     _Alignas(16) uint64_t xC[2][2 * CAP], yC[2][2 * CAP], xV[4 * CAP], yV[4 * CAP];
     size_t v_base[8];
     const size_t vb = (p == 3) ? 2 : 1;
-    const int leaf_bits = vdcf_leaf_bits_c(nbits);
     const int cw_lvls = nbits - leaf_bits;
     const int n_leaves = 1 << leaf_bits;
     const uint64_t leaf_mask = (uint64_t)(n_leaves - 1);
@@ -2339,9 +2343,11 @@ static void vdcf_eval_frontier_tile(
             const int nd = (cw_lvls > 0) ? (int)F->node[i] : 0;
             const uint64_t lb = F->uz[i] & leaf_mask;
             const uint64_t slo = F->slo[cur][nd], shi = F->shi[cur][nd];
-            xV[2 * nV] = slo | lb; xV[2 * nV + 1] = shi;
+            xV[2 * nV] = slo | (lb & 3ULL); xV[2 * nV + 1] = shi ^ (lb >> 2);
             if (p == 3) {
-                xV[2 * nV + 2] = slo | (lb >> 1); xV[2 * nV + 3] = shi ^ PRIX_VDCF_P3_LEAF_TAG;
+                const uint64_t pr = lb >> 1;
+                xV[2 * nV + 2] = slo | (pr & 3ULL);
+                xV[2 * nV + 3] = shi ^ PRIX_VDCF_P3_LEAF_TAG ^ (pr >> 2);
             }
             nV += vb;
         }
@@ -2722,29 +2728,24 @@ static void spline_p2_bottom_vaes(
         t_bits = new_t_bits;
     }
 
-    // 4-way early-terminated leaf (nbits >= 2): 1 VAES pass on (s_lo | b_lo2, s_hi) with KV.
-    const __m512i g0_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 0)));
-    const __m512i g1_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 2)));
-    const __m512i g2_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 4)));
-    const __m512i g3_v = _mm512_broadcast_i32x4(_mm_loadu_si128((const __m128i*)(gcw + 6)));
-    const __m512i v_or0 = _mm512_setzero_si512();
-    const __m512i v_or3 = _mm512_set_epi64(0LL, 3LL, 0LL, 3LL, 0LL, 3LL, 0LL, 3LL);
-    uint64_t lo0_bits = 0, lo1_bits = 0;
-    __m512i m_b0 = _mm512_set1_epi64(1LL), m_b1 = _mm512_set1_epi64(2LL);
-    for (size_t k = 0; k < n_uz_z; ++k) {
-        lo0_bits |= ((uint64_t)_mm512_test_epi64_mask(uz_z[k], m_b0)) << (k * 8);
-        lo1_bits |= ((uint64_t)_mm512_test_epi64_mask(uz_z[k], m_b1)) << (k * 8);
+    // Early-terminated leaf (`leaf_bits` in 1..4): 1 VAES pass on (s_lo | (lb&3), s_hi ^ (lb>>2)) with KV.
+    const uint64_t leaf_mask = (uint64_t)((1 << (nbits - cw_lvls)) - 1);
+    __m128i lxor_tbl[16];
+    for (int lb = 0; lb < 16; ++lb) {
+        lxor_tbl[lb] = _mm_set_epi64x((long long)(lb >> 2), (long long)(lb & 3));
     }
+    _Alignas(64) __m128i xv_b[16], gv_b[16];
     size_t i = 0;
     for (; i + 16 <= m_q; i += 16) {
-        __mmask8 m00 = k_dbl4[(lo0_bits >> (i+0)) & 0xFU], m01 = k_dbl4[(lo1_bits >> (i+0)) & 0xFU];
-        __mmask8 m10 = k_dbl4[(lo0_bits >> (i+4)) & 0xFU], m11 = k_dbl4[(lo1_bits >> (i+4)) & 0xFU];
-        __mmask8 m20 = k_dbl4[(lo0_bits >> (i+8)) & 0xFU], m21 = k_dbl4[(lo1_bits >> (i+8)) & 0xFU];
-        __mmask8 m30 = k_dbl4[(lo0_bits >> (i+12)) & 0xFU], m31 = k_dbl4[(lo1_bits >> (i+12)) & 0xFU];
-        __m512i xv0 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+0)),  _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, v_or0, v_or1), _mm512_mask_blend_epi64(m00, v_or2, v_or3)));
-        __m512i xv1 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+4)),  _mm512_mask_blend_epi64(m11, _mm512_mask_blend_epi64(m10, v_or0, v_or1), _mm512_mask_blend_epi64(m10, v_or2, v_or3)));
-        __m512i xv2 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+8)),  _mm512_mask_blend_epi64(m21, _mm512_mask_blend_epi64(m20, v_or0, v_or1), _mm512_mask_blend_epi64(m20, v_or2, v_or3)));
-        __m512i xv3 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i+12)), _mm512_mask_blend_epi64(m31, _mm512_mask_blend_epi64(m30, v_or0, v_or1), _mm512_mask_blend_epi64(m30, v_or2, v_or3)));
+        for (int k = 0; k < 16; ++k) {
+            uint64_t lb = uz[i + (size_t)k] & leaf_mask;
+            xv_b[k] = _mm_xor_si128(s[i + (size_t)k], lxor_tbl[lb]);
+            gv_b[k] = _mm_loadu_si128((const __m128i*)(gcw + lb * 2));
+        }
+        __m512i xv0 = _mm512_load_si512((const void*)(xv_b + 0));
+        __m512i xv1 = _mm512_load_si512((const void*)(xv_b + 4));
+        __m512i xv2 = _mm512_load_si512((const void*)(xv_b + 8));
+        __m512i xv3 = _mm512_load_si512((const void*)(xv_b + 12));
         __m512i v0 = _mm512_xor_si512(xv0, KV[0]), v1 = _mm512_xor_si512(xv1, KV[0]);
         __m512i v2 = _mm512_xor_si512(xv2, KV[0]), v3 = _mm512_xor_si512(xv3, KV[0]);
         for (int r = 1; r < 10; ++r) {
@@ -2758,23 +2759,28 @@ static void spline_p2_bottom_vaes(
         v3 = _mm512_xor_si512(_mm512_aesenclast_epi128(v3, KV[10]), xv3);
         __mmask8 tm0 = k_dbl4[(t_bits >> (i+0)) & 0xFU], tm1 = k_dbl4[(t_bits >> (i+4)) & 0xFU];
         __mmask8 tm2 = k_dbl4[(t_bits >> (i+8)) & 0xFU], tm3 = k_dbl4[(t_bits >> (i+12)) & 0xFU];
-        __m512i gv0 = _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, g0_v, g1_v), _mm512_mask_blend_epi64(m00, g2_v, g3_v));
-        __m512i gv1 = _mm512_mask_blend_epi64(m11, _mm512_mask_blend_epi64(m10, g0_v, g1_v), _mm512_mask_blend_epi64(m10, g2_v, g3_v));
-        __m512i gv2 = _mm512_mask_blend_epi64(m21, _mm512_mask_blend_epi64(m20, g0_v, g1_v), _mm512_mask_blend_epi64(m20, g2_v, g3_v));
-        __m512i gv3 = _mm512_mask_blend_epi64(m31, _mm512_mask_blend_epi64(m30, g0_v, g1_v), _mm512_mask_blend_epi64(m30, g2_v, g3_v));
+        __m512i gv0 = _mm512_load_si512((const void*)(gv_b + 0));
+        __m512i gv1 = _mm512_load_si512((const void*)(gv_b + 4));
+        __m512i gv2 = _mm512_load_si512((const void*)(gv_b + 8));
+        __m512i gv3 = _mm512_load_si512((const void*)(gv_b + 12));
         _mm512_storeu_si512((void*)(acc+i+0),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+0)),  _mm512_mask_add_epi64(v0, tm0, v0, gv0)));
         _mm512_storeu_si512((void*)(acc+i+4),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+4)),  _mm512_mask_add_epi64(v1, tm1, v1, gv1)));
         _mm512_storeu_si512((void*)(acc+i+8),  _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+8)),  _mm512_mask_add_epi64(v2, tm2, v2, gv2)));
         _mm512_storeu_si512((void*)(acc+i+12), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i+12)), _mm512_mask_add_epi64(v3, tm3, v3, gv3)));
     }
     for (; i < m_q; i += 4) {
-        __mmask8 m00 = k_dbl4[(lo0_bits >> i) & 0xFU], m01 = k_dbl4[(lo1_bits >> i) & 0xFU];
-        __m512i xv0 = _mm512_or_si512(_mm512_loadu_si512((const void*)(s+i)), _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, v_or0, v_or1), _mm512_mask_blend_epi64(m00, v_or2, v_or3)));
+        for (int k = 0; k < 4; ++k) {
+            size_t idx = (i + (size_t)k < m_q) ? (i + (size_t)k) : i;
+            uint64_t lb = uz[idx] & leaf_mask;
+            xv_b[k] = _mm_xor_si128(s[idx], lxor_tbl[lb]);
+            gv_b[k] = _mm_loadu_si128((const __m128i*)(gcw + lb * 2));
+        }
+        __m512i xv0 = _mm512_load_si512((const void*)xv_b);
         __m512i v0 = _mm512_xor_si512(xv0, KV[0]);
         for (int r = 1; r < 10; ++r) v0 = _mm512_aesenc_epi128(v0, KV[r]);
         v0 = _mm512_xor_si512(_mm512_aesenclast_epi128(v0, KV[10]), xv0);
         __mmask8 tm0 = k_dbl4[(t_bits >> i) & 0xFU];
-        __m512i gv0 = _mm512_mask_blend_epi64(m01, _mm512_mask_blend_epi64(m00, g0_v, g1_v), _mm512_mask_blend_epi64(m00, g2_v, g3_v));
+        __m512i gv0 = _mm512_load_si512((const void*)gv_b);
         _mm512_storeu_si512((void*)(acc+i), _mm512_add_epi64(_mm512_loadu_si512((const void*)(acc+i)), _mm512_mask_add_epi64(v0, tm0, v0, gv0)));
     }
 }
@@ -2991,29 +2997,25 @@ static void spline_p2_bottom_aesni(
         }
     }
 
-    // 4-way early-terminated leaf (nbits >= 2): 8-wide same-key rkV!
-    const __m128i g_tbl[4] = {
-        _mm_loadu_si128((const __m128i*)(gcw + 0)),
-        _mm_loadu_si128((const __m128i*)(gcw + 2)),
-        _mm_loadu_si128((const __m128i*)(gcw + 4)),
-        _mm_loadu_si128((const __m128i*)(gcw + 6)),
-    };
-    const __m128i lor_tbl[4] = {
-        _mm_setzero_si128(), _mm_set_epi64x(0LL, 1LL),
-        _mm_set_epi64x(0LL, 2LL), _mm_set_epi64x(0LL, 3LL),
-    };
+    // Early-terminated leaf (`leaf_bits` in 1..4): 8-wide same-key rkV!
+    const uint64_t leaf_mask = (uint64_t)((1 << (nbits - cw_lvls)) - 1);
+    __m128i lxor_tbl[16];
+    for (int lb = 0; lb < 16; ++lb) {
+        lxor_tbl[lb] = _mm_set_epi64x((long long)(lb >> 2), (long long)(lb & 3));
+    }
     for (size_t i = 0; i < m_q; i += 8) {
         __m128i xv[8], yv[8];
         uint64_t b[8];
         for (int k = 0; k < 8; ++k) {
             size_t idx = (i + (size_t)k < m_q) ? (i + (size_t)k) : i;
-            b[k] = uz[idx] & 3ULL;
-            xv[k] = _mm_or_si128(s[idx], lor_tbl[b[k]]);
+            b[k] = uz[idx] & leaf_mask;
+            xv[k] = _mm_xor_si128(s[idx], lxor_tbl[b[k]]);
         }
         aes128_mmo8_same_key(xv, rkV, yv);
         for (int k = 0; k < 8 && i + (size_t)k < m_q; ++k) {
             __m128i mk = _mm_set1_epi64x(-(long long)t_arr[i + (size_t)k]);
-            acc[i + (size_t)k] = _mm_add_epi64(acc[i + (size_t)k], _mm_add_epi64(yv[k], _mm_and_si128(g_tbl[b[k]], mk)));
+            __m128i gk = _mm_loadu_si128((const __m128i*)(gcw + b[k] * 2));
+            acc[i + (size_t)k] = _mm_add_epi64(acc[i + (size_t)k], _mm_add_epi64(yv[k], _mm_and_si128(gk, mk)));
         }
     }
 }
@@ -3023,11 +3025,12 @@ static void spline_eval_p2_fast(
     const uint64_t* cw_all, const int64_t* v_cw_all, const int64_t* g_cw,
     const uint64_t* starts, const int64_t* W, const int64_t* W_lo,
     const int64_t* W_hi, const int64_t* a_last, int64_t* out_y,
-    size_t m_starts, size_t n_elems, int party_id, int nbits,
+    size_t m_starts, size_t n_elems, int party_id, int nbits, int leaf_bits,
     int index_shift, int poly_shift, int poly_nbits,
     const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
 
-    const int cw_lvls = nbits - 2;  // nbits >= 3 guaranteed by caller
+    const int cw_lvls = nbits - leaf_bits;  // cw_lvls >= 1 guaranteed by caller
+    const size_t n_leaves = (size_t)1ULL << leaf_bits;
     const uint64_t mask = (nbits < 64) ? ((1ULL << nbits) - 1ULL) : ~0ULL;
     const uint64_t p_mask = (poly_nbits < 64) ? ((1ULL << poly_nbits) - 1ULL) : ~0ULL;
     const uint64_t bias_u64 = (poly_shift > 0) ? (1ULL << (poly_shift + poly_nbits - 1)) : 0ULL;
@@ -3172,13 +3175,13 @@ static void spline_eval_p2_fast(
             }
         }
 
-        // Zero-split bottom levels + 4-way leaf + W accumulation + Horner per element!
+        // Zero-split bottom levels + early-terminated leaf + W accumulation + Horner per element!
         for (size_t u = 0; u < tile_len; ++u) {
             size_t j = j0 + u;
             spline_p2_fr_t* F = &fr[u];
             const int start_lvl = F->last_split + 1;
             const int ne = F->n_edges;
-            const int64_t* g_u = g_cw + j * 8;  // 4 leaves * 2 words
+            const int64_t* g_u = g_cw + j * (n_leaves * 2);  // n_leaves * 2 words
             const size_t pad_end = (m_starts + 7ULL) & ~7ULL;
 
             if ((size_t)ne == m_starts) {
@@ -3200,10 +3203,20 @@ static void spline_eval_p2_fast(
                                            cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, rkL, rkR, rkV);
                 }
             } else {
-                // Rare case (duplicate queries or starts within 4 ULPs): expand node[i] -> query i.
+                // Rare case (duplicate queries or starts within 2^leaf_bits ULPs): expand node[i] -> query i.
                 uint64_t uz_node[64];
                 for (int e = 0; e < ne; ++e) uz_node[e] = F->uz[F->rep[e]];
                 // Walk remaining internal levels on the `ne` unique nodes, then expand to `m_starts` at leaf.
+                const size_t ne4 = ((size_t)ne + 3ULL) & ~3ULL;
+                for (size_t k = (size_t)ne; k < ne4; ++k) {
+                    s_arr[u][k] = _mm_setzero_si128();
+                    acc_arr[u][k] = _mm_setzero_si128();
+                    t_arr[u][k] = 0;
+                    bi_flat[k] = 0;
+                    cw_flat[k] = _mm_setzero_si128();
+                    vcw_flat[k] = _mm_setzero_si128();
+                    tcw_flat[k] = 0;
+                }
                 for (int lvl = start_lvl; lvl < cw_lvls; ++lvl) {
                     const int shift = nbits - 1 - lvl;
                     const uint64_t clo = cw_lo_tile[u][lvl], chi = cw_hi_tile[u][lvl];
@@ -3214,18 +3227,39 @@ static void spline_eval_p2_fast(
                         uint8_t bi = (uint8_t)((uz_node[e] >> shift) & 1ULL);
                         bi_flat[e] = bi; cw_flat[e] = cw_v; vcw_flat[e] = vcw_v; tcw_flat[e] = bi ? tcw_R : tcw_L;
                     }
-                    spline_p2_aesni_step_flat(s_arr[u], acc_arr[u], bi_flat, t_arr[u], cw_flat, vcw_flat, tcw_flat, (size_t)ne, rkL, rkR, rkV);
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+                    if (use_vaes) {
+                        spline_p2_vaes_step_flat(s_arr[u], acc_arr[u], bi_flat, t_arr[u], cw_flat, vcw_flat, tcw_flat, (size_t)ne, KL, KR, KV);
+                    } else
+#endif
+                    {
+                        spline_p2_aesni_step_flat(s_arr[u], acc_arr[u], bi_flat, t_arr[u], cw_flat, vcw_flat, tcw_flat, (size_t)ne, rkL, rkR, rkV);
+                    }
                 }
-                // Expand `ne` nodes to `m_starts` queries backwards in-place and run 4-way leaf.
+                // Expand `ne` nodes to `m_starts` queries backwards in-place and run early-terminated leaf.
                 for (ptrdiff_t i = (ptrdiff_t)m_starts - 1; i >= 0; --i) {
                     int nd = F->node[i];
                     s_arr[u][i] = s_arr[u][nd];
                     acc_arr[u][i] = acc_arr[u][nd];
                     t_arr[u][i] = t_arr[u][nd];
                 }
-                spline_p2_bottom_aesni(s_arr[u], acc_arr[u], t_arr[u], F->uz, m_starts,
-                                       cw_lvls, cw_lvls, nbits,
-                                       cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, rkL, rkR, rkV);
+                for (size_t k = m_starts; k < pad_end; ++k) {
+                    s_arr[u][k] = _mm_setzero_si128();
+                    acc_arr[u][k] = _mm_setzero_si128();
+                    t_arr[u][k] = 0;
+                }
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+                if (use_vaes) {
+                    spline_p2_bottom_vaes(s_arr[u], acc_arr[u], t_arr[u], F->uz, m_starts,
+                                          cw_lvls, cw_lvls, nbits,
+                                          cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, KL, KR, KV);
+                } else
+#endif
+                {
+                    spline_p2_bottom_aesni(s_arr[u], acc_arr[u], t_arr[u], F->uz, m_starts,
+                                           cw_lvls, cw_lvls, nbits,
+                                           cw_lo_tile[u], cw_hi_tile[u], vcw_tile[u], g_u, rkL, rkR, rkV);
+                }
             }
 
             const int64_t* rho_j = rho_sh + j * 2;
@@ -3258,10 +3292,9 @@ static void spline_eval_p2_fast(
 
 int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
                           const int64_t* v_cw_all, const int64_t* g_cw, int64_t* out,
-                          size_t m_queries, size_t n_elems, int p, int party_id, int nbits) {
-    if (nbits < 1 || nbits > 64 || p < 1 || p > 3) return -1;
+                          size_t m_queries, size_t n_elems, int p, int party_id, int nbits, int leaf_bits) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || !vdcf_leaf_bits_valid(nbits, leaf_bits)) return -1;
     if (m_queries == 0 || n_elems == 0) return 0;
-    const int leaf_bits = vdcf_leaf_bits_c(nbits);
     const int cw_lvls = nbits - leaf_bits;
     const int n_leaves = 1 << leaf_bits;
     const uint64_t leaf_mask = (uint64_t)(n_leaves - 1);
@@ -3329,21 +3362,24 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
                     }
                 }
             }
-            // Early-terminated leaf (`n_leaves` = 4 for nbits >= 2, 2 for nbits == 1).
+            // Early-terminated leaf (`leaf_bits` in 1..4).
             uint64_t lb[4];
             __m128i xin[8], yout[8];
             if (p == 3) {
                 for (int u = 0; u < 4; ++u) {
                     lb[u] = xv[u] & leaf_mask;
-                    xin[2 * u + 0] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | lb[u]));
-                    xin[2 * u + 1] = _mm_set_epi64x((long long)(s_hi[u] ^ PRIX_VDCF_P3_LEAF_TAG),
-                                                    (long long)(s_lo[u] | (lb[u] >> 1)));
+                    const uint64_t pr = lb[u] >> 1;
+                    xin[2 * u + 0] = _mm_set_epi64x((long long)(s_hi[u] ^ (lb[u] >> 2)),
+                                                    (long long)(s_lo[u] | (lb[u] & 3ULL)));
+                    xin[2 * u + 1] = _mm_set_epi64x((long long)(s_hi[u] ^ PRIX_VDCF_P3_LEAF_TAG ^ (pr >> 2)),
+                                                    (long long)(s_lo[u] | (pr & 3ULL)));
                 }
                 aes128_mmo8_same_key(xin, rkV_p, yout);
             } else {
                 for (int u = 0; u < 4; ++u) {
                     lb[u] = xv[u] & leaf_mask;
-                    xin[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | lb[u]));
+                    xin[u] = _mm_set_epi64x((long long)(s_hi[u] ^ (lb[u] >> 2)),
+                                            (long long)(s_lo[u] | (lb[u] & 3ULL)));
                 }
                 aes128_mmo4_same_key(xin[0], xin[1], xin[2], xin[3], rkV_p, &yout[0], &yout[1], &yout[2], &yout[3]);
             }
@@ -3398,7 +3434,7 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
             vdcf_eval_frontier_tile(
                 zv, rem, tile_len, s0_lo_in + j0, s0_hi_in + j0, t_init,
                 cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * (size_t)n_leaves * (size_t)p,
-                p, party_id, nbits, rkL_p, rkR_p, rkV_p, out_acc);
+                p, party_id, nbits, leaf_bits, rkL_p, rkR_p, rkV_p, out_acc);
             for (size_t u = 0; u < tile_len; ++u) {
                 for (size_t k = 0; k < rem; ++k) {
                     size_t q = q0 + k;
@@ -3418,12 +3454,12 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
                             const uint64_t* starts, const int64_t* W, const int64_t* W_lo,
                             const int64_t* W_hi, const int64_t* a_last, int64_t* out_y,
                             size_t m_starts, size_t n_elems, int p, int party_id,
-                            int nbits, int index_shift, int poly_shift, int poly_nbits) {
-    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || index_shift < 0 || index_shift > 63 ||
+                            int nbits, int leaf_bits, int index_shift, int poly_shift, int poly_nbits) {
+    if (nbits < 1 || nbits > 64 || p < 1 || p > 3 || !vdcf_leaf_bits_valid(nbits, leaf_bits) ||
+        index_shift < 0 || index_shift > 63 ||
         poly_shift < 0 || poly_shift > 63 || poly_nbits < 1 || poly_nbits > 64 ||
         (poly_shift > 0 && poly_shift + poly_nbits > 64)) return -1;
     if (n_elems == 0) return 0;
-    const int leaf_bits = vdcf_leaf_bits_c(nbits);
     const int cw_lvls = nbits - leaf_bits;
     const int n_leaves = 1 << leaf_bits;
     if (!x_hat || !rho_sh || !s_init || !g_cw || !starts || !W || !a_last || !out_y || m_starts == 0)
@@ -3433,10 +3469,10 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
 
-    if (p == 2 && m_starts <= 64 && nbits >= 3) {
+    if (p == 2 && m_starts <= 64 && cw_lvls >= 1) {
         spline_eval_p2_fast(
             x_hat, rho_sh, s_init, cw_all, v_cw_all, g_cw, starts, W, W_lo, W_hi, a_last, out_y,
-            m_starts, n_elems, party_id, nbits, index_shift, poly_shift, poly_nbits, rkL, rkR, rkV);
+            m_starts, n_elems, party_id, nbits, leaf_bits, index_shift, poly_shift, poly_nbits, rkL, rkR, rkV);
         return 0;
     }
 
@@ -3506,7 +3542,7 @@ int prix_aes128_spline_eval(const int64_t* x_hat, const int64_t* rho_sh, const u
             vdcf_eval_frontier_tile(
                 zv, rem, tile_len, s0_lo_in + j0, s0_hi_in + j0, t_init,
                 cw_lo_tile, cw_hi_tile, vcw_tile, g_cw + j0 * (size_t)n_leaves * (size_t)p,
-                p, party_id, nbits, rkL_p, rkR_p, rkV_p, out_acc);
+                p, party_id, nbits, leaf_bits, rkL_p, rkR_p, rkV_p, out_acc);
 
             for (size_t u = 0; u < tile_len; ++u) {
                 const int64_t* rho_j = rho_sh + (j0 + u) * (size_t)p;
