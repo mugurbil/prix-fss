@@ -2514,8 +2514,8 @@ def net_tables():
 
 
 def _accel_net_provenance_and_macros():
-    """Validate GPU/TPU network files and emit `Net{Gpu,Tpu}*` macros."""
-    for dev_tag, prefix in (("gpu", "Gpu"), ("tpu", "Tpu")):
+    """Validate GPU/TPU/Metal network files and emit `Net{Gpu,Tpu,Metal}*`."""
+    for dev_tag, prefix in (("gpu", "Gpu"), ("tpu", "Tpu"), ("metal", "Metal")):
         runs = {p: load(f"fss_net_{p}_{dev_tag}.json") for p, _ in NET_PROFILES}
         if not (runs.get("lan") and runs.get("wan")):
             continue

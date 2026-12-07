@@ -1143,6 +1143,18 @@ def _draw_latency_bars(ax, pts, doc, title):
     ax.grid(False, axis="y")
 
 
+def _net_hw_label(dev_tag, default_lbl, pair):
+    """Short subplot title label for a network benchmark backend."""
+    if dev_tag == "metal":
+        env = (pair.get("lan") or {}).get("_env") or {}
+        cpu = str(env.get("cpu") or "").strip()
+        if cpu:
+            chip = cpu.removeprefix("Apple ").strip()
+            if chip:
+                return f"{chip} Metal"
+    return default_lbl
+
+
 def _plot_tradeoff_presets(
     presets,
     filename,
@@ -1180,10 +1192,17 @@ def _plot_tradeoff_presets(
 
     net_backends = []
     if include_net:
-        for dev_tag, hw_lbl in (("cpu", "CPU"), ("gpu", "GPU"), ("tpu", "TPU")):
+        for dev_tag, hw_lbl in (
+            ("cpu", "CPU"),
+            ("gpu", "GPU"),
+            ("tpu", "TPU"),
+            ("metal", "Metal"),
+        ):
             pair = _load_net_pair(pts, dev_tag)
             if pair is not None:
-                net_backends.append((hw_lbl, pair))
+                net_backends.append(
+                    (_net_hw_label(dev_tag, hw_lbl, pair), pair)
+                )
     if require_net and not net_backends:
         return False
 

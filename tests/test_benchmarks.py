@@ -6498,6 +6498,32 @@ def test_plot_fig_tradeoff_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     ]
     plt.close(fig2)
 
+    # 3) CPU + Metal -> 2x3 with chip-specific Metal panel titles.
+    metal_lan = dict(gpu_lan, _env={"cpu": "Apple M2 Pro"})
+    metal_wan = dict(gpu_wan, _env={"cpu": "Apple M2 Pro"})
+    files_metal = dict(
+        files_cpu,
+        **{
+            "fss_net_lan_metal.json": metal_lan,
+            "fss_net_wan_metal.json": metal_wan,
+        },
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_metal.get(name)
+    )
+    assert plot_paper.plot_fig_prix_tradeoff() is True
+    _, fig3 = saved[-1]
+    assert len(fig3.axes) == 6
+    assert [a.get_title() for a in fig3.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Online LAN (CPU)",
+        "(c) Online WAN (CPU)",
+        "(d) Error vs. key size",
+        "(e) Online LAN (M2 Pro Metal)",
+        "(f) Online WAN (M2 Pro Metal)",
+    ]
+    plt.close(fig3)
+
 
 def test_plot_fig_tradeoff_prob_cpu_and_gpu_layouts(tmp_path, monkeypatch):
     """fig_tradeoff_prob renders 2x2 (CPU) and 2x3 (CPU+GPU) for *_prob."""
@@ -6643,6 +6669,32 @@ def test_plot_fig_tradeoff_prob_cpu_and_gpu_layouts(tmp_path, monkeypatch):
         "(f) Online WAN (GPU)",
     ]
     plt.close(fig2)
+
+    # 3) CPU + Metal -> 2x3 with chip-specific Metal panel titles.
+    metal_lan = dict(gpu_lan, _env={"cpu": "Apple M2 Pro"})
+    metal_wan = dict(gpu_wan, _env={"cpu": "Apple M2 Pro"})
+    files_metal = dict(
+        files_cpu,
+        **{
+            "fss_net_lan_metal.json": metal_lan,
+            "fss_net_wan_metal.json": metal_wan,
+        },
+    )
+    monkeypatch.setattr(
+        plot_paper, "load_json", lambda name: files_metal.get(name)
+    )
+    assert plot_paper.plot_fig_tradeoff_prob() is True
+    _, fig3 = saved[-1]
+    assert len(fig3.axes) == 6
+    assert [a.get_title() for a in fig3.axes] == [
+        "(a) Error vs. rounds",
+        "(b) Online LAN (CPU)",
+        "(c) Online WAN (CPU)",
+        "(d) Error vs. key size",
+        "(e) Online LAN (M2 Pro Metal)",
+        "(f) Online WAN (M2 Pro Metal)",
+    ]
+    plt.close(fig3)
 
     net_src = open(os.path.join(BENCH, "run_network.sh")).read()
     for k, *_ in plot_paper.PRESETS:

@@ -54,9 +54,21 @@ elif [[ "$DEVICE" == "tpu" ]]; then
   DEV_TAG="tpu"
   HW_SLUG="${TPU_SLUG:-tpu}"
   unset JAX_PLATFORMS
+elif [[ "$DEVICE" == "metal" || "$DEVICE" == "mps" ]]; then
+  DEV_TAG="metal"
+  HW_SLUG="${METAL_SLUG:-$CPU}"
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
+  export PRIX_DEVICE="metal"
+elif [[ "$DEVICE" == "accelerate" ]]; then
+  DEV_TAG="accelerate"
+  HW_SLUG="${ACCELERATE_SLUG:-$CPU}"
+  export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
+  export PRIX_MATMUL_IMPL="accelerate"
 else
   export JAX_PLATFORMS="cpu"
 fi
+RUN_DEV="$DEVICE"
+[[ "$DEVICE" == "accelerate" ]] && RUN_DEV="cpu"
 
 # One-way latency (ms) and bandwidth (Mbit/s) per profile; empty = no emulation.
 # (A case statement rather than an associative array keeps bash 3.2, macOS's /bin/bash, working.)
@@ -78,8 +90,8 @@ for p in $PROFILES; do
   f="$OUT/fss_net_${p}_${DEV_TAG}_${HW_SLUG}.json"
   echo "=== profile $p ($DEV_TAG): latency=${lat:-0} ms, bandwidth=${bw:-inf} Mbps (load $(_loadavg))"
   PRIX_NET_LATENCY_MS="$lat" PRIX_NET_BANDWIDTH_MBPS="$bw" PYTHONPATH=. \
-    $PY benchmarks/benchmark_fss_modes.py --device "$DEVICE" --modes "$VARIANTS" --models "$MODELS" \
-      --skip-primitives --skip-sublayers --repeats "$REPEATS" --online-only $PRG $EXTRA --out "$f"
+    $PY benchmarks/benchmark_fss_modes.py --device "$RUN_DEV" --modes "$VARIANTS" --models "$MODELS" \
+      --skip-primitives --skip-sublayers --repeats "$REPEATS" --online-only ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG $EXTRA --out "$f"
   $PY - "$f" "$p" "${lat:-0}" "${bw:-0}" <<'EOF'
 import json, sys
 path, prof, lat, bw = sys.argv[1:]
