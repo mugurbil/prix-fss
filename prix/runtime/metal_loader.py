@@ -287,6 +287,22 @@ def _bind_metal(lib):
             ],
             ci,
         ),
+        "prix_metal_chacha_grotto_window_parities": (
+            [
+                u64_p,
+                u64_p,
+                u64_p,
+                ctypes.c_void_p,
+                sz,
+                ci,
+                ci,
+                ci,
+                ci,
+                ci,
+                ci,
+            ],
+            ci,
+        ),
         "prix_metal_chacha_dpf_one_hot_gen": (
             [u64_p, u64_p, u64_p, u64_p, i64_p, sz, ci, ci],
             ci,

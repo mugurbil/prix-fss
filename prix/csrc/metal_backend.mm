@@ -163,6 +163,16 @@ struct GrottoParams {
     uint32_t rounds;
 };
 
+struct GrottoWindowParams {
+    uint32_t n_elems;
+    uint32_t party_id;
+    uint32_t nbits;
+    uint32_t J;
+    uint32_t j_depth;
+    uint32_t out_is_u8;
+    uint32_t rounds;
+};
+
 struct OneHotParams {
     uint32_t n_elems;
     uint32_t party_id;
@@ -1460,6 +1470,97 @@ int prix_metal_chacha_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo,
             [enc setBuffer:bOut offset:0 atIndex:3];
             [enc setBytes:&gp length:sizeof(gp) atIndex:4];
             dispatch_1d(enc, pso_shift, total);
+            [enc endEncoding];
+        }
+        int rc = commit_and_wait(cmd);
+        if (rc != 0) return rc;
+        memcpy(out_buf, [bOut contents], out_bytes);
+        return 0;
+    }
+    } catch (...) {
+        return -3;
+    }
+}
+
+int prix_metal_chacha_grotto_window_parities(const uint64_t* e_val, const uint64_t* s_init,
+                                             const uint64_t* cw_all, void* out_buf,
+                                             size_t n_elems, int party_id, int nbits,
+                                             int J, int j_depth, int out_is_u8, int rounds) {
+    if (nbits < 1 || nbits > 64 || J < 0 || J > 24 || j_depth < 0 ||
+        J + j_depth > nbits || (rounds != 12 && rounds != 20)) return -1;
+    if (n_elems == 0) return 0;
+    if (!e_val || !s_init || !cw_all || !out_buf) return -2;
+    const size_t two_J = size_t(1) << J;
+    size_t total = 0, total_walk = 0, total_roots = 0;
+    size_t out_bytes = 0, e_bytes = 0, s_bytes = 0, cw_bytes = 0, roots_bytes = 0;
+    if (!checked_mul(two_J, n_elems, total) ||
+        !checked_mul(two_J + 1, n_elems, total_walk) ||
+        !checked_mul(size_t(2), n_elems, total_roots) ||
+        !fits_u32(n_elems) || !fits_u32(total) || !fits_u32(total_walk) || !fits_u32(total_roots) ||
+        !checked_mul(total, out_is_u8 ? sizeof(uint8_t) : sizeof(uint64_t), out_bytes) ||
+        !checked_mul(n_elems, sizeof(uint64_t), e_bytes) ||
+        !checked_mul3(2, n_elems, sizeof(uint64_t), s_bytes) ||
+        !checked_mul3(4, n_elems, sizeof(uint64_t), roots_bytes) ||
+        !checked_mul4(size_t(nbits), 2, n_elems, sizeof(uint64_t), cw_bytes)) {
+        return -3;
+    }
+
+    try {
+    @autoreleasepool {
+        MetalContext& c = ctx();
+        std::lock_guard<std::mutex> lk(c.mu);
+        if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso_roots = c.pipeline("grotto_window_roots");
+        id<MTLComputePipelineState> pso_walk = c.pipeline("grotto_window_walk");
+        id<MTLComputePipelineState> pso_comb = c.pipeline("grotto_window_combine");
+        if (!pso_roots || !pso_walk || !pso_comb) return -5;
+
+        id<MTLBuffer> bE = c.upload("gw_e", e_val, e_bytes);
+        id<MTLBuffer> bS = c.upload("fss_s", s_init, s_bytes);
+        BufferWiper wipe_s{bS, s_bytes};
+        id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_bytes);
+        id<MTLBuffer> bRoots = c.get_scratch("gw_roots", roots_bytes);
+        BufferWiper wipe_roots{bRoots, roots_bytes};
+        id<MTLBuffer> bScr = c.get_scratch("gr_scr", total_walk * sizeof(uint8_t));
+        id<MTLBuffer> bOut = c.get_scratch("gr_out", out_bytes);
+        if (!bE || !bS || !bCW || !bRoots || !bScr || !bOut) return -3;
+
+        GrottoWindowParams gp{
+            uint32_t(n_elems), uint32_t(party_id), uint32_t(nbits), uint32_t(J),
+            uint32_t(j_depth), uint32_t(out_is_u8 ? 1 : 0), uint32_t(rounds),
+        };
+        id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
+        if (!cmd) return -6;
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) return -6;
+            [enc setBuffer:bE offset:0 atIndex:0];
+            [enc setBuffer:bS offset:0 atIndex:1];
+            [enc setBuffer:bCW offset:0 atIndex:2];
+            [enc setBuffer:bRoots offset:0 atIndex:3];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+            dispatch_1d(enc, pso_roots, total_roots);
+            [enc endEncoding];
+        }
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) return -6;
+            [enc setBuffer:bE offset:0 atIndex:0];
+            [enc setBuffer:bRoots offset:0 atIndex:1];
+            [enc setBuffer:bCW offset:0 atIndex:2];
+            [enc setBuffer:bScr offset:0 atIndex:3];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+            dispatch_1d(enc, pso_walk, total_walk);
+            [enc endEncoding];
+        }
+        {
+            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+            if (!enc) return -6;
+            [enc setBuffer:bScr offset:0 atIndex:0];
+            [enc setBuffer:bOut offset:0 atIndex:1];
+            [enc setBuffer:bOut offset:0 atIndex:2];
+            [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+            dispatch_1d(enc, pso_comb, total);
             [enc endEncoding];
         }
         int rc = commit_and_wait(cmd);

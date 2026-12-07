@@ -618,6 +618,41 @@ class TestMetalGpuKernels(unittest.TestCase):
                     )
                     np.testing.assert_array_equal(gp_m, gp_c)
 
+                # 5b. Grotto window parities (up==0, up>0, j_depth==0, nbits=64)
+                from prix.fss.wave_full import grotto_window_parities_jit
+
+                for nb_w, J_w, jd_w, pid_w in (
+                    (10, 4, 6, 0),  # up == 0, uint64 output
+                    (24, 6, 4, 1),  # up > 0, bool output
+                    (16, 4, 0, 0),  # j_depth == 0
+                    (64, 7, 12, 1),  # Wave bior-wave full 64-bit domain
+                ):
+                    e_w = jnp.asarray(
+                        rng.integers(
+                            0, (1 << 63) - 1, size=(n,), dtype=np.uint64
+                        )
+                    )
+                    mask_w = (
+                        np.uint64((1 << nb_w) - 1)
+                        if nb_w < 64
+                        else ~np.uint64(0)
+                    )
+                    rand.set_session_device("cpu")
+                    wcw = dpf_gen_jit(alpha & mask_w, k0, k1, nb_w, False)
+                    k_p = k0 if pid_w == 0 else k1
+                    gw_c = np.asarray(
+                        grotto_window_parities_jit(
+                            e_w, k_p, wcw, pid_w, nb_w, J_w, jd_w
+                        )
+                    )
+                    rand.set_session_device("metal")
+                    gw_m = np.asarray(
+                        grotto_window_parities_jit(
+                            e_w, k_p, wcw, pid_w, nb_w, J_w, jd_w
+                        )
+                    )
+                    np.testing.assert_array_equal(gw_m, gw_c)
+
                 # 6. One-hot DPF gen & eval
                 J_oh, vocab = 6, 50
                 a_oh = alpha & np.uint64((1 << J_oh) - 1)

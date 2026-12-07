@@ -1143,6 +1143,169 @@ kernel void grotto_parities_shift(
     }
 }
 
+struct GrottoWindowParams {
+    uint n_elems;
+    uint party_id;
+    uint nbits;
+    uint J;
+    uint j_depth;
+    uint out_is_u8;
+    uint rounds;
+};
+
+static inline uint64_t u64_bitmask(uint b) {
+    return (b >= 64u) ? ~0ull : ((b == 0u) ? 0ull : ((1ull << b) - 1ull));
+}
+
+// Stage 0: Descend top `up = nbits - J - j_depth` levels to the 2 adjacent
+// block roots (`blk0`, `blk0 + 1` mod 2^up) per element.
+kernel void grotto_window_roots(
+    device const uint64_t* e_val [[buffer(0)]],
+    device const uint64_t* s_init [[buffer(1)]],
+    device const uint64_t* cw_all [[buffer(2)]],
+    device uint64_t* roots [[buffer(3)]],
+    constant GrottoWindowParams& p [[buffer(4)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    uint64_t total = 2ull * uint64_t(p.n_elems);
+    if (uint64_t(gid) >= total) return;
+    uint blk_idx = uint(uint64_t(gid) / uint64_t(p.n_elems));
+    uint j = uint(uint64_t(gid) % uint64_t(p.n_elems));
+
+    uint64_t s_lo = s_init[j] & ~3ull;
+    uint64_t s_hi = s_init[p.n_elems + j];
+    uint64_t t = uint64_t(p.party_id & 1u);
+
+    uint up = p.nbits - p.J - p.j_depth;
+    if (up > 0u) {
+        uint64_t e = e_val[j] & u64_bitmask(p.nbits);
+        uint64_t e_hi = (p.j_depth > 0u) ? (e >> p.j_depth) : e;
+        uint64_t blk = ((e_hi >> p.J) + uint64_t(blk_idx)) & u64_bitmask(up);
+        uint32_t w[16];
+        for (uint lvl = 0; lvl < up; ++lvl) {
+            uint64_t bit = (blk >> (up - 1u - lvl)) & 1ull;
+            chacha_fss_block(s_lo, s_hi, NONCE_PRG4, p.rounds, w);
+            uint64_t s_nr_lo = (bit ? pack_u64(w[4], w[5]) : pack_u64(w[0], w[1])) & ~3ull;
+            uint64_t s_nr_hi = (bit ? pack_u64(w[6], w[7]) : pack_u64(w[2], w[3]));
+            uint64_t t_nr = uint64_t((bit ? w[9] : w[8]) & 1u);
+
+            uint64_t cw_off = uint64_t(lvl) * 2ull * uint64_t(p.n_elems);
+            uint64_t cw_lo = cw_all[cw_off + j];
+            uint64_t cw_hi = cw_all[cw_off + p.n_elems + j];
+            uint64_t t_cw = (cw_lo >> bit) & 1ull;
+            uint64_t mask_t = 0ull - t;
+            s_lo = s_nr_lo ^ ((cw_lo & ~3ull) & mask_t);
+            s_hi = s_nr_hi ^ (cw_hi & mask_t);
+            t = t_nr ^ (t & t_cw);
+        }
+    }
+    uint64_t r_off = uint64_t(blk_idx) * 2ull * uint64_t(p.n_elems);
+    roots[r_off + j] = (s_lo & ~3ull) | (t & 1ull);
+    roots[r_off + p.n_elems + j] = s_hi;
+}
+
+// Stage 1: Each thread (i, j) for i in [0, 2^J] walks J levels from its
+// block root, then j_depth levels along `e mod 2^j_depth`, storing (P << 1) | B.
+kernel void grotto_window_walk(
+    device const uint64_t* e_val [[buffer(0)]],
+    device const uint64_t* roots [[buffer(1)]],
+    device const uint64_t* cw_all [[buffer(2)]],
+    device uint8_t* scratch [[buffer(3)]],
+    constant GrottoWindowParams& p [[buffer(4)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    uint64_t two_J = 1ull << p.J;
+    uint64_t total = (two_J + 1ull) * uint64_t(p.n_elems);
+    if (uint64_t(gid) >= total) return;
+    uint i = uint(uint64_t(gid) / uint64_t(p.n_elems));
+    uint j = uint(uint64_t(gid) % uint64_t(p.n_elems));
+
+    uint up = p.nbits - p.J - p.j_depth;
+    uint64_t e = e_val[j] & u64_bitmask(p.nbits);
+    uint64_t e_lo = (p.j_depth > 0u) ? (e & u64_bitmask(p.j_depth)) : 0ull;
+    uint64_t e_hi = (p.j_depth > 0u) ? (e >> p.j_depth) : e;
+    uint off = uint(e_hi & (two_J - 1ull));
+    uint pos = off + i;
+    uint blk_idx = pos >> p.J;
+    uint m = pos & uint(two_J - 1ull);
+
+    uint64_t r_off = uint64_t(blk_idx) * 2ull * uint64_t(p.n_elems);
+    uint64_t r_lo = roots[r_off + j];
+    uint64_t s_lo = r_lo & ~3ull;
+    uint64_t s_hi = roots[r_off + p.n_elems + j];
+    uint64_t t = r_lo & 1ull;
+
+    uint32_t w[16];
+    for (uint lvl = 0; lvl < p.J; ++lvl) {
+        uint bit = (m >> (p.J - 1u - lvl)) & 1u;
+        chacha_fss_block(s_lo, s_hi, NONCE_PRG4, p.rounds, w);
+        uint64_t s_nr_lo = (bit ? pack_u64(w[4], w[5]) : pack_u64(w[0], w[1])) & ~3ull;
+        uint64_t s_nr_hi = (bit ? pack_u64(w[6], w[7]) : pack_u64(w[2], w[3]));
+        uint64_t t_nr = uint64_t((bit ? w[9] : w[8]) & 1u);
+
+        uint64_t cw_off = uint64_t(up + lvl) * 2ull * uint64_t(p.n_elems);
+        uint64_t cw_lo = cw_all[cw_off + j];
+        uint64_t cw_hi = cw_all[cw_off + p.n_elems + j];
+        uint64_t t_cw = (cw_lo >> bit) & 1ull;
+        uint64_t mask_t = 0ull - t;
+        s_lo = s_nr_lo ^ ((cw_lo & ~3ull) & mask_t);
+        s_hi = s_nr_hi ^ (cw_hi & mask_t);
+        t = t_nr ^ (t & t_cw);
+    }
+
+    uint8_t P = uint8_t(t & 1ull);
+    uint8_t B = P;
+    if (p.j_depth > 0u) {
+        uint64_t beta = 0ull;
+        for (uint k = 0; k < p.j_depth; ++k) {
+            uint64_t go_r = (e_lo >> (p.j_depth - 1u - k)) & 1ull;
+            chacha_fss_block(s_lo, s_hi, NONCE_PRG4, p.rounds, w);
+            uint64_t s_nr_lo = (go_r ? pack_u64(w[4], w[5]) : pack_u64(w[0], w[1])) & ~3ull;
+            uint64_t s_nr_hi = (go_r ? pack_u64(w[6], w[7]) : pack_u64(w[2], w[3]));
+            uint64_t t_nr = uint64_t((go_r ? w[9] : w[8]) & 1u);
+
+            uint64_t cw_off = uint64_t(up + p.J + k) * 2ull * uint64_t(p.n_elems);
+            uint64_t cw_lo = cw_all[cw_off + j];
+            uint64_t cw_hi = cw_all[cw_off + p.n_elems + j];
+            uint64_t t_cw = (cw_lo >> go_r) & 1ull;
+            uint64_t t_cw_r = (cw_lo >> 1ull) & 1ull;
+            uint64_t t_r = uint64_t(w[9] & 1u) ^ (t & t_cw_r);
+            beta ^= (1ull - go_r) & t_r;
+
+            uint64_t mask_t = 0ull - t;
+            s_lo = s_nr_lo ^ ((cw_lo & ~3ull) & mask_t);
+            s_hi = s_nr_hi ^ (cw_hi & mask_t);
+            t = t_nr ^ (t & t_cw);
+        }
+        B = uint8_t((beta ^ t) & 1ull);
+    }
+    scratch[gid] = uint8_t((P << 1) | B);
+}
+
+// Stage 2: Combine out[i] = B[i] ^ P[i + 1] ^ B[i + 1] for i in [0, 2^J).
+kernel void grotto_window_combine(
+    device const uint8_t* scratch [[buffer(0)]],
+    device uint8_t* out_u8 [[buffer(1)]],
+    device uint64_t* out_u64 [[buffer(2)]],
+    constant GrottoWindowParams& p [[buffer(3)]],
+    uint gid [[thread_position_in_grid]]
+) {
+    uint64_t two_J = 1ull << p.J;
+    uint64_t total = two_J * uint64_t(p.n_elems);
+    if (uint64_t(gid) >= total) return;
+    uint i = uint(uint64_t(gid) / uint64_t(p.n_elems));
+    uint j = uint(uint64_t(gid) % uint64_t(p.n_elems));
+
+    uint8_t s0 = scratch[uint64_t(i) * uint64_t(p.n_elems) + j];
+    uint8_t s1 = scratch[uint64_t(i + 1u) * uint64_t(p.n_elems) + j];
+    uint8_t val = ((s0 & 1u) ^ ((s1 >> 1) & 1u) ^ (s1 & 1u)) & 1u;
+    if (p.out_is_u8 != 0u) {
+        out_u8[gid] = val;
+    } else {
+        out_u64[gid] = uint64_t(val);
+    }
+}
+
 struct OneHotParams {
     uint n_elems;
     uint party_id;

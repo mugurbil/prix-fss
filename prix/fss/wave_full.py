@@ -27,11 +27,14 @@ from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _lane_select
+from prix.fss.primitives import _metal_chacha_grotto_window_parities_jax
 from prix.fss.primitives import _prg2
 from prix.fss.primitives import _smask
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
+from prix.fss.primitives import _use_metal_fss
+from prix.fss.primitives import metal_min_elems
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.wave import _bior_coeffs
@@ -233,6 +236,19 @@ def grotto_window_parities_jit(
     """
     if _use_aes_fss():
         return _grotto_window_parities_aes_jit(
+            e_val,
+            s_init,
+            cw_all,
+            int(party_id),
+            int(nbits),
+            int(J),
+            int(j_depth),
+        )
+    if (
+        _use_metal_fss()
+        and (1 << int(J)) * int(e_val.size) >= metal_min_elems()
+    ):
+        return _metal_chacha_grotto_window_parities_jax(
             e_val,
             s_init,
             cw_all,
