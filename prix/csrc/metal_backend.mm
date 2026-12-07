@@ -154,8 +154,19 @@ struct SplineParams {
     uint32_t rounds;
 };
 
+struct BfsStepParams {
+    uint32_t n_total;
+    uint32_t j_offset;
+    uint32_t n_chunk;
+    uint32_t cur_w;
+    uint32_t cw_level;
+    uint32_t rounds;
+};
+
 struct GrottoParams {
-    uint32_t n_elems;
+    uint32_t n_total;
+    uint32_t j_offset;
+    uint32_t n_chunk;
     uint32_t party_id;
     uint32_t J;
     uint32_t j_depth;
@@ -164,7 +175,9 @@ struct GrottoParams {
 };
 
 struct GrottoWindowParams {
-    uint32_t n_elems;
+    uint32_t n_total;
+    uint32_t j_offset;
+    uint32_t n_chunk;
     uint32_t party_id;
     uint32_t nbits;
     uint32_t J;
@@ -1431,46 +1444,91 @@ int prix_metal_chacha_grotto_parities(const uint64_t* x_J, const uint64_t* z_lo,
         MetalContext& c = ctx();
         std::lock_guard<std::mutex> lk(c.mu);
         if (!c.ok) return -4;
+        id<MTLComputePipelineState> pso_init = c.pipeline("grotto_parities_init");
+        id<MTLComputePipelineState> pso_bfs = c.pipeline("dpf_bfs_step_chacha");
         id<MTLComputePipelineState> pso_walk = c.pipeline("grotto_parities_walk");
         id<MTLComputePipelineState> pso_shift = c.pipeline("grotto_parities_shift");
-        if (!pso_walk || !pso_shift) return -5;
+        if (!pso_init || !pso_bfs || !pso_walk || !pso_shift) return -5;
+
+        constexpr size_t kBfsMaxBytes = size_t(64) << 20;
+        const size_t node_bytes_per_elem = two_J * 2 * sizeof(uint64_t);
+        size_t max_chunk = (node_bytes_per_elem > 0) ? (kBfsMaxBytes / node_bytes_per_elem) : n_elems;
+        if (max_chunk == 0) max_chunk = 1;
+        if (max_chunk > n_elems) max_chunk = n_elems;
+        const size_t bfs_bytes = two_J * 2 * max_chunk * sizeof(uint64_t);
+        const size_t scr_bytes = two_J * max_chunk * sizeof(uint8_t);
 
         id<MTLBuffer> bXJ = c.upload("gr_xj", x_J, n_u64_bytes);
         id<MTLBuffer> bZ = c.upload("gr_z", z_lo, n_u64_bytes);
         id<MTLBuffer> bS = c.upload("fss_s", s_init, s_bytes);
         BufferWiper wipe_s{bS, s_bytes};
         id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_bytes);
-        id<MTLBuffer> bScr = c.get_scratch("gr_scr", total * sizeof(uint8_t));
+        id<MTLBuffer> bBfsA = c.get_scratch("bfs_a", bfs_bytes);
+        id<MTLBuffer> bBfsB = c.get_scratch("bfs_b", bfs_bytes);
+        BufferWiper wipe_a{bBfsA, bfs_bytes}, wipe_b{bBfsB, bfs_bytes};
+        id<MTLBuffer> bScr = c.get_scratch("gr_scr", scr_bytes);
         id<MTLBuffer> bOut = c.get_scratch("gr_out", out_bytes);
-        if (!bXJ || !bZ || !bS || !bCW || !bScr || !bOut) return -3;
+        if (!bXJ || !bZ || !bS || !bCW || !bBfsA || !bBfsB || !bScr || !bOut) return -3;
 
-        GrottoParams gp{
-            uint32_t(n_elems), uint32_t(party_id), uint32_t(J), uint32_t(j_depth),
-            uint32_t(out_is_u8 ? 1 : 0), uint32_t(rounds),
-        };
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
-        {
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            if (!enc) return -6;
-            [enc setBuffer:bZ offset:0 atIndex:0];
-            [enc setBuffer:bS offset:0 atIndex:1];
-            [enc setBuffer:bCW offset:0 atIndex:2];
-            [enc setBuffer:bScr offset:0 atIndex:3];
-            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
-            dispatch_1d(enc, pso_walk, total);
-            [enc endEncoding];
-        }
-        {
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            if (!enc) return -6;
-            [enc setBuffer:bXJ offset:0 atIndex:0];
-            [enc setBuffer:bScr offset:0 atIndex:1];
-            [enc setBuffer:bOut offset:0 atIndex:2];
-            [enc setBuffer:bOut offset:0 atIndex:3];
-            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
-            dispatch_1d(enc, pso_shift, total);
-            [enc endEncoding];
+        for (size_t j0 = 0; j0 < n_elems; j0 += max_chunk) {
+            const size_t nc = (j0 + max_chunk <= n_elems) ? max_chunk : (n_elems - j0);
+            GrottoParams gp{
+                uint32_t(n_elems), uint32_t(j0), uint32_t(nc), uint32_t(party_id),
+                uint32_t(J), uint32_t(j_depth), uint32_t(out_is_u8 ? 1 : 0), uint32_t(rounds),
+            };
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:bS offset:0 atIndex:0];
+                [enc setBuffer:bBfsA offset:0 atIndex:1];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:2];
+                dispatch_1d(enc, pso_init, nc);
+                [enc endEncoding];
+            }
+            id<MTLBuffer> cur = bBfsA;
+            id<MTLBuffer> nxt = bBfsB;
+            for (int lvl = 0; lvl < J; ++lvl) {
+                const uint32_t cur_w = 1u << lvl;
+                BfsStepParams bp{
+                    uint32_t(n_elems), uint32_t(j0), uint32_t(nc),
+                    cur_w, uint32_t(lvl), uint32_t(rounds),
+                };
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:cur offset:0 atIndex:0];
+                [enc setBuffer:bCW offset:0 atIndex:1];
+                [enc setBuffer:nxt offset:0 atIndex:2];
+                [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+                dispatch_1d(enc, pso_bfs, size_t(cur_w) * nc);
+                [enc endEncoding];
+                id<MTLBuffer> tmp = cur;
+                cur = nxt;
+                nxt = tmp;
+            }
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:bZ offset:0 atIndex:0];
+                [enc setBuffer:cur offset:0 atIndex:1];
+                [enc setBuffer:bCW offset:0 atIndex:2];
+                [enc setBuffer:bScr offset:0 atIndex:3];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+                dispatch_1d(enc, pso_walk, two_J * nc);
+                [enc endEncoding];
+            }
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:bXJ offset:0 atIndex:0];
+                [enc setBuffer:bScr offset:0 atIndex:1];
+                [enc setBuffer:bOut offset:0 atIndex:2];
+                [enc setBuffer:bOut offset:0 atIndex:3];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+                dispatch_1d(enc, pso_shift, two_J * nc);
+                [enc endEncoding];
+            }
         }
         int rc = commit_and_wait(cmd);
         if (rc != 0) return rc;
@@ -1491,16 +1549,12 @@ int prix_metal_chacha_grotto_window_parities(const uint64_t* e_val, const uint64
     if (n_elems == 0) return 0;
     if (!e_val || !s_init || !cw_all || !out_buf) return -2;
     const size_t two_J = size_t(1) << J;
-    size_t total = 0, total_walk = 0, total_roots = 0;
-    size_t out_bytes = 0, e_bytes = 0, s_bytes = 0, cw_bytes = 0, roots_bytes = 0;
+    size_t total = 0, out_bytes = 0, e_bytes = 0, s_bytes = 0, cw_bytes = 0;
     if (!checked_mul(two_J, n_elems, total) ||
-        !checked_mul(two_J + 1, n_elems, total_walk) ||
-        !checked_mul(size_t(2), n_elems, total_roots) ||
-        !fits_u32(n_elems) || !fits_u32(total) || !fits_u32(total_walk) || !fits_u32(total_roots) ||
+        !fits_u32(n_elems) || !fits_u32(total) ||
         !checked_mul(total, out_is_u8 ? sizeof(uint8_t) : sizeof(uint64_t), out_bytes) ||
         !checked_mul(n_elems, sizeof(uint64_t), e_bytes) ||
         !checked_mul3(2, n_elems, sizeof(uint64_t), s_bytes) ||
-        !checked_mul3(4, n_elems, sizeof(uint64_t), roots_bytes) ||
         !checked_mul4(size_t(nbits), 2, n_elems, sizeof(uint64_t), cw_bytes)) {
         return -3;
     }
@@ -1511,57 +1565,92 @@ int prix_metal_chacha_grotto_window_parities(const uint64_t* e_val, const uint64
         std::lock_guard<std::mutex> lk(c.mu);
         if (!c.ok) return -4;
         id<MTLComputePipelineState> pso_roots = c.pipeline("grotto_window_roots");
+        id<MTLComputePipelineState> pso_bfs = c.pipeline("dpf_bfs_step_chacha");
         id<MTLComputePipelineState> pso_walk = c.pipeline("grotto_window_walk");
         id<MTLComputePipelineState> pso_comb = c.pipeline("grotto_window_combine");
-        if (!pso_roots || !pso_walk || !pso_comb) return -5;
+        if (!pso_roots || !pso_bfs || !pso_walk || !pso_comb) return -5;
+
+        constexpr size_t kBfsMaxBytes = size_t(64) << 20;
+        const size_t node_bytes_per_elem = 2 * two_J * 2 * sizeof(uint64_t);
+        size_t max_chunk = (node_bytes_per_elem > 0) ? (kBfsMaxBytes / node_bytes_per_elem) : n_elems;
+        if (max_chunk == 0) max_chunk = 1;
+        if (max_chunk > n_elems) max_chunk = n_elems;
+        const size_t bfs_bytes = 2 * two_J * 2 * max_chunk * sizeof(uint64_t);
+        const size_t scr_bytes = (two_J + 1) * max_chunk * sizeof(uint8_t);
+        const int up = nbits - J - j_depth;
 
         id<MTLBuffer> bE = c.upload("gw_e", e_val, e_bytes);
         id<MTLBuffer> bS = c.upload("fss_s", s_init, s_bytes);
         BufferWiper wipe_s{bS, s_bytes};
         id<MTLBuffer> bCW = c.upload("fss_cw", cw_all, cw_bytes);
-        id<MTLBuffer> bRoots = c.get_scratch("gw_roots", roots_bytes);
-        BufferWiper wipe_roots{bRoots, roots_bytes};
-        id<MTLBuffer> bScr = c.get_scratch("gr_scr", total_walk * sizeof(uint8_t));
+        id<MTLBuffer> bBfsA = c.get_scratch("bfs_a", bfs_bytes);
+        id<MTLBuffer> bBfsB = c.get_scratch("bfs_b", bfs_bytes);
+        BufferWiper wipe_a{bBfsA, bfs_bytes}, wipe_b{bBfsB, bfs_bytes};
+        id<MTLBuffer> bScr = c.get_scratch("gr_scr", scr_bytes);
         id<MTLBuffer> bOut = c.get_scratch("gr_out", out_bytes);
-        if (!bE || !bS || !bCW || !bRoots || !bScr || !bOut) return -3;
+        if (!bE || !bS || !bCW || !bBfsA || !bBfsB || !bScr || !bOut) return -3;
 
-        GrottoWindowParams gp{
-            uint32_t(n_elems), uint32_t(party_id), uint32_t(nbits), uint32_t(J),
-            uint32_t(j_depth), uint32_t(out_is_u8 ? 1 : 0), uint32_t(rounds),
-        };
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
-        {
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            if (!enc) return -6;
-            [enc setBuffer:bE offset:0 atIndex:0];
-            [enc setBuffer:bS offset:0 atIndex:1];
-            [enc setBuffer:bCW offset:0 atIndex:2];
-            [enc setBuffer:bRoots offset:0 atIndex:3];
-            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
-            dispatch_1d(enc, pso_roots, total_roots);
-            [enc endEncoding];
-        }
-        {
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            if (!enc) return -6;
-            [enc setBuffer:bE offset:0 atIndex:0];
-            [enc setBuffer:bRoots offset:0 atIndex:1];
-            [enc setBuffer:bCW offset:0 atIndex:2];
-            [enc setBuffer:bScr offset:0 atIndex:3];
-            [enc setBytes:&gp length:sizeof(gp) atIndex:4];
-            dispatch_1d(enc, pso_walk, total_walk);
-            [enc endEncoding];
-        }
-        {
-            id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
-            if (!enc) return -6;
-            [enc setBuffer:bScr offset:0 atIndex:0];
-            [enc setBuffer:bOut offset:0 atIndex:1];
-            [enc setBuffer:bOut offset:0 atIndex:2];
-            [enc setBytes:&gp length:sizeof(gp) atIndex:3];
-            dispatch_1d(enc, pso_comb, total);
-            [enc endEncoding];
+        for (size_t j0 = 0; j0 < n_elems; j0 += max_chunk) {
+            const size_t nc = (j0 + max_chunk <= n_elems) ? max_chunk : (n_elems - j0);
+            GrottoWindowParams gp{
+                uint32_t(n_elems), uint32_t(j0), uint32_t(nc), uint32_t(party_id),
+                uint32_t(nbits), uint32_t(J), uint32_t(j_depth),
+                uint32_t(out_is_u8 ? 1 : 0), uint32_t(rounds),
+            };
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:bE offset:0 atIndex:0];
+                [enc setBuffer:bS offset:0 atIndex:1];
+                [enc setBuffer:bCW offset:0 atIndex:2];
+                [enc setBuffer:bBfsA offset:0 atIndex:3];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+                dispatch_1d(enc, pso_roots, 2 * nc);
+                [enc endEncoding];
+            }
+            id<MTLBuffer> cur = bBfsA;
+            id<MTLBuffer> nxt = bBfsB;
+            for (int lvl = 0; lvl < J; ++lvl) {
+                const uint32_t cur_w = 2u << lvl;
+                BfsStepParams bp{
+                    uint32_t(n_elems), uint32_t(j0), uint32_t(nc),
+                    cur_w, uint32_t(up + lvl), uint32_t(rounds),
+                };
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:cur offset:0 atIndex:0];
+                [enc setBuffer:bCW offset:0 atIndex:1];
+                [enc setBuffer:nxt offset:0 atIndex:2];
+                [enc setBytes:&bp length:sizeof(bp) atIndex:3];
+                dispatch_1d(enc, pso_bfs, size_t(cur_w) * nc);
+                [enc endEncoding];
+                id<MTLBuffer> tmp = cur;
+                cur = nxt;
+                nxt = tmp;
+            }
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:bE offset:0 atIndex:0];
+                [enc setBuffer:cur offset:0 atIndex:1];
+                [enc setBuffer:bCW offset:0 atIndex:2];
+                [enc setBuffer:bScr offset:0 atIndex:3];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:4];
+                dispatch_1d(enc, pso_walk, (two_J + 1) * nc);
+                [enc endEncoding];
+            }
+            {
+                id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+                if (!enc) return -6;
+                [enc setBuffer:bScr offset:0 atIndex:0];
+                [enc setBuffer:bOut offset:0 atIndex:1];
+                [enc setBuffer:bOut offset:0 atIndex:2];
+                [enc setBytes:&gp length:sizeof(gp) atIndex:3];
+                dispatch_1d(enc, pso_comb, two_J * nc);
+                [enc endEncoding];
+            }
         }
         int rc = commit_and_wait(cmd);
         if (rc != 0) return rc;

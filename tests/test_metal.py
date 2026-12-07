@@ -151,15 +151,23 @@ class TestMetalPlacementAndConfig(unittest.TestCase):
     def test_prg_auto_resolution_for_metal_session(self):
         from prix.fss import resolve_fss_prg_tag
 
+        expected = "aes128-ni" if csrc_loader.aes_available() else "chacha12"
         try:
             rand.set_session_device("metal")
             self.assertFalse(rand._backend_is_cpu())
+            self.assertTrue(rand._host_aes_preferred())
             self.assertTrue(metal_loader.metal_session_requested())
             self.assertEqual(
-                rand.resolve_prng_tag("auto", agreed=False), "chacha12"
+                rand.resolve_prng_tag("auto", agreed=False), expected
             )
             self.assertEqual(
-                resolve_fss_prg_tag("auto", agreed=False), "chacha12"
+                resolve_fss_prg_tag("auto", agreed=False), expected
+            )
+            self.assertEqual(
+                rand.resolve_prng_tag("chacha12", agreed=False), "chacha12"
+            )
+            self.assertEqual(
+                resolve_fss_prg_tag("chacha12", agreed=False), "chacha12"
             )
             if csrc_loader.aes_available():
                 self.assertEqual(
@@ -702,14 +710,27 @@ class TestMetalEndToEndMpc(unittest.TestCase):
                 mode="spline",
                 device=["metal", "cpu"],
             )
-        self.assertEqual(prng_m, "chacha12")
-        self.assertEqual(fss_m, "chacha12")
-        self.assertEqual(prng_x, "chacha12")
-        self.assertEqual(fss_x, "chacha12")
+            with cfg.temp_override(
+                {"mpc.prng": "chacha12", "mpc.fss_prg": "chacha12"}
+            ):
+                y_cc, prng_c, fss_c, r_cc, b_cc = prix.run(
+                    _mpc_basic_ops,
+                    world_size=2,
+                    device=["metal", "cpu"],
+                )
+        expected = "aes128-ni" if csrc_loader.aes_available() else "chacha12"
+        self.assertEqual(prng_m, expected)
+        self.assertEqual(fss_m, expected)
+        self.assertEqual(prng_x, expected)
+        self.assertEqual(fss_x, expected)
+        self.assertEqual(prng_c, "chacha12")
+        self.assertEqual(fss_c, "chacha12")
         self.assertEqual((r_mtl, b_mtl), (r_cpu, b_cpu))
         self.assertEqual((r_mix, b_mix), (r_cpu, b_cpu))
+        self.assertEqual((r_cc, b_cc), (r_cpu, b_cpu))
         np.testing.assert_allclose(y_mtl, y_cpu, atol=1e-3)
         np.testing.assert_allclose(y_mix, y_cpu, atol=1e-3)
+        np.testing.assert_allclose(y_cc, y_cpu, atol=1e-3)
 
     def test_modes_on_metal_online_and_simulated(self):
         with mock.patch.dict(

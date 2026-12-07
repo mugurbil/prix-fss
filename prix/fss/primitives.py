@@ -91,7 +91,7 @@ def resolve_fss_prg_tag(raw=None, agreed: bool = True) -> str:
     if name == "auto":
         if agreed and _rnd._AGREED.get("fss_prg"):
             return _rnd._AGREED["fss_prg"]
-        if _rnd._backend_is_cpu() and csrc_loader.aes_available():
+        if _rnd._host_aes_preferred() and csrc_loader.aes_available():
             return "aes128-ni"
         return f"chacha{_cfg_chacha_rounds()}"
     if name == "chacha":

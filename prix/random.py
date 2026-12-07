@@ -189,6 +189,18 @@ def _backend_is_cpu():
     return _BACKEND_IS_CPU[0]
 
 
+def _host_aes_preferred():
+    """Returns True when host hardware AES is preferred for 'auto' PRGs.
+
+    True for CPU sessions and Apple Silicon Metal sessions (where JAX keeps
+    64-bit shares in unified host memory right next to ARMv8 Crypto hardware
+    AES while offloading ring matmuls/convs to the Metal GPU). Explicit
+    `chacha12` or mixed sessions with CUDA/ROCm/TPU peers still negotiate
+    `chacha12` and dispatch FSS/PRNG kernels on Metal.
+    """
+    return _backend_is_cpu() or metal_session_requested()
+
+
 def normalize_prng_name(raw):
     """Normalizes a `cfg.mpc.prng` value to its canonical PRG tag."""
     name = str(raw if raw is not None else "auto").strip().lower()
@@ -214,7 +226,7 @@ def resolve_prng_tag(raw=None, agreed=True):
             return agreed_tag
         return (
             "aes128-ni"
-            if (_backend_is_cpu() and aes_available())
+            if (_host_aes_preferred() and aes_available())
             else "chacha12"
         )
     if name == "aes128-ni" and not aes_available():

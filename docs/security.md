@@ -28,7 +28,7 @@
   | `aes128-ni` | Stream: AES-128 in counter mode. FSS: fixed-key AES-128 in Matyas-Meyer-Oseas mode, $\mathrm{AES}_K(x) \oplus x$ (a correlation-robust hash; not Davies-Meyer). x86-64 AES-NI + AVX-512 VAES and ARM64 NEON Crypto kernels (`csrc/aes_prng.c`), parallelized with OpenMP on Linux/x86 and ephemeral `pthreads` on macOS Apple Silicon (`PRIX_AES_THREADS`, default `min(8, cores)`); in-`jit` draws call the same C kernel, so host and device streams agree. |
   | `chacha12` (FSS also `chacha20`; `fss_prg_rounds`) | ChaCha with 128-bit keys; bit-identical NumPy, XLA, and Apple Silicon Metal (`csrc/metal_kernels.metal`) versions. |
   | `siphash24` | SipHash-2-4 as a counter-mode PRF with the full 128-bit key (stream PRG only). |
-  | `auto` (default) | `aes128-ni` when the session computes on CPU (the `prix.init(device=...)` platform, else JAX's default backend) and AES-NI is available, otherwise ChaCha12 (e.g. on GPU/TPU/Metal). |
+  | `auto` (default) | `aes128-ni` when the session computes on CPU or unified-memory Apple Silicon Metal and hardware AES is available, otherwise ChaCha12 (e.g. on CUDA/ROCm/TPU, or when negotiated with a CUDA/ROCm/TPU peer). |
 
 - Only these tags are accepted. `prix.init`, `prix.set_mode`, the dealer server and `prix.dealer.generate` reject any other name, and a tag agreed with peers must be on the same allowlist.
 - An **explicit** AES request without AES-NI raises; there is no silent fallback.
