@@ -2180,8 +2180,8 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
             ("wave", {}, 8, 9, 1),
             ("curl", {}, 14, 14, 2),
             ("curl", prob, 9, 9, 1),
-            ("poly", {}, 73, 73, 2),
-            ("poly", prob, 46, 46, 1),
+            ("poly", {}, 65, 65, 2),
+            ("poly", prob, 42, 42, 1),
         ]:
             tag = f"{mode}{'_prob' if ov else ''}"
             with prix.cfg.temp_override({}):

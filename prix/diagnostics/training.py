@@ -160,7 +160,7 @@ class TrainingCostEstimate:
                 lines.append("| " + " | ".join(r) + " |")
             return "\n".join(lines)
         widths = [
-            max(len(headers[i]), *(len(r[i]) for r in rows))
+            max([len(headers[i]), *(len(r[i]) for r in rows)])
             for i in range(len(headers))
         ]
 
@@ -324,7 +324,7 @@ class MultiModeTrainingCostReport:
                 lines.append("| " + " | ".join(r) + " |")
             return "\n".join(lines)
         widths = [
-            max(len(headers[i]), *(len(r[i]) for r in rows))
+            max([len(headers[i]), *(len(r[i]) for r in rows)])
             for i in range(len(headers))
         ]
 
@@ -338,10 +338,15 @@ class MultiModeTrainingCostReport:
 
     def to_dict(self) -> dict:
         """Serialize to JSON-safe dict."""
+        hw_val = (
+            self.hardware.to_dict()
+            if isinstance(self.hardware, HardwareProfile)
+            else self.hardware
+        )
         return {
             "world_size": self.world_size,
             "network": self.network,
-            "hardware": self.hardware,
+            "hardware": hw_val,
             "modes": {m: e.to_dict() for m, e in self.estimates.items()},
         }
 
@@ -375,6 +380,13 @@ def _run_single_training_symbolic(
     old_comm_get = comm.get
     old_comm_init = comm.is_initialized
     old_sym_dealer = getattr(_dealer._SYMBOLIC_DEALER_TLS, "instance", None)
+    prev_sym = getattr(_SYM_TLS, "active", False)
+    saved_wreg = (
+        dict(_dealer.base._WREG.reg)
+        if hasattr(_dealer.base._WREG, "reg")
+        else None
+    )
+    saved_preproc = dict(_dealer.base._PREPROC_STATS)
 
     try:
         if mode is not None:
@@ -393,7 +405,8 @@ def _run_single_training_symbolic(
         _reset_compute_stats()
         _SYM_TLS.active = True
 
-        sym_model = _symbolic_copy_module(model, src=0)
+        w_src = 1 if cfg.mpc.get("he_linear", False) else 0
+        sym_model = _symbolic_copy_module(model, src=w_src)
         # Preserve frozen vs trainable flags if requested (e.g., LoRA).
         orig_req = {}
         for path, mod in model.named_modules():
@@ -513,11 +526,15 @@ def _run_single_training_symbolic(
             elem_ops=comp["elem_ops"],
         )
     finally:
-        _SYM_TLS.active = False
+        _SYM_TLS.active = prev_sym
         comm.get = old_comm_get
         comm.is_initialized = old_comm_init
         _dealer._SYMBOLIC_DEALER_TLS.instance = old_sym_dealer
-        reset_weight_registry()
+        if saved_wreg is None:
+            reset_weight_registry()
+        else:
+            _dealer.base._WREG.reg = saved_wreg
+        _dealer.base._PREPROC_STATS.update(saved_preproc)
         cfg.set_config(saved_cfg)
 
 

@@ -39,9 +39,6 @@ import dataclasses
 import time
 
 import jax
-import numpy as np
-
-_BACKENDS = ("cpu", "gpu", "tpu")
 
 
 @dataclasses.dataclass
@@ -87,39 +84,24 @@ class _Profile:
 
     def gather(self):
         """Collect every party's PartyProfile (call on all parties)."""
-        import prix
         from prix import communicator as comm
 
         r = self.result
-        mine = np.array(
-            [
-                r.total_ms,
-                r.comm_ms,
-                r.preproc_ms,
-                r.rounds,
-                r.mbytes,
-                _BACKENDS.index(r.backend),
-                r.preproc_mbytes,
-            ],
-            dtype=np.float64,
+        c = comm.get()
+        mine = (
+            int(r.rank),
+            str(r.backend),
+            float(r.total_ms),
+            float(r.comm_ms),
+            float(r.preproc_ms),
+            int(r.rounds),
+            float(r.mbytes),
+            float(r.preproc_mbytes),
         )
         out = []
-        for src in range(comm.get().get_world_size()):
-            v = np.asarray(
-                prix.array(mine, src=src).reconstruct(), dtype=np.float64
-            )
-            out.append(
-                PartyProfile(
-                    src,
-                    _BACKENDS[int(round(v[5]))],
-                    float(v[0]),
-                    float(v[1]),
-                    float(v[2]),
-                    int(round(v[3])),
-                    float(v[4]),
-                    float(v[6]),
-                )
-            )
+        for src in range(c.get_world_size()):
+            row = c.broadcast_obj(mine if c.get_rank() == src else None, src)
+            out.append(PartyProfile(*row))
         return out
 
 

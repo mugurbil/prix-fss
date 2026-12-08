@@ -14,6 +14,7 @@ import json
 import time
 
 import prix.communicator as comm
+from prix.config import cfg
 from prix.dealer.base import _PREPROC_STATS
 from prix.dealer.base import pop_interceptor
 from prix.dealer.base import push_interceptor
@@ -264,7 +265,7 @@ class CostBreakdown:
                 lines.append("| " + " | ".join(r) + " |")
             return "\n".join(lines)
         widths = [
-            max(len(headers[i]), *(len(r[i]) for r in str_rows))
+            max([len(headers[i]), *(len(r[i]) for r in str_rows)])
             for i in range(len(headers))
         ]
 
@@ -535,7 +536,7 @@ class _BreakdownHandle:
 
 
 @contextlib.contextmanager
-def breakdown(root=None, *, sync=False, comm_override=None):
+def breakdown(root=None, *, sync=False, comm_override=None, mode=None):
     """Attribute MPC rounds, bytes, preprocessing keys, and time per module/op.
 
     Usage inside a party function:
@@ -582,4 +583,5 @@ def breakdown(root=None, *, sync=False, comm_override=None):
         if c is not None:
             c.set_verbosity(old_v)
         ws = c.get_world_size() if c is not None else None
-        handle.result = CostBreakdown(rec.root, world_size=ws)
+        eff_mode = mode if mode is not None else cfg.current_mode
+        handle.result = CostBreakdown(rec.root, mode=eff_mode, world_size=ws)

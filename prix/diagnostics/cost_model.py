@@ -613,7 +613,6 @@ class _SymbolicComm(Communicator):
         self.dealer_initialized = False
         self.dealer_offset = 0
         self.dealer_group = []
-        self.dealer_comm_group = []
         self._seq_id = 0
         self.reset_communication_stats()
 
@@ -1538,7 +1537,7 @@ class MultiModeCostReport:
                 lines.append("| " + " | ".join(r) + " |")
             return "\n".join(lines)
         widths = [
-            max(len(headers[i]), *(len(r[i]) for r in rows))
+            max([len(headers[i]), *(len(r[i]) for r in rows)])
             for i in range(len(headers))
         ]
 
@@ -1586,11 +1585,23 @@ class MultiModeCostReport:
                 f"{_fmt_bytes(est.preproc_bytes_l128)}"
             )
             if has_net:
-                row += f" & {est.est_comm_ms:.2f}"
+                row += (
+                    f" & {est.est_comm_ms:.2f}"
+                    if est.est_comm_ms is not None
+                    else " & --"
+                )
             if has_hw:
-                row += f" & {est.est_compute_ms:.2f}"
+                row += (
+                    f" & {est.est_compute_ms:.2f}"
+                    if est.est_compute_ms is not None
+                    else " & --"
+                )
             if has_net and has_hw:
-                row += f" & {est.est_total_ms:.2f}"
+                row += (
+                    f" & {est.est_total_ms:.2f}"
+                    if est.est_total_ms is not None
+                    else " & --"
+                )
             lines.append(row + r" \\")
         lines.extend([r"\bottomrule", r"\end{tabular}"])
         if caption:
@@ -1679,6 +1690,12 @@ def _run_single_symbolic(
     old_comm_init = comm.is_initialized
     old_sym_dealer = getattr(_dealer._SYMBOLIC_DEALER_TLS, "instance", None)
     prev_sym = getattr(_SYM_TLS, "active", False)
+    saved_wreg = (
+        dict(_dealer.base._WREG.reg)
+        if hasattr(_dealer.base._WREG, "reg")
+        else None
+    )
+    saved_preproc = dict(_dealer.base._PREPROC_STATS)
 
     try:
         if mode is not None:
@@ -1778,7 +1795,11 @@ def _run_single_symbolic(
         comm.get = old_comm_get
         comm.is_initialized = old_comm_init
         _dealer._SYMBOLIC_DEALER_TLS.instance = old_sym_dealer
-        reset_weight_registry()
+        if saved_wreg is None:
+            reset_weight_registry()
+        else:
+            _dealer.base._WREG.reg = saved_wreg
+        _dealer.base._PREPROC_STATS.update(saved_preproc)
         cfg.set_config(saved_cfg)
 
 

@@ -33,6 +33,7 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
+from prix.runtime.tls import PartyLocal
 
 
 class SecurityError(RuntimeError, ValueError):
@@ -130,12 +131,12 @@ class TranscriptAuditor:
         return my_digest
 
 
-_ACTIVE_AUDITOR = None
+_ACTIVE_AUDITOR_TLS = PartyLocal()
 
 
 def get_active_auditor() -> TranscriptAuditor:
     """Return the currently active TranscriptAuditor, or None."""
-    return _ACTIVE_AUDITOR
+    return getattr(_ACTIVE_AUDITOR_TLS, "auditor", None)
 
 
 @contextlib.contextmanager
@@ -145,10 +146,9 @@ def malicious_audit(verify_on_exit: bool = True):
     Checks on exit that every party saw the same openings. A debugging /
     consistency aid only, not malicious security.
     """
-    global _ACTIVE_AUDITOR
-    prev = _ACTIVE_AUDITOR
+    prev = getattr(_ACTIVE_AUDITOR_TLS, "auditor", None)
     auditor = TranscriptAuditor()
-    _ACTIVE_AUDITOR = auditor
+    _ACTIVE_AUDITOR_TLS.auditor = auditor
     c = comm.get()
     orig_all_reduce = c.all_reduce
 
@@ -163,6 +163,10 @@ def malicious_audit(verify_on_exit: bool = True):
             def _audited_wait():
                 val = orig_wait()
                 auditor.record(val, tag=tag, seq=seq)
+                try:
+                    auditor._pending_handles.remove(res)
+                except ValueError:
+                    pass
                 return val
 
             res._wait_fn = _audited_wait
@@ -178,7 +182,7 @@ def malicious_audit(verify_on_exit: bool = True):
             auditor.verify()
     finally:
         c.all_reduce = orig_all_reduce
-        _ACTIVE_AUDITOR = prev
+        _ACTIVE_AUDITOR_TLS.auditor = prev
 
 
 def verify_beaver_sacrifice(a, b, c, f, g, h, op: str = "mul", *args, **kwargs):

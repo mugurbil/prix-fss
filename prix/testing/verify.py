@@ -172,8 +172,8 @@ class VerificationReport:
             for r in rows:
                 lines.append("| " + " | ".join(r) + " |")
             return "\n".join(lines)
-        w0 = max(len(headers[0]), *(len(r[0]) for r in rows))
-        w1 = max(len(headers[1]), *(len(r[1]) for r in rows))
+        w0 = max([len(headers[0]), *(len(r[0]) for r in rows)])
+        w1 = max([len(headers[1]), *(len(r[1]) for r in rows)])
         lines = [
             f"Verification: {self.target} [{status}]",
             f"{headers[0]:<{w0}}  {headers[1]:<{w1}}  {headers[2]}",
@@ -276,17 +276,34 @@ def _check_view_independence(
                 wire_vals = []
                 orig_ar = c.all_reduce
 
+                def _record_opened(val):
+                    if isinstance(val, (list, tuple)):
+                        for item in val:
+                            _record_opened(item)
+                        return
+                    try:
+                        wire_vals.append(
+                            np.asarray(val, dtype=np.int64).ravel()
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+
                 def _spy_ar(arr, op="sum", batched=False, async_op=False):
                     res = orig_ar(
                         arr, op=op, batched=batched, async_op=async_op
                     )
-                    if rank == 0 and not async_op:
-                        try:
-                            wire_vals.append(
-                                np.asarray(res, dtype=np.int64).ravel()
-                            )
-                        except Exception:  # noqa: BLE001
-                            pass
+                    if rank == 0:
+                        if async_op and isinstance(res, comm.AsyncCommHandle):
+                            orig_wait = res._wait_fn
+
+                            def _wrapped_wait():
+                                val = orig_wait()
+                                _record_opened(val)
+                                return val
+
+                            res._wait_fn = _wrapped_wait
+                        else:
+                            _record_opened(res)
                     return res
 
                 c.all_reduce = _spy_ar
@@ -578,8 +595,7 @@ def _run_dealer_and_symbolic_checks(
             )
 
         est = estimate_cost(
-            lambda x: op_fn(x),
-            meta_array(x_np.shape),
+            lambda: op_fn(meta_array(x_np.shape)),
             mode=mode,
             overrides=overrides,
             world_size=world_size,
@@ -1015,10 +1031,17 @@ def verify_truncation(
         )
         y_arr = _op(x_arr)
         y_raw = np.asarray(y_arr.reconstruct(), dtype=np.int64)
-        # Also test batch_trunc on two tensors.
-        b1, b2 = prix.batch_trunc([(x_arr[:8], m), (x_arr[8:16], m)])
-        b1_v = np.asarray(b1.reconstruct(), dtype=np.int64)
-        b2_v = np.asarray(b2.reconstruct(), dtype=np.int64)
+        # Also test batch_trunc on two non-empty slices when possible.
+        mid = len(scaled_ints) // 2
+        if mid >= 1:
+            end = min(len(scaled_ints), 2 * mid)
+            b1, b2 = prix.batch_trunc([(x_arr[:mid], m), (x_arr[mid:end], m)])
+            b1_v = np.asarray(b1.reconstruct(), dtype=np.int64)
+            b2_v = np.asarray(b2.reconstruct(), dtype=np.int64)
+        else:
+            (b1,) = prix.batch_trunc([(x_arr, m)])
+            b1_v = np.asarray(b1.reconstruct(), dtype=np.int64)
+            b2_v = None
         if comm.get().get_rank() == 0:
             return y_raw, b1_v, b2_v
         return None
@@ -1031,10 +1054,17 @@ def verify_truncation(
         seed=seed,
     )
     ulp_err = float(np.max(np.abs(y_raw.astype(np.float64) - expected_q)))
-    b_err = max(
-        float(np.max(np.abs(b1_v.astype(np.float64) - expected_q[:8]))),
-        float(np.max(np.abs(b2_v.astype(np.float64) - expected_q[8:16]))),
-    )
+    mid = len(scaled_ints) // 2
+    if b2_v is not None:
+        end = min(len(scaled_ints), 2 * mid)
+        b_err = max(
+            float(np.max(np.abs(b1_v.astype(np.float64) - expected_q[:mid]))),
+            float(
+                np.max(np.abs(b2_v.astype(np.float64) - expected_q[mid:end]))
+            ),
+        )
+    else:
+        b_err = float(np.max(np.abs(b1_v.astype(np.float64) - expected_q)))
     acc_ok = ulp_err <= float(max_ulp_err) and b_err <= float(max_ulp_err)
     checks.append(
         VerificationCheck(

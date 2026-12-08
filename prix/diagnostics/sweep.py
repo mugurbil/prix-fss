@@ -577,11 +577,22 @@ def sweep(
             if real_time_pareto_only
             else report.points
         )
-        run_net = (
-            (float(network[0]) / 2.0, float(network[1]))
-            if isinstance(network, (tuple, list)) and len(network) == 2
-            else (network if network in ("lan", "wan") else None)
-        )
+        if isinstance(network, (tuple, list)) and len(network) == 2:
+            run_net = (float(network[0]) / 2.0, float(network[1]))
+        elif isinstance(network, dict):
+            lat = network.get("latency_ms")
+            if lat is None and "rtt_ms" in network:
+                lat = float(network["rtt_ms"]) / 2.0
+            bw = network.get("bandwidth_mbps")
+            run_net = (
+                (float(lat or 0.0), float(bw))
+                if bw is not None
+                else (float(lat or 0.0), float("inf"))
+            )
+        elif network in ("lan", "wan"):
+            run_net = network
+        else:
+            run_net = None
         for pt in targets:
             with prix.override_mode(pt.mode, overrides=pt.overrides or None):
                 res = prix.run(
