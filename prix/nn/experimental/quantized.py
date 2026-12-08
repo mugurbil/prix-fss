@@ -161,18 +161,35 @@ class Int8Linear(Module):
 
     def make_private(self, mode=True, src=0):
         """Secret-shares (or opens) parameters, buffers, and int8 weights."""
-        out = super().make_private(mode=mode, src=src)
         if not mode:
+            out = super().make_private(mode=False, src=src)
             if isinstance(getattr(self, "w_scale", None), prix.Array):
-                plain_scale = self.w_scale.get_plain_text().astype(jnp.float32)
+                plain_scale = jnp.asarray(
+                    self.w_scale.reconstruct(), dtype=jnp.float32
+                )
                 object.__setattr__(self, "w_scale", plain_scale)
             return out
-        if self.private_weights and isinstance(
-            getattr(self, "weight_q", None), prix.Array
+        was_private = bool(self.private)
+        saved_wq = None
+        if (
+            self.private_weights
+            and not was_private
+            and "weight_q" in self._parameters
+            and not isinstance(self._parameters["weight_q"], prix.Array)
         ):
-            # Re-encode `weight_q` at precision=0 (exact integer shares in
-            # [-127, 127]) and secret-share per-channel scales so they are
-            # neither leaked in plaintext nor divergent across parties.
+            # Avoid secret-sharing float32 weight_q in super() only to
+            # overwrite it with precision=0 int8 shares below.
+            saved_wq = self._parameters.pop("weight_q")
+        try:
+            out = super().make_private(mode=True, src=src)
+        except Exception:
+            if saved_wq is not None:
+                self._parameters["weight_q"] = saved_wq
+            raise
+        if self.private_weights and (
+            saved_wq is not None
+            or not isinstance(self._parameters.get("weight_q"), prix.Array)
+        ):
             enc_q = prix.array(
                 self.w_int8.astype(jnp.int64), src=src, precision=0
             )
@@ -181,7 +198,7 @@ class Int8Linear(Module):
             prix.dealer.register_weight(enc_q)
             if prix.comm.get().get_rank() == src:
                 enc_q._plain_encoded = self.w_int8.astype(DATATYPE)
-            self.set_parameter("weight_q", enc_q)
+            self.register_parameter("weight_q", enc_q)
             if not isinstance(self.w_scale, prix.Array):
                 enc_scale = prix.array(self.w_scale, src=src)
                 object.__setattr__(self, "w_scale", enc_scale)
@@ -197,8 +214,15 @@ class Int8Linear(Module):
                 )  # precision remains `x.precision` since `w_t.precision == 0`
                 out = prod_int * self.w_scale
             else:
-                w_i8_t = jnp.swapaxes(self.w_int8, -1, -2)
-                raw_share = _int8_x_int64_matmul_jit(x.share, w_i8_t)
+                from prix.diagnostics.cost_model import _MetaShare
+
+                if isinstance(x.share, _MetaShare):
+                    raw_share = _MetaShare(
+                        x.shape[:-1] + (self.out_features,), x.share.dtype
+                    )
+                else:
+                    w_i8_t = jnp.swapaxes(self.w_int8, -1, -2)
+                    raw_share = _int8_x_int64_matmul_jit(x.share, w_i8_t)
                 prod_int = prix.Array.from_shares(
                     raw_share, precision=x.precision, device=x.device
                 )
@@ -207,6 +231,13 @@ class Int8Linear(Module):
                 out = out + self.bias
             return out
 
+        if isinstance(self.w_scale, prix.Array) or isinstance(
+            getattr(self, "weight_q", None), prix.Array
+        ):
+            raise TypeError(
+                "Cannot pass plaintext input to an Int8Linear with private "
+                "weights; secret-share the input or call make_public()"
+            )
         w_dequant_t = jnp.swapaxes(
             self.w_int8.astype(jnp.float32) * self.w_scale[:, None], -1, -2
         )

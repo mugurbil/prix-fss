@@ -278,13 +278,16 @@ def hf_layer_weights(sd, c: MoEConfig, prefix=""):
                 for e in range(E)
             ]
         )
-    w["mlp.shared_gate.weight"] = get_tensor(
-        "mlp.shared_experts.gate_proj.weight"
-    )
-    w["mlp.shared_up.weight"] = get_tensor("mlp.shared_experts.up_proj.weight")
-    w["mlp.shared_down.weight"] = get_tensor(
-        "mlp.shared_experts.down_proj.weight"
-    )
+    if c.n_shared:
+        w["mlp.shared_gate.weight"] = get_tensor(
+            "mlp.shared_experts.gate_proj.weight"
+        )
+        w["mlp.shared_up.weight"] = get_tensor(
+            "mlp.shared_experts.up_proj.weight"
+        )
+        w["mlp.shared_down.weight"] = get_tensor(
+            "mlp.shared_experts.down_proj.weight"
+        )
     return w
 
 

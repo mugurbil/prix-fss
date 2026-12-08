@@ -109,8 +109,8 @@ def _mul(a, b):
 
 def _sub(a, b):
     if _private(a):
-        return a - b
-    return (-b) + a
+        return a - (_public_value(b) if not _private(b) else b)
+    return (-b) + _public_value(a)
 
 
 def _div(a, b):

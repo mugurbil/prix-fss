@@ -33,7 +33,6 @@ import jax.numpy as jnp
 import prix
 from prix.nn.attention import MultiheadAttention
 from prix.nn.attention import causal_mask_value
-from prix.nn.base import Module as Module
 from prix.nn.linear import coalesced_linear
 
 
@@ -69,6 +68,12 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
         (lo, min(lo + block_size, t_k)) for lo in range(0, t_k, block_size)
     ]
 
+    def _exp_nonpos(z):
+        if _is_private(z):
+            with prix.cfg.temp_override({"functions.exp.all_neg": True}):
+                return z.exp()
+        return jnp.exp(z)
+
     for lo, hi in block_ranges:
         s_blk = scores[..., lo:hi]
         m_blk = (
@@ -78,11 +83,7 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
         )
         if m_run is None:
             m_run = m_blk
-            e_blk = (
-                (s_blk - m_run).exp()
-                if _is_private(s_blk)
-                else jnp.exp(s_blk - m_run)
-            )
+            e_blk = _exp_nonpos(s_blk - m_run)
             l_run = (
                 e_blk.sum(dim=-1, keepdim=True)
                 if _is_private(e_blk)
@@ -102,8 +103,8 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
                         dim=-1, keepdim=True, return_argmax=False
                     )
                 )
-                alpha = (m_run - m_new).exp()
-                e_blk = (s_blk - m_new).exp()
+                alpha = _exp_nonpos(m_run - m_new)
+                e_blk = _exp_nonpos(s_blk - m_new)
                 l_run = l_run * alpha + e_blk.sum(dim=-1, keepdim=True)
             else:
                 m_new = jnp.maximum(m_run, m_blk)
@@ -112,15 +113,16 @@ def tiled_online_softmax(scores, block_size: int = 64, mask=None):
                 l_run = l_run * alpha + jnp.sum(e_blk, axis=-1, keepdims=True)
             m_run = m_new
 
-    inv_l = l_run.reciprocal() if _is_private(l_run) else (1.0 / l_run)
+    if _is_private(l_run):
+        from prix.approximations.activations import _on_sum_of_exps
+
+        inv_l = _on_sum_of_exps(l_run, "reciprocal", t_k)
+    else:
+        inv_l = 1.0 / l_run
     probs = []
     for lo, hi in block_ranges:
         s_blk = scores[..., lo:hi]
-        e_blk = (
-            (s_blk - m_run).exp()
-            if _is_private(s_blk)
-            else jnp.exp(s_blk - m_run)
-        )
+        e_blk = _exp_nonpos(s_blk - m_run)
         probs.append(e_blk * inv_l)
 
     return (

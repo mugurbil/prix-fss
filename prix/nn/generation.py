@@ -59,7 +59,16 @@ def _is_private(x):
 
 def _cat(xs, axis):
     if any(_is_private(t) for t in xs):
-        return prix.cat(xs, dim=axis)
+        ref = next(t for t in xs if _is_private(t))
+        wrapped = [
+            t
+            if _is_private(t)
+            else prix.Array(
+                jnp.asarray(t, dtype=jnp.float32), src=0, device=ref.device
+            )
+            for t in xs
+        ]
+        return prix.cat(wrapped, dim=axis)
     return jnp.concatenate(xs, axis=axis)
 
 
@@ -97,7 +106,7 @@ def _rope_tables(head_dim, max_len, theta=10000.0):
 
 def _apply_rope_offset(x, cos, sin, start_pos=0):
     """Apply RoPE on `(B, T, H, D_h)` starting at `start_pos`."""
-    b, t, h, d = x.shape
+    _, t, _, d = x.shape
     c = cos[start_pos : start_pos + t, None, :]
     s = sin[start_pos : start_pos + t, None, :]
     x1, x2 = x[..., : d // 2], x[..., d // 2 :]
@@ -533,6 +542,15 @@ def speculative_decode(
     """
     gamma = max(1, int(gamma))
     new_tokens = int(new_tokens)
+    if new_tokens <= 0:
+        return np.empty((prompt_emb.shape[0], 0), dtype=np.int64), {
+            "new_tokens": 0,
+            "target_forward_passes": 0,
+            "draft_proposed": 0,
+            "draft_accepted": 0,
+            "acceptance_rate": 0.0,
+            "round_reduction_factor": 1.0,
+        }
     target_cache = target_model.init_cache()
     draft_cache = draft_model.init_cache()
 

@@ -353,7 +353,7 @@ class ModernBert(ModernBertModel):
 
 
 class ModernBertLarge(ModernBertModel):
-    """ModernBERT-large configuration (24 layers, 1024 hidden size)."""
+    """ModernBERT-large configuration (28 layers, 1024 hidden size)."""
 
     def __init__(self, seq_len, full=True):
         super().__init__(
@@ -362,7 +362,7 @@ class ModernBertLarge(ModernBertModel):
             intermediate_size=2624,
             seq_len=seq_len,
             n_heads=16,
-            n_layers=24,
+            n_layers=28,
             full=full,
         )
 
@@ -377,6 +377,6 @@ class ModernBertLargeForTokenClassification(ModernBertForTokenClassification):
             intermediate_size=2624,
             seq_len=8192,
             n_heads=16,
-            n_layers=24,
+            n_layers=28,
             num_labels=num_labels,
         )

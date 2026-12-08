@@ -138,7 +138,7 @@ def _needs_grad(args, kwargs):
         return False
     from prix.array import Array
 
-    for a in args:
+    for a in list(args) + list(kwargs.values()):
         if isinstance(a, Array):
             if a.requires_grad:
                 return True
@@ -146,9 +146,6 @@ def _needs_grad(args, kwargs):
             for e in a:
                 if isinstance(e, Array) and e.requires_grad:
                     return True
-    for a in kwargs.values():
-        if isinstance(a, Array) and a.requires_grad:
-            return True
     return False
 
 
@@ -384,7 +381,7 @@ def _backward(self, grad=None):
                     )
                     and getattr(gi, "device", None) != inp.device
                 ):
-                    gi = shard_array(gi, inp.device)
+                    gi = shard_array(gi.clone(), inp.device)
                 k = id(inp)
                 grads[k] = gi if k not in grads else grads[k] + gi
             arr._node = None  # free the tape as we go (no retain_graph)
@@ -475,11 +472,13 @@ def value_and_grad(fn, argnums=0):
                 targets.append(arg)
         for a in targets:
             a.grad = None
-        with enable_grad():
-            val = fn(*args, **kwargs)
-            val.backward()
-        for a, r in prev_req:
-            a.requires_grad = r
+        try:
+            with enable_grad():
+                val = fn(*args, **kwargs)
+                val.backward()
+        finally:
+            for a, r in reversed(prev_req):
+                a.requires_grad = r
 
         def _extract(idx):
             arg = args[idx]

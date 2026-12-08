@@ -56,9 +56,6 @@ class Module:
     JAX arrays and secret-shared `prix.Array`s.
     """
 
-    _version = 1
-    SUPPORTS_PLAINTEXT_INPUTS = False
-
     def __init__(self):
         object.__setattr__(self, "_parameters", OrderedDict())
         object.__setattr__(self, "_buffers", OrderedDict())
@@ -283,7 +280,6 @@ class Module:
         """Returns a dictionary containing the module's state."""
         if destination is None:
             destination = OrderedDict()
-            destination._metadata = {"version": Module._version}
         for name, param in self.named_parameters(recurse=False):
             if param is not None:
                 destination[prefix + name] = param

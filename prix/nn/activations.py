@@ -9,6 +9,7 @@
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 import prix
 from prix.nn.base import Module
@@ -234,7 +235,18 @@ class Dropout(Module):
 
     def forward(self, x):
         """Applies dropout to `x` during training."""
-        return x.dropout(self.p, training=self.training, inplace=self.inplace)
+        if isinstance(x, prix.Array):
+            return x.dropout(
+                self.p, training=self.training, inplace=self.inplace
+            )
+        if not self.training or self.p == 0:
+            return x
+        if self.p == 1.0:
+            return jnp.zeros_like(x)
+        keep = jnp.asarray(
+            np.random.binomial(1, 1.0 - self.p, size=x.shape), dtype=x.dtype
+        )
+        return x * keep / (1.0 - self.p)
 
 
 Dropout2d = Dropout

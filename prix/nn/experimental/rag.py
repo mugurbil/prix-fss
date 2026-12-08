@@ -66,11 +66,7 @@ class ObliviousRetriever(Module):
         """Computes similarity scores and the binary top-$k$ indicator mask."""
         d_emb = self.doc_embeddings
         d_t = d_emb.t() if hasattr(d_emb, "t") else jnp.swapaxes(d_emb, -1, -2)
-        scores = (
-            query_emb.matmul(d_t)
-            if hasattr(query_emb, "matmul")
-            else jnp.matmul(query_emb, d_t)
-        )
+        scores = query_emb @ d_t
         if _is_private(scores):
             mask = scores.topk_mask(self.top_k, dim=-1, method=self.topk_method)
         else:
@@ -85,46 +81,45 @@ class ObliviousRetriever(Module):
         If `prompt_emb` `(B, T_p, hidden_dim)` is provided, prepends the
         retrieved context to `prompt_emb` along the sequence axis `dim=1`.
         """
-        scores, mask = self.retrieve_scores_and_mask(query_emb)
+        _, mask = self.retrieve_scores_and_mask(query_emb)
         weights = mask * (1.0 / float(self.top_k))
         ctx = self.doc_context
 
         if ctx.ndim == 2:
             # (B, N_docs) @ (N_docs, hidden_dim) -> (B, hidden_dim)
-            retrieved = (
-                weights.matmul(ctx)
-                if hasattr(weights, "matmul")
-                else jnp.matmul(weights, ctx)
-            )
+            retrieved = weights @ ctx
             if prompt_emb is not None:
                 ret_3d = (
                     retrieved.unsqueeze(1)
                     if hasattr(retrieved, "unsqueeze")
                     else retrieved[:, None, :]
                 )
-                return (
-                    prix.cat([ret_3d, prompt_emb], dim=1)
-                    if (_is_private(ret_3d) or _is_private(prompt_emb))
-                    else jnp.concatenate([ret_3d, prompt_emb], axis=1)
-                )
+                return _cat_mixed([ret_3d, prompt_emb], dim=1)
             return retrieved
 
         # 3D doc_context: (N_docs, T_doc, hidden_dim) -> (B, T_doc, hidden_dim)
         n_docs, t_doc, h_dim = ctx.shape
         ctx_flat = ctx.reshape(n_docs, t_doc * h_dim)
-        ret_flat = (
-            weights.matmul(ctx_flat)
-            if hasattr(weights, "matmul")
-            else jnp.matmul(weights, ctx_flat)
-        )
+        ret_flat = weights @ ctx_flat
         retrieved = ret_flat.reshape(query_emb.shape[0], t_doc, h_dim)
         if prompt_emb is not None:
-            return (
-                prix.cat([retrieved, prompt_emb], dim=1)
-                if (_is_private(retrieved) or _is_private(prompt_emb))
-                else jnp.concatenate([retrieved, prompt_emb], axis=1)
-            )
+            return _cat_mixed([retrieved, prompt_emb], dim=1)
         return retrieved
+
+
+def _cat_mixed(xs, dim):
+    if any(_is_private(t) for t in xs):
+        ref = next(t for t in xs if _is_private(t))
+        wrapped = [
+            t
+            if _is_private(t)
+            else prix.Array(
+                jnp.asarray(t, dtype=jnp.float32), src=0, device=ref.device
+            )
+            for t in xs
+        ]
+        return prix.cat(wrapped, dim=dim)
+    return jnp.concatenate(xs, axis=dim)
 
 
 __all__ = ["ObliviousRetriever"]

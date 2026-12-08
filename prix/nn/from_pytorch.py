@@ -52,10 +52,6 @@ def _set(mod, name, tensor):
     mod.set_parameter(name, _np(tensor))
 
 
-def _first(v):
-    return v[0] if isinstance(v, (tuple, list)) else v
-
-
 class _TorchMHA(_nn_base.Module):
     """Convert `torch.nn.MultiheadAttention(batch_first=True)` to PriX.
 
@@ -222,11 +218,21 @@ def _convert_module(m):
         tnn.Flatten: lambda: _nn_conv.Flatten(m.start_dim, m.end_dim),
         tnn.Hardtanh: lambda: _nn_act.Hardtanh(m.min_val, m.max_val),
         tnn.ReLU6: lambda: _nn_act.ReLU6(),
-        tnn.MaxPool2d: lambda: _nn_conv.MaxPool2d(
-            m.kernel_size, stride=m.stride, padding=m.padding
+        tnn.MaxPool2d: lambda: (
+            _unsupported(m, f"dilation={m.dilation}")
+            if (m.dilation != 1 and m.dilation != (1, 1))
+            else _nn_conv.MaxPool2d(
+                m.kernel_size,
+                stride=m.stride,
+                padding=m.padding,
+                ceil_mode=m.ceil_mode,
+            )
         ),
         tnn.AvgPool2d: lambda: _nn_conv.AvgPool2d(
-            m.kernel_size, stride=m.stride, padding=m.padding
+            m.kernel_size,
+            stride=m.stride,
+            padding=m.padding,
+            ceil_mode=m.ceil_mode,
         ),
         tnn.AdaptiveAvgPool2d: lambda: _nn_conv.AdaptiveAvgPool2d(
             m.output_size
@@ -501,7 +507,19 @@ def _aten_sdpa(
         else:
             probs = jax.nn.softmax(jnp.where(keep, scores, -jnp.inf), axis=-1)
     elif attn_mask is not None:
-        m_arr = _public(attn_mask)
+        m_arr = None
+        try:
+            import torch
+
+            if isinstance(attn_mask, torch.Tensor):
+                if attn_mask.dtype == torch.bool:
+                    m_arr = jnp.asarray(attn_mask.cpu().numpy(), dtype=bool)
+                else:
+                    m_arr = jnp.asarray(_np(attn_mask), dtype=jnp.float32)
+        except ImportError:
+            pass
+        if m_arr is None:
+            m_arr = jnp.asarray(attn_mask)
         if m_arr.dtype == jnp.bool_:
             if is_priv:
                 probs = scores.softmax(dim=-1, mask=m_arr)
@@ -510,12 +528,13 @@ def _aten_sdpa(
                     jnp.where(m_arr, scores, -jnp.inf), axis=-1
                 )
         else:
-            scores = scores + m_arr
-            probs = (
-                scores.softmax(dim=-1)
-                if is_priv
-                else jax.nn.softmax(scores, axis=-1)
-            )
+            am = jnp.asarray(m_arr, dtype=jnp.float32)
+            if is_priv:
+                keep = am > -1e3
+                scores = scores + jnp.where(keep, am, 0.0)
+                probs = scores.softmax(dim=-1, mask=keep)
+            else:
+                probs = jax.nn.softmax(scores + am, axis=-1)
     else:
         probs = (
             scores.softmax(dim=-1)
@@ -660,14 +679,25 @@ def _aten_op_table():
         idx[d] = int(index)
         return x[tuple(idx)]
 
+    def _wrap_private_list(tensors):
+        ref = next(t for t in tensors if isinstance(t, prix.Array))
+        return [
+            t
+            if isinstance(t, prix.Array)
+            else prix.Array(
+                jnp.asarray(t, dtype=jnp.float32), src=0, device=ref.device
+            )
+            for t in tensors
+        ]
+
     def _cat(tensors, dim=0):
         if any(isinstance(t, prix.Array) for t in tensors):
-            return prix.cat(list(tensors), dim=int(dim))
+            return prix.cat(_wrap_private_list(tensors), dim=int(dim))
         return jnp.concatenate(list(tensors), axis=int(dim))
 
     def _stack(tensors, dim=0):
         if any(isinstance(t, prix.Array) for t in tensors):
-            return prix.stack(list(tensors), dim=int(dim))
+            return prix.stack(_wrap_private_list(tensors), dim=int(dim))
         return jnp.stack(list(tensors), axis=int(dim))
 
     def _view(x, shape):
@@ -1118,9 +1148,6 @@ def from_pytorch(torch_module, dummy_input=None, *, backend="auto"):
             raise ValueError("backend='export' requires `dummy_input`")
         return from_torch_export(torch_module, dummy_input)
 
-    torch_module = (
-        torch_module.eval() if not torch_module.training else torch_module
-    )
     if dummy_input is not None:
         with torch.no_grad():
             torch_module(

@@ -131,9 +131,16 @@ def _gather_rel_bias(rel_logits, idx, valid):
     idx_4d = jnp.asarray(idx, dtype=jnp.int32)[None, None, :, :]
     valid_4d = jnp.asarray(valid, dtype=bool)[None, None, :, :]
     if _private(rel_logits):
-        idx_b = jnp.broadcast_to(idx_4d, rel_logits.shape[:2] + idx.shape)
-        gathered = jnp.take_along_axis(rel_logits.share, idx_b, axis=-1)
-        masked = jnp.where(valid_4d, gathered, jnp.int64(0))
+        from prix.diagnostics.cost_model import _MetaShare
+
+        if isinstance(rel_logits.share, _MetaShare):
+            masked = _MetaShare(
+                rel_logits.shape[:2] + idx.shape, rel_logits.share.dtype
+            )
+        else:
+            idx_b = jnp.broadcast_to(idx_4d, rel_logits.shape[:2] + idx.shape)
+            gathered = jnp.take_along_axis(rel_logits.share, idx_b, axis=-1)
+            masked = jnp.where(valid_4d, gathered, jnp.int64(0))
         return prix.Array.from_shares(
             masked,
             precision=rel_logits.precision,

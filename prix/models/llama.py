@@ -236,6 +236,7 @@ class FeedForward(nn.Module):
     def forward(self, x):
         """Apply SwiGLU MLP transformation."""
         gate, x_v = nn.coalesced_linear(x, (self.w1, self.w3))
+        nn.observe_activation_input("silu", gate)
         swish = gate.silu() if _is_private(gate) else jax.nn.silu(gate)
         return self.w2(swish * x_v)
 

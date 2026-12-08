@@ -331,9 +331,9 @@ def _dot_bwd(ctx, g):
         )
     out = []
     if x.requires_grad:
-        out.append((x, g * y))
+        out.append((x, _unbroadcast(g * y, _shape(x))))
     if _is_array(y) and y.requires_grad:
-        out.append((y, g * x))
+        out.append((y, _unbroadcast(g * x, _shape(y))))
     return out
 
 
@@ -579,6 +579,7 @@ def _gather_bwd(ctx, g):
 @rule("pad")
 def _pad_bwd(ctx, g):
     x, pad = ctx.args[0], ctx.args[1]
+    value = ctx.args[2] if len(ctx.args) > 2 else ctx.kwargs.get("value", 0)
     if isinstance(pad[0], (tuple, list)):
         pad_width = list(pad)
     else:
@@ -587,7 +588,11 @@ def _pad_bwd(ctx, g):
             pad_width[x.dim() - 1 - (i // 2)] = (pad[i], pad[i + 1])
     gs = _shape(g)
     idx = tuple(slice(lo, gs[a] - hi) for a, (lo, hi) in enumerate(pad_width))
-    return [(x, _from_share(g, g.share[idx]))]
+    gx = _from_share(g, g.share[idx])
+    out = [(x, gx)]
+    if _is_array(value) and value.requires_grad:
+        out.append((value, g.sum() - gx.sum()))
+    return out
 
 
 def _cat_forward(ctx, fn, tensors, dim=0, axis=None):
@@ -599,7 +604,7 @@ def _cat_forward(ctx, fn, tensors, dim=0, axis=None):
 
 @rule("cat", forward=_cat_forward)
 def _cat_bwd(ctx, g):
-    tensors = ctx.args[0]
+    tensors = ctx.args[0] if ctx.args else ctx.kwargs["tensors"]
     dim = (
         ctx.kwargs.get("axis")
         if ctx.kwargs.get("axis") is not None
@@ -615,7 +620,7 @@ def _cat_bwd(ctx, g):
 
 @rule("stack")
 def _stack_bwd(ctx, g):
-    tensors = ctx.args[0]
+    tensors = ctx.args[0] if ctx.args else ctx.kwargs["tensors"]
     dim = (
         ctx.kwargs.get("axis")
         if ctx.kwargs.get("axis") is not None
@@ -754,7 +759,9 @@ def _softmax_bwd(ctx, g):
 @rule("log_softmax")
 def _log_softmax_bwd(ctx, g):
     dim = _softmax_dim(ctx)
-    y = ctx.out.exp()  # softmax(x); log-softmax outputs are <= 0
+    ls = ctx.out
+    # Clamp <= 0 before exp: LUT all_neg exp returns ~0 on positive overshoot.
+    y = (ls - ls.relu()).exp()
     return [(ctx.args[0], g - y * g.sum(dim=dim, keepdim=True))]
 
 
@@ -800,6 +807,7 @@ def _unfold_index(H, W, k, s, p, d):
 
 def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
     """Extract (N, C, oh, ow, kh*kw) patches with scatter-add backward."""
+    from prix.diagnostics.cost_model import _MetaShare
     from prix.encoder import encode
 
     k, s, p, d = (
@@ -809,22 +817,36 @@ def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
         _pair(dilation),
     )
     share = x.share
-    pv = 0
-    if pad_value and x.rank == 0:
-        pv = int(encode(pad_value, precision=x.precision).item())
-    xp = jnp.pad(
-        share, [(0, 0), (0, 0), (p[0], p[0]), (p[1], p[1])], constant_values=pv
-    )
     R, C, oh, ow = _unfold_index(share.shape[-2], share.shape[-1], k, s, p, d)
     out = x.clone()
-    out.share = xp[:, :, R, C]
+    if isinstance(share, _MetaShare):
+        xp_shape = (
+            share.shape[0],
+            share.shape[1],
+            share.shape[2] + 2 * p[0],
+            share.shape[3] + 2 * p[1],
+        )
+        out.share = _MetaShare(
+            (share.shape[0], share.shape[1], oh, ow, k[0] * k[1]), share.dtype
+        )
+    else:
+        pv = 0
+        if pad_value and x.rank == 0:
+            pv = int(encode(pad_value, precision=x.precision).item())
+        xp = jnp.pad(
+            share,
+            [(0, 0), (0, 0), (p[0], p[0]), (p[1], p[1])],
+            constant_values=pv,
+        )
+        xp_shape = tuple(xp.shape)
+        out.share = xp[:, :, R, C]
     if x.requires_grad and _grad_on():
         from prix.autograd import engine as autograd
 
         ctx = autograd.Context((x,), {})
         ctx.inputs = (x,)
         ctx.saved.update(
-            shape=tuple(xp.shape),
+            shape=xp_shape,
             R=R,
             C=C,
             p=p,
@@ -836,7 +858,14 @@ def _unfold2d(x, kernel_size, stride=1, padding=0, dilation=1, pad_value=0.0):
 
 
 def _unfold_bwd(ctx, g):
+    from prix.diagnostics.cost_model import _MetaShare
+
     sv = ctx.saved
+    if isinstance(g.share, _MetaShare):
+        crop = _MetaShare(
+            (sv["shape"][0], sv["shape"][1], sv["H"], sv["W"]), g.share.dtype
+        )
+        return [(ctx.inputs[0], _from_share(g, crop))]
     full = _zeros_share(sv["shape"]).at[:, :, sv["R"], sv["C"]].add(g.share)
     p = sv["p"]
     crop = full[:, :, p[0] : p[0] + sv["H"], p[1] : p[1] + sv["W"]]
@@ -942,9 +971,14 @@ def _max_pool2d_override(
     squeeze = x.dim() == 3
     xi = x.unsqueeze(0) if squeeze else x
     k = _pair(kernel_size)
-    big = float(
-        2 ** (24 + max(0, min(int(x.precision), 30)) - int(x.precision))
+    from prix import comparisons
+
+    cmp_bound = comparisons.cmp_bit_bound()
+    pad_shift = min(
+        24 + max(0, min(int(x.precision), 30)),
+        max(0, cmp_bound - 2),
     )
+    big = float(2 ** (pad_shift - int(x.precision)))
     patches = _unfold2d(
         xi,
         k,
@@ -975,6 +1009,7 @@ def _xent_forward(ctx, fn, x, target, dim=-1):
         # positive at the top class, where exp (tabulated for x <= 0 in LUT
         # modes) would return ~0: clamp at 0 first.
         ctx.saved["sm"] = (ls - ls.relu()).exp()
+        ctx.saved["ls"] = ls
     n = int(np.prod(_shape(x))) // _shape(x)[dim] if x.dim() > 1 else 1
     ctx.saved["n"] = n
     return -(ls * target).sum().div(n) if n > 1 else -(ls * target).sum()
@@ -989,10 +1024,19 @@ def cross_entropy(self, target, dim=-1):
 @rule("cross_entropy", forward=_xent_forward)
 def _xent_bwd(ctx, g):  # (softmax(x) - target) / n
     x, target = ctx.args[0], ctx.args[1]
-    d = ctx.saved["sm"] - target
-    if ctx.saved["n"] > 1:
-        d = d.div(ctx.saved["n"])
-    return [(x, d * g)]
+    n = ctx.saved["n"]
+    out = []
+    if x.requires_grad:
+        d = ctx.saved["sm"] - target
+        if n > 1:
+            d = d.div(n)
+        out.append((x, d * g))
+    if _is_array(target) and target.requires_grad:
+        gt = -ctx.saved["ls"]
+        if n > 1:
+            gt = gt.div(n)
+        out.append((target, _unbroadcast(gt * g, _shape(target))))
+    return out
 
 
 def _bce_logits_forward(ctx, fn, x, target):
@@ -1014,9 +1058,20 @@ def binary_cross_entropy_with_logits(self, target):
 @rule("binary_cross_entropy_with_logits", forward=_bce_logits_forward)
 def _bce_logits_bwd(ctx, g):  # (sigmoid(x) - t) / n
     x, target = ctx.args[0], ctx.args[1]
-    d = ctx.saved["s"] - target
     n = x.nelement()
-    return [(x, (d.div(n) if n > 1 else d) * g)]
+    out = []
+    if x.requires_grad:
+        d = ctx.saved["s"] - target
+        out.append((x, (d.div(n) if n > 1 else d) * g))
+    if _is_array(target) and target.requires_grad:
+        gt = -x
+        out.append(
+            (
+                target,
+                _unbroadcast((gt.div(n) if n > 1 else gt) * g, _shape(target)),
+            )
+        )
+    return out
 
 
 NEW_METHODS["cross_entropy"] = cross_entropy

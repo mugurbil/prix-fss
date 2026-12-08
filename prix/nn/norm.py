@@ -204,8 +204,6 @@ class RMSNorm(Module):
 class _BatchNorm(Module):
     """Batch normalization with running statistics."""
 
-    _reduce_dims = None
-
     def __init__(
         self,
         num_features,

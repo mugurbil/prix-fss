@@ -242,6 +242,8 @@ def coalesced_linear(x, layers):
         return tuple(layer(x) for layer in layers)
 
     if any(_is_private(w) for w in weights):
+        if not all(_is_private(w) for w in weights):
+            return tuple(layer(x) for layer in layers)
         w_cat = prix.cat(weights, dim=0)
         srcs = {getattr(w, "_w_src", 0) for w in weights}
         if (

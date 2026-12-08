@@ -203,7 +203,7 @@ class MoE(Module):
             sh_gate, sh_up = coalesced_linear(
                 x2, (self.shared_gate, self.shared_up)
             )
-            y = y + self.shared_down(self._silu(sh_gate) * sh_up)
+            y = y + self.shared_down(self._activate(sh_gate, sh_up))
         return _rs(y, *shape)
 
 
