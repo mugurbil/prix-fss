@@ -197,7 +197,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
         h_lut_r2 = comm.get().all_reduce(hat_lut_sh, op="sum", async_op=True)
         z_both = h_cmp_r2.wait()
         hat_lut = h_lut_r2.wait()
-        ltz_sh, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
+        _, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
             x.share, x_hat_cmp, rA_cmp_sh, w_cmp_sh, z_both, is_rank0
         )
         relu_arr = Array.from_shares(
@@ -403,7 +403,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
 
     if gate_mode == "relu_sub":
         w_cmp_sh = dcf_outs[6]
-        ltz_sh, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
+        _, check_sh, neg_part_sh = _ltz_abs_lt_combine_jit(
             x.share, x_hat_cmp, rA_cmp_sh, w_cmp_sh, z_cmp, is_rank0
         )
         relu_arr = Array.from_shares(
@@ -435,7 +435,7 @@ def fss_gated_lut(x, width, lut, truncation, kind="bior", gate_mode="relu_sub"):
         limit = 1 - ltz_arr
         return limit + (lut_arr - limit) * check_arr
 
-    if gate_mode == "sym_signed":
+    else:
         both_sh = _b2a_combine_jit(rA_cmp_sh, z_cmp, is_rank0)
         ltz_arr = Array.from_shares(
             both_sh[0], precision=0, device=x.device, ptype=Ptype.arithmetic

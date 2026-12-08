@@ -20,7 +20,6 @@ from prix import comparisons
 from prix import protocols
 import prix.communicator as comm
 from prix.config import cfg
-from prix.distributed.sharding import infer_triple_devices  # noqa: F401
 from prix.encoder import DATATYPE
 from prix.encoder import decode
 from prix.encoder import encode
@@ -30,28 +29,19 @@ from prix.encoder import use_fused_kernels
 from prix.protocols import _add_jit
 from prix.protocols import _add_scalar_jit
 from prix.protocols import _align_shares
-from prix.protocols import _beaver_matmul_combine  # noqa: F401
-from prix.protocols import _beaver_matmul_combine_ed  # noqa: F401
-from prix.protocols import _beaver_pre_diff  # noqa: F401
-from prix.protocols import _beaver_pre_same_shape  # noqa: F401
 from prix.protocols import _beaver_protocol
 from prix.protocols import _div_scalar_jit
 from prix.protocols import _evaluate_bior_lut
 from prix.protocols import _evaluate_embed
 from prix.protocols import _evaluate_lut
 from prix.protocols import _has_fraction
-from prix.protocols import _linear_matmul_combine  # noqa: F401
 from prix.protocols import _matmul_promoting_1d
 from prix.protocols import _neg_jit
-from prix.protocols import _prob_trunc_post_reveal  # noqa: F401
-from prix.protocols import _prob_trunc_pre_reveal  # noqa: F401
 from prix.protocols import _rsub_scalar_jit
 from prix.protocols import _secure_int_div
 from prix.protocols import _square
 from prix.protocols import _sub_jit
 from prix.protocols import _trunc_pr_impl
-from prix.protocols import _w_src_kw  # noqa: F401
-from prix.protocols import masked_weights_active  # noqa: F401
 from prix.random import _przs_jit
 from prix.random import generate_kbit_random_tensor
 from prix.random import generate_random_ring_element
@@ -167,6 +157,12 @@ class Array(TensorOpsMixin):
                 array.precision if precision is None else int(precision)
             )
             self.device = array.device if device is None else device
+            if (
+                device is not None
+                and device != array.device
+                and isinstance(self.share, jax.Array)
+            ):
+                self.share = jax.device_put(self.share, resolve_device(device))
             self.ptype = array.ptype
             self._is_parameter = getattr(array, "_is_parameter", False)
             self._plain_encoded = getattr(array, "_plain_encoded", None)
@@ -496,8 +492,18 @@ class Array(TensorOpsMixin):
 
     def reconstruct(self, dst=None, async_op=False):
         """Reconstruct and decode the shared Array."""
+        out_dtype = (
+            jnp.int64
+            if (self.precision == 0 or self.ptype == Ptype.binary)
+            else jnp.float64
+        )
+        meta_dtype = (
+            np.int64
+            if (self.precision == 0 or self.ptype == Ptype.binary)
+            else np.float64
+        )
         if self.share is not None and self.share.size < 1:
-            empty = jnp.empty(self.share.shape, dtype=jnp.float32)
+            empty = jnp.empty(self.share.shape, dtype=out_dtype)
             if async_op:
                 from prix.communicator import AsyncCommHandle
 
@@ -507,14 +513,14 @@ class Array(TensorOpsMixin):
         from prix.diagnostics.cost_model import _MetaShare
 
         if isinstance(revealed, _MetaShare):
-            return _MetaShare(revealed.shape, np.float32)
+            return _MetaShare(revealed.shape, meta_dtype)
         if async_op:
             from prix.communicator import AsyncCommHandle
 
             precision = self.precision
             return AsyncCommHandle(
                 lambda: (
-                    _MetaShare(r.shape, np.float32)
+                    _MetaShare(r.shape, meta_dtype)
                     if isinstance(r := revealed.wait(), _MetaShare)
                     else decode(r, precision)
                 ),
@@ -593,6 +599,17 @@ class Array(TensorOpsMixin):
         additive_func = op in ("add", "sub")
         private = isinstance(y, Array)
         public = not private
+
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `{op}` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
+        if private and y.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `{op}` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {y.ptype}"
+            )
 
         result = self if inplace else self.clone()
 
@@ -798,7 +815,13 @@ class Array(TensorOpsMixin):
     def add(self, y):
         """Add `y` (elementwise) to this `Array`."""
         if self.ptype == Ptype.binary:
-            if not isinstance(y, Array):
+            if isinstance(y, Array):
+                if y.ptype != Ptype.binary:
+                    raise TypeError(
+                        f"Binary addition requires binary shares "
+                        f"(Ptype.binary), got {y.ptype}"
+                    )
+            else:
                 y = Array(
                     y,
                     src=0,
@@ -827,6 +850,11 @@ class Array(TensorOpsMixin):
 
     def mul(self, y):
         """Multiply `self` by `y` (elementwise)."""
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `mul` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
         if isinstance(y, (int, np.integer)):
             result = self.clone()
             result.share = self.share * int(y)
@@ -841,6 +869,11 @@ class Array(TensorOpsMixin):
 
     def mul_(self, y):
         """Multiply `self` by `y` (elementwise) in-place."""
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `mul` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
         if isinstance(y, (int, np.integer)):
             self.share = self.share * int(y)
             return self
@@ -1081,6 +1114,16 @@ class Array(TensorOpsMixin):
         """Divide `self` by `y` (elementwise)."""
         from prix.diagnostics.cost_model import _MetaShare
 
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `div` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
+        if isinstance(y, Array) and y.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `div` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {y.ptype}"
+            )
         result = self.clone()
         if isinstance(y, Array):
             if isinstance(result.share, _MetaShare):
@@ -1103,7 +1146,17 @@ class Array(TensorOpsMixin):
 
     def div_(self, y):
         """Divide `self` by `y` (elementwise) in-place."""
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `div` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
         if isinstance(y, Array):
+            if y.ptype != Ptype.arithmetic:
+                raise TypeError(
+                    f"Arithmetic op `div` requires arithmetic shares "
+                    f"(Ptype.arithmetic), got {y.ptype}"
+                )
             res = self.mul(y.reciprocal())
             self.share = res.share
             self.precision = res.precision
@@ -1170,6 +1223,11 @@ class Array(TensorOpsMixin):
         """Negate `self` in-place."""
         from prix.diagnostics.cost_model import _MetaShare
 
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `neg` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
         if not isinstance(self.share, _MetaShare):
             self.share = _neg_jit(self.share)
         return self
@@ -1180,6 +1238,11 @@ class Array(TensorOpsMixin):
 
     def square_(self):
         """Square `self` elementwise in-place."""
+        if self.ptype != Ptype.arithmetic:
+            raise TypeError(
+                f"Arithmetic op `square` requires arithmetic shares "
+                f"(Ptype.arithmetic), got {self.ptype}"
+            )
         f = int(cfg.encoder.precision_bits)
         if self.precision > f and 2 * self.precision > 48:
             reduced = self.trunc_pr(62, self.precision - f)
@@ -1482,7 +1545,14 @@ def _register_approximations():
             setattr(Array, attr_name, attr_val)
 
     for func_name in approximations.__all__:
-        if func_name in ("LookupTables", "randn"):
+        if func_name in (
+            "LookupTables",
+            "randn",
+            "get_approximation",
+            "list_approximations",
+            "register_approximation",
+            "unregister_approximation",
+        ):
             continue
         fn = getattr(approximations, func_name)
         if not getattr(fn, "_base_precision_wrapped", False):

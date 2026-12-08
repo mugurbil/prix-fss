@@ -581,7 +581,8 @@ def inv_sqrt(self, *, _out_scale: float = 1.0):
     method = cfg.functions.inv_sqrt.method
     custom = get_approximation("inv_sqrt", method)
     if custom is not None:
-        return custom(self, _out_scale=_out_scale)
+        res = custom(self)
+        return res * float(_out_scale) if float(_out_scale) != 1.0 else res
     if method != "spline" and float(_out_scale) != 1.0:
         return inv_sqrt(self) * float(_out_scale)
 
@@ -933,11 +934,7 @@ def polynomial(self, coeffs, func="mul"):
         return res
 
     for _ in range(terms.dim() - 1):
-        coeffs = (
-            jnp.expand_dims(coeffs, 1)
-            if not isinstance(coeffs, prix.Array)
-            else coeffs.unsqueeze(1)
-        )
+        coeffs = coeffs.unsqueeze(1)
 
     return terms.mul(coeffs).sum(0)
 

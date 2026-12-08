@@ -353,10 +353,6 @@ def _lanes(seed, ref) -> bool:
     return seed.ndim == ref.ndim + 1
 
 
-def _lane0(a, lanes: bool):
-    return a[0] if lanes else a
-
-
 def _smask(seed, lanes: bool):
     """Clears the two control-bit positions (bits 0, 1 of the `lo` lane)."""
     return (
@@ -369,16 +365,6 @@ def _smask(seed, lanes: bool):
 def _cw_pack(s_cw, t_cw_L, t_cw_R, lanes: bool):
     tb = t_cw_L | (t_cw_R << jnp.uint64(1))
     return jnp.where(_is_lane0(s_cw), s_cw | tb, s_cw) if lanes else s_cw | tb
-
-
-def _cw_unpack(cw, lanes: bool):
-    """Returns `(s_cw, t_cw_L, t_cw_R)` from a packed per-level CW."""
-    lo = _lane0(cw, lanes)
-    return (
-        _smask(cw, lanes),
-        lo & jnp.uint64(1),
-        (lo >> jnp.uint64(1)) & jnp.uint64(1),
-    )
 
 
 def _c_u64(arr, shape=None):

@@ -687,10 +687,6 @@ def _build_pieces(fn_name, params, eff_poly):
         pieces = [(-np.inf, 0.0, np.array([float(fn(x_min))]))]
         span = math.log2(x_max / x_min)
         prev_u = int(round(x_min * (1 << eff_poly)))
-        prev_a = prev_u / float(1 << eff_poly)
-        pieces.append((prev_a, prev_a, np.array([float(fn(x_min))])))
-        # Replace placeholder at prev_a once first non-empty interval is added.
-        pieces.pop()
         edges_u = [prev_u]
         for k in range(1, m_in + 1):
             b_val = x_min * (2.0 ** (span * k / float(m_in)))
@@ -951,9 +947,7 @@ def dmpf_gate(x, fn_name, params):
             x = x.clone()
             x.encode_(f_out)
     f = int(x.precision)
-    starts, _, coeffs, nbits, scale, poly_shift = fusefss_spec(
-        fn_name, params, f
-    )
+    starts, _, _, nbits, scale, poly_shift = fusefss_spec(fn_name, params, f)
     if poly_shift > 0 and cfg.encoder.truncation != "prob":
         raise ValueError(
             f"Reduced-precision FuseFSS DMPF gates (poly_shift={poly_shift}) "

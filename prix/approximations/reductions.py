@@ -141,6 +141,8 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
                 if max_result.dim() < self.dim()
                 else max_result
             )
+        if not return_argmax:
+            return max_result
         if one_hot:
             return max_result, argmax_result
         else:
@@ -595,13 +597,23 @@ def max_pool2d(
     return max_vals.view(output_size)
 
 
+def _resolve_adaptive_size(in_hw, output_size):
+    in_h, in_w = in_hw
+    if output_size is None:
+        return (in_h, in_w)
+    if isinstance(output_size, int):
+        return (output_size, output_size)
+    out_h, out_w = output_size
+    return (
+        in_h if out_h is None else int(out_h),
+        in_w if out_w is None else int(out_w),
+    )
+
+
 def adaptive_avg_pool2d(self, output_size):
     """Applies a 2D adaptive average pooling over an input signal."""
-    if isinstance(output_size, int):
-        output_size = (output_size, output_size)
-    if output_size is None or output_size[0] is None:
-        output_size = self.shape[-2:]
-    if self.shape[-2:] == tuple(output_size):
+    output_size = _resolve_adaptive_size(self.shape[-2:], output_size)
+    if self.shape[-2:] == output_size:
         return self.clone()
 
     in_h, in_w = self.shape[-2], self.shape[-1]
@@ -615,15 +627,10 @@ def adaptive_avg_pool2d(self, output_size):
 
 def adaptive_max_pool2d(self, output_size, return_indices=False):
     """Applies a 2D adaptive max pooling over an input signal."""
-    if isinstance(output_size, int):
-        output_size = (output_size, output_size)
-    if output_size is None or output_size[0] is None:
-        output_size = self.shape[-2:]
-    if self.shape[-2:] == tuple(output_size):
+    output_size = _resolve_adaptive_size(self.shape[-2:], output_size)
+    if self.shape[-2:] == output_size:
         if return_indices:
-            return self.clone(), self.new(
-                jnp.ones(self.shape + tuple(output_size))
-            )
+            return self.clone(), self.new(jnp.ones(self.shape + (1, 1)))
         return self.clone()
 
     in_h, in_w = self.shape[-2], self.shape[-1]

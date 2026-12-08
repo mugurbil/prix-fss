@@ -194,6 +194,7 @@ def _agree_prgs(communicator, rank, world_size):
         "fss_prg": resolve_fss_prg_tag(agreed=False),
         "raw_prng": _rnd.normalize_prng_name(getattr(cfg.mpc, "prng", "auto")),
         "raw_fss_prg": str(getattr(cfg.mpc, "fss_prg", "auto")).strip().lower(),
+        "fss_prg_rounds": int(_cfg_chacha_rounds()),
     }
     for dst in range(world_size):
         if dst != rank:
@@ -208,6 +209,15 @@ def _agree_prgs(communicator, rank, world_size):
         if len(tags) == 1:
             continue
         if all(p["raw_" + kind] == "auto" for p in profiles):
+            if kind == "fss_prg":
+                rounds_set = {p.get("fss_prg_rounds", 12) for p in profiles}
+                if len(rounds_set) > 1:
+                    raise RuntimeError(
+                        "parties have different cfg.mpc.fss_prg_rounds "
+                        f"{sorted(rounds_set)} while resolving "
+                        "cfg.mpc.fss_prg='auto'; set the same fss_prg_rounds "
+                        "on every party"
+                    )
             _rnd.set_agreed_tag(kind, fallback[kind])
             logging.info(
                 f"PriX: parties resolved cfg.mpc.{kind}='auto' differently "
@@ -642,6 +652,17 @@ def init(
     connections (pass it on every process).
     """
     jax.config.update("jax_enable_x64", True)
+    if comm.is_initialized():
+        have = (comm.get().get_rank(), comm.get().get_world_size())
+        if have != (int(rank), int(world_size)):
+            raise RuntimeError(
+                f"PriX is already initialized as rank {have[0]} of {have[1]} "
+                "in this process; call prix.uninit() before initializing rank "
+                f"{rank} of {world_size}"
+            )
+        logging.info(f"Comm is already initialized for rank {rank}")
+        return
+
     if network is not None:
         from prix.communicator.tcp_communicator import network_env
 
@@ -653,17 +674,6 @@ def init(
     if cfg_file is not None:
         _load_config_keeping_opt_ins(cfg_file, overrides)
     _apply_overrides(overrides)
-
-    if comm.is_initialized():
-        have = (comm.get().get_rank(), comm.get().get_world_size())
-        if have != (int(rank), int(world_size)):
-            raise RuntimeError(
-                f"PriX is already initialized as rank {have[0]} of {have[1]} "
-                "in this process; call prix.uninit() before initializing rank "
-                f"{rank} of {world_size}"
-            )
-        logging.info(f"Comm is already initialized for rank {rank}")
-        return
 
     _check_insecure_settings()
     _check_fss_world_size(world_size)

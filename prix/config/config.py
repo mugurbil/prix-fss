@@ -512,10 +512,13 @@ class PrixConfig:
         else:
             object.__setattr__(self, "_base_config", node)
 
-    def enter_thread_config(self, config_dict):
+    def enter_thread_config(self, config_dict, mode=None):
         """Activate a thread-local configuration copy for `prix.simulate()`."""
         tls = object.__getattribute__(self, "_tls")
-        tls.config = ConfigNode(copy.deepcopy(config_dict))
+        node = ConfigNode(copy.deepcopy(config_dict))
+        if mode is not None:
+            object.__setattr__(node, "_mode", mode)
+        tls.config = node
 
     def exit_thread_config(self):
         """Deactivate any thread-local configuration override."""
@@ -639,8 +642,20 @@ class PrixConfig:
     def load_config(self, config_file=None):
         """Load configuration from a preset name or YAML file path."""
         config_dict = self._load_raw_dict(config_file)
-        self._set_active_config(ConfigNode(config_dict))
+        node = ConfigNode(config_dict)
+        mode_name = (
+            self.DEFAULT_MODE
+            if config_file is None
+            else str(config_file).strip()
+        )
+        object.__setattr__(node, "_mode", mode_name)
+        self._set_active_config(node)
         return self
+
+    @property
+    def current_mode(self):
+        """Name of the currently loaded mode/config file."""
+        return getattr(self._active_config(), "_mode", None)
 
     def set_mode(self, mode):
         """Switch PriX's MPC approximation backend preset."""
@@ -657,7 +672,11 @@ class PrixConfig:
                     object.__setattr__(cloned[sec], "_section", sec)
             self._set_active_config(cloned)
         elif isinstance(config, dict):
-            self._set_active_config(ConfigNode(copy.deepcopy(config)))
+            node = ConfigNode(copy.deepcopy(config))
+            prev_mode = getattr(self._active_config(), "_mode", None)
+            if prev_mode is not None:
+                object.__setattr__(node, "_mode", prev_mode)
+            self._set_active_config(node)
         else:
             self._set_active_config(config)
 
@@ -676,6 +695,7 @@ class PrixConfig:
             "enter_thread_config",
             "exit_thread_config",
             "load_config",
+            "current_mode",
             "set_mode",
             "set_config",
             "resolve_config_path",
@@ -823,7 +843,7 @@ def _expand_dotted_dict(mapping):
         elif isinstance(v, dict):
             expanded = _expand_dotted_dict(v)
             if isinstance(out.get(k), dict):
-                _deep_merge(out[k], expanded)
+                out[k] = _deep_merge(out[k], expanded)
             else:
                 out[k] = expanded
         else:

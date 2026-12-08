@@ -218,10 +218,7 @@ class LookupTables:
         return cache_dir
 
     @classmethod
-    def _cache_path(
-        cls, kind, name, max_bits, lut_bits, negative_values, function=None
-    ):
-        cache_dir = cls._safe_cache_dir()
+    def _fn_hash(cls, function):
         code = getattr(function, "__code__", None)
         if code is not None:
             func_bytes = code.co_code + repr(code.co_consts).encode("utf-8")
@@ -229,7 +226,14 @@ class LookupTables:
             func_bytes = getattr(function, "__name__", repr(function)).encode(
                 "utf-8"
             )
-        fn_hash = hashlib.sha256(func_bytes).hexdigest()[:12]
+        return hashlib.sha256(func_bytes).hexdigest()[:12]
+
+    @classmethod
+    def _cache_path(
+        cls, kind, name, max_bits, lut_bits, negative_values, function=None
+    ):
+        cache_dir = cls._safe_cache_dir()
+        fn_hash = cls._fn_hash(function)
         fname = (
             f"{cls._LUT_CACHE_VERSION}_{kind}_{name}_p{cfg.encoder.precision_bits}"
             f"_m{max_bits}_l{lut_bits}_n{int(bool(negative_values))}_{fn_hash}.npy"
@@ -334,6 +338,7 @@ class LookupTables:
             int(lut_bits),
             bool(negative_values),
             str(device),
+            cls._fn_hash(function),
         )
         if mem_key in cls._mem_cache:
             dict.__setitem__(cls.LUTs, name, cls._mem_cache[mem_key])
@@ -438,6 +443,7 @@ class LookupTables:
             int(lut_bits),
             bool(negative_values),
             str(device),
+            cls._fn_hash(function),
         )
         if mem_key in cls._mem_cache:
             dict.__setitem__(cls.LUTs, name, cls._mem_cache[mem_key])
@@ -1372,45 +1378,44 @@ class LookupTables:
             return
         lut_methods = (
             "haar",
+            "haar_scaled",
             "bior",
             "spline_lut",
             "bior_scaled",
             "spline_lut_scaled",
+            "bior-wave",
             "haar-lut-only",
             "bior-lut-only",
             "spline_lut-lut-only",
             "tailored_haar",
             "split",
         )
-        if cfg.functions.exp.method in lut_methods:
-            cls._build_lut_by_name("exp_haar", device=device)
-        if cfg.functions.log.method in lut_methods:
-            cls._build_lut_by_name("log_haar", device=device)
-        if cfg.functions.reciprocal.method in lut_methods:
-            cls._build_lut_by_name("reciprocal_haar", device=device)
-        if cfg.functions.sqrt.method in lut_methods:
-            cls._build_lut_by_name("sqrt_haar", device=device)
-        if cfg.functions.inv_sqrt.method in lut_methods:
-            cls._build_lut_by_name("inv_sqrt_haar", device=device)
-        if cfg.functions.trigonometry.method in lut_methods:
-            cls._build_lut_by_name("sin_haar", device=device)
-        if cfg.functions.sigmoid_tanh.method in lut_methods:
-            cls._build_lut_by_name("sigmoid_haar", device=device)
-        if cfg.functions.erf.method in lut_methods:
-            cls._build_lut_by_name("erf_haar", device=device)
-        if cfg.functions.gelu.method in lut_methods:
-            cls._build_lut_by_name("gelu_haar", device=device)
-            sym_name = (
-                "gelu_spline_lut_sym"
-                if str(cfg.functions.gelu.method).startswith("spline_lut")
-                else "gelu_bior_sym"
-            )
-            cls._build_lut_by_name(sym_name, device=device)
-        if cfg.functions.silu.method in lut_methods:
-            cls._build_lut_by_name("silu_haar", device=device)
-            sym_name = (
-                "silu_spline_lut_sym"
-                if str(cfg.functions.silu.method).startswith("spline_lut")
-                else "silu_bior_sym"
-            )
-            cls._build_lut_by_name(sym_name, device=device)
+
+        def _kind(m):
+            m = str(m)
+            if m.startswith("spline_lut"):
+                return "spline_lut"
+            if m.startswith("bior"):
+                return "bior"
+            return "haar"
+
+        for fn_name, base_lut in (
+            ("exp", "exp"),
+            ("log", "log"),
+            ("reciprocal", "reciprocal"),
+            ("sqrt", "sqrt"),
+            ("inv_sqrt", "inv_sqrt"),
+            ("trigonometry", "sin"),
+            ("sigmoid_tanh", "sigmoid"),
+            ("erf", "erf"),
+        ):
+            m = getattr(cfg.functions, fn_name).method
+            if m in lut_methods:
+                cls._build_lut_by_name(f"{base_lut}_{_kind(m)}", device=device)
+        for fn_name in ("gelu", "silu"):
+            m = getattr(cfg.functions, fn_name).method
+            if m in lut_methods:
+                k = _kind(m)
+                cls._build_lut_by_name(f"{fn_name}_{k}", device=device)
+                if k in ("bior", "spline_lut"):
+                    cls._build_lut_by_name(f"{fn_name}_{k}_sym", device=device)

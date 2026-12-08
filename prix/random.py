@@ -758,16 +758,6 @@ def _normalize_shape(size):
     return tuple(size)
 
 
-def random(seed, shape, device=None):
-    """Deterministic random ring element generator from integer/array seed."""
-    if isinstance(seed, PRNGGenerator):
-        gen = seed
-    else:
-        gen = PRNGGenerator(seed=seed, device=device)
-    bits = gen.next_uint64(tuple(shape))
-    return to_jax(bits.view(np.int64), device=device, dtype=DATATYPE)
-
-
 def _get_default_generator(generator=None, device=None):
     if generator is not None:
         return generator
@@ -776,18 +766,6 @@ def _get_default_generator(generator=None, device=None):
     local_gen = prix.generators.get("local")
     if isinstance(local_gen, PRNGGenerator):
         return local_gen
-    dev_str = str(device).lower() if device is not None else ""
-    dev_key = (
-        "tpu"
-        if "tpu" in dev_str
-        else (
-            "cuda"
-            if any(k in dev_str for k in ("cuda", "rocm", "gpu"))
-            else "cpu"
-        )
-    )
-    if isinstance(local_gen, dict) and dev_key in local_gen:
-        return local_gen[dev_key]
     return PRNGGenerator(seed=None, device=device)  # fresh 128-bit OS entropy
 
 

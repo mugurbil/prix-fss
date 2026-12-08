@@ -601,10 +601,12 @@ def wave_bior_full_lut(x, luts, truncation, left, right):
         raise ValueError(
             f"wave_bior_full_lut requires truncation > 0, got {j_depth}"
         )
-    nbits = int(getattr(cfg.mpc, "fss_bits", 64))
+    from prix.fss.comparisons import get_fss_nbits
+
+    nbits = get_fss_nbits()
     if J + j_depth >= nbits:
         raise ValueError(
-            f"table window 2^{J + j_depth} must be below 2^{nbits - 1}"
+            f"table window 2^{J + j_depth} must be below 2^{nbits}"
         )
     f = int(cfg.encoder.precision_bits)
     s_out = _lut_scale_bits(j_depth)

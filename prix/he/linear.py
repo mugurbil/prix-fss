@@ -615,6 +615,16 @@ def evaluate_he_linear_layer(
     if world_size != 2 or not isinstance(x, Array):
         return _matmul_fallback(x, weight, bias)
 
+    from prix.autograd import is_grad_enabled
+
+    if is_grad_enabled() and any(
+        isinstance(t, Array) and t.requires_grad for t in (x, weight, bias)
+    ):
+        raise NotImplementedError(
+            "HE linear layers do not support autograd (requires_grad=True); "
+            "run under prix.no_grad() or set mpc.he_linear=False"
+        )
+
     x = _to_base_precision(x)
 
     rank = c.get_rank()
@@ -749,9 +759,12 @@ def evaluate_he_linear_layer(
         c.send_obj(reply, dst=0)
 
     y = _lift_mod_t(share_t, rank, he_params.plain_bits, x)
-    res = x.clone()
-    res.share = jnp.asarray(
-        y.reshape(orig_shape[:-1] + (out_features,)), dtype=x.share.dtype
+    res = Array.from_shares(
+        jnp.asarray(
+            y.reshape(orig_shape[:-1] + (out_features,)), dtype=x.share.dtype
+        ),
+        precision=x.precision,
+        device=x.device,
     )
     if f_w > 0:
         res = res.trunc_pr(62, f_w)

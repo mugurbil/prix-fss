@@ -20,6 +20,8 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -195,6 +197,7 @@ struct OneHotParams {
 
 struct MetalContext {
     std::mutex mu;
+    std::atomic<pid_t> init_pid{0};
     bool initialized = false;
     bool ok = false;
     std::string init_error;
@@ -539,8 +542,19 @@ int prix_metal_init(const char* metal_source_utf8) {
     try {
     @autoreleasepool {
         MetalContext& c = ctx();
+        pid_t cur_pid = getpid();
+        pid_t prev_pid = c.init_pid.load(std::memory_order_acquire);
+        if (prev_pid != 0 && prev_pid != cur_pid) {
+            return -5;
+        }
         std::lock_guard<std::mutex> lk(c.mu);
-        if (c.initialized) return c.ok ? 0 : -1;
+        if (c.initialized) {
+            if (c.init_pid.load(std::memory_order_relaxed) != cur_pid) {
+                return -5;
+            }
+            return c.ok ? 0 : -1;
+        }
+        c.init_pid.store(cur_pid, std::memory_order_release);
         c.initialized = true;
         c.ok = false;
 
@@ -586,6 +600,10 @@ int prix_metal_init(const char* metal_source_utf8) {
 
 int prix_metal_available(void) {
     MetalContext& c = ctx();
+    pid_t prev_pid = c.init_pid.load(std::memory_order_acquire);
+    if (prev_pid == 0 || prev_pid != getpid()) {
+        return 0;
+    }
     std::lock_guard<std::mutex> lk(c.mu);
     return c.ok ? 1 : 0;
 }

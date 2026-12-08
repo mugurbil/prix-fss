@@ -1655,7 +1655,7 @@ def _radix4_e7_re7_jit(rB_flat_i64, r_in_3n):
     return e7, re7
 
 
-@functools.partial(jax.jit, static_argnames=("shape", "lanes"))
+@_fss_jit(static_argnames=("shape", "lanes"), eager_aes=False)
 def _sim_radix4_prep_jit(
     c_glob,
     c0,

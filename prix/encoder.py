@@ -181,9 +181,9 @@ def encode(x, precision=None, device=None):
         raise ValueError(f"precision must be in [0, 62], got {prec}")
     scale = 1 << prec
     if isinstance(x, (int, float, np.number)):
-        if isinstance(x, (int, np.integer)) and prec == 0:
-            return to_jax(int(x), device=device, dtype=DATATYPE)
-        return to_jax(np.round(scale * x), device=device, dtype=DATATYPE)
+        if isinstance(x, (int, np.integer)):
+            return to_jax(int(x) * scale, device=device, dtype=DATATYPE)
+        return to_jax(np.round(scale * float(x)), device=device, dtype=DATATYPE)
     elif isinstance(x, (list, tuple)):
         arr_np = np.asarray(x)
         if np.issubdtype(arr_np.dtype, np.integer):

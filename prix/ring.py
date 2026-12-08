@@ -241,10 +241,9 @@ def _matmul_ops(a, b) -> int:
     return batch * m * k * n
 
 
-@jax.jit
-def _int64_matmul_xla(a, b):
-    """XLA-compiled exact 64-bit ring matrix multiplication mod 2^64."""
-    if _use_int8_matmul():
+@functools.partial(jax.jit, static_argnames=("use_int8",))
+def _int64_matmul_xla_impl(a, b, use_int8: bool):
+    if use_int8:
         exact_fn, max_k = _int64_matmul_int8, _MATMUL_MAX_K_INT8
     else:
         exact_fn, max_k = _int64_matmul_exact, _MATMUL_MAX_K_22
@@ -263,6 +262,11 @@ def _int64_matmul_xla(a, b):
             part if res is None else res + part
         )  # int64 addition wraps mod 2^64
     return res
+
+
+def _int64_matmul_xla(a, b):
+    """XLA-compiled exact 64-bit ring matrix multiplication mod 2^64."""
+    return _int64_matmul_xla_impl(a, b, _use_int8_matmul())
 
 
 def _int64_matmul(a, b):

@@ -609,7 +609,7 @@ def gelu(self):
                 truncation,
                 eval_fn,
             )
-        ltz, check, neg_part = _ltz_and_abs_lt(
+        _, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.gelu.lut_max_bits, return_neg_part=True
         )
         abs_val = self - 2 * neg_part
@@ -651,7 +651,7 @@ def gelu(self):
     elif method == "puma":
         return _puma_gelu(self)
     elif method == "poly":
-        ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
+        _, do_poly, neg_part = _ltz_and_abs_lt(self, 3, return_neg_part=True)
         abs_x = self - 2 * neg_part
         relu_x = self - neg_part
         poly_x = (
@@ -663,9 +663,7 @@ def gelu(self):
         period = getattr(cfg.functions.gelu, "fs_period", 8)
         width = period / 2.0
         terms = getattr(cfg.functions.gelu, "fs_terms", 8)
-        ltz, do_fs, neg_part = _ltz_and_abs_lt(
-            self, width, return_neg_part=True
-        )
+        _, do_fs, neg_part = _ltz_and_abs_lt(self, width, return_neg_part=True)
         abs_x = self - 2 * neg_part
         relu_x = self - neg_part
         _, _, beta_sin = _cached_fourier_coeffs(
@@ -743,7 +741,7 @@ def silu(self):
                 truncation,
                 eval_fn,
             )
-        ltz, check, neg_part = _ltz_and_abs_lt(
+        _, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.silu.lut_max_bits - 1, return_neg_part=True
         )
         abs_val = self - 2 * neg_part
@@ -785,7 +783,7 @@ def silu(self):
     elif method == "puma":
         return self * _puma_sigmoid(self)
     elif method == "poly":
-        ltz, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)
+        _, do_poly, neg_part = _ltz_and_abs_lt(self, 6, return_neg_part=True)
         abs_x = self - 2 * neg_part
         relu_x = self - neg_part
         poly_x = (
@@ -797,9 +795,7 @@ def silu(self):
         period = getattr(cfg.functions.silu, "fs_period", 16)
         width = period / 2.0
         terms = getattr(cfg.functions.silu, "fs_terms", 12)
-        ltz, do_fs, neg_part = _ltz_and_abs_lt(
-            self, width, return_neg_part=True
-        )
+        _, do_fs, neg_part = _ltz_and_abs_lt(self, width, return_neg_part=True)
         abs_x = self - 2 * neg_part
         relu_x = self - neg_part
         _, _, beta_sin = _cached_fourier_coeffs(
@@ -830,7 +826,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
     if mask is not None:
         mask = jnp.broadcast_to(jnp.asarray(mask, dtype=bool), self.shape)
     if self.dim() == 0:
-        assert dim == 0, "Improper dim argument"
+        assert dim in (0, -1), "Improper dim argument"
         return self.new(jnp.ones_like(self.share, dtype=jnp.float32))
 
     if self.size(dim) == 1:
@@ -970,7 +966,7 @@ def softmax(self, dim=-1, mask=None, **kwargs):
 def log_softmax(self, dim=-1, **kwargs):
     """Applies a softmax followed by a logarithm."""
     if self.dim() == 0:
-        assert dim == 0, "Improper dim argument"
+        assert dim in (0, -1), "Improper dim argument"
         return self.new(jnp.zeros((), dtype=jnp.float32))
 
     if self.size(dim) == 1:

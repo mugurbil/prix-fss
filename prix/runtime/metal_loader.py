@@ -34,11 +34,20 @@ _SESSION_METAL = [None]
 
 def _after_fork_in_child():
     """Discard inherited parent Metal/ObjC handles after os.fork()."""
-    global _METAL_LIB, _METAL_ERROR, _METAL_GPU_OK
-    _METAL_LIB = None
-    _METAL_ERROR = None
+    global _METAL_LIB, _METAL_ERROR, _METAL_GPU_OK, _METAL_LOCK
+    was_gpu_ok = _METAL_GPU_OK
+    _METAL_LOCK = threading.Lock()
     _METAL_GPU_OK = False
     _METAL_INFO.clear()
+    if was_gpu_ok:
+        _METAL_ERROR = (
+            "Metal GPU cannot be used in a forked child after parent "
+            "initialization; use start_method='spawn'"
+        )
+        _METAL_INFO["gpu"] = False
+    else:
+        _METAL_LIB = None
+        _METAL_ERROR = None
 
 
 if hasattr(os, "register_at_fork"):

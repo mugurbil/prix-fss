@@ -1248,7 +1248,7 @@ kernel void grotto_window_roots(
     uint up = p.nbits - p.J - p.j_depth;
     if (up > 0u) {
         uint64_t e = e_val[j] & u64_bitmask(p.nbits);
-        uint64_t e_hi = (p.j_depth > 0u) ? (e >> p.j_depth) : e;
+        uint64_t e_hi = (p.j_depth >= 64u) ? 0ull : ((p.j_depth > 0u) ? (e >> p.j_depth) : e);
         uint64_t blk = ((e_hi >> p.J) + uint64_t(blk_idx)) & u64_bitmask(up);
         uint32_t w[16];
         for (uint lvl = 0; lvl < up; ++lvl) {
@@ -1294,7 +1294,7 @@ kernel void grotto_window_walk(
     uint up = p.nbits - p.J - p.j_depth;
     uint64_t e = e_val[j] & u64_bitmask(p.nbits);
     uint64_t e_lo = (p.j_depth > 0u) ? (e & u64_bitmask(p.j_depth)) : 0ull;
-    uint64_t e_hi = (p.j_depth > 0u) ? (e >> p.j_depth) : e;
+    uint64_t e_hi = (p.j_depth >= 64u) ? 0ull : ((p.j_depth > 0u) ? (e >> p.j_depth) : e);
     uint off = uint(e_hi & (two_J - 1ull));
     uint pos = off + i;
 

@@ -774,6 +774,12 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
     f = int(truncation)
     if f <= 0:
         return x
+    max_f = 61 if round_nearest else 62
+    if f > max_f:
+        raise ValueError(
+            f"sigma_ars_trunc requires truncation <= {max_f} "
+            f"(round_nearest={round_nearest}), got {f}"
+        )
     shape = x.size()
     x_flat = x.share.reshape(-1)
     if int(x_flat.size) == 0:
@@ -817,8 +823,3 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
         device=x.device,
         ptype=Ptype.arithmetic,
     )
-
-
-def sigma_ars_floor_trunc(x, truncation: int):
-    """SIGMA's exact-floor ARS (`encoder.truncation: "sigma_ars_floor"`)."""
-    return sigma_ars_trunc(x, truncation, round_nearest=False)

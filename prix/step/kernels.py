@@ -645,13 +645,6 @@ def _unpack_nvars_u64(e_u64, nvars: int):
     return ((e_u64[..., None] >> shifts) & jnp.uint64(1)).astype(DATATYPE)
 
 
-def cdf_masked_bits(c, cdf_share, m_share, lay: Layout):
-    """Local round-1 step: XOR shares `(n, nvars)` of e_k = y_k ^ m_k."""
-    return _unpack_nvars_u64(
-        cdf_masked_bits_packed(c, cdf_share, m_share, lay), lay.nvars
-    )
-
-
 @functools.partial(jax.jit, static_argnames=("lay",))
 def _cdf_multi_masked_bits_packed_block(
     c_stack, cdf_share, m_multi_share, lay: Layout
@@ -730,16 +723,6 @@ def cdf_multi_masked_bits_packed(c_list, cdf_share, m_multi_share, lay: Layout):
     )
 
 
-def cdf_multi_masked_bits(c_list, cdf_share, m_multi_share, lay: Layout):
-    """Shared-r round-1 step with independent masks per threshold."""
-    if not c_list:
-        return jnp.zeros((0, cdf_share.shape[0], lay.nvars), dtype=DATATYPE)
-    return _unpack_nvars_u64(
-        cdf_multi_masked_bits_packed(c_list, cdf_share, m_multi_share, lay),
-        lay.nvars,
-    )
-
-
 def cdf_ltz_abs_lt_masked_bits_packed(
     c, w_int, cdf_share, m_3_share, lay: Layout
 ):
@@ -747,15 +730,6 @@ def cdf_ltz_abs_lt_masked_bits_packed(
     w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
     w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
     return cdf_multi_masked_bits_packed(
-        [c, c - w_i64, c + w_m1], cdf_share, m_3_share, lay
-    )
-
-
-def cdf_ltz_abs_lt_masked_bits(c, w_int, cdf_share, m_3_share, lay: Layout):
-    """Evaluate masked bits for (x < 0, x < w, x <= -w) in 1 round."""
-    w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
-    w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
-    return cdf_multi_masked_bits(
         [c, c - w_i64, c + w_m1], cdf_share, m_3_share, lay
     )
 

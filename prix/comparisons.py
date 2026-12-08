@@ -236,7 +236,7 @@ def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
 
             is_neg = custom.ltz(x, nbits=None, widen=False)
             lt_pos = custom.ltz(x - width, nbits=None, widen=False)
-            gt_neg = 1 - custom.ltz(x + width, nbits=None, widen=False)
+            gt_neg = custom.ltz(-x - width, nbits=None, widen=False)
             with IgnoreEncodings([lt_pos, gt_neg]):
                 in_band = lt_pos * gt_neg
             if return_neg_part:

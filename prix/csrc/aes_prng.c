@@ -4942,25 +4942,30 @@ static void gemm_u64_avx2(const uint64_t* ua, const uint64_t* ub, uint64_t* uo,
 #endif
 
 static void gemm_u64_scalar(const uint64_t* ua, const uint64_t* ub, uint64_t* uo,
-                            size_t B_a, size_t eff_B, size_t eff_M, size_t K, size_t N) {
+                            size_t B_a, size_t eff_B, size_t eff_M, size_t K, size_t N,
+                            int nt) {
     const ptrdiff_t total_rows = (ptrdiff_t)(eff_B * eff_M);
-    PRIX_PARALLEL_RANGE_BEGIN(_r_beg, _r_end, total_rows, total_rows * (ptrdiff_t)K >= 4096) {
-        for (ptrdiff_t rr = _r_beg; rr < _r_end; ++rr) {
-            size_t bi = (size_t)rr / eff_M;
-            size_t i = (size_t)rr % eff_M;
-            const uint64_t* a_row = ((B_a == 1 && eff_B > 1) ? ua : (ua + bi * eff_M * K)) + i * K;
-            const uint64_t* B = ub + bi * K * N;
-            uint64_t* c_row = uo + (bi * eff_M + i) * N;
-            memset(c_row, 0, N * sizeof(uint64_t));
-            for (size_t k = 0; k < K; ++k) {
-                uint64_t av = a_row[k];
-                const uint64_t* b_row = B + k * N;
-                for (size_t j = 0; j < N; ++j) {
-                    c_row[j] += av * b_row[j];
-                }
+    const int use_nt = (nt > 1 && total_rows > 1 && total_rows * (ptrdiff_t)K >= 4096) ? nt : 1;
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) num_threads(use_nt) if (use_nt > 1)
+#else
+    (void)use_nt;
+#endif
+    for (ptrdiff_t rr = 0; rr < total_rows; ++rr) {
+        size_t bi = (size_t)rr / eff_M;
+        size_t i = (size_t)rr % eff_M;
+        const uint64_t* a_row = ((B_a == 1 && eff_B > 1) ? ua : (ua + bi * eff_M * K)) + i * K;
+        const uint64_t* B = ub + bi * K * N;
+        uint64_t* c_row = uo + (bi * eff_M + i) * N;
+        memset(c_row, 0, N * sizeof(uint64_t));
+        for (size_t k = 0; k < K; ++k) {
+            uint64_t av = a_row[k];
+            const uint64_t* b_row = B + k * N;
+            for (size_t j = 0; j < N; ++j) {
+                c_row[j] += av * b_row[j];
             }
         }
-    } PRIX_PARALLEL_RANGE_END;
+    }
 }
 
 int prix_cpu_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
@@ -5012,7 +5017,7 @@ int prix_cpu_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
         return 0;
     }
 #endif
-    gemm_u64_scalar(ua, ub, uo, B_a, eff_B, eff_M, K, N);
+    gemm_u64_scalar(ua, ub, uo, B_a, eff_B, eff_M, K, N, nt);
     return 0;
 }
 

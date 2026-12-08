@@ -395,12 +395,14 @@ class TensorOpsMixin:
                 dim_idx = self.dim() - 1 - (i // 2)
                 pad_width[dim_idx] = (pad[i], pad[i + 1])
 
-        if isinstance(value, (int, float)):
-            enc_val = (
-                int(round(value * (1 << self.precision)))
-                if self.rank == 0
-                else 0
-            )
+        if isinstance(value, (int, float, np.number)):
+            if self.rank == 0:
+                if isinstance(value, (int, np.integer)):
+                    enc_val = int(value) * (1 << self.precision)
+                else:
+                    enc_val = int(round(float(value) * (1 << self.precision)))
+            else:
+                enc_val = 0
             result.share = jnp.pad(
                 result.share,
                 pad_width,
@@ -415,7 +417,7 @@ class TensorOpsMixin:
                 raise TypeError(
                     f"Cannot pad {result.ptype} Array with {value.ptype} Array"
                 )
-            from prix.ptype import Ptype
+            from prix.array import Ptype
 
             pad_val = value
             if result.ptype == Ptype.arithmetic and (
