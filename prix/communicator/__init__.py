@@ -62,6 +62,9 @@ def _get_cls():
 
 def get():
     """Return the active communicator instance."""
+    override = getattr(_TRANSPORT_TLS, "override", None)
+    if override is not None:
+        return override
     cls = _get_cls()
     if not cls.is_initialized():
         raise RuntimeError(
@@ -118,7 +121,6 @@ def _init(
             tls=tls,
             session=session,
             timeout=timeout,
-            num_streams=kwargs.get("num_streams"),
         )
     elif transport == "inproc":
         try:
@@ -151,6 +153,8 @@ def uninit():
 
 def is_initialized():
     """Return whether the active communicator is initialized."""
+    if getattr(_TRANSPORT_TLS, "override", None) is not None:
+        return True
     cls = _get_cls()
     return cls.is_initialized()
 

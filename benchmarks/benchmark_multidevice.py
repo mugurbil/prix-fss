@@ -756,12 +756,6 @@ def parse_args(argv=None):
         help="plaintext TCP on isolated VPC for cost measurement",
     )
     p.add_argument(
-        "--num-streams",
-        type=int,
-        default=4,
-        help="Parallel TCP streams per peer",
-    )
-    p.add_argument(
         "--modes",
         type=str,
         default="sigma,spline",
@@ -904,7 +898,6 @@ def main(argv=None):
     if args.prng:
         prix.cfg.mpc.prng = args.prng
     provenance.use_simulated_dealer()
-    os.environ.setdefault("PRIX_TCP_STREAMS", str(args.num_streams))
 
     t_start = time.perf_counter()
     if args.peers is not None:

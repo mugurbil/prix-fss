@@ -38,7 +38,6 @@ import prix
 from prix.array import Array
 from prix.array import _defer_gemm_shift
 import prix.communicator as comm
-from prix.communicator import AsyncCommHandle as AsyncCommHandle
 from prix.communicator.communicator import get_pipeline_lane
 from prix.communicator.communicator import set_pipeline_lane
 from prix.config import cfg
@@ -48,7 +47,7 @@ from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
 from prix.distributed.sharding import infer_triple_devices
 from prix.encoder import DATATYPE
-from prix.encoder import encode as encode
+from prix.encoder import encode
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
 from prix.protocols import _beaver_matmul_combine
@@ -62,7 +61,6 @@ from prix.protocols import _prob_trunc_pre_reveal
 from prix.protocols import _sub_jit
 from prix.protocols import _w_src_kw
 from prix.protocols import masked_weights_active
-from prix.ring import _eval_ring_op as _eval_ring_op
 from prix.runtime.tls import PartyLocal
 from prix.runtime.tls import bind_party_context
 from prix.runtime.tls import current_party_token
@@ -250,8 +248,25 @@ def staggered_shared_weight_beaver(x, y):
         return None
 
     is_rank0 = comm.get().get_rank() == 0
-    slot_idx = sched.next_weight_slot(lane_id)
-    if lane_id == 0:
+    if lane_id > 0:
+        peek_idx = sched._slot_cursor[lane_id]
+        slot = sched._weight_slots.get(peek_idx)
+        if (
+            slot is None
+            or slot.get("weight_id") != y._shared_weight_id
+            or slot["a"][lane_id] is None
+            or tuple(slot["a"][lane_id].shape) != tuple(x.size())
+            or tuple(slot["b"].shape) != tuple(y.size())
+        ):
+            return None
+        slot_idx = sched.next_weight_slot(lane_id)
+        a_sh = slot["a"][lane_id]
+        c_sh = slot["c"][lane_id]
+        eps_s = _sub_jit(x.share, a_sh)
+        epsilon = comm.get().all_reduce(eps_s, op="sum")
+        delta = slot["delta"]
+    else:
+        slot_idx = sched.next_weight_slot(lane_id)
         dealer = get_dealer()
         full_shape = list(x.size())
         full_shape[slice_dim] = sched.total_batch
@@ -269,6 +284,7 @@ def staggered_shared_weight_beaver(x, y):
             c_slices.append(_slice_along_dim(c_full.share, slice_dim, off, end))
             off = end
         slot = {
+            "weight_id": y._shared_weight_id,
             "a": a_slices,
             "c": c_slices,
             "b": b_shared.share,
@@ -283,13 +299,6 @@ def staggered_shared_weight_beaver(x, y):
             [eps_s, delta_s], op="sum", batched=True
         )
         slot["delta"] = delta
-    else:
-        slot = sched._weight_slots[slot_idx]
-        a_sh = slot["a"][lane_id]
-        c_sh = slot["c"][lane_id]
-        eps_s = _sub_jit(x.share, a_sh)
-        epsilon = comm.get().all_reduce(eps_s, op="sum")
-        delta = slot["delta"]
 
     out_sh = _beaver_matmul_combine(
         c_sh, epsilon, delta, a_sh, slot["b"], is_rank0
@@ -435,11 +444,6 @@ class PipelinedLinearExecutor:
     redundant weight bytes are transmitted.
     """
 
-    def __init__(self, in_features: int, out_features: int, bias: bool = True):
-        self.in_features = in_features
-        self.out_features = out_features
-        self.bias = bias
-
     @staticmethod
     def execute(
         microbatches: list[Array],
@@ -469,12 +473,12 @@ class PipelinedLinearExecutor:
             weight.t() if hasattr(weight, "t") else jnp.swapaxes(weight, -1, -2)
         )
         f_cfg = int(cfg.encoder.precision_bits)
-        allow_double_defer = False
         max_prod_bits = 52
         max_mb_prec = max(mb.precision for mb in microbatches)
-        if isinstance(w_t, Array) and w_t.precision > f_cfg:
-            if w_t.precision + max_mb_prec > max_prod_bits or (
-                not allow_double_defer and max_mb_prec > f_cfg
+        if w_t.precision > f_cfg:
+            if (
+                w_t.precision + max_mb_prec > max_prod_bits
+                or max_mb_prec > f_cfg
             ):
                 w_t = w_t.trunc_pr(62, w_t.precision - f_cfg)
                 w_t.precision = f_cfg
@@ -484,15 +488,8 @@ class PipelinedLinearExecutor:
         for mb in microbatches:
             x_k = mb
             if x_k.precision > f_cfg and (
-                (
-                    not allow_double_defer
-                    and isinstance(w_t, Array)
-                    and w_t.precision > f_cfg
-                )
-                or (
-                    isinstance(w_t, Array)
-                    and x_k.precision + w_t.precision > max_prod_bits
-                )
+                w_t.precision > f_cfg
+                or x_k.precision + w_t.precision > max_prod_bits
             ):
                 x_k = x_k.trunc_pr(62, x_k.precision - f_cfg)
                 x_k.precision = f_cfg
@@ -1177,7 +1174,11 @@ class MicroBatchPipeline:
         if optimizer is not None:
             optimizer.zero_grad()
 
-        if not self._can_stagger(x, dim) or not isinstance(y, Array):
+        if (
+            not self._can_stagger(x, dim)
+            or not isinstance(y, Array)
+            or y.ndim == 0
+        ):
             loss = loss_fn(model(x), y)
             loss.backward()
             if optimizer is not None:
@@ -1240,13 +1241,21 @@ class MicroBatchPipeline:
                     if isinstance(p, Array) and id(p) not in seen_ids:
                         seen_ids.add(id(p))
                         params.append(p)
+            from prix.dealer.base import _weight_registry
+
+            for entry in _weight_registry().values():
+                p = entry.get("base")
+                if isinstance(p, Array) and id(p) not in seen_ids:
+                    seen_ids.add(id(p))
+                    params.append(p)
             for p in params:
                 if p.grad is not None and p.grad.precision > f_cfg:
                     p.grad = p.grad.trunc_pr(62, p.grad.precision - f_cfg)
                     p.grad.precision = f_cfg
 
             if x_needs_grad:
-                x.grad = self.merge_batch([mb.grad for mb in x_mbs], dim=d)
+                x_grad = self.merge_batch([mb.grad for mb in x_mbs], dim=d)
+                x.grad = x_grad if x.grad is None else x.grad + x_grad
 
             if all(sz == lane_sizes[0] for sz in lane_sizes):
                 loss_total = losses[0]

@@ -52,7 +52,6 @@ class _InProcCluster:
         self.waiting = {}  # rank -> (src, tag, op, callsite, thread_id)
         self.exited = set()  # ranks that exited normally
         self.abort_error = None
-        self.abort_rank = None
         self._barrier_gen = 0
         self._barrier_arrived = set()
 
@@ -66,14 +65,10 @@ class _InProcCluster:
 
     def _has_msg(self, src, dst, tag):
         q = self.channels[(int(src), int(dst))]
-        if tag is None:
-            return bool(q)
         return any(t == tag for t, _ in q)
 
     def _pop_msg(self, src, dst, tag):
         q = self.channels[(int(src), int(dst))]
-        if tag is None:
-            return q.popleft()[1]
         for idx, (t, payload) in enumerate(q):
             if t == tag:
                 del q[idx]
@@ -151,7 +146,6 @@ class _InProcCluster:
                 if reason is not None:
                     err = RankDesyncError(reason)
                     self.abort_error = err
-                    self.abort_rank = dst
                     self.cv.notify_all()
                     raise err
                 rem = deadline - time.monotonic()
@@ -198,7 +192,6 @@ class _InProcCluster:
                         + self._format_waiters()
                     )
                     self.abort_error = err
-                    self.abort_rank = rank
                     self.cv.notify_all()
                     raise err
                 # Deadlock if all remaining ranks are waiting on non-barrier ops
@@ -231,11 +224,12 @@ class _InProcCluster:
                             + self._format_waiters()
                         )
                         self.abort_error = err
-                        self.abort_rank = rank
                         self.cv.notify_all()
                         raise err
                 rem = deadline - time.monotonic()
                 if rem <= 0:
+                    self._barrier_arrived.discard(rank)
+                    self.waiting.pop(rank, None)
                     raise TimeoutError(
                         f"prix.simulate: rank {rank} timed out in barrier:\n"
                         + self._format_waiters()
@@ -255,7 +249,6 @@ class _InProcCluster:
         with self.cv:
             if self.abort_error is None:
                 self.abort_error = exc
-                self.abort_rank = int(rank)
             self.waiting.pop(int(rank), None)
             self.cv.notify_all()
 
@@ -313,7 +306,6 @@ class ThreadCommunicator(Communicator):
         self.dealer_group = (
             list(range(self.world_size + 1)) if init_dealer else []
         )
-        self.dealer_comm_group = [0, self.world_size] if init_dealer else []
 
     @staticmethod
     def _from_transport(payload, device=None):
@@ -343,6 +335,20 @@ class ThreadCommunicator(Communicator):
     def _send_raw(self, dst, payload, tag=None, op="send", callsite=None):
         if isinstance(payload, np.ndarray) and payload.flags.writeable:
             payload = payload.copy()
+        elif isinstance(payload, list):
+            payload = [
+                p.copy()
+                if isinstance(p, np.ndarray) and p.flags.writeable
+                else p
+                for p in payload
+            ]
+        elif isinstance(payload, tuple):
+            payload = tuple(
+                p.copy()
+                if isinstance(p, np.ndarray) and p.flags.writeable
+                else p
+                for p in payload
+            )
         self._account_send(dst, payload)
         out = (
             wrap_trace_envelope(op, payload, callsite)
@@ -566,7 +572,7 @@ class ThreadCommunicator(Communicator):
 
         def _is_ready():
             return all(
-                self.cluster.has(r, self.rank, seq_id)
+                self.cluster.has(self.rank, r, seq_id)
                 for r in range(self.world_size)
                 if r != self.rank
             )
@@ -605,7 +611,7 @@ class ThreadCommunicator(Communicator):
 
         def _is_ready():
             return all(
-                self.cluster.has(r, self.rank, seq_id)
+                self.cluster.has(self.rank, r, seq_id)
                 for r in range(self.world_size)
                 if r != self.rank
             )

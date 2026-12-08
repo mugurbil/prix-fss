@@ -64,8 +64,6 @@ class OnlineDealerServer:
 
     def __init__(self):
         self.dealer_group = comm.get().dealer_group
-        self.comm_group = comm.get().dealer_comm_group
-        self.device = "cpu"
         # weight id -> b (the dealer never receives the weights)
         self._weight_masks = {}
         self._pending_fusefss_r = []
@@ -543,8 +541,8 @@ class OnlineDealerServer:
         shape = tuple(shape)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         J_i = int(J)
-        j_i = int(j_depth)
         mode_s = str(mode)
+        j_i = 0 if mode_s == "bior_tr" else int(j_depth)
 
         r_in = self._get_additive_prss((n,))
         r_u = jax.lax.bitcast_convert_type(r_in, jnp.uint64)

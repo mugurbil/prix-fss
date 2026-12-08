@@ -191,27 +191,34 @@ def infer_matmul_sharding(mesh, spec_a, shape_a, spec_b, shape_b, shape_c):
     rc = len(shape_c)
     if rc == 0:
         return NamedSharding(mesh, PartitionSpec())
+    a_1d = len(shape_a) == 1
+    b_1d = len(shape_b) == 1
     sa = list(spec_a) + [None] * max(0, len(shape_a) - len(spec_a))
     sb = list(spec_b) + [None] * max(0, len(shape_b) - len(spec_b))
-    if len(shape_a) == 1:
-        sa = [None] + sa
-    if len(shape_b) == 1:
-        sb = sb + [None]
-    sa = [None] * max(0, rc - len(sa)) + sa
-    sb = [None] * max(0, rc - len(sb)) + sb
+    a_batch = sa[:-2] if not a_1d else []
+    b_batch = sb[:-2] if not b_1d else []
+    n_batch = rc - (0 if a_1d else 1) - (0 if b_1d else 1)
+    a_batch = [None] * max(0, n_batch - len(a_batch)) + a_batch
+    b_batch = [None] * max(0, n_batch - len(b_batch)) + b_batch
     sc = [None] * rc
     used = set()
-    for i in range(max(0, rc - 2)):
-        v = sa[i] if sa[i] is not None else sb[i]
+    for i in range(n_batch):
+        v = a_batch[i] if a_batch[i] is not None else b_batch[i]
         if v is not None and v not in used:
             sc[i] = v
             used.add(v)
-    if rc >= 2 and sa[-2] is not None and sa[-2] not in used:
-        sc[-2] = sa[-2]
-        used.add(sa[-2])
-    if rc >= 1 and sb[-1] is not None and sb[-1] not in used:
-        sc[-1] = sb[-1]
-        used.add(sb[-1])
+    pos = n_batch
+    if not a_1d:
+        m_spec = sa[-2]
+        if m_spec is not None and m_spec not in used:
+            sc[pos] = m_spec
+            used.add(m_spec)
+        pos += 1
+    if not b_1d:
+        n_spec = sb[-1]
+        if n_spec is not None and n_spec not in used:
+            sc[pos] = n_spec
+            used.add(n_spec)
     if all(x is None for x in sc):
         return NamedSharding(mesh, PartitionSpec())
     return adapt_sharding(NamedSharding(mesh, PartitionSpec(*sc)), shape_c)
@@ -248,7 +255,14 @@ def infer_triple_devices(op, x, y):
         base = dev_a if len(dev_a.spec) > 0 else dev_b
         dev_c = adapt_sharding(base, c_shape)
     elif op == "matmul":
-        c_shape = jnp.broadcast_shapes(s0[:-2], s1[:-2]) + (s0[-2], s1[-1])
+        if len(s0) == 1 and len(s1) == 1:
+            c_shape = ()
+        elif len(s0) == 1:
+            c_shape = s1[:-2] + (s1[-1],)
+        elif len(s1) == 1:
+            c_shape = s0[:-1]
+        else:
+            c_shape = jnp.broadcast_shapes(s0[:-2], s1[:-2]) + (s0[-2], s1[-1])
         dev_c = infer_matmul_sharding(
             mesh, dev_a.spec, s0, dev_b.spec, s1, c_shape
         )

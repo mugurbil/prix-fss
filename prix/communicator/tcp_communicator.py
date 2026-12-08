@@ -115,10 +115,14 @@ def _net_emulation():
     bw = os.environ.get("PRIX_NET_BANDWIDTH_MBPS")
     if not lat and not bw:
         return None
-    return (
-        float(lat or 0.0) / 1e3,
-        (float(bw) * 1e6 / 8.0) if bw else float("inf"),
-    )
+    if bw:
+        bw_val = float(bw)
+        if bw_val <= 0:
+            raise ValueError(f"PRIX_NET_BANDWIDTH_MBPS must be > 0, got {bw!r}")
+        rate = bw_val * 1e6 / 8.0
+    else:
+        rate = float("inf")
+    return (float(lat or 0.0) / 1e3, rate)
 
 
 def _is_loopback_ip(addr):
@@ -283,22 +287,25 @@ class _Peer:
         self._t_depart = 0.0
         self._registered_events = selectors.EVENT_READ
         self._want_write_for_read = False
+        self._want_read_for_write = False
 
     def wants_write(self):
         """Return whether there is queued outgoing data to send."""
-        return bool(self.out) or self._want_write_for_read
+        return (
+            bool(self.out) and not self._want_read_for_write
+        ) or self._want_write_for_read
 
     def flush_some(self):
         """Send as much pending data as the socket accepts without blocking."""
+        self._want_read_for_write = False
         while self.out:
             buf = self.out[0]
             try:
                 n = self.sock.send(buf)
-            except (
-                BlockingIOError,
-                ssl.SSLWantWriteError,
-                ssl.SSLWantReadError,
-            ):
+            except (BlockingIOError, ssl.SSLWantWriteError):
+                return
+            except ssl.SSLWantReadError:
+                self._want_read_for_write = True
                 return
             if n == 0:
                 return
@@ -384,6 +391,7 @@ class _Peer:
             if n == 0:
                 self.eof = True
                 return
+            self._want_read_for_write = False
             if self._body is None:
                 self._hdr_got += n
                 if self._hdr_got == len(self._hdr):
@@ -468,7 +476,6 @@ class TCPCommunicator(PeerCommunicator):
         tls=None,
         session=None,
         timeout=None,
-        num_streams=None,
     ):
         """Initialize the singleton TCPCommunicator instance."""
         if cls._instance is not None:
@@ -481,7 +488,6 @@ class TCPCommunicator(PeerCommunicator):
             tls=tls,
             session=session,
             timeout=timeout,
-            num_streams=num_streams,
         )
 
     def __init__(
@@ -493,16 +499,12 @@ class TCPCommunicator(PeerCommunicator):
         tls=None,
         session=None,
         timeout=None,
-        num_streams=None,
     ):
         super().__init__(
             rank,
             world_size,
             init_dealer=init_dealer,
         )
-        if num_streams is None:
-            num_streams = int(os.environ.get("PRIX_TCP_STREAMS", "1") or "1")
-        self.num_streams = max(1, int(num_streams))
         peers = peers if peers is not None else os.environ.get("PRIX_PEERS")
         if not peers:
             raise ValueError(
@@ -691,6 +693,18 @@ class TCPCommunicator(PeerCommunicator):
                         expected_accepts.discard(src)
                 elif to_connect:
                     time.sleep(0.05)
+        except Exception:
+            for peer in self._peers.values():
+                try:
+                    self._selector.unregister(peer.sock)
+                except (KeyError, ValueError):
+                    pass
+                try:
+                    peer.sock.close()
+                except OSError:
+                    pass
+            self._peers.clear()
+            raise
         finally:
             listener.close()
 
@@ -861,8 +875,17 @@ class TCPCommunicator(PeerCommunicator):
                         n_t = len(peer.tagged)
                         n_u = len(peer.untagged)
                         was_eof = peer.eof
-                        peer.flush_some()
                         if self._io_shutdown_wr:
+                            try:
+                                peer.flush_some()
+                            except (
+                                OSError,
+                                ConnectionError,
+                                ssl.SSLError,
+                                ValueError,
+                            ):
+                                peer.out.clear()
+                                peer.eof = True
                             try:
                                 peer.read_some()
                             except (
@@ -874,6 +897,7 @@ class TCPCommunicator(PeerCommunicator):
                             ):
                                 peer.eof = True
                         else:
+                            peer.flush_some()
                             peer.read_some()
                         if (
                             self._io_shutdown_wr
@@ -911,16 +935,21 @@ class TCPCommunicator(PeerCommunicator):
                     self._io_error = err
                 self._io_cv.notify_all()
 
-    def _pump_once(self):
-        with self._io_lock:
-            self._wake_io()
-
-    def _send_msg(self, src, dst, payload, tag=None):
+    def _send_msg(self, src, dst, payload, tag=None, account_payload=None):
         wrapped = (_TAG_MAGIC, tag, payload) if tag is not None else payload
         parts = wire.encode(wrapped)
         body_len = sum(len(p) for p in parts)
         peer = self._peer(dst)
         hdr = _NET_HDR.size if self._net is not None else _LEN.size
+        if account_payload is not None:
+            acct_wrapped = (
+                (_TAG_MAGIC, tag, account_payload)
+                if tag is not None
+                else account_payload
+            )
+            acct_bytes = sum(len(p) for p in wire.encode(acct_wrapped)) + hdr
+        else:
+            acct_bytes = body_len + hdr
         # Prepare immutable outgoing chunks outside `_io_lock` so encoding and
         # buffer copies never stall the background I/O thread.
         small = body_len + hdr <= 65536
@@ -966,7 +995,11 @@ class TCPCommunicator(PeerCommunicator):
             else:
                 peer.out.append(memoryview(hdr_bytes))
                 peer.out.extend(body_chunks)
-            self._account_send(dst, payload, wire_bytes=body_len + hdr)
+            self._account_send(
+                dst,
+                account_payload if account_payload is not None else payload,
+                wire_bytes=acct_bytes,
+            )
             self._wake_io()
 
     def _recv_msg(self, src, dst, tag=None):
@@ -1092,7 +1125,13 @@ class TCPCommunicator(PeerCommunicator):
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
+                self._send_msg(
+                    self.rank,
+                    dst,
+                    wire_payload,
+                    tag=seq_id,
+                    account_payload=payload if tracing else None,
+                )
 
         devices = (
             [self._get_device(a) for a in array]
@@ -1171,7 +1210,13 @@ class TCPCommunicator(PeerCommunicator):
         )
         seq_id = self._next_seq_id()
         if self.rank != dst:
-            self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
+            self._send_msg(
+                self.rank,
+                dst,
+                wire_payload,
+                tag=seq_id,
+                account_payload=payload if tracing else None,
+            )
             if async_op:
                 return AsyncCommHandle(lambda: None, lambda: True)
             return None
@@ -1247,7 +1292,13 @@ class TCPCommunicator(PeerCommunicator):
             )
             for dst in targets:
                 if dst != self.rank:
-                    self._send_msg(self.rank, dst, wire_payload, tag=tag)
+                    self._send_msg(
+                        self.rank,
+                        dst,
+                        wire_payload,
+                        tag=tag,
+                        account_payload=payload if tracing else None,
+                    )
             out = (
                 raw
                 if isinstance(raw, jax.Array)
@@ -1289,7 +1340,13 @@ class TCPCommunicator(PeerCommunicator):
         seq_id = self._next_seq_id()
         for dst in range(self.world_size):
             if dst != self.rank:
-                self._send_msg(self.rank, dst, wire_payload, tag=seq_id)
+                self._send_msg(
+                    self.rank,
+                    dst,
+                    wire_payload,
+                    tag=seq_id,
+                    account_payload=payload if tracing else None,
+                )
 
         raw = array.share if hasattr(array, "share") else array
         device = self._get_device(array)
@@ -1333,6 +1390,26 @@ class TCPCommunicator(PeerCommunicator):
         return self._device_put(
             self._recv_msg(src, self.rank), self._get_device(array)
         )
+
+    @_logging
+    def barrier(self):
+        """Synchronize all parties at a tagged barrier."""
+        if self.world_size <= 1:
+            return
+        self._barrier_counter += 1
+        tag = self._barrier_counter
+        btag = f"__barrier_{tag}"
+        for dst in range(self.world_size):
+            if dst != self.rank:
+                self._send_msg(self.rank, dst, ("barrier", tag), tag=btag)
+        for src in range(self.world_size):
+            if src != self.rank:
+                msg = self._recv_msg(src, self.rank, tag=btag)
+                if msg != ("barrier", tag):
+                    raise RuntimeError(
+                        f"Unexpected message during TCP barrier from rank "
+                        f"{src}: expected ('barrier', {tag}), got {msg!r}"
+                    )
 
     # ---------------------------------------------------------------- teardown
     @classmethod

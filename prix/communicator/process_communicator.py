@@ -179,7 +179,6 @@ class InProcessCommunicator(Communicator):
         self.dealer_group = (
             list(range(self.world_size + 1)) if init_dealer else []
         )
-        self.dealer_comm_group = [0, self.world_size] if init_dealer else []
 
     # One reader thread per process and pipe (survives re-initialisation).
     _shm_channel = None
@@ -238,14 +237,19 @@ class InProcessCommunicator(Communicator):
                 else p
                 for p in payload
             )
+        elif isinstance(payload, list):
+            payload = [
+                p.copy()
+                if isinstance(p, np.ndarray) and p.flags.writeable
+                else p
+                for p in payload
+            ]
         self._account_send(dst, payload)
         self.mailbox[dst].put((self.rank, tag, payload))
 
     def _get_from_mailbox(self, src=None, tag=None):
         for idx, (sender_rank, t, payload) in enumerate(self._pending):
-            if (src is None or sender_rank == src) and (
-                tag is None or t == tag
-            ):
+            if (src is None or sender_rank == src) and t == tag:
                 self._pending.pop(idx)
                 self._account_wait(sender_rank)
                 return sender_rank, payload
@@ -257,9 +261,7 @@ class InProcessCommunicator(Communicator):
             else:
                 sender_rank, payload = item
                 t = None
-            if (src is None or sender_rank == src) and (
-                tag is None or t == tag
-            ):
+            if (src is None or sender_rank == src) and t == tag:
                 self._account_wait(sender_rank)
                 return sender_rank, payload
             self._pending.append((sender_rank, t, payload))
@@ -479,12 +481,11 @@ class InProcessCommunicator(Communicator):
             ordered = [gathered[r] for r in range(self.world_size)]
             if batched:
                 num_items = len(array)
-                dev = self._get_device(array[0]) if num_items > 0 else None
                 return [
                     self._reduce_arrays(
                         [ordered[r][k] for r in range(self.world_size)],
                         op=op,
-                        device=dev,
+                        device=self._get_device(array[k]),
                     )
                     for k in range(num_items)
                 ]

@@ -46,7 +46,6 @@ class PeerCommunicator(Communicator):
         self.dealer_group = (
             list(range(self.world_size + 1)) if init_dealer else []
         )
-        self.dealer_comm_group = [0, self.world_size] if init_dealer else []
 
     @classmethod
     def get(cls):
@@ -272,4 +271,9 @@ class PeerCommunicator(Communicator):
                 self._send_msg(self.rank, dst, ("barrier", tag))
         for src in range(self.world_size):
             if src != self.rank:
-                self._recv_msg(src, self.rank)
+                msg = self._recv_msg(src, self.rank)
+                if msg != ("barrier", tag):
+                    raise RuntimeError(
+                        f"Unexpected message during barrier from rank {src}: "
+                        f"expected ('barrier', {tag}), got {msg!r}"
+                    )

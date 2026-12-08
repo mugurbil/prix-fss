@@ -93,25 +93,8 @@ def trace(step, world_size=2, mode=None, **run_kwargs):
 class _VirtualComm:
     """Stand-in communicator while the dealer plays party `rank`."""
 
-    def __init__(self, rank, world_size, scatter_log):
+    def __init__(self, rank, world_size):
         self._rank, self._ws = rank, world_size
-        self._scatter_log, self._n_scatter = scatter_log, 0
-
-    def scatter(self, values, src):
-        # Party src deals one value per party (N > 2 wrap masks): the dealer
-        # plays the ranks in order, so src's values are logged when src runs
-        # and served to the others afterwards.
-        if self._rank == src:
-            self._scatter_log.append(list(values))
-            out = values[src]
-        else:
-            if self._n_scatter >= len(self._scatter_log):
-                raise RuntimeError(
-                    "dealer scatter: the source party has not been played yet"
-                )
-            out = self._scatter_log[self._n_scatter][self._rank]
-        self._n_scatter += 1
-        return out
 
     def get_rank(self):
         return self._rank
@@ -133,14 +116,14 @@ class _VirtualComm:
 
 
 @contextlib.contextmanager
-def _as_party(rank, world_size, seeds, scatter_log):
+def _as_party(rank, world_size, seeds):
     import prix
     from prix.random import PRNGGenerator
 
-    fake = _VirtualComm(rank, world_size, scatter_log)
-    old_get, old_init = comm.get, comm.is_initialized
+    fake = _VirtualComm(rank, world_size)
+    prev_override = getattr(comm._TRANSPORT_TLS, "override", None)
     old_gens = dict(prix.generators)
-    comm.get, comm.is_initialized = (lambda: fake), (lambda: True)
+    comm._TRANSPORT_TLS.override = fake
     prix.generators.clear()
     prix.generators.update(
         prev=PRNGGenerator(seed=seeds["pair"][(rank - 1) % world_size]),
@@ -151,7 +134,7 @@ def _as_party(rank, world_size, seeds, scatter_log):
     try:
         yield
     finally:
-        comm.get, comm.is_initialized = old_get, old_init
+        comm._TRANSPORT_TLS.override = prev_override
         prix.generators.clear()
         prix.generators.update(old_gens)
 
@@ -267,9 +250,8 @@ def generate(tr, n=1):
     t0 = time.perf_counter()
     # Per inference, summed over parties (the first includes compilation).
     gen_times = [0.0] * n
-    scatter_log = []
     for r in range(ws):
-        with _as_party(r, ws, seeds, scatter_log):
+        with _as_party(r, ws, seeds):
             sim = SimulatedDealer()
             s = Bundle()
             for wid, shape in tr.weights.items():
@@ -375,9 +357,8 @@ def generate_to_dir(tr, out_dir, n=1, compress=False):
     setup_id = secrets.token_hex(16)
     bundle_ids = [secrets.token_hex(16) for _ in range(n)]
     t0 = time.perf_counter()
-    scatter_log = []
     for r in range(ws):
-        with _as_party(r, ws, seeds, scatter_log):
+        with _as_party(r, ws, seeds):
             sim = SimulatedDealer()
             s = Bundle()
             for wid, shape in tr.weights.items():

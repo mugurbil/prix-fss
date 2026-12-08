@@ -1317,13 +1317,9 @@ class OnlineDealer(Dealer):
 class OnlineDealerClient:
     """Client on each MPC party that communicates with `OnlineDealerServer`."""
 
-    _instance = None
-
     class _Client:
         def __init__(self, device=None):
             self.dealer_group = comm.get().dealer_group
-            self.comm_group = comm.get().dealer_comm_group
-            self.device = device
             self._setup_generators(device)
 
         def _setup_generators(self, device=None):

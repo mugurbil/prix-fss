@@ -683,13 +683,17 @@ def _forget_inherited_session():
     """Drop a PriX session copied into this process by fork."""
     from prix import communicator as _comm
     from prix import dealer as _dealer
+    from prix.runtime.tls import PartyLocal
 
     for cls in _comm._TRANSPORTS.values():
-        if cls.is_initialized():
-            if hasattr(cls, "_instance"):
-                cls._instance = None
-            if hasattr(cls, "tls"):
-                cls.tls = threading.local()
+        if hasattr(cls, "_instance"):
+            cls._instance = None
+        if hasattr(cls, "tls"):
+            cls.tls = PartyLocal()
+        if hasattr(cls, "_tls"):
+            cls._tls = PartyLocal()
+    _comm._TRANSPORT_TLS.transport = None
+    _comm._TRANSPORT_TLS.override = None
     OnlineDealerClient._reset()
     _dealer._DEALER_INSTANCES.clear()
     _dealer.reset_dealer_session()
@@ -774,92 +778,100 @@ class MultiProcessLauncher:
         from prix import dealer as _dealer
 
         caller_config = None
-        if cfg_file is not None:
-            caller_config = copy.deepcopy(cfg.config)
-            prix._load_config_keeping_opt_ins(cfg_file)
-
-        # Refuse in caller's process so the error names the cause.
         try:
-            prix._check_fss_world_size(world_size)
-        except ValueError:
-            if caller_config is not None:
-                cfg.set_config(caller_config)
-            raise
-
-        os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
-        os.environ.setdefault(
-            "XLA_PYTHON_CLIENT_ALLOCATOR", prix._default_xla_allocator(device)
-        )
-        # Per-party (device, env) and helper env; helpers default to CPU so
-        # the Dealer process never preallocates GPU VRAM.
-        device_plan = _plan_devices(device, world_size)
-        if device_plan is not None:
-            party_plan, helper_env = device_plan
-            self.devices = [d for d, _ in party_plan]
-        else:
-            fallback_env = None
-            if isinstance(device, str):
-                dl = device.lower()
-                if dl == "cuda" or dl.startswith("cuda:"):
-                    fallback_env = {"JAX_PLATFORMS": "cuda,cpu"}
-                elif dl == "rocm" or dl.startswith("rocm:"):
-                    fallback_env = {"JAX_PLATFORMS": "rocm,cpu"}
-                    if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
-                        None,
-                        "",
-                        "cuda_async",
-                    ):
-                        fallback_env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
-                    if os.environ.get("ROCR_VISIBLE_DEVICES") is not None:
-                        fallback_env["HIP_VISIBLE_DEVICES"] = None
-            party_plan, helper_env = (
-                [(device, fallback_env)] * world_size,
-                _default_helper_env(),
-            )
-            self.devices = None
-        self.helper_env = helper_env
-        from prix.runtime.metal_loader import _metal_env_requested
-
-        uses_metal = (
-            any((e or {}).get("PRIX_DEVICE") == "metal" for _, e in party_plan)
-            or (helper_env or {}).get("PRIX_DEVICE") == "metal"
-            or (device is None and _metal_env_requested())
-            or os.environ.get("PRIX_MATMUL_IMPL", "").strip().lower()
-            in ("metal", "accelerate")
-        )
-        if uses_metal and (
-            start_method in (None, "auto")
-            and os.environ.get("PRIX_START_METHOD", "auto") == "auto"
-        ):
-            # Apple Metal / Accelerate / Objective-C frameworks are not
-            # fork-safe on macOS.
-            self.start_method = "spawn"
-        else:
-            self.start_method = _resolve_start_method(start_method)
-        ctx = multiprocessing.get_context(self.start_method)
-        if dealer is not None:  # offline dealer (prix.dealer.Job)
-            if caller_config is None:
+            if cfg_file is not None:
                 caller_config = copy.deepcopy(cfg.config)
-            cfg.mpc.dealer = "offline"
-        elif _dealer.canonical_dealer_mode(world_size=world_size) == "offline":
-            if caller_config is not None:
-                cfg.set_config(caller_config)
-            raise ValueError(
-                "cfg.mpc.dealer = 'offline' requires passing "
-                "dealer=prix.dealer.Job(...) to prix.run()"
+                prix._load_config_keeping_opt_ins(cfg_file)
+
+            # Refuse in caller's process so the error names the cause.
+            prix._check_fss_world_size(world_size)
+
+            os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+            os.environ.setdefault(
+                "XLA_PYTHON_CLIENT_ALLOCATOR",
+                prix._default_xla_allocator(device),
             )
-        cfg_snapshot = _config_snapshot()
-        # A dealer process is started for 2+ parties in "online" or "offline"
-        # mode (not for "files" or "simulated").
-        init_dealer = int(world_size) > 1 and _dealer.uses_dealer_process(
-            world_size=world_size
-        )
-        if caller_config is not None:
-            # Children receive cfg_snapshot explicitly; restore caller config.
-            cfg.set_config(caller_config)
+            # Per-party (device, env) and helper env; helpers default to CPU so
+            # the Dealer process never preallocates GPU VRAM.
+            device_plan = _plan_devices(device, world_size)
+            if device_plan is not None:
+                party_plan, helper_env = device_plan
+                self.devices = [d for d, _ in party_plan]
+            else:
+                fallback_env = None
+                if isinstance(device, str):
+                    dl = device.lower()
+                    if dl == "cuda" or dl.startswith("cuda:"):
+                        fallback_env = {"JAX_PLATFORMS": "cuda,cpu"}
+                    elif dl == "rocm" or dl.startswith("rocm:"):
+                        fallback_env = {"JAX_PLATFORMS": "rocm,cpu"}
+                        if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+                            None,
+                            "",
+                            "cuda_async",
+                        ):
+                            fallback_env["XLA_PYTHON_CLIENT_ALLOCATOR"] = (
+                                "default"
+                            )
+                        if os.environ.get("ROCR_VISIBLE_DEVICES") is not None:
+                            fallback_env["HIP_VISIBLE_DEVICES"] = None
+                party_plan, helper_env = (
+                    [(device, fallback_env)] * world_size,
+                    _default_helper_env(),
+                )
+                self.devices = None
+            self.helper_env = helper_env
+            from prix.runtime.metal_loader import _metal_env_requested
+
+            uses_metal = (
+                any(
+                    (e or {}).get("PRIX_DEVICE") == "metal"
+                    for _, e in party_plan
+                )
+                or (helper_env or {}).get("PRIX_DEVICE") == "metal"
+                or (device is None and _metal_env_requested())
+                or os.environ.get("PRIX_MATMUL_IMPL", "").strip().lower()
+                in ("metal", "accelerate")
+            )
+            if uses_metal and (
+                start_method in (None, "auto")
+                and os.environ.get("PRIX_START_METHOD", "auto") == "auto"
+            ):
+                # Apple Metal / Accelerate / Objective-C frameworks are not
+                # fork-safe on macOS.
+                self.start_method = "spawn"
+            else:
+                self.start_method = _resolve_start_method(start_method)
+            ctx = multiprocessing.get_context(self.start_method)
+            if dealer is not None:  # offline dealer (prix.dealer.Job)
+                if caller_config is None:
+                    caller_config = copy.deepcopy(cfg.config)
+                cfg.mpc.dealer = "offline"
+            elif (
+                _dealer.canonical_dealer_mode(world_size=world_size)
+                == "offline"
+            ):
+                raise ValueError(
+                    "cfg.mpc.dealer = 'offline' requires passing "
+                    "dealer=prix.dealer.Job(...) to prix.run()"
+                )
+            cfg_snapshot = _config_snapshot()
+            # A dealer process is started for 2+ parties in "online" or
+            # "offline" mode (not for "files" or "simulated").
+            init_dealer = int(world_size) > 1 and _dealer.uses_dealer_process(
+                world_size=world_size
+            )
+        finally:
+            if caller_config is not None:
+                # Children receive cfg_snapshot explicitly; restore caller cfg.
+                cfg.set_config(caller_config)
         # Non-fork children can't inherit objects, so serialize fn and args
         # (cloudpickle supports functions defined in notebooks / __main__).
-        pack = (lambda obj: obj) if self.start_method == "fork" else _dumps
+        pack = (
+            (lambda obj: obj)
+            if self.start_method == "fork"
+            else (lambda obj: ("__prix_pickled__", _dumps(obj)))
+        )
         run_process_fn = pack(run_process_fn)
 
         dealer_count = 1 if init_dealer else 0
@@ -1047,10 +1059,20 @@ class MultiProcessLauncher:
     ):
         _apply_pinning(cpus)
         _apply_process_env(proc_env)
-        if isinstance(run_process_fn, bytes):
+        if (
+            isinstance(run_process_fn, tuple)
+            and len(run_process_fn) == 2
+            and run_process_fn[0] == "__prix_pickled__"
+        ):
+            run_process_fn = pickle.loads(run_process_fn[1])
+        elif isinstance(run_process_fn, bytes):
             run_process_fn = pickle.loads(run_process_fn)
-        if isinstance(fn_args, bytes):
-            fn_args = pickle.loads(fn_args)
+        if (
+            isinstance(fn_args, tuple)
+            and len(fn_args) == 2
+            and fn_args[0] == "__prix_pickled__"
+        ):
+            fn_args = pickle.loads(fn_args[1])
         # A forked child inherits the parent's PriX session (e.g. after a plain
         # `prix.init()`), and unpickling the user function may import a module
         # that calls `prix.init()`; drop that session so this process joins
@@ -1076,6 +1098,10 @@ class MultiProcessLauncher:
                 # The parent already resolved cfg_file/mode; reuse its settings
                 # (including programmatic overrides) without re-reading.
                 cfg.set_config(cfg_snapshot)
+                if cfg_file is not None:
+                    object.__setattr__(
+                        cfg._active_config(), "_mode", str(cfg_file).strip()
+                    )
                 cfg_file = None
         orig_logging_level = logging.getLogger().level
         logging.getLogger().setLevel(logging.INFO)
@@ -1122,8 +1148,13 @@ class MultiProcessLauncher:
             self.dealer_process.start()
         for process in self.processes:
             process.start()
-        # Drop parent's copy of send end so a crashed rank 0 shows up as EOF.
+        # Drop parent's copy of send ends so a crashed child shows up as EOF.
         self._result_send.close()
+        for _, w_end in self._error_pipes.values():
+            try:
+                w_end.close()
+            except OSError:
+                pass
 
     def _receive_result(self):
         try:
@@ -1299,12 +1330,54 @@ class MultiProcessLauncher:
         return self.return_value
 
     def terminate(self):
-        """Terminate any still-running child processes."""
-        for process in self.processes:
+        """Terminate any still-running child processes and release IPC FDs."""
+        if getattr(self, "_terminated", False):
+            return
+        self._terminated = True
+        children = self._all_children()
+        for process in children:
             if process.is_alive():
                 process.terminate()
-        if self.dealer_process is not None and self.dealer_process.is_alive():
-            self.dealer_process.terminate()
+        for process in children:
+            if process.pid is not None:
+                process.join(timeout=2.0)
+                if process.is_alive():
+                    process.kill()
+                    process.join(timeout=1.0)
+                try:
+                    process.close()
+                except ValueError:
+                    pass
+        for r_end, w_end in self._error_pipes.values():
+            for end in (r_end, w_end):
+                try:
+                    end.close()
+                except OSError:
+                    pass
+        try:
+            self._result_recv.close()
+        except OSError:
+            pass
+        if getattr(self, "_ipc_refs", None) is not None:
+            mailbox, _, shared, result_send = self._ipc_refs
+            try:
+                result_send.close()
+            except OSError:
+                pass
+            peer_pipes = shared[1] if shared is not None else None
+            if peer_pipes is not None:
+                for p in peer_pipes:
+                    try:
+                        p.close()
+                    except OSError:
+                        pass
+            for q in mailbox:
+                try:
+                    q.close()
+                    q.join_thread()
+                except Exception:  # noqa: BLE001
+                    pass
+            self._ipc_refs = None
 
 
 def run(
@@ -1354,6 +1427,13 @@ def run(
     `_plan_devices`. TPU runs must start before any JAX code touches the
     TPU in this process.
     """
+    from prix.communicator.tcp_communicator import network_env
+
+    env = network_env(network)
+    if env and (transport or os.environ.get("PRIX_TRANSPORT", "tcp")) != "tcp":
+        raise ValueError(
+            "network emulation needs the TCP transport (transport='tcp')"
+        )
     fn_args = (
         ("__prix_call_args__", (args, kwargs)) if (args or kwargs) else None
     )
@@ -1371,13 +1451,6 @@ def run(
         pin_cores=pin_cores,
         timeout=timeout,
     )
-    from prix.communicator.tcp_communicator import network_env
-
-    env = network_env(network)
-    if env and (transport or os.environ.get("PRIX_TRANSPORT", "tcp")) != "tcp":
-        raise ValueError(
-            "network emulation needs the TCP transport (transport='tcp')"
-        )
     saved = {k: os.environ.get(k) for k in env}
     os.environ.update(env)  # inherited by the party processes at start
     try:
@@ -1503,6 +1576,7 @@ class InProcLauncher:
             prix._check_insecure_settings()
             prix._check_fss_world_size(self.world_size)
             self.cfg_snapshot = _config_snapshot()
+            self._mode = cfg.current_mode
             self.init_dealer = (
                 self.world_size > 1
                 and _dealer.uses_dealer_process(world_size=self.world_size)
@@ -1523,7 +1597,7 @@ class InProcLauncher:
     def _run_thread(self, rank, fn, fn_args):
         from prix import random as _rnd
 
-        cfg.enter_thread_config(self.cfg_snapshot)
+        cfg.enter_thread_config(self.cfg_snapshot, mode=self._mode)
         if self.seed is not None:
             _rnd.set_deterministic_seed(self.seed, rank=rank)
         try:
@@ -1595,10 +1669,12 @@ class InProcLauncher:
             raise self._errors[first_rank]
         still_alive = [t.name for t in self._threads if t.is_alive()]
         if still_alive:
-            raise TimeoutError(
+            err = TimeoutError(
                 f"prix.simulate: threads {still_alive} did not finish within "
                 f"{self.timeout}s"
             )
+            self.cluster.abort(-1, err)
+            raise err
         if self.return_all:
             return [self._results.get(r) for r in range(self.world_size)]
         return self._results.get(0)

@@ -378,18 +378,6 @@ def payload_nbytes(obj, _depth=0):
         return 0
 
 
-def _num_elements(x):
-    if x is None:
-        return 0
-    if hasattr(x, "share"):
-        return int(x.share.size)
-    if hasattr(x, "size"):
-        return int(x.size() if callable(x.size) else x.size)
-    if isinstance(x, (list, tuple)):
-        return sum(_num_elements(item) for item in x)
-    return 1
-
-
 def _block_until_ready(tree):
     """Wait for every JAX array (or PriX Array share) in nested containers."""
     if hasattr(tree, "share"):
