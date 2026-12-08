@@ -267,6 +267,66 @@ class TestAppleSiliconCpuAndAmx(unittest.TestCase):
         np.testing.assert_array_equal(cw1, cw_mt)
         np.testing.assert_array_equal(ev1, ev_mt)
 
+        # Also exercise static-range pthreads (prix_pfor_static) and partial
+        # VDCF_BLK=128 tails in prix_aes128_vdcf_eval (m_queries == 1).
+        n_v = 1029
+        nbits_v = 16
+        mask_v = (1 << nbits_v) - 1
+        alpha_v = rng.integers(0, 1 << nbits_v, size=(n_v,), dtype=np.uint64)
+        k0_v = jnp.asarray(
+            rng.integers(0, 1 << 63, size=(2, n_v), dtype=np.uint64)
+        )
+        k1_v = jnp.asarray(
+            rng.integers(0, 1 << 63, size=(2, n_v), dtype=np.uint64)
+        )
+        x_v = rng.integers(0, 1 << nbits_v, size=(n_v,), dtype=np.uint64)
+        x_v[0] = alpha_v[0]
+        x_v[-1] = np.uint64((int(alpha_v[-1]) - 1) & mask_v)
+        try:
+            with cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+                for p_w in (1, 2, 3):
+                    beta_v = rng.integers(
+                        -(1 << 50), 1 << 50, size=(n_v, p_w), dtype=np.int64
+                    )
+                    vcw, vvcw, vgcw = vdcf_gen_jit(
+                        jnp.asarray(alpha_v),
+                        jnp.asarray(beta_v),
+                        k0_v,
+                        k1_v,
+                        nbits_v,
+                    )
+                    lib.prix_aes_set_threads(1)
+                    y0_1 = np.asarray(
+                        fusefss_vdcf_eval_jit(
+                            jnp.asarray(x_v), k0_v, vcw, vvcw, vgcw, 0, nbits_v
+                        )
+                    )
+                    y1_1 = np.asarray(
+                        fusefss_vdcf_eval_jit(
+                            jnp.asarray(x_v), k1_v, vcw, vvcw, vgcw, 1, nbits_v
+                        )
+                    )
+                    lib.prix_aes_set_threads(max(2, orig_threads))
+                    y0_mt = np.asarray(
+                        fusefss_vdcf_eval_jit(
+                            jnp.asarray(x_v), k0_v, vcw, vvcw, vgcw, 0, nbits_v
+                        )
+                    )
+                    y1_mt = np.asarray(
+                        fusefss_vdcf_eval_jit(
+                            jnp.asarray(x_v), k1_v, vcw, vvcw, vgcw, 1, nbits_v
+                        )
+                    )
+                    np.testing.assert_array_equal(y0_1, y0_mt)
+                    np.testing.assert_array_equal(y1_1, y1_mt)
+                    got = (
+                        y0_mt.astype(np.uint64) + y1_mt.astype(np.uint64)
+                    ).view(np.int64)
+                    exp = (x_v < alpha_v)[:, None].astype(np.int64) * beta_v
+                    np.testing.assert_array_equal(got, exp)
+        finally:
+            lib.prix_aes_set_threads(orig_threads)
+
     def test_accelerate_amx_int64_matmul_bit_exact(self):
         self.assertTrue(metal_loader.accelerate_available())
         rng = np.random.default_rng(99)

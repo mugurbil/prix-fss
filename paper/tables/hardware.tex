@@ -2,7 +2,7 @@
 \toprule
 \textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & \textbf{FFN MatMul ms ($\times$ fp32)} & \textbf{Block (\texttt{sigma}, s)} & \textbf{MAE} & \textbf{PRG} \\
 \midrule
-EPYC 7B13 & \texttt{f64} & Yes & 21.39 (26.5$\times$) & 1.34 & 0.00123 & \texttt{aes128-ni} \\
+CPU EPYC 7B13 & \texttt{f64} & Yes & 21.39 (26.5$\times$) & 1.34 & 0.00123 & \texttt{aes128-ni} \\
 M2 Pro Accelerate & \texttt{accelerate} & Yes & 11.34 (12.9$\times$) & 0.75 & 0.00123 & \texttt{aes128-ni} \\
 M2 Pro Metal & \texttt{msl\_u64} & Yes & 4.13 (4.9$\times$) & 0.70 & 0.00123 & \texttt{aes128-ni} \\
 TPU v6e & \texttt{int8} & Yes & 0.29 (1.7$\times$) & 0.57 & 0.00123 & \texttt{chacha12} \\

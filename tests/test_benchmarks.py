@@ -5120,10 +5120,12 @@ def test_hardware_tables_apple_silicon_metal_and_accelerate(
     )
     assert p.returncode == 0, p.stderr
     hw_tex = (td / "hardware.tex").read_text()
-    assert hw_tex.index("EPYC 7B13 &") < hw_tex.index("M2 Pro Accelerate")
+    assert hw_tex.index("CPU EPYC 7B13 &") < hw_tex.index("M2 Pro Accelerate")
     assert hw_tex.index("M2 Pro Accelerate") < hw_tex.index("M2 Pro Metal")
     comp_tex = (td / "prix_compile.tex").read_text()
-    assert comp_tex.index("EPYC 7B13 &") < comp_tex.index("M2 Pro Accelerate")
+    assert comp_tex.index("CPU EPYC 7B13 &") < comp_tex.index(
+        "M2 Pro Accelerate"
+    )
     assert comp_tex.index("M2 Pro Accelerate") < comp_tex.index("M2 Pro Metal")
     nums = (td / "numbers.tex").read_text()
     assert r"\resdef{HwCpuBlockS}{1.34}" in nums

@@ -135,13 +135,68 @@ static void prix_pfor(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t
         }
     });
 }
+
+typedef struct {
+    void (^fn)(ptrdiff_t, ptrdiff_t);
+    ptrdiff_t start;
+    ptrdiff_t end;
+} prix_pfor_static_arg_t;
+
+static void* prix_pfor_static_worker(void* raw) {
+    prix_pfor_static_arg_t* a = (prix_pfor_static_arg_t*)raw;
+    a->fn(a->start, a->end);
+    return NULL;
+}
+
+// Ephemeral pthread static contiguous range-parallel launcher (no persistent pool).
+// Used by bandwidth/page-locality-sensitive kernels with uniform per-element work
+// (e.g. multi-GB FuseFSS vDCF evaluation) where sequential per-thread streams beat
+// guided chunk interleaving.
+static void prix_pfor_static(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t)) {
+    int t_cfg = __atomic_load_n(&g_prix_threads, __ATOMIC_RELAXED);
+    int nt = (cond && t_cfg > 1 && total > 1) ? t_cfg : 1;
+    if (nt > 64) nt = 64;
+    if ((ptrdiff_t)nt > total) nt = (int)total;
+    if (nt <= 1) {
+        fn(0, total);
+        return;
+    }
+    pthread_t threads[64];
+    prix_pfor_static_arg_t args[64];
+    ptrdiff_t base = total / nt;
+    ptrdiff_t rem = total % nt;
+    ptrdiff_t cur = 0;
+    int spawned = 0;
+    for (int t = 0; t < nt; ++t) {
+        ptrdiff_t len = base + (t < rem ? 1 : 0);
+        args[t].fn = fn;
+        args[t].start = cur;
+        args[t].end = cur + len;
+        cur += len;
+        if (t < nt - 1) {
+            if (pthread_create(&threads[t], NULL, prix_pfor_static_worker, &args[t]) == 0) {
+                spawned = t + 1;
+            } else {
+                fn(args[t].start, total);
+                break;
+            }
+        } else {
+            fn(args[t].start, args[t].end);
+        }
+    }
+    for (int t = 0; t < spawned; ++t) {
+        pthread_join(threads[t], NULL);
+    }
+}
 #endif
 
 #if defined(_OPENMP)
 #define PRIX_PARALLEL_RANGE_BEGIN(BEG, END, TOTAL, COND)                                             \
     do {                                                                                             \
         const ptrdiff_t _prix_tot = (TOTAL);                                                         \
-        const int _prix_nt = ((COND) && g_prix_threads > 1 && _prix_tot > 1) ? g_prix_threads : 1;   \
+        const int _prix_tcfg = __atomic_load_n(&g_prix_threads, __ATOMIC_RELAXED);                   \
+        const int _prix_nt0 = ((COND) && _prix_tcfg > 1 && _prix_tot > 1) ? _prix_tcfg : 1;          \
+        const int _prix_nt = ((ptrdiff_t)_prix_nt0 > _prix_tot && _prix_tot > 0) ? (int)_prix_tot : _prix_nt0; \
         _Pragma("omp parallel num_threads(_prix_nt) if (_prix_nt > 1)")                              \
         {                                                                                            \
             int _prix_tid = omp_get_thread_num();                                                    \
@@ -153,10 +208,15 @@ static void prix_pfor(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t
 #define PRIX_PARALLEL_RANGE_END                                                                      \
         }                                                                                            \
     } while (0)
+#define PRIX_PARALLEL_STATIC_RANGE_BEGIN(BEG, END, TOTAL, COND)                                      \
+    PRIX_PARALLEL_RANGE_BEGIN(BEG, END, TOTAL, COND)
+#define PRIX_PARALLEL_STATIC_RANGE_END PRIX_PARALLEL_RANGE_END
 #define PRIX_PARALLEL_THREAD_BEGIN(TOTAL, COND)                                                      \
     do {                                                                                             \
         const ptrdiff_t _prix_tot = (TOTAL);                                                         \
-        const int _prix_nt = ((COND) && g_prix_threads > 1 && _prix_tot > 1) ? g_prix_threads : 1;   \
+        const int _prix_tcfg = __atomic_load_n(&g_prix_threads, __ATOMIC_RELAXED);                   \
+        const int _prix_nt0 = ((COND) && _prix_tcfg > 1 && _prix_tot > 1) ? _prix_tcfg : 1;          \
+        const int _prix_nt = ((ptrdiff_t)_prix_nt0 > _prix_tot && _prix_tot > 0) ? (int)_prix_tot : _prix_nt0; \
         _Pragma("omp parallel num_threads(_prix_nt) if (_prix_nt > 1)")                              \
         {                                                                                            \
             int _prix_tid = omp_get_thread_num();                                                    \
@@ -176,6 +236,10 @@ static void prix_pfor(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t
     prix_pfor((TOTAL), (COND), ^(ptrdiff_t BEG, ptrdiff_t END) {
 #define PRIX_PARALLEL_RANGE_END                                                                      \
     })
+#define PRIX_PARALLEL_STATIC_RANGE_BEGIN(BEG, END, TOTAL, COND)                                      \
+    prix_pfor_static((TOTAL), (COND), ^(ptrdiff_t BEG, ptrdiff_t END) {
+#define PRIX_PARALLEL_STATIC_RANGE_END                                                               \
+    })
 #define PRIX_PARALLEL_THREAD_BEGIN(TOTAL, COND)                                                      \
     prix_pfor_threads((TOTAL), (COND), ^(prix_guided_t* _prix_g) {                                   \
         int _prix_once = 1;
@@ -191,6 +255,9 @@ static void prix_pfor(ptrdiff_t total, int cond, void (^fn)(ptrdiff_t, ptrdiff_t
         ptrdiff_t BEG = 0, END = (TOTAL);
 #define PRIX_PARALLEL_RANGE_END                                                                      \
     } while (0)
+#define PRIX_PARALLEL_STATIC_RANGE_BEGIN(BEG, END, TOTAL, COND)                                      \
+    PRIX_PARALLEL_RANGE_BEGIN(BEG, END, TOTAL, COND)
+#define PRIX_PARALLEL_STATIC_RANGE_END PRIX_PARALLEL_RANGE_END
 #define PRIX_PARALLEL_THREAD_BEGIN(TOTAL, COND)                                                      \
     do {                                                                                             \
         const ptrdiff_t _prix_tot = (TOTAL);                                                         \
@@ -3901,6 +3968,18 @@ static void spline_eval_p2_fast(
     } PRIX_PARALLEL_RANGE_END;
 }
 
+static inline uint64_t vdcf_step_seed(__m128i yc, uint64_t cw_lo, uint64_t cw_hi, uint64_t bi,
+                                      __m128i mask_no2, __m128i* s_out, uint8_t* t_io) {
+    uint64_t y_lo = lo64(yc);
+    uint64_t tu = (uint64_t)(*t_io);
+    uint64_t m = 0ULL - tu;
+    __m128i cw_vec = _mm_set_epi64x((long long)cw_hi, (long long)(cw_lo & ~3ULL));
+    *s_out = _mm_xor_si128(_mm_and_si128(yc, mask_no2),
+                           _mm_and_si128(cw_vec, _mm_set1_epi64x((long long)m)));
+    *t_io = (uint8_t)((y_lo & 1ULL) ^ (tu & ((cw_lo >> bi) & 1ULL)));
+    return m;
+}
+
 int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
                           const int64_t* v_cw_all, const int64_t* g_cw, int64_t* out,
                           size_t m_queries, size_t n_elems, int p, int party_id, int nbits, int leaf_bits) {
@@ -3919,96 +3998,182 @@ int prix_aes128_vdcf_eval(const uint64_t* x, const uint64_t* s_init, const uint6
 
     const __m128i *rkL_p = rkL, *rkR_p = rkR, *rkV_p = rkV;
     if (m_queries == 1) {
-        const ptrdiff_t nb = (ptrdiff_t)((n_elems + 3) / 4);
-        PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= PRIX_OMP_MIN_BATCHES) {
+        enum { VDCF_BLK = 128 };
+        const ptrdiff_t nb = (ptrdiff_t)((n_elems + VDCF_BLK - 1) / VDCF_BLK);
+        PRIX_PARALLEL_STATIC_RANGE_BEGIN(_b_beg, _b_end, nb, nb >= 4) {
         for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
-            size_t j0 = (size_t)b * 4;
-            uint64_t xv[4], s_lo[4], s_hi[4], t[4], acc[4][3];
-            size_t idx[4];
-            for (int u = 0; u < 4; ++u) {
-                size_t j = clamp_idx(j0 + u, n_elems);
-                idx[u] = j;
+            size_t j0 = (size_t)b * VDCF_BLK;
+            size_t blen = (j0 + VDCF_BLK <= n_elems) ? VDCF_BLK : (n_elems - j0);
+            size_t blen4 = (blen + 3) & ~(size_t)3;
+            uint64_t xv[VDCF_BLK];
+            uint64_t acc0[VDCF_BLK], acc1[VDCF_BLK], acc2[VDCF_BLK];
+            _Alignas(16) __m128i s[VDCF_BLK];
+            _Alignas(16) __m128i lx[2 * VDCF_BLK], ly[2 * VDCF_BLK];
+            uint8_t t[VDCF_BLK];
+            for (size_t u = 0; u < blen; ++u) {
+                size_t j = j0 + u;
                 xv[u] = x[j];
-                s_lo[u] = s0_lo_in[j] & ~3ULL;
-                s_hi[u] = s0_hi_in[j];
-                t[u] = t_init;
-                for (int c = 0; c < 3; ++c) acc[u][c] = 0ULL;
+                s[u] = _mm_set_epi64x((long long)s0_hi_in[j], (long long)(s0_lo_in[j] & ~3ULL));
+                t[u] = (uint8_t)t_init;
+                acc0[u] = 0ULL;
+                acc1[u] = 0ULL;
+                acc2[u] = 0ULL;
             }
+            for (size_t u = blen; u < blen4; ++u) {
+                xv[u] = 0ULL;
+                s[u] = _mm_setzero_si128();
+                t[u] = 0;
+                acc0[u] = 0ULL;
+                acc1[u] = 0ULL;
+                acc2[u] = 0ULL;
+            }
+            const __m128i mask_no2 = _mm_set_epi64x(-1LL, (long long)~3ULL);
+            const __m128i tag3 = _mm_set_epi64x(0LL, 3LL);
             for (int lvl = 0; lvl < cw_lvls; ++lvl) {
                 int shift = nbits - 1 - lvl;
-                const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
-                const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems * (size_t)p;
-                uint64_t bi[4];
-                __m128i xin[8], yout[8];
-                const __m128i* ks[8];
-                for (int u = 0; u < 4; ++u) {
-                    bi[u] = (xv[u] >> shift) & 1ULL;
-                    xin[2 * u] = _mm_set_epi64x((long long)s_hi[u], (long long)s_lo[u]);
-                    ks[2 * u] = bi[u] ? rkR_p : rkL_p;
-                    xin[2 * u + 1] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | (1ULL + bi[u])));
-                    ks[2 * u + 1] = rkV_p;
-                }
-                aes128_mmo8_keys(xin, ks, yout);
-                __m128i yv3[4];
+                const uint64_t* cw_lo_lvl = cw_all + (size_t)lvl * 2 * n_elems + j0;
+                const uint64_t* cw_hi_lvl = cw_lo_lvl + n_elems;
+                const int64_t* vcw_lvl = v_cw_all + ((size_t)lvl * n_elems + j0) * (size_t)p;
                 if (p == 3) {
-                    __m128i xv3[4];
-                    for (int u = 0; u < 4; ++u) {
-                        xv3[u] = _mm_set_epi64x((long long)s_hi[u], (long long)(s_lo[u] | 3ULL));
+                    for (size_t u = 0; u < blen; ++u) {
+                        lx[u] = _mm_or_si128(s[u], tag3);
                     }
-                    aes128_mmo4_same_key(xv3[0], xv3[1], xv3[2], xv3[3], rkV_p, &yv3[0], &yv3[1], &yv3[2], &yv3[3]);
+                    aes128_mmo_batch(lx, blen, rkV_p, ly);
                 }
-                for (int u = 0; u < 4; ++u) {
-                    __m128i y_s = yout[2 * u];
-                    __m128i y_v = yout[2 * u + 1];
-                    uint64_t y_lo = lo64(y_s);
-                    uint64_t cw_lo = cw_lvl[idx[u]], cw_hi = cw_lvl[n_elems + idx[u]];
-                    const int64_t* vcw = vcw_lvl + idx[u] * (size_t)p;
-                    uint64_t m = 0ULL - t[u];
-                    s_lo[u] = (y_lo & ~3ULL) ^ ((cw_lo & ~3ULL) & m);
-                    s_hi[u] = hi64(y_s) ^ (cw_hi & m);
-                    t[u] = (y_lo & 1ULL) ^ (t[u] & ((cw_lo >> bi[u]) & 1ULL));
-                    for (int c = 0; c < p; ++c) {
-                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : (bi[u] ? hi64(yv3[u]) : lo64(yv3[u])));
-                        acc[u][c] += w + (((uint64_t)vcw[c]) & m);
+                for (size_t g = 0; g < blen; g += 4) {
+                    uint64_t b0 = (xv[g + 0] >> shift) & 1ULL;
+                    uint64_t b1 = (xv[g + 1] >> shift) & 1ULL;
+                    uint64_t b2 = (xv[g + 2] >> shift) & 1ULL;
+                    uint64_t b3 = (xv[g + 3] >> shift) & 1ULL;
+                    const __m128i* k0 = b0 ? rkR_p : rkL_p;
+                    const __m128i* k1 = b1 ? rkR_p : rkL_p;
+                    const __m128i* k2 = b2 ? rkR_p : rkL_p;
+                    const __m128i* k3 = b3 ? rkR_p : rkL_p;
+                    __m128i s0 = s[g + 0], s1 = s[g + 1], s2 = s[g + 2], s3 = s[g + 3];
+                    __m128i vs0 = _mm_or_si128(s0, _mm_set_epi64x(0LL, (long long)(1ULL + b0)));
+                    __m128i vs1 = _mm_or_si128(s1, _mm_set_epi64x(0LL, (long long)(1ULL + b1)));
+                    __m128i vs2 = _mm_or_si128(s2, _mm_set_epi64x(0LL, (long long)(1ULL + b2)));
+                    __m128i vs3 = _mm_or_si128(s3, _mm_set_epi64x(0LL, (long long)(1ULL + b3)));
+                    __m128i c0 = _mm_xor_si128(s0, k0[0]), c1 = _mm_xor_si128(s1, k1[0]);
+                    __m128i c2 = _mm_xor_si128(s2, k2[0]), c3 = _mm_xor_si128(s3, k3[0]);
+                    __m128i kv0 = rkV_p[0];
+                    __m128i v0 = _mm_xor_si128(vs0, kv0), v1 = _mm_xor_si128(vs1, kv0);
+                    __m128i v2 = _mm_xor_si128(vs2, kv0), v3 = _mm_xor_si128(vs3, kv0);
+                    for (int r = 1; r < 10; ++r) {
+                        __m128i kv = rkV_p[r];
+                        c0 = _mm_aesenc_si128(c0, k0[r]); c1 = _mm_aesenc_si128(c1, k1[r]);
+                        c2 = _mm_aesenc_si128(c2, k2[r]); c3 = _mm_aesenc_si128(c3, k3[r]);
+                        v0 = _mm_aesenc_si128(v0, kv);    v1 = _mm_aesenc_si128(v1, kv);
+                        v2 = _mm_aesenc_si128(v2, kv);    v3 = _mm_aesenc_si128(v3, kv);
+                    }
+                    __m128i kv10 = rkV_p[10];
+                    __m128i yc[4], yv[4];
+                    yc[0] = _mm_xor_si128(_mm_aesenclast_si128(c0, k0[10]), s0);
+                    yc[1] = _mm_xor_si128(_mm_aesenclast_si128(c1, k1[10]), s1);
+                    yc[2] = _mm_xor_si128(_mm_aesenclast_si128(c2, k2[10]), s2);
+                    yc[3] = _mm_xor_si128(_mm_aesenclast_si128(c3, k3[10]), s3);
+                    yv[0] = _mm_xor_si128(_mm_aesenclast_si128(v0, kv10), vs0);
+                    yv[1] = _mm_xor_si128(_mm_aesenclast_si128(v1, kv10), vs1);
+                    yv[2] = _mm_xor_si128(_mm_aesenclast_si128(v2, kv10), vs2);
+                    yv[3] = _mm_xor_si128(_mm_aesenclast_si128(v3, kv10), vs3);
+                    uint64_t bi[4] = {b0, b1, b2, b3};
+                    size_t rem = (g + 4 <= blen) ? 4 : (blen - g);
+                    if (p == 1) {
+                        for (size_t u = 0; u < rem; ++u) {
+                            size_t gu = g + u;
+                            uint64_t m = vdcf_step_seed(
+                                yc[u], cw_lo_lvl[gu], cw_hi_lvl[gu], bi[u], mask_no2, &s[gu], &t[gu]);
+                            acc0[gu] += lo64(yv[u]) + (((uint64_t)vcw_lvl[gu]) & m);
+                        }
+                    } else if (p == 2) {
+                        for (size_t u = 0; u < rem; ++u) {
+                            size_t gu = g + u;
+                            uint64_t m = vdcf_step_seed(
+                                yc[u], cw_lo_lvl[gu], cw_hi_lvl[gu], bi[u], mask_no2, &s[gu], &t[gu]);
+                            const int64_t* vcw = vcw_lvl + gu * 2;
+                            acc0[gu] += lo64(yv[u]) + (((uint64_t)vcw[0]) & m);
+                            acc1[gu] += hi64(yv[u]) + (((uint64_t)vcw[1]) & m);
+                        }
+                    } else {
+                        for (size_t u = 0; u < rem; ++u) {
+                            size_t gu = g + u;
+                            uint64_t m = vdcf_step_seed(
+                                yc[u], cw_lo_lvl[gu], cw_hi_lvl[gu], bi[u], mask_no2, &s[gu], &t[gu]);
+                            const int64_t* vcw = vcw_lvl + gu * 3;
+                            acc0[gu] += lo64(yv[u]) + (((uint64_t)vcw[0]) & m);
+                            acc1[gu] += hi64(yv[u]) + (((uint64_t)vcw[1]) & m);
+                            acc2[gu] += (bi[u] ? hi64(ly[gu]) : lo64(ly[gu])) + (((uint64_t)vcw[2]) & m);
+                        }
                     }
                 }
             }
-            // Early-terminated leaf (`leaf_bits` in 1..4).
-            uint64_t lb[4];
-            __m128i xin[8], yout[8];
+            // Early-terminated leaf (`leaf_bits` in 1..4), batched over the L1-resident block.
+            uint64_t lb[VDCF_BLK];
             if (p == 3) {
-                for (int u = 0; u < 4; ++u) {
-                    lb[u] = xv[u] & leaf_mask;
-                    const uint64_t pr = lb[u] >> 1;
-                    xin[2 * u + 0] = _mm_set_epi64x((long long)(s_hi[u] ^ (lb[u] >> 2)),
-                                                    (long long)(s_lo[u] | (lb[u] & 3ULL)));
-                    xin[2 * u + 1] = _mm_set_epi64x((long long)(s_hi[u] ^ PRIX_VDCF_P3_LEAF_TAG ^ (pr >> 2)),
-                                                    (long long)(s_lo[u] | (pr & 3ULL)));
+                for (size_t u = 0; u < blen; ++u) {
+                    uint64_t lbu = xv[u] & leaf_mask;
+                    lb[u] = lbu;
+                    const uint64_t pr = lbu >> 1;
+                    lx[2 * u + 0] = _mm_xor_si128(
+                        s[u], _mm_set_epi64x((long long)(lbu >> 2), (long long)(lbu & 3ULL)));
+                    lx[2 * u + 1] = _mm_xor_si128(
+                        s[u],
+                        _mm_set_epi64x((long long)(PRIX_VDCF_P3_LEAF_TAG ^ (pr >> 2)), (long long)(pr & 3ULL)));
                 }
-                aes128_mmo8_same_key(xin, rkV_p, yout);
+                aes128_mmo_batch(lx, 2 * blen, rkV_p, ly);
+                for (size_t u = 0; u < blen; ++u) {
+                    __m128i y_v = ly[2 * u + 0];
+                    __m128i y_v3 = ly[2 * u + 1];
+                    const int64_t* gcw = g_cw + (((j0 + u) * (size_t)n_leaves + (size_t)lb[u]) * 3);
+                    uint64_t g_m = 0ULL - (uint64_t)t[u];
+                    uint64_t v0 = acc0[u] + lo64(y_v) + (((uint64_t)gcw[0]) & g_m);
+                    uint64_t v1 = acc1[u] + hi64(y_v) + (((uint64_t)gcw[1]) & g_m);
+                    uint64_t v2 = acc2[u] + ((lb[u] & 1ULL) ? hi64(y_v3) : lo64(y_v3)) + (((uint64_t)gcw[2]) & g_m);
+                    int64_t* dst = out + (j0 + u) * 3;
+                    if (party_id == 1) {
+                        dst[0] = (int64_t)(0ULL - v0);
+                        dst[1] = (int64_t)(0ULL - v1);
+                        dst[2] = (int64_t)(0ULL - v2);
+                    } else {
+                        dst[0] = (int64_t)v0;
+                        dst[1] = (int64_t)v1;
+                        dst[2] = (int64_t)v2;
+                    }
+                }
             } else {
-                for (int u = 0; u < 4; ++u) {
-                    lb[u] = xv[u] & leaf_mask;
-                    xin[u] = _mm_set_epi64x((long long)(s_hi[u] ^ (lb[u] >> 2)),
-                                            (long long)(s_lo[u] | (lb[u] & 3ULL)));
+                for (size_t u = 0; u < blen; ++u) {
+                    uint64_t lbu = xv[u] & leaf_mask;
+                    lb[u] = lbu;
+                    lx[u] = _mm_xor_si128(
+                        s[u], _mm_set_epi64x((long long)(lbu >> 2), (long long)(lbu & 3ULL)));
                 }
-                aes128_mmo4_same_key(xin[0], xin[1], xin[2], xin[3], rkV_p, &yout[0], &yout[1], &yout[2], &yout[3]);
-            }
-            for (int u = 0; u < 4; ++u) {
-                if (j0 + u < n_elems) {
-                    __m128i y_v = (p == 3) ? yout[2 * u + 0] : yout[u];
-                    __m128i y_v3 = (p == 3) ? yout[2 * u + 1] : _mm_setzero_si128();
-                    const int64_t* gcw = g_cw + (idx[u] * (size_t)n_leaves + (size_t)lb[u]) * (size_t)p;
-                    uint64_t g_m = 0ULL - t[u];
-                    for (int c = 0; c < p; ++c) {
-                        uint64_t w = (c == 0) ? lo64(y_v) : ((c == 1) ? hi64(y_v) : ((lb[u] & 1ULL) ? hi64(y_v3) : lo64(y_v3)));
-                        uint64_t val = acc[u][c] + w + (((uint64_t)gcw[c]) & g_m);
-                        out[(j0 + u) * (size_t)p + c] = (int64_t)((party_id == 1) ? (0ULL - val) : val);
+                aes128_mmo_batch(lx, blen, rkV_p, ly);
+                if (p == 1) {
+                    for (size_t u = 0; u < blen; ++u) {
+                        const int64_t gcw = g_cw[(j0 + u) * (size_t)n_leaves + (size_t)lb[u]];
+                        uint64_t g_m = 0ULL - (uint64_t)t[u];
+                        uint64_t v0 = acc0[u] + lo64(ly[u]) + (((uint64_t)gcw) & g_m);
+                        out[j0 + u] = (int64_t)((party_id == 1) ? (0ULL - v0) : v0);
+                    }
+                } else {
+                    for (size_t u = 0; u < blen; ++u) {
+                        const int64_t* gcw = g_cw + (((j0 + u) * (size_t)n_leaves + (size_t)lb[u]) * 2);
+                        uint64_t g_m = 0ULL - (uint64_t)t[u];
+                        uint64_t v0 = acc0[u] + lo64(ly[u]) + (((uint64_t)gcw[0]) & g_m);
+                        uint64_t v1 = acc1[u] + hi64(ly[u]) + (((uint64_t)gcw[1]) & g_m);
+                        int64_t* dst = out + (j0 + u) * 2;
+                        if (party_id == 1) {
+                            dst[0] = (int64_t)(0ULL - v0);
+                            dst[1] = (int64_t)(0ULL - v1);
+                        } else {
+                            dst[0] = (int64_t)v0;
+                            dst[1] = (int64_t)v1;
+                        }
                     }
                 }
             }
         }
-        } PRIX_PARALLEL_RANGE_END;
+        } PRIX_PARALLEL_STATIC_RANGE_END;
         return 0;
     }
 

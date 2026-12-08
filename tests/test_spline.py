@@ -2884,6 +2884,71 @@ class TestEarlyTermAndVaesParity(unittest.TestCase):
                                 ),
                             )
 
+        # Multi-block + partial-tail 1D vDCF (n > 4 * VDCF_BLK, n % 4 != 0)
+        # exercises PRIX_PARALLEL_STATIC_RANGE_BEGIN and batched leaves across
+        # all payload widths p in {1, 2, 3} on both OpenMP and pthreads hosts.
+        with prix.cfg.temp_override({"mpc.fss_prg": "aes128-ni"}):
+            n_big = 515
+            nbits = 16
+            mask = (1 << nbits) - 1
+            alpha_big = rng.integers(0, 1 << nbits, size=n_big, dtype=np.uint64)
+            x_big = rng.integers(0, 1 << nbits, size=n_big, dtype=np.uint64)
+            x_big[0] = alpha_big[0]
+            x_big[-1] = np.uint64((int(alpha_big[-1]) - 1) & mask)
+            k0_big = jnp.asarray(
+                rng.integers(0, 1 << 63, size=(2, n_big), dtype=np.uint64)
+            )
+            k1_big = jnp.asarray(
+                rng.integers(0, 1 << 63, size=(2, n_big), dtype=np.uint64)
+            )
+            for p in (1, 2, 3):
+                beta_big = rng.integers(
+                    -(1 << 50), 1 << 50, size=(n_big, p), dtype=np.int64
+                )
+                cw, vcw, gcw = fusefss.vdcf_gen_jit(
+                    jnp.asarray(alpha_big),
+                    jnp.asarray(beta_big),
+                    k0_big,
+                    k1_big,
+                    nbits,
+                )
+                y0 = fusefss.vdcf_eval_jit(
+                    jnp.asarray(x_big), k0_big, cw, vcw, gcw, 0, nbits
+                )
+                y1 = fusefss.vdcf_eval_jit(
+                    jnp.asarray(x_big), k1_big, cw, vcw, gcw, 1, nbits
+                )
+                got = (
+                    np.asarray(y0, dtype=np.uint64)
+                    + np.asarray(y1, dtype=np.uint64)
+                ).view(np.int64)
+                exp = (x_big < alpha_big)[:, None].astype(np.int64) * beta_big
+                np.testing.assert_array_equal(
+                    got, exp, err_msg=f"vdcf 1d multi-block n={n_big} p={p}"
+                )
+                if has_vaes:
+                    for pid, k_p, y_v in ((0, k0_big, y0), (1, k1_big, y1)):
+                        try:
+                            lib.prix_aes_set_vaes(0)
+                            y_nv = fusefss.vdcf_eval_jit(
+                                jnp.asarray(x_big),
+                                k_p,
+                                cw,
+                                vcw,
+                                gcw,
+                                pid,
+                                nbits,
+                            )
+                        finally:
+                            lib.prix_aes_set_vaes(-1)
+                        np.testing.assert_array_equal(
+                            np.asarray(y_v),
+                            np.asarray(y_nv),
+                            err_msg=(
+                                f"vdcf 1d VAES/AES-NI n={n_big} p={p} pid={pid}"
+                            ),
+                        )
+
         if has_vaes:
             # Verify specialized p==2 spline_eval_jit + dpf_eval_lt_et
             # produce bit-identical shares under VAES vs AES-NI.

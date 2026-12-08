@@ -3738,7 +3738,7 @@ def _fmt_hw_backend_label(raw, env=None):
                     short = short[len(pfx) :]
             short = " ".join(short.split())
             if short:
-                return short
+                return f"CPU {short}"
         return "CPU"
     for suf in ("Metal", "Accelerate"):
         s = s.replace(f" ({suf})", f" {suf}")
