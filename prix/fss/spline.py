@@ -551,46 +551,34 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
 
     cw_lo_all = cw_all[:, 0, :]
     cw_hi_all = cw_all[:, 1, :]
-    tile_n = max(1, _fss_eval_lanes() // max(r_queries, 1))
-    if n_elems <= tile_n:
+    max_tile = max(1, _fss_eval_lanes() // max(r_queries, 1))
+    if n_elems <= max_tile:
         out = _eval_tile(
             x_2d, s_init[0], s_init[1], cw_lo_all, cw_hi_all, v_cw_all, g_cw
         )
     else:
         cw_lvls = int(cw_all.shape[0])
-        steps = -(-n_elems // tile_n)
+        steps = -(-n_elems // max_tile)
+        tile_n = -(-n_elems // steps)
         pad = steps * tile_n - n_elems
-        x_s = jnp.swapaxes(
-            jnp.pad(x_2d, ((0, 0), (0, pad))).reshape(r_queries, steps, tile_n),
-            0,
-            1,
-        )
-        s0_s = jnp.pad(s_init[0], (0, pad)).reshape(steps, tile_n)
-        s1_s = jnp.pad(s_init[1], (0, pad)).reshape(steps, tile_n)
-        cw0_s = jnp.swapaxes(
-            jnp.pad(cw_lo_all, ((0, 0), (0, pad))).reshape(
-                cw_lvls, steps, tile_n
-            ),
-            0,
-            1,
-        )
-        cw1_s = jnp.swapaxes(
-            jnp.pad(cw_hi_all, ((0, 0), (0, pad))).reshape(
-                cw_lvls, steps, tile_n
-            ),
-            0,
-            1,
-        )
-        vcw_s = jnp.swapaxes(
-            jnp.pad(v_cw_all, ((0, 0), (0, pad), (0, 0))).reshape(
-                cw_lvls, steps, tile_n, p
-            ),
-            0,
-            1,
-        )
-        gcw_s = jnp.pad(g_cw, ((0, pad), (0, 0), (0, 0))).reshape(
-            steps, tile_n, n_leaves, p
-        )
+        if pad:
+            x_p = jnp.pad(x_2d, ((0, 0), (0, pad)))
+            s0_p = jnp.pad(s_init[0], (0, pad))
+            s1_p = jnp.pad(s_init[1], (0, pad))
+            cw0_p = jnp.pad(cw_lo_all, ((0, 0), (0, pad)))
+            cw1_p = jnp.pad(cw_hi_all, ((0, 0), (0, pad)))
+            vcw_p = jnp.pad(v_cw_all, ((0, 0), (0, pad), (0, 0)))
+            gcw_p = jnp.pad(g_cw, ((0, pad), (0, 0), (0, 0)))
+        else:
+            x_p, s0_p, s1_p = x_2d, s_init[0], s_init[1]
+            cw0_p, cw1_p, vcw_p, gcw_p = cw_lo_all, cw_hi_all, v_cw_all, g_cw
+        x_s = jnp.swapaxes(x_p.reshape(r_queries, steps, tile_n), 0, 1)
+        s0_s = s0_p.reshape(steps, tile_n)
+        s1_s = s1_p.reshape(steps, tile_n)
+        cw0_s = jnp.swapaxes(cw0_p.reshape(cw_lvls, steps, tile_n), 0, 1)
+        cw1_s = jnp.swapaxes(cw1_p.reshape(cw_lvls, steps, tile_n), 0, 1)
+        vcw_s = jnp.swapaxes(vcw_p.reshape(cw_lvls, steps, tile_n, p), 0, 1)
+        gcw_s = gcw_p.reshape(steps, tile_n, n_leaves, p)
         _, out_tiles = jax.lax.scan(
             lambda _, xs: (None, _eval_tile(*xs)),
             None,
@@ -598,7 +586,9 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         )
         out = jnp.swapaxes(out_tiles, 0, 1).reshape(
             r_queries, steps * tile_n, p
-        )[:, :n_elems, :]
+        )
+        if pad:
+            out = out[:, :n_elems, :]
     return out if is_2d else out.reshape(x.shape[0], p)
 
 
