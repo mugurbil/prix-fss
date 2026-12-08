@@ -43,7 +43,6 @@ import prix.communicator as comm
 from prix.fss.fusefss import _VCF_BASE_NONCE
 from prix.fss.fusefss import _VCF_LEAF_NONCE
 from prix.fss.fusefss import VDCF_MAX_PAYLOAD
-from prix.fss.fusefss import _chacha_vdcf_child  # noqa: F401
 from prix.fss.fusefss import _select_pow2
 from prix.fss.fusefss import vdcf_gen_jit
 from prix.fss.fusefss import vdcf_leaf_pack_bits
@@ -515,6 +514,11 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         x_2d = x
     else:
         n_elems = int(g_cw.shape[0])
+        if n_elems > 0 and int(x.shape[0]) % n_elems != 0:
+            raise ValueError(
+                f"1D query length {int(x.shape[0])} must be a multiple of "
+                f"key count {n_elems}"
+            )
         r_queries = int(x.shape[0]) // n_elems if n_elems > 0 else 0
         x_2d = x.reshape(r_queries, n_elems)
 
@@ -524,26 +528,77 @@ def vdcf_eval_jit(x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int):
         )
         return jnp.zeros(empty_shape, dtype=DATATYPE)
 
+    def _eval_tile(xt, s0t, s1t, cw0t, cw1t, vcwt, gcwt):
+        v_cw_p = tuple(vcwt[:, :, c] for c in range(p))
+        g_cw_lp = tuple(
+            tuple(gcwt[:, lb_i, c] for c in range(p))
+            for lb_i in range(n_leaves)
+        )
+        out_p = _vdcf_eval_soa(
+            xt,
+            s0t,
+            s1t,
+            cw0t,
+            cw1t,
+            v_cw_p,
+            g_cw_lp,
+            party_id,
+            nbits,
+            p,
+            leaf_bits,
+        )
+        return jnp.stack(out_p, axis=-1)
+
     cw_lo_all = cw_all[:, 0, :]
     cw_hi_all = cw_all[:, 1, :]
-    v_cw_p = tuple(v_cw_all[:, :, c] for c in range(p))
-    g_cw_lp = tuple(
-        tuple(g_cw[:, lb_i, c] for c in range(p)) for lb_i in range(n_leaves)
-    )
-    out_p = _vdcf_eval_soa(
-        x_2d,
-        s_init[0],
-        s_init[1],
-        cw_lo_all,
-        cw_hi_all,
-        v_cw_p,
-        g_cw_lp,
-        party_id,
-        nbits,
-        p,
-        leaf_bits,
-    )
-    out = jnp.stack(out_p, axis=-1)
+    tile_n = max(1, _fss_eval_lanes() // max(r_queries, 1))
+    if n_elems <= tile_n:
+        out = _eval_tile(
+            x_2d, s_init[0], s_init[1], cw_lo_all, cw_hi_all, v_cw_all, g_cw
+        )
+    else:
+        cw_lvls = int(cw_all.shape[0])
+        steps = -(-n_elems // tile_n)
+        pad = steps * tile_n - n_elems
+        x_s = jnp.swapaxes(
+            jnp.pad(x_2d, ((0, 0), (0, pad))).reshape(r_queries, steps, tile_n),
+            0,
+            1,
+        )
+        s0_s = jnp.pad(s_init[0], (0, pad)).reshape(steps, tile_n)
+        s1_s = jnp.pad(s_init[1], (0, pad)).reshape(steps, tile_n)
+        cw0_s = jnp.swapaxes(
+            jnp.pad(cw_lo_all, ((0, 0), (0, pad))).reshape(
+                cw_lvls, steps, tile_n
+            ),
+            0,
+            1,
+        )
+        cw1_s = jnp.swapaxes(
+            jnp.pad(cw_hi_all, ((0, 0), (0, pad))).reshape(
+                cw_lvls, steps, tile_n
+            ),
+            0,
+            1,
+        )
+        vcw_s = jnp.swapaxes(
+            jnp.pad(v_cw_all, ((0, 0), (0, pad), (0, 0))).reshape(
+                cw_lvls, steps, tile_n, p
+            ),
+            0,
+            1,
+        )
+        gcw_s = jnp.pad(g_cw, ((0, pad), (0, 0), (0, 0))).reshape(
+            steps, tile_n, n_leaves, p
+        )
+        _, out_tiles = jax.lax.scan(
+            lambda _, xs: (None, _eval_tile(*xs)),
+            None,
+            (x_s, s0_s, s1_s, cw0_s, cw1_s, vcw_s, gcw_s),
+        )
+        out = jnp.swapaxes(out_tiles, 0, 1).reshape(
+            r_queries, steps * tile_n, p
+        )[:, :n_elems, :]
     return out if is_2d else out.reshape(x.shape[0], p)
 
 
@@ -1673,7 +1728,7 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
         s_cfg = getattr(cfg.encoder, "spline_scale_bits", None)
         if s_cfg is not None:
             target_scale = f_out + int(s_cfg)
-    starts, offsets, coeffs, nbits, scale = spline_spec(
+    starts, _, _, nbits, scale = spline_spec(
         fn_name, params, f, target_scale, out_scale=float(out_scale)
     )
     s_out = 0 if out_bits is None else int(out_bits)
@@ -1767,11 +1822,6 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
                 prefix_spec,
                 prefix_vals,
             )
-    else:
-        raise ValueError(
-            "encoder.spline_selector must be 'vdcf' or 'grotto', got "
-            f"{selector!r}"
-        )
     if defer:
         return Array.from_shares(
             y.reshape(shape),

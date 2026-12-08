@@ -123,6 +123,59 @@ Now `mode="my_paper"` works everywhere built-in modes work: `prix.simulate(..., 
 
 ---
 
+## 3b. Accelerated Primitives & Custom-Kernel Boundaries
+
+A 1-file plugin inherits PriX's compiled XLA and native backend kernels automatically whenever it composes from the shared primitive layer:
+
+| Layer | Public Building Blocks | Acceleration Inherited Automatically |
+|---|---|---|
+| Ring arithmetic & linear algebra | `prix.Array` ops (`+`, `-`, `*`, `@`, `square`, `conv1d`/`conv2d`) | AVX-512DQ/AVX2 SIMD, balanced-limb FP64/INT8 GEMMs, Metal/Accelerate, XLA fusion |
+| Lookup tables | `x.evaluate_lut(lut)`, `x.evaluate_bior_lut(luts, scale, bias)`, `prix.protocols.lut_dot`, `prix.protocols.bior_lut_dot` | C/OpenMP `prix_lut_dot_i64` on CPU, chunked XLA gather-dot on accelerators |
+| $N$-party comparisons & ARS | `prix.step.step_cmp`, `step_relu`, `step_ltz_and_abs_lt`, `step_lt_multi`, `step_ars`, `step_ars_batch` | Fused XLA `fori_loop` kernels across CPU, CUDA, ROCm, TPU, and Metal |
+| Generic 2-party FSS (`prix.fss`) | `dpf_gen_jit`/`dpf_eval_lt_jit`, `dcf_gen_arith_jit`/`dcf_eval_arith_jit`, `vdcf_gen_jit`/`vdcf_eval_jit` (1D & batched 2D, `p <= VDCF_MAX_PAYLOAD`), `dpf_one_hot_gen_jit`/`dpf_one_hot_eval_jit`, `grotto_segment_parities_jit`/`grotto_window_parities_jit` | 4-way AES-NI / ARMv8 Crypto C on CPU, ChaCha12/20 Metal shaders on Apple Silicon, fused XLA ChaCha12 on CUDA/ROCm/TPU |
+
+For example, a 1-file 2-party FSS gate using `prix.fss.vdcf_gen_jit` / `vdcf_eval_jit` inherits AES-NI, Metal, and XLA ChaCha12 acceleration with no C code:
+
+```python
+import jax.numpy as jnp
+import numpy as np
+
+import prix
+import prix.communicator as comm
+from prix import fss
+from prix.dealer import DealerRNG
+from prix.dealer import register_correlation
+
+
+@register_correlation("generate_step_vdcf", two_party_only=True)
+def _gen_step_vdcf(world_size: int, rng: DealerRNG, shape, nbits: int):
+    n = int(np.prod(shape))
+    mask = (1 << nbits) - 1
+    r = rng.ring((n,)).astype(jnp.uint64) & jnp.uint64(mask)
+    beta = jnp.ones((n, 1), dtype=jnp.int64)
+    k0, k1 = rng.seed(n), rng.seed(n)
+    cw, vcw, gcw = fss.vdcf_gen_jit(r, beta, k0, k1, nbits)
+    r_sh = rng.share_additive(r.astype(jnp.int64))
+    return [
+        (r_sh[0], k0, cw, vcw, gcw),
+        (r_sh[1], k1, cw, vcw, gcw),
+    ]
+
+
+# Inside a registered 2-party op:
+#   r_sh, s_init, cw, vcw, gcw = prix.get_dealer().generate_step_vdcf(x.size(), 16)
+#   x_hat = comm.get().all_reduce(x.share + r_sh, op="sum").astype(jnp.uint64) & 0xFFFF
+#   out_sh = fss.vdcf_eval_jit(x_hat, s_init, cw, vcw, gcw, comm.get().get_rank(), 16)[:, 0]
+```
+
+> [!NOTE]
+> **When custom C/Metal kernels matter (and how to benchmark fairly):**
+> - **Non-FSS protocols** (`step`, `curl`, `shaft`, `poly`, `crypten`) and **FSS protocols built on the generic primitives above** execute on the exact same kernels as PriX's built-in presets.
+> - Built-in FSS presets (`spline`, `wave`, `grotto`) also include protocol-specific fused C/Metal fast paths (e.g., fused vDCF+Horner in `prix_aes128_spline_eval`, Grotto prefix-parity walks) alongside bit-identical pure-JAX implementations.
+> - If you prototype a **brand-new FSS tree-traversal algorithm** in pure Python/JAX, your **rounds, online bytes, key sizes, numerical accuracy, dealer parity, autograd, and GPU/TPU latency** are directly apples-to-apples (CUDA, ROCm, and TPU run every FSS preset through pure-XLA ChaCha12). For controlled **CPU wall-clock** comparisons against built-in FSS presets before writing a native AES-NI/Metal kernel, set `mpc.fss_prg: "chacha12"` so both your plugin and the built-in presets run through the same XLA ChaCha12 path.
+
+---
+
 ## 4. Fast Research Inner Loop
 
 ### Iterate in milliseconds with `prix.simulate()`

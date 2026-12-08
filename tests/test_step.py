@@ -2006,17 +2006,17 @@ class TestNonFssOptimizations(unittest.TestCase):
                 )
             )
             np.testing.assert_array_equal(
-                np.asarray(protocols._lut_gather_dot(oh, z, t1)),
+                np.asarray(protocols.lut_dot(oh, z, t1)),
                 np.asarray(protocols._lut_gather_dot_jit(oh, z, t1)),
             )
             for a, b in zip(
-                protocols._bior_lut_gather_dot(oh, z, t2),
+                protocols.bior_lut_dot(oh, z, t2),
                 protocols._bior_lut_gather_dot_jit(oh, z, t2),
                 strict=True,
             ):
                 np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
             for a, b in zip(
-                protocols._bior_lut_gather_dot(oh, z, t2_multi),
+                protocols.bior_lut_dot(oh, z, t2_multi),
                 protocols._bior_lut_gather_dot_jit(oh, z, t2_multi),
                 strict=True,
             ):

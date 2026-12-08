@@ -21,7 +21,7 @@
 - **`prix.register_preset(name, config_or_path=None, *, base="default", overwrite=False)`** / **`prix.unregister_preset(name)`** / **`prix.list_presets()`**
   Register, remove, or list named presets (built-in and user-registered).
 - **`prix.dealer.register_correlation(name, fn=None, *, key_bits=None, two_party_only=False, overwrite=False)`** / **`prix.dealer.unregister_correlation(name)`** / **`prix.dealer.list_correlations()`**
-  Register a custom correlated-randomness primitive automatically available on `OnlineDealerServer`, `OnlineDealer`, `SimulatedDealer`, `ReplayDealer`, offline bundle record/replay, and `estimate_cost()` via `getattr(prix.get_dealer(), name)(...)` (for example, `name="generate_cube_triple"`).
+  Register a custom correlated-randomness primitive automatically available on `OnlineDealerServer`, `OnlineDealer`, `SimulatedDealer`, `ReplayDealer`, offline bundle record/replay, and `estimate_cost()` via `getattr(prix.get_dealer(), name)(...)` (for example, `name="generate_cube_triple"`). Plugins can compose over PriX's shared accelerated primitives in `prix.fss` (`dpf_gen_jit`/`dpf_eval_lt_jit`, `dcf_gen_arith_jit`/`dcf_eval_arith_jit`, `vdcf_gen_jit`/`vdcf_eval_jit`, `dpf_one_hot_gen_jit`/`dpf_one_hot_eval_jit`), `prix.protocols` (`lut_dot`, `bior_lut_dot`), and `prix.step` (see [Extending PriX](extending_prix.md#3b-accelerated-primitives--custom-kernel-boundaries)).
 - **`prix.RankDesyncError`**
   Raised when parties diverge in collective op type, payload shape/dtype, or deadlock under `debug.trace_comm` / `prix.simulate(..., trace_comm=True)`.
 - **Process start method (`start_method=`)**: accepted by `prix.run`, `@prix.mpc.run_multiprocess` and `MultiProcessLauncher`; can also be set with the `PRIX_START_METHOD` environment variable.
@@ -95,6 +95,7 @@
 
 ### Shape & Indexing Operations
 - `reshape(*shape)`, `view(*shape)`, `transpose(dim0, dim1)`, `permute(*dims)`, `T`, `squeeze(dim=None)`, `unsqueeze(dim)`, `flatten(start_dim=0, end_dim=-1)`, `expand(*sizes)`, `repeat(*sizes)`, `roll(shifts, dims=None)`, `flip(dims)`, `pad(pad, mode="constant", value=0)`, `split(split_size, dim=0)`, `chunk(chunks, dim=0)`, `gather(dim, index)`, `take(index, dimension=None)`, `narrow(dim, start, length)`
+- **`evaluate_lut(lut)`** / **`evaluate_bior_lut(luts, scale, bias)`**: Evaluate 1D Haar or Biorthogonal `(5,3)` wavelet lookup tables on secret-shared indices (backed by `prix.protocols.lut_dot` / `bior_lut_dot` and Wave/SIGMA FSS paths when active).
 - **`evaluate_embed(embed, method=None)`**: Embedding lookup at secret-shared indices on a public (`jax.Array` / `np.ndarray`, 1 online round) or secret-shared (`prix.Array`, 2 online rounds) `(vocab_size, embed_dim)` table. `method` (`None` / `"auto"` | `"fss"` | `"arithmetic"`) selects between 2-party FSS full-domain arithmetic DPF ($O(N \log V)$ keys) and $n$-party arithmetic one-hot Beaver lookup ($O(NV)$ preprocessing).
 
 ---

@@ -161,8 +161,8 @@ else:
         z = np.asarray(idx) - r + np.asarray(wrap, dtype=np.int64) * size
         tbl = lut[0] if k == 1 else lut
         got = _open(
-            protocols._lut_gather_dot(o0, z, tbl),
-            protocols._lut_gather_dot(o1, z, tbl),
+            protocols.lut_dot(o0, z, tbl),
+            protocols.lut_dot(o1, z, tbl),
         )
         block = np.repeat(np.arange(k), rows // k)
         want = lut[block, np.asarray(idx)]
@@ -219,7 +219,7 @@ else:
 
 
 def test_lut_gather_dot_chunked_matches_unchunked():
-    """Chunked `_lut_gather_dot` / `_bior_lut_gather_dot` match unchunked."""
+    """Chunked `lut_dot` / `bior_lut_dot` match unchunked."""
     rng = np.random.default_rng(2026)
     size = 8
     rows_per_win = 17
@@ -272,14 +272,10 @@ def test_lut_gather_dot_chunked_matches_unchunked():
                 protocols._bior_lut_gather_dot_jit.clear_cache()
 
         # Public wrappers (including C/OpenMP CPU dispatch when available).
-        d0 = np.asarray(protocols._lut_gather_dot(o0, z, tbl1))
-        d1 = np.asarray(protocols._lut_gather_dot(o1, z, tbl1))
-        bd0 = tuple(
-            np.asarray(a) for a in protocols._bior_lut_gather_dot(o0, z, tbl2)
-        )
-        bd1 = tuple(
-            np.asarray(a) for a in protocols._bior_lut_gather_dot(o1, z, tbl2)
-        )
+        d0 = np.asarray(protocols.lut_dot(o0, z, tbl1))
+        d1 = np.asarray(protocols.lut_dot(o1, z, tbl1))
+        bd0 = tuple(np.asarray(a) for a in protocols.bior_lut_dot(o0, z, tbl2))
+        bd1 = tuple(np.asarray(a) for a in protocols.bior_lut_dot(o1, z, tbl2))
 
         np.testing.assert_array_equal(c0, u0)
         np.testing.assert_array_equal(c1, u1)

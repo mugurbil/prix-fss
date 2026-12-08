@@ -32,6 +32,12 @@ Truncation (`prix.fss.truncation`):
   - `sigma_ars_trunc`: SIGMA's arithmetic right shift with input gap, for
     products.
 
+Vector-payload DCF (`prix.fss.fusefss`, `prix.fss.spline`):
+  - `vdcf_gen_jit` / `vdcf_eval_jit`: leaf-folded vector-DCF for
+    `beta * 1{x < alpha}` with `p <= VDCF_MAX_PAYLOAD` payloads; supports both
+    1D `(M,)` single-query and 2D `(R, N)` batched-query evaluation across
+    AES-NI CPU, Metal, and XLA ChaCha12 backends.
+
 Wavelet look-up tables (`prix.fss.wave`, Wave, PoPETs 2025):
   - `grotto_segment_parities_jit`: (J + j)-level Grotto DPF with exact bin
     truncation.
@@ -79,6 +85,11 @@ from prix.fss.embedding import dpf_one_hot_eval_jit
 from prix.fss.embedding import dpf_one_hot_gen_jit
 from prix.fss.embedding import embed_dpf_bits
 from prix.fss.embedding import fss_embed
+from prix.fss.fusefss import VDCF_MAX_PAYLOAD
+from prix.fss.fusefss import vdcf_cw_levels
+from prix.fss.fusefss import vdcf_gen_jit
+from prix.fss.fusefss import vdcf_leaf_bits
+from prix.fss.fusefss import vdcf_n_leaves
 from prix.fss.primitives import _CHACHA_ROUNDS_OK
 from prix.fss.primitives import _FSS_PRG_ALIASES
 from prix.fss.primitives import _SEED_MASK
@@ -101,11 +112,9 @@ from prix.fss.primitives import _chacha_core
 from prix.fss.primitives import _chacha_prg4
 from prix.fss.primitives import _chacha_rounds
 from prix.fss.primitives import _cw_pack
-from prix.fss.primitives import _cw_unpack
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _fss_prg_name
 from prix.fss.primitives import _is_lane0
-from prix.fss.primitives import _lane0
 from prix.fss.primitives import _lane_select
 from prix.fss.primitives import _lanes
 from prix.fss.primitives import _prg2
@@ -118,13 +127,13 @@ from prix.fss.primitives import fss_prg_lanes
 from prix.fss.primitives import fss_prg_tag
 from prix.fss.primitives import resolve_fss_prg_tag
 from prix.fss.primitives import seed_from_raw
+from prix.fss.spline import vdcf_eval_jit
 from prix.fss.truncation import _ARS_GAP_BITS
 from prix.fss.truncation import _sigma_ars_eval_jit
 from prix.fss.truncation import _sigma_tr_eval_jit
 from prix.fss.truncation import _sim_sigma_tr_key_jit
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
-from prix.fss.truncation import sigma_ars_floor_trunc
 from prix.fss.truncation import sigma_ars_trunc
 from prix.fss.truncation import sigma_tr_trunc
 from prix.fss.wave import _lut_chunk

@@ -805,9 +805,15 @@ def _trunc_pr_batch(items, ring_bits=62):
             return tuple(outs)
 
         round_nearest = trunc_mode == "sigma_ars"
+        max_f = 61 if round_nearest else 62
         for x, m in items:
             ringprobe.record("trunc_prob", x.share)
             f_i = int(m)
+            if f_i > max_f:
+                raise ValueError(
+                    f"SIGMA ARS truncation shift must be <= {max_f} "
+                    f"(round_nearest={round_nearest}), got {f_i}"
+                )
             x_flat = x.share.reshape(-1)
             if f_i <= 0 or int(x_flat.size) == 0:
                 meta.append(("noop", x, None))
@@ -898,6 +904,12 @@ def _trunc_pr_batch(items, ring_bits=62):
             if m_i <= 0 or int(x_flat.size) == 0:
                 meta.append(("noop", x, None))
                 continue
+            rb = int(ring_bits)
+            if not (0 < m_i < rb <= 62):
+                raise ValueError(
+                    f"TruncPr requires 0 < m < ring_bits <= 62, got "
+                    f"m={m_i}, ring_bits={rb}"
+                )
             if fused:
                 enc_c_sh, r_sh, b_sh = dealer.prob_trunc_rng_and_pre(
                     x.share, ring_bits, m_i
@@ -1111,7 +1123,20 @@ def _lut_gather_dot_jit(one_hot_share, z_revealed, lut):
     return _lut_dot_multi(one_hot_share, sh, lut[:, None, :])[0]
 
 
-def _lut_gather_dot(one_hot_share, z_revealed, lut):
+def lut_dot(one_hot_share, z_revealed, lut):
+    """Contract rotated one-hot shares with a public lookup table.
+
+    Dispatches to the C/OpenMP `prix_lut_dot_i64` kernel on CPU and the chunked
+    XLA gather-dot kernel on accelerators.
+
+    Args:
+        one_hot_share: `(N, size)` int64 secret-shared one-hot mask rows.
+        z_revealed: `(N,)` int64 revealed shifted indices `x - r`.
+        lut: `(size,)` or stacked `(K, size)` int64 table.
+
+    Returns:
+        `(N,)` int64 secret-shared lookup results.
+    """
     if jax.default_backend() == "cpu" and not any(
         isinstance(a, jax.core.Tracer) for a in (one_hot_share, z_revealed, lut)
     ):
@@ -1136,8 +1161,17 @@ def _bior_lut_gather_dot_jit(one_hot_share, z_revealed, luts):
     return _lut_dot_multi(one_hot_share, sh, luts)
 
 
-def _bior_lut_gather_dot(one_hot_share, z_revealed, luts):
-    """`luts` is (2, size), or (K, 2, size) for K stacked windows."""
+def bior_lut_dot(one_hot_share, z_revealed, luts):
+    """Contract rotated one-hot shares with a pair of public lookup tables.
+
+    Args:
+        one_hot_share: `(N, size)` int64 secret-shared one-hot mask rows.
+        z_revealed: `(N,)` int64 revealed shifted indices `x - r`.
+        luts: `(2, size)` or stacked `(K, 2, size)` int64 table pair.
+
+    Returns:
+        Pair `(s0, s1)` of `(N,)` int64 secret-shared lookup results.
+    """
     if jax.default_backend() == "cpu" and not any(
         isinstance(a, jax.core.Tracer)
         for a in (one_hot_share, z_revealed, luts)
@@ -1201,8 +1235,14 @@ def _evaluate_lut(x, lut):
             device=x.device,
         )
 
-    if z_revealed.ndim > 0 and z_revealed.size > 0:
-        res_share = _lut_gather_dot(one_hot_r.share, z_revealed, lut)
+    if z_revealed.size == 0:
+        return Array.from_shares(
+            jnp.empty(shape, dtype=DATATYPE),
+            precision=one_hot_r.precision,
+            device=x.device,
+        )
+    if z_revealed.ndim > 0:
+        res_share = lut_dot(one_hot_r.share, z_revealed, lut)
         result = Array.from_shares(
             res_share, precision=one_hot_r.precision, device=x.device
         )
@@ -1289,8 +1329,16 @@ def _bior_lut_open_gen(x, luts_scaled):
             precision=one_hot_r.precision,
             device=x.device,
         )
-    elif z_revealed.ndim > 0 and z_revealed.size > 0:
-        s0, s1 = _bior_lut_gather_dot(one_hot_r.share, z_revealed, luts_scaled)
+    elif z_revealed.size == 0:
+        empty = jnp.empty((0,), dtype=DATATYPE)
+        lut0 = Array.from_shares(
+            empty, precision=one_hot_r.precision, device=x.device
+        )
+        dlut = Array.from_shares(
+            empty, precision=one_hot_r.precision, device=x.device
+        )
+    elif z_revealed.ndim > 0:
+        s0, s1 = bior_lut_dot(one_hot_r.share, z_revealed, luts_scaled)
         lut0 = Array.from_shares(
             s0, precision=one_hot_r.precision, device=x.device
         )
@@ -1634,7 +1682,6 @@ def _finish_embed_lookup(
 def _evaluate_embed(
     x,
     embed,
-    embed_obj=None,
     method=None,
     return_one_hot=False,
     encoded_table=None,
@@ -1646,16 +1693,9 @@ def _evaluate_embed(
     preprocessing), supporting both secret-shared (`Array`) and public
     (`jax.Array` / `np.ndarray`, 1 online round) embedding tables.
     """
-    from prix.array import Array
     from prix.array import IgnoreEncodings
 
-    if embed_obj is not None and not isinstance(embed, Array):
-        table = embed_obj
-        if isinstance(table, Array):
-            table = table.clone()
-            table.share = embed
-    else:
-        table = embed
+    table = embed
 
     meta, empty = _prepare_embed_lookup(x, table, return_one_hot)
     use_fss = _resolve_embed_method(method)

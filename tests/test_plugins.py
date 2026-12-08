@@ -9,10 +9,13 @@
 
 import copy
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
 import prix
+from prix import fss
+from prix import protocols
 import prix.communicator as comm
 from prix.config import cfg
 from prix.config.config import PrixConfig
@@ -354,8 +357,107 @@ def test_correlation_register_unregister():
     assert "temp_dummy_corr" not in dealer_mod.list_correlations()
 
 
+@register_correlation("generate_test_vdcf_step", two_party_only=True)
+def _gen_test_vdcf_step(world_size: int, rng: DealerRNG, shape, nbits: int):
+    n = int(np.prod(shape)) if len(shape) else 1
+    mask = (1 << int(nbits)) - 1
+    r = rng.ring((n,)).astype(jnp.uint64) & jnp.uint64(mask)
+    beta = jnp.ones((n, 2), dtype=jnp.int64)
+    beta = beta.at[:, 1].set(jnp.int64(3))
+    k0, k1 = rng.seed(n), rng.seed(n)
+    cw, vcw, gcw = fss.vdcf_gen_jit(r, beta, k0, k1, int(nbits))
+    r_sh = rng.share_additive(r.astype(jnp.int64))
+    return [
+        (r_sh[0], k0, cw, vcw, gcw),
+        (r_sh[1], k1, cw, vcw, gcw),
+    ]
+
+
+def _worker_vdcf_plugin(raw_vals, nbits):
+    n = len(raw_vals)
+    mask = (1 << int(nbits)) - 1
+    r_sh, s_init, cw, vcw, gcw = get_dealer().generate_test_vdcf_step(
+        (n,), int(nbits)
+    )
+    x_sh = prix.array(raw_vals, src=0, precision=0).share
+    x_hat = comm.get().all_reduce(x_sh + r_sh, op="sum").astype(
+        jnp.uint64
+    ) & jnp.uint64(mask)
+    pid = comm.get().get_rank()
+    out_1d = fss.vdcf_eval_jit(x_hat, s_init, cw, vcw, gcw, pid, int(nbits))
+    out_2d = fss.vdcf_eval_jit(
+        x_hat[None, :], s_init, cw, vcw, gcw, pid, int(nbits)
+    )
+    y_1d = comm.get().all_reduce(out_1d, op="sum")
+    y_2d = comm.get().all_reduce(out_2d, op="sum")
+    r_open = comm.get().all_reduce(r_sh, op="sum").astype(
+        jnp.uint64
+    ) & jnp.uint64(mask)
+    expected_lt = (x_hat < r_open).astype(jnp.int64)
+    return np.asarray(y_1d), np.asarray(y_2d), np.asarray(expected_lt)
+
+
+def test_accelerated_plugin_primitives_exports_and_vdcf_plugin():
+    for name in (
+        "VDCF_MAX_PAYLOAD",
+        "vdcf_cw_levels",
+        "vdcf_eval_jit",
+        "vdcf_gen_jit",
+        "vdcf_leaf_bits",
+        "vdcf_n_leaves",
+        "dpf_gen_jit",
+        "dpf_eval_lt_jit",
+        "dcf_gen_arith_jit",
+        "dcf_eval_arith_jit",
+        "dpf_one_hot_gen_jit",
+        "dpf_one_hot_eval_jit",
+    ):
+        assert hasattr(fss, name), f"prix.fss missing {name}"
+    assert hasattr(protocols, "lut_dot")
+    assert hasattr(protocols, "bior_lut_dot")
+
+    # Verify a 1-file 2-party FSS plugin built on `prix.fss.vdcf_*` works under
+    # both `prix.simulate` and multi-process `prix.run` with the online dealer.
+    nbits = 12
+    raw = np.array([0, 7, 1024, (1 << nbits) - 1], dtype=np.int64)
+    y1_sim, y2_sim, exp_sim = prix.simulate(
+        _worker_vdcf_plugin,
+        raw,
+        nbits,
+        world_size=2,
+        mode="spline",
+        seed=123,
+    )
+    assert y1_sim.shape == (4, 2)
+    assert y2_sim.shape == (1, 4, 2)
+    np.testing.assert_array_equal(y2_sim[0], y1_sim)
+    np.testing.assert_array_equal(y1_sim[:, 0], exp_sim)
+    np.testing.assert_array_equal(y1_sim[:, 1], 3 * exp_sim)
+
+    y1_cc, y2_cc, exp_cc = prix.simulate(
+        _worker_vdcf_plugin,
+        raw,
+        nbits,
+        world_size=2,
+        mode="spline",
+        overrides={"mpc.fss_prg": "chacha12"},
+        seed=123,
+    )
+    np.testing.assert_array_equal(y2_cc[0], y1_cc)
+    np.testing.assert_array_equal(y1_cc[:, 0], exp_cc)
+    np.testing.assert_array_equal(y1_cc[:, 1], 3 * exp_cc)
+
+    y1_mp, y2_mp, exp_mp = prix.run(
+        _worker_vdcf_plugin, raw, nbits, world_size=2, mode="spline"
+    )
+    np.testing.assert_array_equal(y2_mp[0], y1_mp)
+    np.testing.assert_array_equal(y1_mp[:, 0], exp_mp)
+    np.testing.assert_array_equal(y1_mp[:, 1], 3 * exp_mp)
+
+
 def teardown_module():
     """Remove module-level test plugins so multi-file pytest stays clean."""
     prix.unregister_preset("test_cube_preset")
     prix.unregister_approximation("gelu", "test_cube_poly")
     unregister_correlation("generate_test_cube_triple")
+    unregister_correlation("generate_test_vdcf_step")
