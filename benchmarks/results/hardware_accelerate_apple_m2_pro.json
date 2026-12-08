@@ -18,9 +18,9 @@
         3072
       ],
       "bit_exact": true,
-      "ring_ms": 16.867395999724977,
-      "f32_ms": 0.8457704989268677,
-      "overhead_x": 19.94323048761656,
+      "ring_ms": 11.340500001097098,
+      "f32_ms": 0.8782920012890827,
+      "overhead_x": 12.911992804730627,
       "impl": "accelerate"
     },
     "ffn_down": {
@@ -34,9 +34,9 @@
         768
       ],
       "bit_exact": true,
-      "ring_ms": 16.2880834977841,
-      "f32_ms": 0.9558330002619186,
-      "overhead_x": 17.040721018546982,
+      "ring_ms": 10.819270999490982,
+      "f32_ms": 0.9607080028217752,
+      "overhead_x": 11.261768370527573,
       "impl": "accelerate"
     },
     "attn_qk": {
@@ -54,9 +54,9 @@
         128
       ],
       "bit_exact": true,
-      "ring_ms": 1.1506670016387943,
-      "f32_ms": 0.09227100053976756,
-      "overhead_x": 12.470516141665467,
+      "ring_ms": 1.1509164978633635,
+      "f32_ms": 0.12131299808970653,
+      "overhead_x": 9.487165563349633,
       "impl": "accelerate"
     }
   },
@@ -64,26 +64,21 @@
     "model": "bert_base",
     "mode": "sigma",
     "online_only": true,
-    "block_time_s": 1.1188339165000798,
+    "block_time_s": 0.750576500002353,
     "times_s": [
-      1.0966618340025889,
-      1.1111353749984119,
-      1.1181833750015358,
-      1.1119214589998592,
-      1.1215037920010218,
-      1.1281739580008434,
-      1.1195541669985687,
-      1.1194844579986238,
-      1.128966541000409,
-      1.1107779999983904
+      0.7441651670014835,
+      0.7494060000026366,
+      0.750576500002353,
+      0.7594163329995354,
+      0.7564704589967732
     ],
     "rounds": 68,
     "online_bytes_1p": 75716288,
     "mae": 0.0012341991763344569,
     "_env": {
       "git": {
-        "describe": "v0.3.0-416-g17d281b7b2cc",
-        "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
+        "describe": "v0.3.0-422-g9154dad85ba0",
+        "commit": "9154dad85ba05bc1bbed6b7c37aa3ee9ac05e0a2",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -116,15 +111,17 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+            "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
             "arch": "arm64",
             "vaes": false,
+            "matmul_isa": 0,
             "openmp": false,
             "pthreads": true,
-            "threads": 8
+            "threads": 8,
+            "matmul_ffi": true
           },
           "metal": {
-            "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+            "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
             "arch": "arm64",
             "accelerate": true,
             "active": false
@@ -172,15 +169,17 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
           "arch": "arm64",
           "vaes": false,
+          "matmul_isa": 0,
           "openmp": false,
           "pthreads": true,
-          "threads": 8
+          "threads": 8,
+          "matmul_ffi": true
         },
         "metal": {
-          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
           "arch": "arm64",
           "accelerate": true,
           "active": false
@@ -216,9 +215,9 @@
       "cpu": "Apple M2 Pro",
       "nproc": 12,
       "loadavg": [
-        6.00048828125,
-        2.6572265625,
-        2.05224609375
+        5.2373046875,
+        2.1904296875,
+        1.638671875
       ],
       "affinity": null,
       "n_affinity": null,
@@ -227,7 +226,7 @@
       "network": {},
       "python": "3.13.0",
       "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
-      "timestamp": "2026-12-07T05:01:05+00:00",
+      "timestamp": "2026-12-07T15:35:11+00:00",
       "jax": "0.12.1",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -484,8 +483,8 @@
   },
   "_env": {
     "git": {
-      "describe": "v0.3.0-416-g17d281b7b2cc",
-      "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
+      "describe": "v0.3.0-422-g9154dad85ba0",
+      "commit": "9154dad85ba05bc1bbed6b7c37aa3ee9ac05e0a2",
       "dirty": false,
       "diff_sha256": null,
       "untracked_py": []
@@ -518,15 +517,17 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
           "arch": "arm64",
           "vaes": false,
+          "matmul_isa": 0,
           "openmp": false,
           "pthreads": true,
-          "threads": 8
+          "threads": 8,
+          "matmul_ffi": true
         },
         "metal": {
-          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
           "arch": "arm64",
           "accelerate": true,
           "active": false
@@ -574,15 +575,17 @@
       "seed_bits": 128,
       "world_size": 2,
       "aes": {
-        "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+        "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
         "arch": "arm64",
         "vaes": false,
+        "matmul_isa": 0,
         "openmp": false,
         "pthreads": true,
-        "threads": 8
+        "threads": 8,
+        "matmul_ffi": true
       },
       "metal": {
-        "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+        "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
         "arch": "arm64",
         "accelerate": true,
         "active": false
@@ -618,9 +621,9 @@
     "cpu": "Apple M2 Pro",
     "nproc": 12,
     "loadavg": [
-      6.00048828125,
-      2.6572265625,
-      2.05224609375
+      5.2373046875,
+      2.1904296875,
+      1.638671875
     ],
     "affinity": null,
     "n_affinity": null,
@@ -629,7 +632,7 @@
     "network": {},
     "python": "3.13.0",
     "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
-    "timestamp": "2026-12-07T05:01:05+00:00",
+    "timestamp": "2026-12-07T15:35:11+00:00",
     "jax": "0.12.1",
     "backend": "cpu",
     "prix_version": "0.4.0",

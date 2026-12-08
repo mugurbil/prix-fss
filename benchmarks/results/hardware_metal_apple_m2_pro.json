@@ -18,9 +18,9 @@
         3072
       ],
       "bit_exact": true,
-      "ring_ms": 5.250791999060311,
-      "f32_ms": 0.8761664994381135,
-      "overhead_x": 5.992915732828919,
+      "ring_ms": 4.12764550128486,
+      "f32_ms": 0.8366665024368558,
+      "overhead_x": 4.93344180657738,
       "impl": "msl_u64"
     },
     "ffn_down": {
@@ -34,9 +34,9 @@
         768
       ],
       "bit_exact": true,
-      "ring_ms": 5.045291500209714,
-      "f32_ms": 0.9370620009576669,
-      "overhead_x": 5.384159740821294,
+      "ring_ms": 4.345250497863162,
+      "f32_ms": 0.9483545036346186,
+      "overhead_x": 4.581884180662148,
       "impl": "msl_u64"
     },
     "attn_qk": {
@@ -54,9 +54,9 @@
         128
       ],
       "bit_exact": true,
-      "ring_ms": 0.9256869998353068,
-      "f32_ms": 0.09989600039261859,
-      "overhead_x": 9.2665071293856,
+      "ring_ms": 0.9346874976472463,
+      "f32_ms": 0.11343799997121096,
+      "overhead_x": 8.239633084896221,
       "impl": "msl_u64"
     }
   },
@@ -64,22 +64,22 @@
     "model": "bert_base",
     "mode": "sigma",
     "online_only": true,
-    "block_time_s": 1.040581375000329,
+    "block_time_s": 0.7039267920044949,
     "times_s": [
-      1.0364298339991365,
-      1.0331060830030765,
-      1.0436009590011963,
-      1.040581375000329,
-      1.0533109159987362
+      0.6929308339967974,
+      0.7039267920044949,
+      0.7089582089975011,
+      0.7061772079978255,
+      0.6946556249968125
     ],
     "rounds": 68,
     "online_bytes_1p": 75716288,
     "mae": 0.0012341991763344569,
     "_env": {
       "git": {
-        "describe": "v0.3.0-416-g17d281b7b2cc",
-        "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
-        "dirty": false,
+        "describe": "v0.3.0-422-g9154dad85ba0-dirty",
+        "commit": "9154dad85ba05bc1bbed6b7c37aa3ee9ac05e0a2",
+        "dirty": true,
         "diff_sha256": null,
         "untracked_py": []
       },
@@ -111,15 +111,17 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+            "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
             "arch": "arm64",
             "vaes": false,
+            "matmul_isa": 0,
             "openmp": false,
             "pthreads": true,
-            "threads": 8
+            "threads": 8,
+            "matmul_ffi": true
           },
           "metal": {
-            "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+            "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
             "arch": "arm64",
             "accelerate": true,
             "device": "Apple M2 Pro",
@@ -171,15 +173,17 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
           "arch": "arm64",
           "vaes": false,
+          "matmul_isa": 0,
           "openmp": false,
           "pthreads": true,
-          "threads": 8
+          "threads": 8,
+          "matmul_ffi": true
         },
         "metal": {
-          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
           "arch": "arm64",
           "accelerate": true,
           "device": "Apple M2 Pro",
@@ -219,9 +223,9 @@
       "cpu": "Apple M2 Pro",
       "nproc": 12,
       "loadavg": [
-        5.935546875,
-        3.10205078125,
-        2.25634765625
+        4.65576171875,
+        2.49267578125,
+        1.80126953125
       ],
       "affinity": null,
       "n_affinity": null,
@@ -230,7 +234,7 @@
       "network": {},
       "python": "3.13.0",
       "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
-      "timestamp": "2026-12-07T05:02:28+00:00",
+      "timestamp": "2026-12-07T15:37:15+00:00",
       "jax": "0.12.1",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -487,9 +491,9 @@
   },
   "_env": {
     "git": {
-      "describe": "v0.3.0-416-g17d281b7b2cc",
-      "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
-      "dirty": false,
+      "describe": "v0.3.0-422-g9154dad85ba0-dirty",
+      "commit": "9154dad85ba05bc1bbed6b7c37aa3ee9ac05e0a2",
+      "dirty": true,
       "diff_sha256": null,
       "untracked_py": []
     },
@@ -521,15 +525,17 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
           "arch": "arm64",
           "vaes": false,
+          "matmul_isa": 0,
           "openmp": false,
           "pthreads": true,
-          "threads": 8
+          "threads": 8,
+          "matmul_ffi": true
         },
         "metal": {
-          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
           "arch": "arm64",
           "accelerate": true,
           "device": "Apple M2 Pro",
@@ -581,15 +587,17 @@
       "seed_bits": 128,
       "world_size": 2,
       "aes": {
-        "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
+        "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-6c119433e435829d.so",
         "arch": "arm64",
         "vaes": false,
+        "matmul_isa": 0,
         "openmp": false,
         "pthreads": true,
-        "threads": 8
+        "threads": 8,
+        "matmul_ffi": true
       },
       "metal": {
-        "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
+        "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-9de6b00a0cc7e8df.dylib",
         "arch": "arm64",
         "accelerate": true,
         "device": "Apple M2 Pro",
@@ -629,9 +637,9 @@
     "cpu": "Apple M2 Pro",
     "nproc": 12,
     "loadavg": [
-      5.935546875,
-      3.10205078125,
-      2.25634765625
+      4.65576171875,
+      2.49267578125,
+      1.80126953125
     ],
     "affinity": null,
     "n_affinity": null,
@@ -640,7 +648,7 @@
     "network": {},
     "python": "3.13.0",
     "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
-    "timestamp": "2026-12-07T05:02:28+00:00",
+    "timestamp": "2026-12-07T15:37:15+00:00",
     "jax": "0.12.1",
     "backend": "cpu",
     "prix_version": "0.4.0",
@@ -891,431 +899,6 @@
         "he_num_primes": 6,
         "he_allow_insecure_toy": false,
         "he_weight_int_bits": 6
-      }
-    }
-  },
-  "hetero_cpu": {
-    "model": "bert_base",
-    "mode": "sigma",
-    "online_only": true,
-    "block_time_s": 1.0640992499975255,
-    "times_s": [
-      1.054296375001286,
-      1.0800648750009714,
-      1.0560809169983258,
-      1.0729183750008815,
-      1.0640992499975255
-    ],
-    "rounds": 68,
-    "online_bytes_1p": 75716288,
-    "mae": 0.0012341991763344569,
-    "_env": {
-      "git": {
-        "describe": "v0.3.0-416-g17d281b7b2cc",
-        "commit": "17d281b7b2cc757601ab3d9ed3e5fd1a481f8834",
-        "dirty": false,
-        "diff_sha256": null,
-        "untracked_py": []
-      },
-      "cfg_hash": "660d12706f082794",
-      "cfg_hash_noprg": "897925e25ecfb494",
-      "prg": {
-        "source": "prix.security_profile",
-        "verified": true,
-        "profile": {
-          "dealer": "simulated",
-          "simulated_dealer": true,
-          "plaintext_transport": false,
-          "inproc_transport": false,
-          "deterministic_seed": false,
-          "tls_verify_rank": true,
-          "he_linear": false,
-          "he_insecure_toy": false,
-          "ring_probe": false,
-          "range_probe": false,
-          "plaintext_diff": false,
-          "debug_mode": false,
-          "trace_comm": false,
-          "secure": false,
-          "prng": "auto",
-          "prng_effective": "aes128-ni",
-          "fss_prg": "auto",
-          "fss_prg_effective": "aes128-ni",
-          "fss_prg_rounds": null,
-          "seed_bits": 128,
-          "world_size": 2,
-          "aes": {
-            "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
-            "arch": "arm64",
-            "vaes": false,
-            "openmp": false,
-            "pthreads": true,
-            "threads": 8
-          },
-          "metal": {
-            "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
-            "arch": "arm64",
-            "accelerate": true,
-            "device": "Apple M2 Pro",
-            "unified_memory": true,
-            "working_set_bytes": 12713115648,
-            "gpu": true,
-            "active": true
-          },
-          "runtime": {
-            "pinned": false,
-            "pinned_cpus": null,
-            "affinity": null,
-            "n_cpus": 12,
-            "intra_op_threads": null,
-            "XLA_FLAGS": "",
-            "OMP_NUM_THREADS": null,
-            "transport": "tcp",
-            "net_latency_ms": null,
-            "net_bandwidth_mbps": null,
-            "accelerator": "metal"
-          }
-        },
-        "fss_prg_effective": "aes128-ni",
-        "prng_effective": "aes128-ni",
-        "session_secure": false,
-        "secure": true
-      },
-      "simulated_dealer": true,
-      "security_profile": {
-        "dealer": "simulated",
-        "simulated_dealer": true,
-        "plaintext_transport": false,
-        "inproc_transport": false,
-        "deterministic_seed": false,
-        "tls_verify_rank": true,
-        "he_linear": false,
-        "he_insecure_toy": false,
-        "ring_probe": false,
-        "range_probe": false,
-        "plaintext_diff": false,
-        "debug_mode": false,
-        "trace_comm": false,
-        "secure": false,
-        "prng": "auto",
-        "prng_effective": "aes128-ni",
-        "fss_prg": "auto",
-        "fss_prg_effective": "aes128-ni",
-        "fss_prg_rounds": null,
-        "seed_bits": 128,
-        "world_size": 2,
-        "aes": {
-          "path": "/Users/memo/.cache/prix/libprix_aes-darwin-arm64-0fc2e60083f02ff3.so",
-          "arch": "arm64",
-          "vaes": false,
-          "openmp": false,
-          "pthreads": true,
-          "threads": 8
-        },
-        "metal": {
-          "path": "/Users/memo/.cache/prix/libprix_metal-darwin-arm64-46b5eaefb1506949.dylib",
-          "arch": "arm64",
-          "accelerate": true,
-          "device": "Apple M2 Pro",
-          "unified_memory": true,
-          "working_set_bytes": 12713115648,
-          "gpu": true,
-          "active": true
-        },
-        "runtime": {
-          "pinned": false,
-          "pinned_cpus": null,
-          "affinity": null,
-          "n_cpus": 12,
-          "intra_op_threads": null,
-          "XLA_FLAGS": "",
-          "OMP_NUM_THREADS": null,
-          "transport": "tcp",
-          "net_latency_ms": null,
-          "net_bandwidth_mbps": null,
-          "accelerator": "metal"
-        }
-      },
-      "runtime_env": {
-        "pinned": false,
-        "pinned_cpus": null,
-        "affinity": null,
-        "n_cpus": 12,
-        "intra_op_threads": null,
-        "XLA_FLAGS": "",
-        "OMP_NUM_THREADS": null,
-        "transport": "tcp",
-        "net_latency_ms": null,
-        "net_bandwidth_mbps": null,
-        "accelerator": "metal"
-      },
-      "host": "Mehmet\u2019s MacBook Pro",
-      "cpu": "Apple M2 Pro",
-      "nproc": 12,
-      "loadavg": [
-        5.98779296875,
-        3.33544921875,
-        2.36328125
-      ],
-      "affinity": null,
-      "n_affinity": null,
-      "PRIX_PIN_CORES": null,
-      "XLA_FLAGS": null,
-      "network": {},
-      "python": "3.13.0",
-      "platform": "macOS-26.5.1-arm64-arm-64bit-Mach-O",
-      "timestamp": "2026-12-07T05:02:57+00:00",
-      "jax": "0.12.1",
-      "backend": "cpu",
-      "prix_version": "0.4.0",
-      "cfg": {
-        "communicator": {
-          "verbose": false
-        },
-        "debug": {
-          "debug_mode": false,
-          "trace_comm": false
-        },
-        "encoder": {
-          "precision_bits": 16,
-          "truncation": "sigma_ars",
-          "lut_indexing": "sigma",
-          "haar_sampling": "left",
-          "lut_scale_bits": null,
-          "lut_defer_shift": false,
-          "spline_scale_bits": 14,
-          "spline_defer_shift": false,
-          "power_defer_shift": false,
-          "spline_selector": "vdcf",
-          "matmul_defer_shift": false
-        },
-        "functions": {
-          "max": {
-            "method": "tree"
-          },
-          "exp": {
-            "method": "split",
-            "iterations": 8,
-            "clip_lb": -14.0,
-            "haar_size_bits": 6,
-            "bior_size_bits": 6,
-            "lut_size_bits": 6,
-            "lut_max_bits": 3,
-            "all_neg": true,
-            "neg_lut_size": 256,
-            "dmpf_degree": 2,
-            "dmpf_intervals": 12,
-            "dmpf_bound": 12.0,
-            "dmpf_input_bits": 12,
-            "dmpf_coeff_bits": 16,
-            "dmpf_poly_bits": 12,
-            "spline_degree": 2,
-            "spline_intervals": 16,
-            "spline_bound": 16.0,
-            "spline_input_bits": 12,
-            "spline_coeff_bits": 16,
-            "spline_frac_bits": 6,
-            "spline_poly_bits": null
-          },
-          "log": {
-            "method": "haar",
-            "iterations": 2,
-            "exp_iterations": 8,
-            "order": 8,
-            "haar_size_bits": 8,
-            "bior_size_bits": 8,
-            "lut_size_bits": 8,
-            "lut_max_bits": 6
-          },
-          "reciprocal": {
-            "method": "haar",
-            "nr_iters": 10,
-            "spu_iters": 2,
-            "spu_max_bits": 30,
-            "all_pos": true,
-            "initial": null,
-            "haar_size_bits": 10,
-            "bior_size_bits": 10,
-            "lut_size_bits": 10,
-            "lut_max_bits": 6,
-            "dmpf_intervals": 36,
-            "dmpf_input_bits": 30,
-            "dmpf_poly_bits": 16,
-            "spline_input_bits": 30
-          },
-          "sqrt": {
-            "method": "haar",
-            "nr_iters": 3,
-            "nr_initial": null,
-            "haar_size_bits": 8,
-            "bior_size_bits": 6,
-            "lut_size_bits": 6,
-            "lut_max_bits": 6
-          },
-          "inv_sqrt": {
-            "method": "float_lut",
-            "saturate": true,
-            "window_endpoint_tables": true,
-            "range_scales": [
-              20,
-              12,
-              6,
-              0
-            ],
-            "haar_size_bits": 16,
-            "bior_size_bits": 12,
-            "lut_size_bits": 12,
-            "lut_max_bits": 16,
-            "dmpf_intervals": 48,
-            "dmpf_input_bits": 30,
-            "dmpf_poly_bits": 16,
-            "spline_input_bits": 30,
-            "tailored_0_lut_max_bits": 0,
-            "tailored_0_haar_size_bits": 12,
-            "tailored_1_lut_max_bits": 8,
-            "tailored_1_haar_size_bits": 8,
-            "mantissa_bits": 7,
-            "float_max_bits": null,
-            "spu_iters": 2,
-            "spu_max_bits": 30
-          },
-          "sigmoid_tanh": {
-            "method": "haar",
-            "haar_size_bits": 8,
-            "bior_size_bits": 9,
-            "lut_size_bits": 9,
-            "sigmoid_lut_max_bits": 6,
-            "tanh_lut_max_bits": 5,
-            "sigmoid_fs_period": 16,
-            "sigmoid_fs_terms": 8,
-            "tanh_fs_period": 16,
-            "tanh_fs_terms": 8,
-            "dmpf_degree": 2,
-            "dmpf_intervals": 12,
-            "dmpf_bound": 6.0,
-            "dmpf_input_bits": 7,
-            "dmpf_coeff_bits": 12,
-            "dmpf_poly_bits": 11,
-            "spline_degree": 2,
-            "spline_intervals": 16,
-            "spline_bound": 6.0,
-            "spline_input_bits": 12,
-            "spline_coeff_bits": 12,
-            "spline_frac_bits": 6,
-            "spline_poly_bits": null
-          },
-          "trigonometry": {
-            "method": "haar",
-            "iterations": 10,
-            "haar_size_bits": 8,
-            "bior_size_bits": 8,
-            "lut_size_bits": 8,
-            "lut_max_bits": 5
-          },
-          "erf": {
-            "method": "haar",
-            "iterations": 8,
-            "haar_size_bits": 8,
-            "bior_size_bits": 8,
-            "lut_size_bits": 8,
-            "lut_max_bits": 5,
-            "fs_period": 16,
-            "fs_terms": 5,
-            "dmpf_degree": 2,
-            "dmpf_intervals": 12,
-            "dmpf_bound": 4.0,
-            "dmpf_input_bits": 7,
-            "dmpf_coeff_bits": 12,
-            "dmpf_poly_bits": 11,
-            "spline_degree": 2,
-            "spline_intervals": 16,
-            "spline_bound": 4.0,
-            "spline_input_bits": 12,
-            "spline_coeff_bits": 12,
-            "spline_frac_bits": 6,
-            "spline_poly_bits": null
-          },
-          "gelu": {
-            "method": "haar",
-            "haar_size_bits": 8,
-            "bior_size_bits": 5,
-            "lut_size_bits": 5,
-            "lut_max_bits": 2,
-            "fs_period": 8,
-            "fs_terms": 8,
-            "dmpf_degree": 2,
-            "dmpf_intervals": 16,
-            "dmpf_bound": 4.0,
-            "dmpf_input_bits": 7,
-            "dmpf_coeff_bits": 12,
-            "dmpf_poly_bits": 11,
-            "spline_degree": 2,
-            "spline_intervals": 16,
-            "spline_bound": 4.0,
-            "spline_input_bits": 12,
-            "spline_coeff_bits": 12,
-            "spline_frac_bits": 6,
-            "spline_poly_bits": null
-          },
-          "silu": {
-            "method": "haar",
-            "haar_size_bits": 10,
-            "bior_size_bits": 7,
-            "lut_size_bits": 7,
-            "lut_max_bits": 3,
-            "fs_period": 16,
-            "fs_terms": 12,
-            "dmpf_degree": 2,
-            "dmpf_intervals": 16,
-            "dmpf_bound": 8.0,
-            "dmpf_input_bits": 7,
-            "dmpf_coeff_bits": 12,
-            "dmpf_poly_bits": 11,
-            "spline_degree": 2,
-            "spline_intervals": 16,
-            "spline_bound": 8.0,
-            "spline_input_bits": 12,
-            "spline_coeff_bits": 12,
-            "spline_frac_bits": 6,
-            "spline_poly_bits": null
-          },
-          "softmax": {
-            "method": "composite",
-            "ode_clip": true,
-            "ode_iter_num": 16,
-            "ode_ub": 12,
-            "ode_lb": -4
-          },
-          "log_softmax": {
-            "method": "composite"
-          },
-          "layernorm": {
-            "method": "composite",
-            "prescale_bits": 0
-          }
-        },
-        "mpc": {
-          "active_security": false,
-          "dealer": "simulated",
-          "simulated_dealer": true,
-          "prng": "auto",
-          "fss_prg": "auto",
-          "fss_prg_rounds": 12,
-          "protocol": "fss",
-          "cmp": "step_auto",
-          "cmp_bits": 48,
-          "cmp_chunk_bits": 0,
-          "gate_input_bits": null,
-          "masked_weights": true,
-          "fss_bits": 64,
-          "he_linear": false,
-          "he_poly_degree": 8192,
-          "he_plain_bits": "auto",
-          "he_flood_bits": 80,
-          "he_num_primes": 6,
-          "he_allow_insecure_toy": false,
-          "he_weight_int_bits": 6
-        }
       }
     }
   }
