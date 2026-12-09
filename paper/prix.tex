@@ -9,12 +9,14 @@
 \usepackage{amsmath,amssymb,amsfonts}
 \usepackage{booktabs}
 \usepackage{multirow}
+\usepackage{array}
 \usepackage{graphicx}
 \usepackage{xcolor}
 \usepackage{url}
 \usepackage{hyperref}
 \usepackage{listings}
 \usepackage{enumitem}
+\usepackage{placeins}
 
 \makeatletter
 \g@addto@macro{\UrlBreaks}{\UrlOrds\do\/\do-\do.\do_}
@@ -24,6 +26,10 @@
 \anonfalse % Set \anontrue for double-blind submission; \anonfalse for arXiv/preprint
 
 \definecolor{linkblue}{rgb}{0.08,0.28,0.62}
+\definecolor{boxbg}{rgb}{0.985,0.988,0.995}
+\definecolor{boxframe}{rgb}{0.72,0.77,0.86}
+\definecolor{kwblue}{rgb}{0.10,0.22,0.62}
+\definecolor{cmtgray}{rgb}{0.32,0.45,0.34}
 
 \hypersetup{
     colorlinks=true,
@@ -32,6 +38,56 @@
     urlcolor=linkblue,
     pdftitle={PriX},
     pdfauthor={\ifanon Anonymous Authors\else Mehmet Ugurbil\fi}
+}
+
+\newcommand{\share}[1]{\langle #1 \rangle}
+\newcommand{\shareB}[1]{\langle #1 \rangle^{B}}
+\newcommand{\Zring}{\mathbb{Z}_{2^{64}}}
+\newcommand{\Ftwo}{\mathbb{F}_2}
+\newcommand{\ind}[1]{1\{#1\}}
+\newcommand{\MSB}{\mathsf{MSB}}
+\newcommand{\Fdealer}{\mathcal{F}_{\mathsf{dealer}}}
+\newcommand{\TruncPr}{\mathsf{TruncPr}}
+
+\newcommand{\kw}[1]{\textcolor{kwblue}{\textbf{\sffamily #1}}}
+\newcommand{\fn}[1]{\mathsf{#1}}
+\newcommand{\cmt}[1]{\quad\textcolor{cmtgray}{\footnotesize\textit{\# #1}}}
+\newcommand{\pcode}[1]{{\setlength{\parskip}{2pt}#1\par}}
+\newcommand{\pl}[1]{\par\noindent #1}
+\newcommand{\pli}[1]{\par\noindent\hspace*{1.4em}#1}
+\newcommand{\plii}[1]{\par\noindent\hspace*{2.8em}#1}
+
+\setcounter{topnumber}{2}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.80}
+
+\newcounter{protocol}
+\newcommand{\protstage}[1]{%
+  \par\vspace{5pt}\noindent\textbf{#1}\;\leaders\hbox{\rule[0.35ex]{1pt}{0.4pt}}\hfill\mbox{}\par\vspace{2pt}%
+}
+\newcommand{\protcost}[1]{%
+  \par\vspace{4pt}\noindent\rule{\linewidth}{0.35pt}\par\vspace{3pt}\noindent{\footnotesize #1}%
+}
+\newcommand{\protocolbox}[4][htbp]{%
+  \begin{figure}[#1]
+    \centering
+    \refstepcounter{protocol}\label{#3}%
+    \setlength{\fboxsep}{7pt}%
+    \fcolorbox{boxframe}{white}{%
+      \begin{minipage}{0.945\textwidth}
+        \small
+        \setlength{\abovedisplayskip}{4pt}%
+        \setlength{\belowdisplayskip}{4pt}%
+        \setlength{\abovedisplayshortskip}{3pt}%
+        \setlength{\belowdisplayshortskip}{3pt}%
+        \noindent{\normalsize\textbf{Protocol~\theprotocol\ (#2)}}\par\vspace{2pt}%
+        \noindent\rule{\linewidth}{0.6pt}\par\vspace{4pt}%
+        #4
+      \end{minipage}%
+    }%
+  \end{figure}
 }
 
 % Result numbers: every number measured by a benchmark is a \res{Name} macro
@@ -68,6 +124,531 @@
 
 \begin{abstract}
 \end{abstract}
+
+%======================================================================
+\section{Two-Round \texorpdfstring{$N$}{N}-Party Comparison over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
+\label{sec:cmp}
+%======================================================================
+
+Let $N \ge 2$ parties hold additive shares $\share{x} \in \Zring$ of a signed integer $x \in [-2^{n-1}, 2^{n-1})$ ($2 \le n \le 64$, default $n = 48$) in the semi-honest $\Fdealer$-hybrid preprocessing model.
+The goal is to compute additive shares $\share{\ind{x < 0}} \in \Zring$ in $2$ online rounds without switching to a prime field or using two-party FSS.
+Both Step comparison protocols ($\Pi_{\mathsf{Cmp}}$ and $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$)~\cite{ugurbil2026comparison} follow the same three-step structure.
+
+\paragraph{1. Sign-to-borrow reduction.}
+In Round~1, the parties open a single masked ring element $c = (\share{x} + \share{r}) \bmod 2^{64}$ using a dealer-supplied mask $r \leftarrow \Zring$.
+Split the low $n$ bits of $c$ and $r$ into their top bits and $(n-1)$-bit remainders:
+\[
+  c \bmod 2^n = 2^{n-1}p + \bar{c}, \qquad
+  r \bmod 2^n = 2^{n-1}q + \bar{r}, \qquad
+  p, q \in \{0, 1\},\; \bar{c}, \bar{r} \in [0, 2^{n-1}).
+\]
+Since $x \equiv c - r \pmod{2^n}$ and $\bar{c} - \bar{r} + 2^{n-1}B \in [0, 2^{n-1})$ for the unsigned borrow bit $B := \ind{\bar{c} < \bar{r}}$, the two's-complement sign bit of $x$ is simply
+\begin{equation}
+\label{eq:cmp_sign_borrow}
+  \ind{x < 0} = p \oplus q \oplus B = p + (1 - 2p)\big(q + (1 - 2q)B\big) \pmod{2^{64}}.
+\end{equation}
+Because $p = \MSB_n(c)$ is public after Round~1, computing $\share{\ind{x < 0}}$ reduces to evaluating $(1 - 2q)B$ over $\Zring$ in one more round.
+
+\paragraph{2. Chunks and two-read step tables.}
+Partition the $n - 1$ low bits of $\bar{c}$ and $\bar{r}$ (LSB first) into $C$ contiguous chunks of widths $(w_0, \dots, w_{C-1})$ ($\sum_i w_i = n - 1$), giving chunk values $c_i, r_i \in [0, 2^{w_i})$ and indicators $\mathrm{lt}_i := \ind{c_i < r_i}$, $\mathrm{eq}_i := \ind{c_i = r_i}$.
+Lexicographically, $\bar{c} < \bar{r}$ holds iff at some unique highest chunk $i$ we have $c_i < r_i$ while every higher chunk $j > i$ ties ($c_j = r_j$).
+Because these $C$ events are mutually exclusive, the borrow equals their integer sum:
+\begin{equation}
+\label{eq:cmp_disjoint_borrow}
+  B = \sum_{i=0}^{C-1} \mathrm{lt}_i \prod_{j=i+1}^{C-1} \mathrm{eq}_j,
+\end{equation}
+which depends on only $V = 2C - 1$ bits (since $\mathrm{eq}_0$ never appears).
+To extract both $\mathrm{lt}_i$ and $\mathrm{eq}_i$ locally after Round~1, $\Fdealer$ shares for each chunk the $2^{w_i}$-entry \emph{step table} $\mathrm{cdf}_i[v] := \ind{v < r_i}$ ($v \in [0, 2^{w_i})$), which consists of $r_i$ ones followed by zeros.
+Adjacent entries differ only at $v = r_i$, so two local reads give both bits (identically over $\Ftwo$ with $\oplus$ or over any modulus $\mathbb{Z}_{2^L}$ with $-$):
+\begin{equation}
+\label{eq:cmp_cdf_reads}
+  \mathrm{lt}_i = \mathrm{cdf}_i[c_i], \qquad
+  \mathrm{eq}_i = \begin{cases}
+    \mathrm{cdf}_i[c_i - 1] - \mathrm{cdf}_i[c_i] & \text{if } c_i > 0, \\
+    1 - \mathrm{cdf}_i[0] & \text{if } c_i = 0.
+  \end{cases}
+\end{equation}
+
+\paragraph{3. Two Round-2 combiners.}
+Depending on the bitwidth $n$, PriX's \texttt{step\_auto} dispatcher combines the chunk bits in Round~2 using either ring monomials ($\Pi_{\mathsf{Cmp}}$, $n < 32$) or weighted chunk sums ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, $n \ge 32$):
+
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{Ring-monomial Horner combiner ($\Pi_{\mathsf{Cmp}}$, Protocol~\ref{prot:cmp}).}
+  Each step table is XOR-shared over $\Ftwo$.
+  After Round~1, parties mask the $V = 2C - 1$ chunk bits $y = (\mathrm{lt}_0, \dots, \mathrm{lt}_{C-1}, \mathrm{eq}_1, \dots, \mathrm{eq}_{C-1})$ with a fresh Boolean mask $m \leftarrow \{0, 1\}^V$ and open $e = y \oplus m$ in Round~2.
+  Writing $y_k = e_k + (1 - 2e_k)m_k =: a_k + b_k m_k$ and expanding~\eqref{eq:cmp_disjoint_borrow} via Horner's rule,
+  \begin{equation}
+  \label{eq:cmp_horner}
+    B_0 = \mathrm{lt}_0, \qquad B_i = \mathrm{lt}_i + \mathrm{eq}_i B_{i-1} \quad (1 \le i < C), \qquad B = B_{C-1},
+  \end{equation}
+  produces only $3 \cdot 2^{C-1} - 1$ distinct mask monomials $\mathcal{M}_{C-1}$ (not $2^{2C-1}$), because each term contains at most one $\mathrm{lt}_i$ and only higher equalities $\mathrm{eq}_{j > i}$.
+  Every Horner step splits $B_i = (a_{\mathrm{lt}_i} + a_{\mathrm{eq}_i}B_{i-1}) + b_{\mathrm{eq}_i}m_{\mathrm{eq}_i}B_{i-1} + b_{\mathrm{lt}_i}m_{\mathrm{lt}_i}$, yielding a matching public coefficient vector $\boldsymbol{\alpha}(e)$:
+  \begin{equation}
+  \label{eq:cmp_coeff_rec}
+    \boldsymbol{\alpha}^{(0)} = [a_{\mathrm{lt}_0},\, b_{\mathrm{lt}_0}], \qquad
+    \boldsymbol{\alpha}^{(i)} = \big[\, a_{\mathrm{eq}_i}\boldsymbol{\alpha}^{(i-1)} + [a_{\mathrm{lt}_i}, 0, \dots, 0],\; b_{\mathrm{eq}_i}\boldsymbol{\alpha}^{(i-1)},\; b_{\mathrm{lt}_i} \,\big].
+  \end{equation}
+  Folding $q$ directly into the preshared monomials ($G_\emptyset := q$, $G_T := (1 - 2q)\prod_{k \in T} m_k$) lets parties finish~\eqref{eq:cmp_sign_borrow} with a single local inner product in Round~2.
+
+  \item \textbf{Weighted chunk-sum combiner ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, Protocol~\ref{prot:sum_cmp}).}
+  To break the $2^C$ monomial scaling on wide inputs ($n \ge 32$), group the $C$ chunks MSB-first into $M$ contiguous blocks of sizes $T = (T_0, \dots, T_{M-1})$, where block $k$ has $u_k := \sum_{j<k} T_j$ higher chunks and spans $\{a_k, \dots, b_k\}$ with $b_k := C - 1 - u_k$ and $a_k := b_k - T_k + 1$.
+  Sharing $\mathrm{cdf}_h$ additively modulo a tiny power of two $2^{L_{\max}}$ ($L_k := T_k - 1 + \lceil\log_2(u_k + 2)\rceil$) lets each party form a single radix-weighted integer sum per block:
+  \begin{equation}
+  \label{eq:cmp_sum_Wk}
+    W_k := 2^{T_k - 1}\!\sum_{j = b_k + 1}^{C - 1} \mathrm{eq}_j
+      + \sum_{m = 0}^{T_k - 1} 2^m \mathrm{lt}_{a_k + m}
+      + \sum_{m = 1}^{T_k - 1} 2^{m - 1} \mathrm{eq}_{a_k + m} \in [0, 2^{L_k}).
+  \end{equation}
+  Because $\mathrm{lt}_h + \mathrm{eq}_h \le 1$, we have $W_k \ge \theta_k := 2^{T_k - 1}(u_k + 1)$ iff all $u_k$ chunks above block $k$ tie and block $k$ produces a borrow, so $B = \sum_{k=0}^{M-1}\ind{W_k \ge \theta_k}$.
+  Round~2 opens additively masked sums $s_k = (W_k + \rho_k) \bmod 2^{L_k}$ and sums preshared $(1 - 2q)$-folded threshold-table entries $\tilde{\tau}_k[s_k]$ (omitting $z = 0$, recovered locally from the constant table sum $d_k(1 - 2q)$ where $d_k := 2^{L_k} - \theta_k$).
+\end{itemize}
+
+\paragraph{Fused extensions and 3-round variant.}
+Three extensions follow immediately from the same Round-1 opening $c = (x + r) \bmod 2^{64}$:
+(i)~\emph{Beaver-free ReLU} ($\Pi^{\mathsf{step}}_{\mathsf{ReLU}}$) writes $x \cdot z = c \cdot z - r \cdot z$ ($z = \ind{x < 0}$): $\Fdealer$ appends $r$-multiplied copies of the Round-2 monomials/tables ($H_T := r G_T$ or $r\tilde{\tau}_k[z]$), so parties evaluate $\share{r z}$ using the same public coefficients and output $\share{\max(x,0)} = \share{x} - c\share{z} + \share{r z}$ in $2$ rounds with zero Beaver triples;
+(ii)~\emph{Multi-threshold comparison} ($\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$) evaluates $\ind{x < \tau_t}$ for $K$ public thresholds from \emph{one} Round-1 opening $c$ and one set of step tables by shifting locally to $c - \tau_t$ and opening $K$ independent Round-2 masks in parallel;
+(iii)~\emph{Compact 3-round comparison} ($\Pi^{(3)}_{\mathsf{Cmp}}$, \texttt{step\_3r}) merges the monomials of $\Pi_{\mathsf{Cmp}}$ over $\Ftwo$ into $2^C - 1$ bits and converts the resulting XOR share to $\Zring$ via one daBit in Round~3 ($120.1\text{ B}$ storage at $n = 48$).
+
+\protocolbox[htbp]{$\Pi_{\mathsf{Cmp}}$: Two-Round Ring-Monomial Comparison over $\Zring$}{prot:cmp}{
+{\centering $\share{\ind{x < 0}} \leftarrow \Pi_{\mathsf{Cmp}}(\share{x})$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Bitwidth $n \in [2, 64]$ ($x \in [-2^{n-1}, 2^{n-1})$); chunk widths $w = (w_0, \dots, w_{C-1})$ summing to $n - 1$ (LSB first).
+
+\protstage{Offline ($\Fdealer$)}
+\pcode{
+\pl{$r \leftarrow \Zring;\quad q = \MSB_n(r);\quad (r_0, \dots, r_{C-1}) = \fn{SplitChunks}(r, w)$}
+\pl{\kw{for} $i = 0, \dots, C{-}1$:\cmt{$2^{w_i}$-bit step tables}}
+\pli{$\fn{cdf}[i][v] = \ind{v < r_i}$ \quad\kw{for} $v = 0, \dots, 2^{w_i}{-}1$}
+\pl{$m_{\mathrm{lt}}[0..C{-}1] \leftarrow \{0,1\};\quad m_{\mathrm{eq}}[1..C{-}1] \leftarrow \{0,1\}$\cmt{$2C{-}1$ Round-2 mask bits}}
+\pl{$\fn{monos} = [1,\; m_{\mathrm{lt}}[0]]$\cmt{$3 \cdot 2^{C-1} - 1$ slots in Horner order}}
+\pl{\kw{for} $i = 1, \dots, C{-}1$:}
+\pli{$\fn{monos} = \fn{monos} + [\, m_{\mathrm{eq}}[i] \cdot u \;\kw{for}\; u \;\kw{in}\; \fn{monos} \,] + [\, m_{\mathrm{lt}}[i] \,]$}
+\pl{$G = [q] + [\, (1 - 2q) \cdot u \bmod 2^{64} \;\kw{for}\; u \;\kw{in}\; \fn{monos}[1:] \,]$\cmt{fold secret sign $q$}}
+\pl{$\fn{Share}(r,\, G)$ over $\Zring$;\quad $\fn{Share}^B(\fn{cdf},\, m_{\mathrm{lt}},\, m_{\mathrm{eq}})$ over $\Ftwo$}
+}
+
+\protstage{Round 1 (Open Masked Input and Read Step Tables)}
+\pcode{
+\pl{$c = \fn{Open}(\share{x} + \share{r}) \bmod 2^{64}$\cmt{$8\text{ B}$/peer}}
+\pl{$p = \MSB_n(c);\quad (c_0, \dots, c_{C-1}) = \fn{SplitChunks}(c, w)$}
+\pl{\kw{for} $i = 0, \dots, C{-}1$:}
+\pli{$\shareB{e_{\mathrm{lt}}[i]} = \shareB{\fn{cdf}[i][c_i]} \oplus \shareB{m_{\mathrm{lt}}[i]}$}
+\pli{\kw{if} $i > 0$:}
+\plii{$\shareB{\mathrm{eq}_i} = \shareB{\fn{cdf}[i][c_i{-}1]} \oplus \shareB{\fn{cdf}[i][c_i]}$ \;\kw{if}\; $c_i > 0$ \;\kw{else}\; $(1)_{P_0} \oplus \shareB{\fn{cdf}[i][0]}$}
+\plii{$\shareB{e_{\mathrm{eq}}[i]} = \shareB{\mathrm{eq}_i} \oplus \shareB{m_{\mathrm{eq}}[i]}$}
+}
+
+\protstage{Round 2 (Open Masked Chunk Bits and Horner Finish)}
+\pcode{
+\pl{$e_{\mathrm{lt}},\, e_{\mathrm{eq}} = \fn{Open}^B(\shareB{e_{\mathrm{lt}}},\, \shareB{e_{\mathrm{eq}}})$\cmt{$2C{-}1$ bits/peer}}
+\pl{$\alpha = [\, e_{\mathrm{lt}}[0],\; 1 - 2 e_{\mathrm{lt}}[0] \,]$\cmt{mirrors $\fn{monos}$ slot-for-slot}}
+\pl{\kw{for} $i = 1, \dots, C{-}1$:}
+\pli{$\fn{head} = [\, e_{\mathrm{eq}}[i] \cdot u \;\kw{for}\; u \;\kw{in}\; \alpha \,];\quad \fn{head}[0] \mathrel{+}= e_{\mathrm{lt}}[i]$}
+\pli{$\fn{tail} = [\, (1 - 2 e_{\mathrm{eq}}[i]) \cdot u \;\kw{for}\; u \;\kw{in}\; \alpha \,]$}
+\pli{$\alpha = \fn{head} + \fn{tail} + [\, 1 - 2 e_{\mathrm{lt}}[i] \,]$}
+\pl{$\alpha' = [\, 1 - 2\alpha[0] \,] + \alpha[1:];\quad s_p = 1 - 2p;\quad \fn{pub} = (p + s_p \cdot \alpha[0]) \bmod 2^{64}$}
+\pl{\kw{return} $(\fn{pub})_{P_0} + s_p \cdot \sum_t \alpha'[t] \cdot \share{G[t]} \pmod{2^{64}}$\cmt{$\ind{x<0} = p \oplus q \oplus B$}}
+}
+\protcost{\textbf{Cost:} $2$ rounds; at $n = 48$ ($C = 5$): $9.125\text{ B}$/peer online, $840\text{ B}$ storage/party. Used by \texttt{step\_auto} on narrowed gates ($n < 32$).}
+}
+
+\protocolbox[htbp]{$\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$: Two-Round Weighted Chunk-Sum Comparison over $\Zring$}{prot:sum_cmp}{
+{\centering $\share{\ind{x < 0}} \leftarrow \Pi^{\mathsf{sum}}_{\mathsf{Cmp}}(\share{x})$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Bitwidth $n \in [2, 64]$; chunk widths $w = (w_0, \dots, w_{C-1})$ summing to $n - 1$; MSB-first block sizes $T = (T_0, \dots, T_{M-1})$ ($\sum_k T_k = C$). Block $k$ has $u_k = \sum_{j<k} T_j$ higher chunks, spans $\{a_k, \dots, b_k\}$ ($b_k = C - 1 - u_k$, $a_k = b_k - T_k + 1$), threshold $\theta_k = 2^{T_k-1}(u_k+1)$, modulus width $L_k = T_k - 1 + \lceil\log_2(u_k+2)\rceil$, $L_{\max} = \max_k L_k$, $d_k = 2^{L_k} - \theta_k$.
+
+\protstage{Offline ($\Fdealer$)}
+\pcode{
+\pl{$r \leftarrow \Zring;\quad q = \MSB_n(r);\quad (r_0, \dots, r_{C-1}) = \fn{SplitChunks}(r, w)$}
+\pl{\kw{for} $h = 0, \dots, C{-}1$:\cmt{step tables over $\mathbb{Z}_{2^{L_{\max}}}$}}
+\pli{$\fn{cdf}[h][v] = \ind{v < r_h} \in \mathbb{Z}_{2^{L_{\max}}}$ \quad\kw{for} $v = 0, \dots, 2^{w_h}{-}1$}
+\pl{\kw{for} $k = 0, \dots, M{-}1$:\cmt{$(1-2q)$-folded threshold tables; omit $z=0$}}
+\pli{$\rho[k] \leftarrow \mathbb{Z}_{2^{L_k}}$}
+\pli{$\tilde{\tau}[k][z] = (1 - 2q) \cdot \ind{(z - \rho[k]) \bmod 2^{L_k} \ge \theta_k} \bmod 2^{64}$ \quad\kw{for} $z = 1, \dots, 2^{L_k}{-}1$}
+\pl{$\fn{Share}(r,\, q,\, \tilde{\tau})$ over $\Zring$;\quad $\fn{Share}_{2^{L_{\max}}}(\fn{cdf})$;\quad $\fn{Share}_{2^{L_k}}(\rho[k])$}
+}
+
+\protstage{Round 1 (Open Masked Input and Form Masked Block Sums)}
+\pcode{
+\pl{$c = \fn{Open}(\share{x} + \share{r}) \bmod 2^{64}$\cmt{$8\text{ B}$/peer}}
+\pl{$p = \MSB_n(c);\quad (c_0, \dots, c_{C-1}) = \fn{SplitChunks}(c, w)$}
+\pl{\kw{for} $h = 0, \dots, C{-}1$:\cmt{2-read extraction over $\mathbb{Z}_{2^{L_{\max}}}$}}
+\pli{$\share{\mathrm{lt}[h]} = \share{\fn{cdf}[h][c_h]}$}
+\pli{$\share{\mathrm{eq}[h]} = \share{\fn{cdf}[h][c_h{-}1]} - \share{\fn{cdf}[h][c_h]}$ \;\kw{if}\; $c_h > 0$ \;\kw{else}\; $(1)_{P_0} - \share{\fn{cdf}[h][0]}$}
+\pl{\kw{for} $k = 0, \dots, M{-}1$:\cmt{weighted block sum mod $2^{L_k}$}}
+\pli{$\share{W[k]} = \bigl(2^{T_k-1}\!\sum_{j=b_k+1}^{C-1}\share{\mathrm{eq}[j]} + \sum_{m=0}^{T_k-1} 2^m \share{\mathrm{lt}[a_k+m]} + \sum_{m=1}^{T_k-1} 2^{m-1}\share{\mathrm{eq}[a_k+m]}\bigr) \bmod 2^{L_k}$}
+\pli{$\share{s[k]} = (\share{W[k]} + \share{\rho[k]}) \bmod 2^{L_k}$}
+}
+
+\protstage{Round 2 (Open Masked Sums and Look Up Folded Threshold Tables)}
+\pcode{
+\pl{$s[0..M{-}1] = \fn{Open}_{2^{L_k}}(\share{s[0..M{-}1]})$\cmt{$\sum_k L_k$ bits/peer}}
+\pl{\kw{for} $k = 0, \dots, M{-}1$:\cmt{recover omitted $z=0$ from constant row sum}}
+\pli{\kw{if} $s[k] == 0$: $\share{\tilde{\tau}[k][0]} = d_k((1)_{P_0} - 2\share{q}) - \sum_{z=1}^{2^{L_k}-1}\share{\tilde{\tau}[k][z]} \pmod{2^{64}}$}
+\pl{\kw{return} $(p)_{P_0} + (1 - 2p)\bigl(\share{q} + \sum_{k=0}^{M-1}\share{\tilde{\tau}[k][s[k]]}\bigr) \pmod{2^{64}}$}
+}
+\protcost{\textbf{Cost:} $2$ rounds; at $n = 48$ ($C = 7$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$): $9.75\text{ B}$/peer online, $553.8\text{ B}$ storage/party. Default in \texttt{step\_auto} for $n \ge 32$.}
+}
+
+\FloatBarrier
+
+%======================================================================
+\section{Two-Round Faithful Deterministic Truncation over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
+\label{sec:trunc}
+%======================================================================
+
+Given additive shares $\share{x} \in \Zring$ and a right-shift $s \in [1, 62]$, fixed-point rescaling and exact LUT indexing compute $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor}$ for either floor ($\delta_{\mathrm{rnd}} = 0$) or round-half-up ($\delta_{\mathrm{rnd}} = 2^{s-1}$), under the standard half-range promise $x + \delta_{\mathrm{rnd}} \in [-2^{62}, 2^{62})$.
+One-round probabilistic truncation $\TruncPr$~\cite{escudero2020improved} opens a masked value $c = x' + r$ and shifts locally, leaving an uncorrected $+1$ rounding error whenever the low $s$ bits borrow ($b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}} = 1$).
+Because that error depends on the secret mask $r$, $\TruncPr$ misses the standard hidden-coin truncation functionality~\cite{li2023efficient} and realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl}.
+
+Step-ARS ($\Pi_{\mathsf{Trunc}}$, Protocol~\ref{prot:trunc})~\cite{ugurbil2026comparison} eliminates that error for any $N \ge 2$ parties in $2$ online rounds by reducing exact truncation to a single $s$-bit unsigned borrow.
+
+\paragraph{Exact three-step decomposition.}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item \textbf{Shift to the unsigned half-range.}
+  Party $P_0$ locally adds $2^{62} + \delta_{\mathrm{rnd}}$ to form $x' := x + \delta_{\mathrm{rnd}} + 2^{62} \in [0, 2^{63})$, so that $\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor = \lfloor x' / 2^s \rfloor - 2^{62 - s}$.
+
+  \item \textbf{Linearize the $\bmod\, 2^{64}$ wrap.}
+  Round~1 opens $c = (x' + r) \bmod 2^{64}$ for a uniform dealer mask $r \leftarrow \Zring$, giving the integer identity $x' + r = c + 2^{64} w$ where $w := \ind{x' + r \ge 2^{64}}$.
+  Because $x' < 2^{63}$, a wrap past $2^{64}$ can occur \emph{only} when $r \ge 2^{63}$ ($r_{\mathrm{msb}} := \MSB_{64}(r) = 1$), and when it does, $c = x' + r - 2^{64} < 2^{63}$ ($\MSB_{64}(c) = 0$); conversely, if $r_{\mathrm{msb}} = 1$ and no wrap occurs, then $c = x' + r \ge 2^{63}$ ($\MSB_{64}(c) = 1$).
+  Hence the wrap indicator is purely linear in $\share{r_{\mathrm{msb}}}$ once $c$ is public:
+  \begin{equation}
+  \label{eq:trunc_wrap}
+    w = \big(1 - \MSB_{64}(c)\big)\, r_{\mathrm{msb}}.
+  \end{equation}
+
+  \item \textbf{Exact division by $2^s$.}
+  Split $c = c_{\mathrm{hi}} 2^s + c_{\mathrm{lo}}$ and $r = r_{\mathrm{hi}} 2^s + r_{\mathrm{lo}}$ with $c_{\mathrm{lo}}, r_{\mathrm{lo}} \in [0, 2^s)$, and define the $s$-bit borrow $b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}}$.
+  Substituting into $x' = c - r + 2^{64} w$ yields
+  \[
+    x' = \big(c_{\mathrm{hi}} - r_{\mathrm{hi}} + 2^{64 - s} w - b_{\mathrm{lo}}\big)\, 2^s
+       + \underbrace{\big(c_{\mathrm{lo}} - r_{\mathrm{lo}} + 2^s b_{\mathrm{lo}}\big)}_{\in [0, 2^s)}.
+  \]
+  Reading off the exact quotient $\lfloor x' / 2^s \rfloor$ and subtracting $2^{62 - s}$ gives
+  \begin{equation}
+  \label{eq:trunc_exact}
+    \share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor}
+    = \big(c_{\mathrm{hi}} - 2^{62 - s}\big)_{P_0}
+      - \share{r_{\mathrm{hi}}}
+      + 2^{64 - s}\big(1 - \MSB_{64}(c)\big)\share{r_{\mathrm{msb}}}
+      - \share{b_{\mathrm{lo}}} \pmod{2^{64}}.
+  \end{equation}
+\end{enumerate}
+
+\paragraph{Reusing the Step borrow and exact LUT remainders.}
+Every term in~\eqref{eq:trunc_exact} is linear after Round~1 except the $s$-bit unsigned borrow $b_{\mathrm{lo}} = \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}}$.
+This is identically the borrow $B$ of Section~\ref{sec:cmp} restricted to the $s$ low bits with no sign bits ($p = q = 0$): $\Fdealer$ stores only step tables on chunks of $r_{\mathrm{lo}}$ and the $3 \cdot 2^{C-1} - 2$ nonempty unsigned monomials $M_T = \prod_{k \in T} m_k$ (or weighted-sum threshold tables in $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$, or $\Ftwo$-merged bits + daBit in 3-round $\Pi^{(3)}_{\mathsf{Trunc}}$).
+Because $r_{\mathrm{hi}}$ appears in no opening, $-\share{r_{\mathrm{hi}}}$ already masks the output share.
+Finally, when $\delta_{\mathrm{rnd}} = 0$ (floor mode), subtracting $2^s$ times the exact quotient gives the exact residue $\share{\mathrm{rem}} = \share{x} - 2^s \share{\lfloor x / 2^s \rfloor} \in [0, 2^s)$ locally with zero extra communication—supplying both the exact table index and the interpolation offset for Protocol~\ref{prot:step_lut}.
+
+\protocolbox[htbp]{$\Pi_{\mathsf{Trunc}}$: Two-Round Faithful Deterministic Truncation over $\Zring$}{prot:trunc}{
+{\centering $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor} \leftarrow \Pi_{\mathsf{Trunc}}(\share{x}, s)$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Shift $s \in [1, 62]$; $\delta_{\mathrm{rnd}} \in \{0, 2^{s-1}\}$ (floor or round-half-up); promise $x + \delta_{\mathrm{rnd}} \in [-2^{62}, 2^{62})$; chunk widths $w = (w_0, \dots, w_{C-1})$ summing to $s$ (LSB first).
+
+\protstage{Offline ($\Fdealer$)}
+\pcode{
+\pl{$r \leftarrow \Zring;\quad r_{\mathrm{hi}} = \lfloor r / 2^s \rfloor;\quad r_{\mathrm{lo}} = r \bmod 2^s;\quad r_{\mathrm{msb}} = \MSB_{64}(r)$}
+\pl{$(r_0, \dots, r_{C-1}) = \fn{SplitChunks}(r_{\mathrm{lo}}, w)$}
+\pl{\kw{for} $i = 0, \dots, C{-}1$: $\fn{cdf}[i][v] = \ind{v < r_i}$ \;\kw{for}\; $v = 0, \dots, 2^{w_i}{-}1$}
+\pl{$m_{\mathrm{lt}}[0..C{-}1] \leftarrow \{0,1\};\quad m_{\mathrm{eq}}[1..C{-}1] \leftarrow \{0,1\}$}
+\pl{$\fn{monos} = [1,\; m_{\mathrm{lt}}[0]]$}
+\pl{\kw{for} $i = 1, \dots, C{-}1$: $\fn{monos} = \fn{monos} + [\, m_{\mathrm{eq}}[i] \cdot u \;\kw{for}\; u \;\kw{in}\; \fn{monos} \,] + [\, m_{\mathrm{lt}}[i] \,]$}
+\pl{$M = \fn{monos}[1:]$\cmt{$3 \cdot 2^{C-1} - 2$ nonempty unsigned monomials (no $q$)}}
+\pl{$\fn{Share}(r,\, r_{\mathrm{hi}},\, r_{\mathrm{msb}},\, M)$ over $\Zring$;\quad $\fn{Share}^B(\fn{cdf},\, m_{\mathrm{lt}},\, m_{\mathrm{eq}})$ over $\Ftwo$}
+}
+
+\protstage{Round 1 (Shift to Half-Range, Open, and Read Low-Bit Step Tables)}
+\pcode{
+\pl{$\share{x'} = \share{x} + (2^{62} + \delta_{\mathrm{rnd}})_{P_0}$\cmt{$x' \in [0, 2^{63})$}}
+\pl{$c = \fn{Open}(\share{x'} + \share{r}) \bmod 2^{64};\quad c_{\mathrm{hi}} = \lfloor c / 2^s \rfloor;\quad c_{\mathrm{lo}} = c \bmod 2^s$}
+\pl{$(c_0, \dots, c_{C-1}) = \fn{SplitChunks}(c_{\mathrm{lo}}, w)$}
+\pl{\kw{for} $i = 0, \dots, C{-}1$:\cmt{extract and mask chunk bits of $c_{\mathrm{lo}}$}}
+\pli{$\shareB{e_{\mathrm{lt}}[i]} = \shareB{\fn{cdf}[i][c_i]} \oplus \shareB{m_{\mathrm{lt}}[i]}$}
+\pli{\kw{if} $i > 0$:}
+\plii{$\shareB{\mathrm{eq}_i} = \shareB{\fn{cdf}[i][c_i{-}1]} \oplus \shareB{\fn{cdf}[i][c_i]}$ \;\kw{if}\; $c_i > 0$ \;\kw{else}\; $(1)_{P_0} \oplus \shareB{\fn{cdf}[i][0]}$}
+\plii{$\shareB{e_{\mathrm{eq}}[i]} = \shareB{\mathrm{eq}_i} \oplus \shareB{m_{\mathrm{eq}}[i]}$}
+}
+
+\protstage{Round 2 (Unmask $s$-Bit Borrow and Output Exact Quotient)}
+\pcode{
+\pl{$e_{\mathrm{lt}},\, e_{\mathrm{eq}} = \fn{Open}^B(\shareB{e_{\mathrm{lt}}},\, \shareB{e_{\mathrm{eq}}})$\cmt{$2C{-}1$ bits/peer}}
+\pl{$\alpha = [\, e_{\mathrm{lt}}[0],\; 1 - 2 e_{\mathrm{lt}}[0] \,]$\cmt{same Horner loop as Protocol~\ref{prot:cmp}}}
+\pl{\kw{for} $i = 1, \dots, C{-}1$:}
+\pli{$\fn{head} = [\, e_{\mathrm{eq}}[i] \cdot u \;\kw{for}\; u \;\kw{in}\; \alpha \,];\quad \fn{head}[0] \mathrel{+}= e_{\mathrm{lt}}[i]$}
+\pli{$\fn{tail} = [\, (1 - 2 e_{\mathrm{eq}}[i]) \cdot u \;\kw{for}\; u \;\kw{in}\; \alpha \,]$}
+\pli{$\alpha = \fn{head} + \fn{tail} + [\, 1 - 2 e_{\mathrm{lt}}[i] \,]$}
+\pl{$\share{b_{\mathrm{lo}}} = (\alpha[0])_{P_0} + \sum_t \alpha[t{+}1] \cdot \share{M[t]} \pmod{2^{64}}$\cmt{$b_{\mathrm{lo}} = \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}}$}}
+\pl{$\share{\fn{out}} = (c_{\mathrm{hi}} - 2^{62 - s})_{P_0} - \share{r_{\mathrm{hi}}} + 2^{64 - s}(1 - \MSB_{64}(c))\share{r_{\mathrm{msb}}} - \share{b_{\mathrm{lo}}} \pmod{2^{64}}$}
+\pl{\kw{return} $\share{\fn{out}}$\cmt{exact residue if $\delta_{\mathrm{rnd}}{=}0$: $\share{\fn{rem}} = \share{x} - 2^s\share{\fn{out}}$}}
+}
+\protcost{\textbf{Cost ($s = 16$, widths $(8, 8)$):} $2$ rounds; $8.375\text{ B}$/peer online; $128\text{ B}$ storage/party ($104.5\text{ B}$ via weighted-sum $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$; $72.1\text{ B}$ in $3$ rounds via $\Pi^{(3)}_{\mathsf{Trunc}}$).}
+}
+
+\FloatBarrier
+
+%======================================================================
+\section{The \texttt{step} Protocol Suite: Full-Range \texorpdfstring{$N$}{N}-Party Nonlinearities without FSS}
+\label{sec:step}
+%======================================================================
+
+Two-party function secret sharing (FSS) protocols achieve low online communication for private Transformer inference, but dishonest-majority $N$-party FSS keys scale exponentially in the domain bitwidth~\cite{boyle2015function}.
+PriX's \texttt{step} preset (\texttt{mode="step"}) is a complete, semi-honest $N$-party ($N \ge 2$) protocol suite over $\Zring$ ($f = 16$) that builds full-range, real-checkpoint-accurate Transformer nonlinearities on top of the 2-round Step comparison (\S\ref{sec:cmp}) and faithful truncation (\S\ref{sec:trunc}) protocols~\cite{ugurbil2026comparison}.
+Beyond those core primitives, \texttt{mode="step"} introduces five protocol-level designs that eliminate the silent out-of-range failures and round inflation of prior $N$-party lookup-table (LUT) stacks such as Curl~\cite{santos2024curl}:
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item \textbf{Hybrid comparison dispatch and fused Step templates} (\S\ref{sec:step_primitives}): automatic routing between weighted chunk-sum $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ and ring-monomial $\Pi_{\mathsf{Cmp}}$, paired with 2-round faithful Step-ARS truncation $\Pi_{\mathsf{Trunc}}$, Beaver-free fused ReLU, and shared-mask multi-threshold comparisons.
+  \item \textbf{Exact-indexed continuous $\mathrm{bior}(5,3)$ one-hot LUTs} (\S\ref{sec:step_lut}, Protocol~\ref{prot:step_lut}): unbiased first-order biorthogonal wavelet tables indexed by exact Step-ARS quotients and local remainders rather than probabilistic $\TruncPr$.
+  \item \textbf{Lockstep exact-tail activation gates with narrowed comparisons} (\S\ref{sec:step_gate}, Protocol~\ref{prot:step_gate}): overlapping the 3-round LUT opening with a narrowed 2-round multi-threshold comparison via lockstep round generators so GeLU, SiLU, and $\exp$ carry exact tails at zero extra comparison rounds.
+  \item \textbf{Lockstep four-window range-extended inverse square root} (\S\ref{sec:step_rsqrt}, Protocol~\ref{prot:step_rsqrt}): covering $[2^{-16}, 2^{16})$ with unshifted per-window Step-ARS depths, an endpoint-knot fast path that skips both truncation and interpolation on the finest window, and a 1-round telescoping saturation combination.
+  \item \textbf{Beaver-free binary-tree maxima and $N$-party linear layers} (\S\ref{sec:step_max}, Protocol~\ref{prot:step_max}): $\lceil\log_2 L\rceil$-level Softmax maxima built from 2-round fused Step ReLU on top of masked-weight Beaver linear layers.
+\end{enumerate}
+
+%----------------------------------------------------------------------
+\subsection{Hybrid Dispatch, Fused Templates, and Exact Indexing}
+\label{sec:step_primitives}
+%----------------------------------------------------------------------
+
+Every nonlinearity in \texttt{mode="step"} lowers onto the $N$-party primitives of Sections~\ref{sec:cmp}--\ref{sec:trunc} through three configuration choices:
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{Hybrid 2-round dispatch (\texttt{mpc.cmp="step\_auto"}).}
+  Full-width comparisons ($n \ge 32$, default \texttt{mpc.cmp\_bits} $= 48$) dispatch to weighted chunk-sum $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}), while narrowed activation tail gates ($n < 32$, e.g., $n = 30$ under \texttt{mpc.gate\_input\_bits} $= 12$) dispatch to ring-monomial $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:cmp}), avoiding carry-sum bit-plane overhead on narrow widths.
+  Explicit \texttt{step\_2r}, \texttt{step\_sum}, compact 3-round \texttt{step\_3r} ($\Pi^{(3)}_{\mathsf{Cmp}}$), and 8-round Kogge--Stone GMW~\cite{goldreich1987how} remain selectable.
+  \item \textbf{Fused Step templates.}
+  In addition to Beaver-free ReLU ($\Pi^{\mathsf{step}}_{\mathsf{ReLU}}$) and multi-threshold comparison ($\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$) from Section~\ref{sec:cmp}, odd/symmetric activations use the 3-threshold combined band check $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}(\share{x}, w)$, which evaluates $(\share{\ind{x < 0}}, \share{\ind{|x| < w}}, \share{x \cdot \ind{x < 0}})$ in $2$ rounds from one opening via thresholds $\{0, w, -(w - 2^{-f})\}$, since $\ind{|x| < w} = \ind{x < w} - \ind{x < -(w - 2^{-f})}$ is linear and $x \cdot \ind{x < 0}$ is Beaver-free fused.
+  \item \textbf{Faithful truncation and exact LUT indexing.}
+  Products and interpolations truncate via 2-round $\Pi_{\mathsf{Trunc}}$ (Protocol~\ref{prot:trunc}, \texttt{encoder.truncation="step\_ars"}), and LUT indexing (\texttt{encoder.lut\_indexing="exact"}) uses its floor mode ($\delta_{\mathrm{rnd}} = 0$) to obtain exact quotients and local remainders.
+  The companion variant \texttt{step\_prob} swaps in 1-round $\TruncPr$ for arithmetic products (Curl's cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}) while retaining exact LUT indexing.
+\end{itemize}
+
+%----------------------------------------------------------------------
+\subsection{Exact-Indexed Continuous \texorpdfstring{$\mathrm{bior}(5,3)$}{bior(5,3)} One-Hot Lookup Tables}
+\label{sec:step_lut}
+%----------------------------------------------------------------------
+
+Lookup tables in \texttt{mode="step"} use continuous first-order PyWavelets $\mathrm{bior}(5,3)$ (\texttt{bior2.2}) wavelet tables~\cite{gouert2024ripple,santos2024curl,reis2025wave}.
+Unlike 0th-order point-sampled Haar tables (piecewise constant) or per-bin Chebyshev-node minimax linear tables (whose mean error over a bin of width $h$ is biased by $-f''h^2 / 48$), $\mathrm{bior}(5,3)$ knot values are local weighted averages of the target function, yielding continuous linear interpolation with unbiased bin error.
+
+For a table over $[0, 2^{M})$ with $S = 2^B$ bins (or $[-2^M, 2^M)$ shifted by $+2^M$ with $2^{B+1}$ bins), the index truncation shift is $m = M + f - B$ bits, so each bin has width $h = 2^{m - f}$.
+Offline, the raw scaled table rows $(\ell_0, \ell_1) \in \Zring^{2 \times S}$ are pre-scaled in pure integer arithmetic to left-knot values and bin slopes:
+\begin{equation}
+\label{eq:bior_prescale}
+  c_0[k] := \left\lfloor \frac{\ell_0[k] + 2^{m-1}}{2^m} \right\rfloor, \qquad
+  d[k] := \left\lfloor \frac{\ell_1[k] - \ell_0[k] + 2^{m-1}}{2^m} \right\rfloor
+  \qquad (0 \le k < S),
+\end{equation}
+avoiding any \texttt{float64} arithmetic at runtime.
+Protocol~\ref{prot:step_lut} evaluates the table in two decoupled phases: a 3-round \emph{opening generator} (exact Step-ARS index extraction followed by a 1-round one-hot rotation opening) and a 3-round \emph{interpolation finish} (1-round Beaver multiply plus 2-round Step-ARS, or 1-round $\TruncPr$ under \texttt{step\_prob}).
+Splitting the opening into a round generator is what allows Protocols~\ref{prot:step_gate} and~\ref{prot:step_rsqrt} to overlap LUT openings with Step comparisons in lockstep.
+
+\protocolbox[t!]{$\Pi^{\mathsf{step}}_{\mathsf{LUT}}$: Exact-Indexed Continuous $\mathrm{bior}(5,3)$ One-Hot LUT Evaluation}{prot:step_lut}{
+{\centering $\share{T(x)} \leftarrow \Pi^{\mathsf{step}}_{\mathsf{LUT}}(\share{x};\, c_0, d, m)$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Public pre-scaled $\mathrm{bior}(5,3)$ knot and slope rows $c_0, d \in \Zring^S$ ($S = 2^B$) from~\eqref{eq:bior_prescale}; index shift $m = M + f - B \ge 0$; input promise $x \in [0, 2^M)$ at precision $f$.
+
+\protstage{Offline ($\Fdealer$)}
+\pcode{
+\pl{Deal floor $\Pi_{\mathsf{Trunc}}(\cdot, m)$ (if $m > 0$), rescale $\Pi_{\mathsf{Trunc}}(\cdot, m)$ (or $\TruncPr$ in \texttt{step\_prob}), and $1$ Beaver triple}
+\pl{$r_{\mathrm{oh}} \leftarrow \mathbb{Z}_S;\quad \mathbf{e}_{\mathrm{oh}} = \fn{OneHot}(r_{\mathrm{oh}}, S);\quad \fn{Share}(r_{\mathrm{oh}},\, \mathbf{e}_{\mathrm{oh}})$ over $\Zring$}
+}
+
+\protstage{Phase A: Opening Generator (\texttt{\_bior\_lut\_gen}, Rounds 1--3)}
+\pcode{
+\pl{\kw{if} $m > 0$:\cmt{Rounds 1--2: exact quotient + local remainder}}
+\pli{$\share{q} = \Pi_{\mathsf{Trunc}}(\share{x}, m;\, \delta_{\mathrm{rnd}}{=}0);\quad \share{\fn{rem}} = \share{x} - 2^m \share{q}$}
+\pl{\kw{else}: $\share{q} = \share{x};\quad \share{\fn{rem}} = 0$\cmt{skip ARS when input lies on knots}}
+\pl{$z = \fn{Open}(\share{q} - \share{r_{\mathrm{oh}}}) \bmod S$\cmt{Round 3: one-hot rotation opening}}
+\pl{$\share{c_0[q]} = \sum_{k=0}^{S-1} \share{\mathbf{e}_{\mathrm{oh}}[(k - z) \bmod S]} \cdot c_0[k] \pmod{2^{64}}$}
+\pl{$\share{d[q]} = \sum_{k=0}^{S-1} \share{\mathbf{e}_{\mathrm{oh}}[(k - z) \bmod S]} \cdot d[k] \pmod{2^{64}}$}
+\pl{\kw{return} $(\share{c_0[q]},\, \share{d[q]},\, \share{\fn{rem}})$}
+}
+
+\protstage{Phase B: Linear Interpolation (\texttt{\_bior\_lut\_finish}, Rounds 4--6)}
+\pcode{
+\pl{\kw{if} $m == 0$: \kw{return} $\share{c_0[q]}$\cmt{skip multiply and rescale}}
+\pl{$\share{y_{\mathrm{raw}}} = \fn{BeaverMul}(\share{d[q]},\, \share{\fn{rem}}) + 2^m \share{c_0[q]} \pmod{2^{64}}$\cmt{Round 4}}
+\pl{\kw{return} $\Pi_{\mathsf{Trunc}}(\share{y_{\mathrm{raw}}}, m)$\cmt{Rounds 5--6 ($1$ r.\ under \texttt{step\_prob})}}
+}
+\protcost{\textbf{Cost:} $6$ online rounds ($5$ under \texttt{step\_prob}); when $m = 0$, Phase~A takes $1$ round and Phase~B is skipped entirely.}
+}
+
+%----------------------------------------------------------------------
+\subsection{Lockstep Exact-Tail Activation Gates and Narrowed Comparisons}
+\label{sec:step_gate}
+%----------------------------------------------------------------------
+
+In published Curl~\cite{santos2024curl}, GeLU and SiLU are evaluated as bare one-hot LUTs (\texttt{bior-lut-only}) on $[-4, 4)$ and $[-16, 16)$ respectively; any activation outside that window wraps silently modulo the table size.
+Across released Hugging Face checkpoints (e.g., Qwen3, Gemma~2/3, SmolLM2, ViT), pre-activation magnitudes routinely reach $|x| \approx 277$, causing bare LUTs to diverge catastrophically.
+
+In \texttt{mode="step"}, every activation carries \textbf{exact asymptotic tails} outside a tight, high-resolution interior LUT window $[-w, w)$ while keeping online round count low through two techniques:
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item \textbf{Input-range narrowing (\texttt{mpc.gate\_input\_bits} $= 12$).}
+  For GeLU and SiLU, tail gating tests the shifted inputs $x + w$ and $x - w$ against $0$.
+  Since real checkpoint activations satisfy $|x| < 2^{12}$ (with $w \le 16$), \texttt{mode="step"} narrows the gate comparison width to $n_{\mathrm{gate}} = B_{\mathrm{in}} + f + 2 = 12 + 16 + 2 = 30$ bits (one headroom bit for the $\pm w$ shift).
+  Because $n_{\mathrm{gate}} = 30 < 32$, \texttt{step\_auto} automatically dispatches the gate comparison to the lighter 2-round ring-monomial $\Pi_{\mathsf{Cmp}}$ rather than 48-bit $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$.
+  \item \textbf{Lockstep round overlapping (\texttt{lut\_and\_lt\_multi}).}
+  The interior lookup $\Pi^{\mathsf{step}}_{\mathsf{LUT}}$ on $\share{x + w}$ and the 2-threshold comparison $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}(\share{x}; -w, w)$ are data-independent.
+  PriX's lockstep scheduler drives both round generators concurrently: Rounds~1--2 of exact Step-ARS index extraction coalesce with Rounds~1--2 of $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$ into the same two network exchanges, and Round~3 completes the one-hot opening---paying $\max(3, 2) = 3$ rounds instead of $3 + 2 = 5$.
+\end{enumerate}
+
+Protocol~\ref{prot:step_gate} gives the resulting 7-round two-sided exact-tail gate used for GeLU ($w = 4$, $2^6$ bins across $[-4, 4)$) and SiLU ($w = 16$, $2^8$ bins across $[-16, 16)$).
+The same lockstep generator also drives negative-input exponential $\exp(x)$ ($x \le 0$) inside Softmax with a single threshold $w = 8$ ($\exp(-8) \approx 3.35 \times 10^{-4}$, $2^6$ bins on $[0, 8)$): the 3-round LUT opening on $-x$ overlaps with the 2-round 48-bit check $\share{b} = \share{\ind{-x < 8}}$, followed by interpolation and $\share{b} \cdot \share{T(-x)}$ (7 rounds total, zeroing inputs below $-8$ cleanly).
+
+\paragraph{Odd and symmetric activations (\texttt{sigmoid}, \texttt{tanh}, \texttt{erf}).}
+For odd/symmetric functions with constant tails on both sides ($\sigma(x) \in \{0, 1\}$, $\tanh(x), \operatorname{erf}(x) \in \{-1, 1\}$), \texttt{mode="step"} invokes the 2-round fused $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}(\share{x}, w - 1)$ narrowed to $n_{\mathrm{gate}} = 30$ bits to obtain $(\share{b_{\mathrm{neg}}}, \share{b_{\mathrm{in}}}, \share{x_{\mathrm{neg}}}) = (\share{\ind{x < 0}}, \share{\ind{|x| < w - 1}}, \share{x \cdot \ind{x < 0}})$ in $2$ rounds with no Beaver multiply.
+Parties form $\share{|x|} = \share{x} - 2\share{x_{\mathrm{neg}}}$ locally, evaluate a half-domain $\mathrm{bior}(5,3)$ table on $[0, w)$ via Protocol~\ref{prot:step_lut} (6 rounds), and apply the sign and exact saturated tails in 2 precision-0 Beaver rounds (10 rounds total; 9 under \texttt{step\_prob}).
+
+\protocolbox[t!]{$\Pi^{\mathsf{step}}_{\mathsf{Gate}}$: Lockstep Two-Sided Exact-Tail Activation Gate (GeLU / SiLU)}{prot:step_gate}{
+{\centering $\share{f(x)} \leftarrow \Pi^{\mathsf{step}}_{\mathsf{Gate}}(\share{x};\, w, c_0, d, m)$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Window half-width $w = 2^M$ ($w = 4$ for GeLU, $w = 16$ for SiLU); $\mathrm{bior}(5,3)$ table $(c_0, d)$ over $[-w, w)$ ($S = 2^{B+1}$ bins, shift $m = M + f - B$); gate bound $B_{\mathrm{in}} = 12$ ($|x| < 2^{B_{\mathrm{in}}}$, narrowed width $n_{\mathrm{gate}} = B_{\mathrm{in}} + f + 2 = 30$).
+
+\protstage{Offline ($\Fdealer$)}
+\pcode{
+\pl{Deal $\Pi^{\mathsf{step}}_{\mathsf{LUT}}$ preprocessing for $(S, m)$, 2-threshold $n_{\mathrm{gate}}$-bit $\Pi_{\mathsf{Cmp}}$ (via \texttt{step\_auto}), and $2$ precision-0 Beaver triples}
+}
+
+\protstage{Rounds 1--3: Lockstep LUT Opening $\parallel$ Narrowed Comparison (\texttt{lut\_and\_lt\_multi})}
+\pcode{
+\pl{\kw{parallel} (\texttt{lockstep.run\_concurrently}):\cmt{Rounds 1--2 coalesce into 2 exchanges; total 3 r.}}
+\pli{\kw{thread A} (3 r.): $(\share{c_0[q]},\, \share{d[q]},\, \share{\fn{rem}}) = \texttt{\_bior\_lut\_gen}(\share{x} + (w)_{P_0},\, c_0,\, d,\, m)$}
+\pli{\kw{thread B} (2 r.): $(\share{b_-},\, \share{b_+}) = \Pi^{\mathsf{multi}}_{\mathsf{Cmp}}(\share{x};\, [-w, w],\, n_{\mathrm{gate}}{=}30)$\cmt{$b_-{=}\ind{x<-w},\; b_+{=}\ind{x<w}$}}
+}
+
+\protstage{Rounds 4--6: Interior Interpolation}
+\pcode{
+\pl{$\share{T(x)} = \texttt{\_bior\_lut\_finish}(\share{c_0[q]},\, \share{d[q]},\, \share{\fn{rem}},\, m)$\cmt{3 r.\ (2 r.\ under \texttt{step\_prob})}}
+}
+
+\protstage{Round 7: Exact-Tail Selection (Precision-0 Multiply, No Truncation)}
+\pcode{
+\pl{$(\share{t_{\mathrm{hi}}},\, \share{t_{\mathrm{in}}}) = \fn{BeaverMul}\bigl([\share{x},\, \share{T(x)}],\; [(1)_{P_0} - \share{b_+},\, \share{b_+} - \share{b_-}]\bigr)$\cmt{1 batched round}}
+\pl{\kw{return} $\share{t_{\mathrm{hi}}} + \share{t_{\mathrm{in}}} \pmod{2^{64}}$\cmt{$0$ if $x{<}-w$; $T(x)$ if $-w{\le}x{<}w$; $x$ if $x{\ge}w$}}
+}
+\protcost{\textbf{Cost:} $7$ online rounds ($6$ under \texttt{step\_prob}), saving $2$ rounds over sequential LUT + comparison; exact for all $|x| < 2^{12}$. Specializing Thread~B to single threshold $w = 8$ on $\share{-x}$ and Round~7 to $\fn{BeaverMul}(\share{b}, \share{T(-x)})$ gives 7-round Softmax $\exp$.}
+}
+
+%----------------------------------------------------------------------
+\subsection{Lockstep Four-Window Range-Extended Inverse Square Root}
+\label{sec:step_rsqrt}
+%----------------------------------------------------------------------
+
+LayerNorm and RMSNorm apply $x^{-1/2}$ to empirical variances that span many orders of magnitude on real checkpoints (from near-zero padded tokens up to $10^4+$ in residual streams).
+A single uniform LUT cannot cover both tiny and large variances without exploding in size (e.g., Curl's $2^{10}$-entry table on $[0, 2)$ overflows immediately on variances $\ge 2$).
+
+\texttt{mode="step"} solves this in $7$ rounds ($6$ under \texttt{step\_prob}) over the full 32-bit positive dynamic range $[2^{-16}, 2^{16})$ using four exponentially spaced $\mathrm{bior}(5,3)$ windows (\texttt{method="bior\_scaled"}) with three protocol optimizations (Protocol~\ref{prot:step_rsqrt}):
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
+  \item \textbf{Four scaled windows plus saturation.}
+  With nominal \texttt{lut\_max\_bits} $= M = 16$, \texttt{bior\_size\_bits} $= B = 12$ ($S = 4096$ entries per window, nominal shift $m = M + f - B = 20$), and sorted scale exponents $e = (e_0, e_1, e_2, e_3) = (0, 6, 12, 20)$, window $k$ tabulates $g_k(u) := (u \cdot 2^{-e_k})^{-1/2}$ over $u \in [0, 2^{16})$, covering:
+  \[
+    e_0 = 0:\;[1024, 2^{16}), \quad
+    e_1 = 6:\;[16, 1024), \quad
+    e_2 = 12:\;[2^{-4}, 16), \quad
+    e_3 = 20:\;[2^{-16}, 2^{-4}).
+  \]
+  Outside $[2^{-16}, 2^{16})$, the output saturates cleanly to $x_{\mathrm{hi}}^{-1/2} = 2^{-8}$ above $2^{16}$ and $2^{f/2} = 2^8$ below $2^{-16}$.
+  \item \textbf{Unshifted per-window Step-ARS depths and the endpoint-knot fast path.}
+  Na\"ively evaluating window $k$ by left-shifting $\share{x} \ll e_k$ and truncating by $m$ risks ring wrap on large inputs and wastes work on the finest window.
+  Instead, \texttt{mode="step"} truncates the \emph{unshifted} share $\share{x}$ by depth $j_k := m - e_k \in \{20, 14, 8, 0\}$, and derives the scaled remainder locally as $\share{\mathrm{rem}_k} = (\share{x} - 2^{j_k}\share{q_k}) \cdot 2^{e_k}$.
+  On the finest window $e_3 = 20$, $j_3 = 0$ (since $e_3 - f = 4 = M - B$): every fixed-point input in $[2^{-16}, 2^{-4})$ lands \emph{exactly on a table knot}!
+  PriX builds that window as an exact endpoint table (\texttt{window\_endpoint\_tables=True}, $c_0^{(3)}[u] = (\max(u, 1) \cdot 2^{-16})^{-1/2}$) and sets $\share{q_3} = \share{x}$, $\share{\mathrm{rem}_3} = 0$, skipping both the index Step-ARS and the entire interpolation multiply/truncation for window $3$.
+  \item \textbf{Lockstep 5-threshold comparison and 1-round telescoping selection.}
+  The batched Step-ARS ($j_0, j_1, j_2$) and 4-table one-hot opening run in lockstep with a single 2-round 48-bit 5-threshold $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ call against $(t_0, t_1, t_2, x_{\mathrm{hi}}, x_{\mathrm{lo}}) = (1024, 16, 2^{-4}, 2^{16}, 2^{-16})$.
+  After interpolating only the 3 active windows ($k \in \{0, 1, 2\}$), a single batched precision-0 Beaver multiply evaluates a telescoping sum across all four windows and both saturation bounds.
+\end{enumerate}
+
+\protocolbox[htbp]{$\Pi^{\mathsf{step}}_{\mathsf{rsqrt}}$: Lockstep Multi-Window Range-Extended Inverse Square Root}{prot:step_rsqrt}{
+{\centering $\share{x^{-1/2}} \leftarrow \Pi^{\mathsf{step}}_{\mathsf{rsqrt}}(\share{x})$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Scale exponents $e = (0, 6, 12, 20)$; $M = 16$, $B = 12$ ($S = 4096$, $m = 20$); unshifted depths $j_k = m - e_k = (20, 14, 8, 0)$; active windows $\mathcal{A} = \{0, 1, 2\}$ with $\mathrm{bior}(5,3)$ tables $(c_0^{(k)}, d^{(k)})$ and exact endpoint table $c_0^{(3)}$ for $j_3 = 0$; thresholds $\boldsymbol{t} = (1024, 16, 2^{-4}, 2^{16}, 2^{-16})$.
+
+\protstage{Offline ($\Fdealer$)}
+\pcode{
+\pl{Deal floor $\Pi_{\mathsf{Trunc}}(\cdot, j_k)$ for $k \in \mathcal{A}$, $4$ one-hot pairs $(r_{\mathrm{oh}}[k], \mathbf{e}_{\mathrm{oh}}[k])$ mod $S$, $3$ interpolation mul+trunc ($m$), 5-threshold 48-bit $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, and $5$ precision-0 Beaver triples}
+}
+
+\protstage{Rounds 1--3: Lockstep Multi-Window Lookup $\parallel$ 5-Threshold Comparison}
+\pcode{
+\pl{\kw{parallel} (\texttt{lockstep.run\_concurrently}):\cmt{Rounds 1--2 coalesce; total 3 r.}}
+\pli{\kw{thread A} (3 r., \texttt{\_multi\_window\_bior\_lut\_gen}):}
+\plii{$(\share{q_0}, \share{q_1}, \share{q_2}) = \fn{Batch}\bigl(\Pi_{\mathsf{Trunc}}(\share{x}, j_k;\, \delta_{\mathrm{rnd}}{=}0) \;\kw{for}\; k \in \mathcal{A}\bigr)$\cmt{Rounds 1--2}}
+\plii{\kw{for} $k \in \mathcal{A}$: $\share{\fn{rem}_k} = (\share{x} - 2^{j_k}\share{q_k}) \cdot 2^{e_k}$}
+\plii{$\share{q_3} = \share{x};\quad \share{\fn{rem}_3} = 0$\cmt{$j_3{=}0$: exact knot, skip ARS}}
+\plii{$z[0..3] = \fn{Open}(\share{q[0..3]} - \share{r_{\mathrm{oh}}[0..3]}) \bmod S$\cmt{Round 3}}
+\plii{\kw{for} $k \in \{0..3\}$: gather $(\share{c_0^{(k)}[q_k]},\, \share{d^{(k)}[q_k]})$ via rotated $\share{\mathbf{e}_{\mathrm{oh}}[k]}$}
+\pli{\kw{thread B} (2 r., \texttt{step\_lt\_multi\_gen}):}
+\plii{$\share{b[0..4]} = \Pi^{\mathsf{sum}}_{\mathsf{Cmp}}(\share{x};\, \boldsymbol{t},\, n{=}48)$\cmt{$b_i = \ind{x < t_i}$; finishes at Round 2}}
+}
+
+\protstage{Rounds 4--6: Active-Window Interpolation Only}
+\pcode{
+\pl{$\share{y_3} = \share{c_0^{(3)}[x]}$\cmt{$j_3{=}0$: exact endpoint table, skip mul \& trunc}}
+\pl{$(\share{y_0}, \share{y_1}, \share{y_2}) = \fn{Batch}\bigl(\texttt{\_bior\_lut\_finish}(\share{c_0^{(k)}[q_k]},\, \share{d^{(k)}[q_k]},\, \share{\fn{rem}_k},\, m) \;\kw{for}\; k \in \mathcal{A}\bigr)$}
+}
+
+\protstage{Round 7: Telescoping Window Selection and Saturation (Precision-0 Multiply)}
+\pcode{
+\pl{$\fn{sel} = [\,\share{b_0},\; \share{b_1},\; \share{b_2},\; (1)_{P_0} - \share{b_3},\; \share{b_4}\,]$}
+\pl{$\fn{diff} = [\,\share{y_1}{-}\share{y_0},\; \share{y_2}{-}\share{y_1},\; \share{y_3}{-}\share{y_2},\; (x_{\mathrm{hi}}^{-1/2})_{P_0}{-}\share{y_0},\; (2^{f/2})_{P_0}{-}\share{y_3}\,]$}
+\pl{$p = \fn{BeaverMul}(\fn{sel},\, \fn{diff})$\cmt{1 batched round, 0 trunc}}
+\pl{\kw{return} $\share{y_0} + \sum_{i=0}^{4} p[i] \pmod{2^{64}}$}
+}
+\protcost{\textbf{Cost:} $7$ online rounds ($6$ under \texttt{step\_prob}) across $[2^{-16}, 2^{16})$ with exact saturation outside; skips index Step-ARS and interpolation entirely on window $e_3 = 20$.}
+}
+
+%----------------------------------------------------------------------
+\subsection{Beaver-Free Binary-Tree Maximum, Composite Layers, and Summary}
+\label{sec:step_max}
+%----------------------------------------------------------------------
+
+In Softmax over a row of length $L$, subtracting the row maximum stabilizes $\exp$ to $(-\infty, 0]$.
+Whereas CrypTen and Curl use \texttt{log\_reduction}---which runs only $\lfloor \ln L \rfloor$ pairwise halving steps and then switches to a quadratic all-pairs comparison plus Beaver selection---each pairwise step in \texttt{mode="step"} requires only $2$ rounds and \emph{zero} Beaver multiplications via the identity $\max(a, b) = b + \mathsf{ReLU}(a - b)$ evaluated with fused $\Pi^{\mathsf{step}}_{\mathsf{ReLU}}$.
+Accordingly, \texttt{mode="step"} sets \texttt{functions.max.method="tree"} (Protocol~\ref{prot:step_max}), completing the full binary reduction in $2\lceil\log_2 L\rceil$ rounds ($14$ rounds at $L = 128$) with $L - 1$ total fused ReLU evaluations and zero Beaver triples.
+
+\protocolbox[htbp]{$\Pi^{\mathsf{step}}_{\mathsf{Max}}$: Beaver-Free Binary-Tree Maximum via Fused Step ReLU}{prot:step_max}{
+{\centering $\share{\max_j x_j} \leftarrow \Pi^{\mathsf{step}}_{\mathsf{Max}}(\share{x_0}, \dots, \share{x_{L-1}})$\par\vspace{3pt}}%
+\noindent\textbf{Parameters:} Vector length $L \ge 1$; 48-bit fused $\Pi^{\mathsf{step}}_{\mathsf{ReLU}}$ (via \texttt{step\_auto}).
+
+\protstage{Online Execution ($\lceil \log_2 L \rceil$ Levels, 2 Rounds per Level)}
+\pcode{
+\pl{$v = [\,\share{x_0}, \dots, \share{x_{L-1}}\,]$}
+\pl{\kw{while} $\fn{len}(v) > 1$:}
+\pli{$h = \lfloor \fn{len}(v) / 2 \rfloor;\quad a = v[0 : 2h : 2];\quad b = v[1 : 2h : 2]$\cmt{even / odd pairs}}
+\pli{$d = \fn{Batch}\bigl(\Pi^{\mathsf{step}}_{\mathsf{ReLU}}(a[i] - b[i]) \;\kw{for}\; i = 0, \dots, h{-}1\bigr)$\cmt{2 rounds, 0 Beaver triples}}
+\pli{$v = [\, b[i] + d[i] \;\kw{for}\; i = 0, \dots, h{-}1 \,] + \bigl(v[-1:] \;\kw{if}\; \fn{len}(v) \text{ odd} \;\kw{else}\; []\bigr)$}
+\pl{\kw{return} $v[0]$}
+}
+\protcost{\textbf{Cost:} $2\lceil\log_2 L\rceil$ online rounds ($14$ rounds at $L = 128$), $L - 1$ fused Step ReLU calls, and $0$ Beaver multiplications.}
+}
+
+\paragraph{Composite Transformer layers and $N$-party linear algebra.}
+Combining Protocols~\ref{prot:step_lut}--\ref{prot:step_max} yields full-range $N$-party Transformer blocks over $\Zring$:
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+  \item \textbf{Softmax (\texttt{composite}):} Protocol~\ref{prot:step_max} extracts row maxima in $2\lceil\log_2 L\rceil$ rounds; Protocol~\ref{prot:step_gate} (1-threshold $\exp$ on $[-8, 0)$, $2^6$ bins) evaluates numerators in $7$ rounds; Protocol~\ref{prot:step_lut} evaluates a $2^{10}$-entry $\mathrm{bior}(5,3)$ reciprocal on $[1, 64)$ (widened automatically to row length $L$ when needed) in $6$ rounds; and one unit-bounded Beaver multiply + Step-ARS finishes in $3$ rounds ($2\lceil\log_2 L\rceil + 16$ rounds total, e.g., $30$ rounds at $L = 128$).
+  \item \textbf{LayerNorm / RMSNorm (\texttt{composite}):} mean subtraction and variance squaring (1 Beaver multiply + Step-ARS) feed directly into Protocol~\ref{prot:step_rsqrt} ($7$ rounds over $[2^{-16}, 2^{16})$), followed by normalization and affine scaling.
+  \item \textbf{Masked-weight $N$-party linear layers (\texttt{mpc.masked\_weights=True}):} all \texttt{Linear} and \texttt{Conv} projections use $N$-party masked-weight Beaver correlations where the dealer shares a random mask $B$ once per model weight $W$, the weight owner opens $\Delta_W = W - B$ once during setup (so $\Fdealer$ never sees $W$), and each online query opens only the masked activation $X - A$ in $1$ round followed by 2-round Step-ARS.
+\end{itemize}
+
+Table~\ref{tab:step_summary} summarizes the exact parameter table, comparison dispatch, and online round counts of every primitive in \texttt{mode="step"} (and \texttt{step\_prob}).
+
+\begin{table}[htbp]
+\centering
+\caption{Complete specification of PriX's $N$-party \texttt{mode="step"} preset ($\Zring, f = 16$, \texttt{mpc.cmp="step\_auto"}, \texttt{encoder.lut\_indexing="exact"}). Rounds are shown for standard deterministic \texttt{step} (\texttt{step\_ars}) and for \texttt{step\_prob} ($\TruncPr$ on products, exact LUT indexing preserved).}
+\label{tab:step_summary}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllllcc@{}}
+\toprule
+\textbf{Op} & \textbf{Protocol} & \textbf{Domain / Tails} & \textbf{Table ($\mathrm{bior}(5,3)$)} & \textbf{Cmp.\ (\texttt{step\_auto})} & \textbf{Lockstep} & \textbf{\texttt{step} r.} & \textbf{\texttt{step\_prob} r.} \\
+\midrule
+\texttt{relu} & $\Pi^{\mathsf{step}}_{\mathsf{ReLU}}$ & $[-2^{31}, 2^{31})$ & --- & 48-bit $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ & --- & 2 & 2 \\
+\texttt{max} ($L$) & Protocol~\ref{prot:step_max} & $[-2^{31}, 2^{31})$ & --- & 48-bit $\Pi^{\mathsf{step}}_{\mathsf{ReLU}}$ & --- & $2\lceil\log_2 L\rceil$ & $2\lceil\log_2 L\rceil$ \\
+\texttt{gelu} & Protocol~\ref{prot:step_gate} & $[-4, 4)$ + exact ($|x|<2^{12}$) & $2^6$ bins ($B{=}5$) & 30-bit 2-thr.\ $\Pi_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
+\texttt{silu} & Protocol~\ref{prot:step_gate} & $[-16, 16)$ + exact ($|x|<2^{12}$) & $2^8$ bins ($B{=}7$) & 30-bit 2-thr.\ $\Pi_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
+\texttt{exp} ($\le 0$) & Protocol~\ref{prot:step_gate} & $[-8, 0)$ + exact $0$ tail & $2^6$ bins ($B{=}6$) & 48-bit 1-thr.\ $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
+\texttt{inv\_sqrt} & Protocol~\ref{prot:step_rsqrt} & $[2^{-16}, 2^{16})$ + saturation & $4 \times 2^{12}$ ($e{=}20$ knot) & 48-bit 5-thr.\ $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
+\texttt{reciprocal} & Protocol~\ref{prot:step_lut} & $(0, 64)$ (or $[1, L]$) & $2^{10}$ bins ($B{=}10$) & --- & --- & 6 & 5 \\
+\texttt{log}, \texttt{sqrt}, \texttt{trig} & Protocol~\ref{prot:step_lut} & $(0, 64)$ / $[0, 2\pi)$ & $2^8$, $2^6$, $2^8$ bins & --- & --- & 6 & 5 \\
+\texttt{sigmoid} & $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ + Prot.~\ref{prot:step_lut} & $[-16, 16)$ + exact ($|x|<2^{12}$) & $2^9$ half-dom.\ bins & 30-bit $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ & --- & 10 & 9 \\
+\texttt{tanh}, \texttt{erf} & $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ + Prot.~\ref{prot:step_lut} & $[-8, 8)$ / $[-32, 32)$ + exact & $2^9$ / $2^8$ half-dom. & 30-bit $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ & --- & 10 & 9 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\FloatBarrier
 
 {\sloppy
 \bibliographystyle{plain}
