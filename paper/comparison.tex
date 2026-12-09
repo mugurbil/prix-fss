@@ -64,20 +64,36 @@
 \newcommand{\Fcmp}{\mathcal{F}_{\mathsf{Cmp}}}
 \newcommand{\TruncPr}{\mathsf{TruncPr}}
 
+\setcounter{topnumber}{2}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\bottomfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.80}
+
 \newcounter{protocol}
-\newcommand{\protocolbox}[3]{%
-  \begin{figure}[t!]
+\newcommand{\protstage}[1]{%
+  \par\vspace{5pt}\noindent\textbf{#1}\;\leaders\hbox{\rule[0.35ex]{1pt}{0.4pt}}\hfill\mbox{}\par\vspace{2pt}%
+}
+\newcommand{\protcost}[1]{%
+  \par\vspace{4pt}\noindent\rule{\linewidth}{0.35pt}\par\vspace{3pt}\noindent{\footnotesize #1}%
+}
+\newcommand{\protocolbox}[4][htbp]{%
+  \begin{figure}[#1]
     \centering
-    \refstepcounter{protocol}%
-    \fcolorbox{boxframe}{boxbg}{%
-      \begin{minipage}{0.955\textwidth}
-        \vspace{3pt}
+    \refstepcounter{protocol}\label{#3}%
+    \setlength{\fboxsep}{7pt}%
+    \fcolorbox{boxframe}{white}{%
+      \begin{minipage}{0.945\textwidth}
         \small
-        \textbf{Protocol~\theprotocol\ (#1)}\label{#2}\par\vspace{3pt}\hrule\vspace{5pt}
-        #3
-        \vspace{2pt}
+        \setlength{\abovedisplayskip}{4pt}%
+        \setlength{\belowdisplayskip}{4pt}%
+        \setlength{\abovedisplayshortskip}{3pt}%
+        \setlength{\belowdisplayshortskip}{3pt}%
+        \noindent{\normalsize\textbf{Protocol~\theprotocol\ (#2)}}\par\vspace{2pt}%
+        \noindent\rule{\linewidth}{0.6pt}\par\vspace{4pt}%
+        #4
       \end{minipage}%
-    }
+    }%
   \end{figure}
 }
 
@@ -290,7 +306,73 @@ It then computes the corrupted output shares from the simulated view and sends t
 \section{A Two-Round Template}
 \label{sec:template}
 
-Every protocol in \S\ref{sec:protocol}--\S\ref{sec:extensions} shares the same two-round structure: open the input under an arithmetic mask, read a short vector of secret bits from preshared tables, open those bits under one-time masks, and finish with a single local linear combination. The key observation is that once the secret bits are unmasked in Round~2, evaluating a multilinear integer polynomial on them reduces to a \emph{public} linear combination of preshared products of the masks, with the dealer's top-bit mask folded in at no extra cost.
+Every protocol in \S\ref{sec:protocol}--\S\ref{sec:extensions} shares the same two-round structure (Figure~\ref{fig:flow}): open the input under an arithmetic mask, read a short vector of secret bits from preshared tables, open those bits under one-time masks, and finish with a single local linear combination. The key observation is that once the secret bits are unmasked in Round~2, evaluating a multilinear integer polynomial on them reduces to a \emph{public} linear combination of preshared products of the masks, with the dealer's top-bit mask folded in at no extra cost.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+    font=\footnotesize,
+    party/.style={draw=figblue, fill=figblue!8, rounded corners=3pt, minimum width=1.4cm, minimum height=0.58cm, font=\small\bfseries, text=figblue!90!black},
+    dealer/.style={draw=boxframe, fill=boxbg, dashed, rounded corners=3pt, align=center, inner xsep=10pt, inner ysep=5pt},
+    local/.style={draw=black!28, fill=black!3, rounded corners=2pt, align=center, minimum width=5.6cm, inner xsep=6pt, inner ysep=4pt, font=\scriptsize},
+    comm/.style={<->, >=Stealth, thick, figblue},
+    offarr/.style={->, >=Stealth, dashed, black!55}
+]
+  % Offline dealer
+  \node[dealer] (D) at (0, 6.25) {%
+    \textbf{Offline Dealer $\Fdealer$} (input-independent)\\[1pt]
+    shares of $r$, step tables $\mathrm{cdf}_i$, masks ($m$ or $\rho_k$), and combining material ($G_T$ or $\tilde{\tau}_k$)%
+  };
+
+  % Parties
+  \node[party] (Pi) at (-4.5, 4.75) {$P_i$};
+  \node[party] (Pj) at ( 4.5, 4.75) {$P_j$};
+
+  % Offline arrows
+  \draw[offarr] (D.south west) ++(1.3,0) -- (Pi.north);
+  \draw[offarr] (D.south east) ++(-1.3,0) -- (Pj.north);
+
+  % Vertical lifelines
+  \draw[black!30, line width=0.8pt] (Pi.south) -- (-4.5, -1.75);
+  \draw[black!30, line width=0.8pt] (Pj.south) -- ( 4.5, -1.75);
+
+  % Round 1
+  \draw[comm] (-4.5, 3.85) -- (4.5, 3.85)
+    node[midway, above=2pt, text=black] {\textbf{Round 1:} open $c = (\share{x} + \share{r}) \bmod 2^\ell$}
+    node[midway, below=2pt, text=black!70] {$\ell$ bits/peer ($8\text{ B}$)};
+
+  % Local step between rounds
+  \node[local] (L1i) at (-4.5, 2.25) {%
+    \textbf{Local (0 rounds)}\\[1pt]
+    Chunk $c \bmod 2^{n-1} \to (c_i)$; read $\mathrm{lt}_i, \mathrm{eq}_i$ from $\mathrm{cdf}_i$\\
+    Mask $\shareB{e} = \shareB{y} \oplus \shareB{m}$ or $\share{s_k} = \share{W_k} + \share{\rho_k}$%
+  };
+  \node[local] (L1j) at ( 4.5, 2.25) {%
+    \textbf{Local (0 rounds)}\\[1pt]
+    Chunk $c \bmod 2^{n-1} \to (c_i)$; read $\mathrm{lt}_i, \mathrm{eq}_i$ from $\mathrm{cdf}_i$\\
+    Mask $\shareB{e} = \shareB{y} \oplus \shareB{m}$ or $\share{s_k} = \share{W_k} + \share{\rho_k}$%
+  };
+
+  % Round 2
+  \draw[comm] (-4.5, 0.55) -- (4.5, 0.55)
+    node[midway, above=2pt, text=black] {\textbf{Round 2:} open $e$ ($\Pi_{\mathsf{Cmp}}$) or $(s_0, \dots, s_{M-1})$ ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$)}
+    node[midway, below=2pt, text=black!70] {$9$--$14$ bits/peer at $n = 48$};
+
+  % Local output step
+  \node[local] (L2i) at (-4.5, -1.05) {%
+    \textbf{Local Output (0 rounds)}\\[1pt]
+    Dot product $\sum \alpha'_T(e)\share{G_T}$ or LUT sum $\sum \share{\tilde{\tau}_k[s_k]}$\\
+    Fold $p = \MSB_n(c) \;\Rightarrow\; \share{\ind{x < 0}}_i \in \Zring$%
+  };
+  \node[local] (L2j) at ( 4.5, -1.05) {%
+    \textbf{Local Output (0 rounds)}\\[1pt]
+    Dot product $\sum \alpha'_T(e)\share{G_T}$ or LUT sum $\sum \share{\tilde{\tau}_k[s_k]}$\\
+    Fold $p = \MSB_n(c) \;\Rightarrow\; \share{\ind{x < 0}}_j \in \Zring$%
+  };
+\end{tikzpicture}
+\caption{Online interaction and local work between any two distinct parties $P_i, P_j$ ($i, j \in \{0, \dots, N-1\}$) in our two-round comparison protocols $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:cmp}) and $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}). Dashed arrows occur before the input $x$ arrives; solid blue arrows are the only two online communication rounds. In the compact three-round variant $\Pi^{(3)}_{\mathsf{Cmp}}$ (Protocol~\ref{prot:cmp3}), Round~2 reconstructs an $\Ftwo$ share and a third $1$-bit opening converts it to $\Zring$ via a daBit.}
+\label{fig:flow}
+\end{figure}
 
 \paragraph{Setting.}
 Round~1 opens $c = (x + r) \bmod 2^\ell$ for a uniform preprocessed mask $r \in \Zring$.
@@ -334,16 +416,39 @@ With $\alpha'_\emptyset(e) := 1 - 2\alpha_\emptyset(e)$ and $\alpha'_T(e) := \al
 Thus $q$ enters with no extra words, no online multiplication, and no B2A conversion, and $G_\emptyset$ simultaneously provides a fresh pad on the output.
 
 \protocolbox{$\Pi_{\mathsf{Mask}}[f, p, q]$: Two-Round Template}{prot:template}{
-\textbf{Offline ($\Fdealer$):} Sample $r \leftarrow \Zring$, the tables from which $y$ is read, and $m \leftarrow \{0, 1\}^V$; share $\share{r}$, the tables, $\shareB{m}$, and $\share{G_T}$ for $T \in \mathcal{M}$ as in~\eqref{eq:G_def}.
+{\centering $\share{z} \leftarrow \Pi_{\mathsf{Mask}}[f, p, q](\share{x}), \qquad z = p \oplus q \oplus f(y) \in \{0, 1\}$\par\vspace{4pt}}%
+\noindent\textbf{Setup:} Public bit $p(c) \in \{0, 1\}$, dealer-known bit $q \in \{0, 1\}$, multilinear $f \in \mathbb{Z}[y_1, \dots, y_V]$ with $f(\mathcal{Y}) \subseteq \{0, 1\}$, and downward closure $\mathcal{M} := \mathord{\downarrow}\mathrm{supp}(f)$.
 
-\textbf{Round 1:} Open $c = (x + r) \bmod 2^\ell$. Each party computes $\shareB{y}$ and $\shareB{e} = \shareB{y} \oplus \shareB{m}$.
+\protstage{Preprocessing ($\Fdealer$)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Sample a uniform ring mask $r \leftarrow \Zring$ and uniform bit masks $m \leftarrow \{0, 1\}^V$.
+  \item Build the lookup tables from which each $y_k \in \{0, 1\}$ will be read once $c = (x + r) \bmod 2^\ell$ is public.
+  \item Form the $|\mathcal{M}|$ signed mask monomials over $\Zring$:
+  \[
+    G_\emptyset := q, \qquad G_T := (1 - 2q) \prod_{k \in T} m_k \quad (T \in \mathcal{M} \setminus \{\emptyset\}).
+  \]
+  \item Independently secret-share $\share{r}$, the tables, $\shareB{m}$, and $\{\share{G_T}\}_{T \in \mathcal{M}}$ among $P_0, \dots, P_{N-1}$.
+\end{enumerate}
 
-\textbf{Round 2:} Open $e$. Each party outputs
-\[
-    \share{z} = \big(p + (1 - 2p)\alpha_\emptyset\big)_{P_0} + (1 - 2p) \sum_{T \in \mathcal{M}} \alpha'_T(e)\, \share{G_T} \pmod{2^\ell}.
-\]
+\protstage{Round 1 (Mask Input and Read Secret Bits)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $c = (\share{x} + \share{r}) \bmod 2^\ell$ ($\ell$ bits/peer).
+  \item Each party locally reads $\shareB{y} \in \{0, 1\}^V$ from its table shares and masks it:
+  \[
+    \shareB{e} = \shareB{y} \oplus \shareB{m}.
+  \]
+\end{enumerate}
 
-\textbf{Cost:} $2$ rounds; $\ell + V$ bits to each peer; preprocessing of $r$, the tables, $V$ mask bits and $|\mathcal{M}|$ ring words.
+\protstage{Round 2 (Unmask Bits and Reconstruct Locally)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $e \in \{0, 1\}^V$ ($V$ bits/peer) and set $a_k := e_k$ and $b_k := 1 - 2e_k$.
+  \item Expand $f(a_1 + b_1 m_1, \dots, a_V + b_V m_V) = \alpha_\emptyset(e) + \sum_{T \ne \emptyset} \alpha_T(e) \prod_{k \in T} m_k$ to obtain the public coefficients $\alpha'_\emptyset(e) := 1 - 2\alpha_\emptyset(e)$ and $\alpha'_T(e) := \alpha_T(e)$ ($T \ne \emptyset$).
+  \item Each party locally outputs
+  \[
+    \share{z} = \big(p + (1 - 2p)\alpha_\emptyset(e)\big)_{P_0} + (1 - 2p) \sum_{T \in \mathcal{M}} \alpha'_T(e)\, \share{G_T} \pmod{2^\ell}.
+  \]
+\end{enumerate}
+\protcost{\textbf{Cost:} $2$ online rounds; $\ell + V$ bits/peer online; preprocessing of $r$, the lookup tables, $V$ mask bits, and $|\mathcal{M}|$ ring words.}
 }
 
 \begin{theorem}[Two-round template]
@@ -520,19 +625,46 @@ By induction on~\eqref{eq:horner_three_parts}: for $i = 0$, $B_0 = a_{\mathrm{lt
 \paragraph{The protocol.}
 By Lemma~\ref{lem:sign_borrow}, $\ind{x < 0} = p \oplus q \oplus B$ matches the template~\eqref{eq:template_out} with $p = \MSB_n(c)$, $q = \MSB_n(r)$ and $f = B$. Protocol~\ref{prot:cmp} instantiates Protocol~\ref{prot:template} with the step-table reads of Lemma~\ref{lem:cdf_extract} and the Horner order of Proposition~\ref{prop:monos}, so correctness and perfect $\Fdealer$-hybrid security follow immediately from Theorem~\ref{thm:template}.
 
-\protocolbox{$\Pi_{\mathsf{Cmp}}$: 2-Round $N$-Party Comparison over $\Zring$}{prot:cmp}{
-\textbf{Parameters:} $n \in [2, \ell]$ (inputs $x \in [-2^{n-1}, 2^{n-1})$), balanced widths $(w_0, \dots, w_{C-1})$ of $n - 1$ bits, $V = 2C - 1$.
+\protocolbox{$\Pi_{\mathsf{Cmp}}$: Two-Round $N$-Party Comparison over $\Zring$}{prot:cmp}{
+{\centering $\share{\ind{x < 0}} \leftarrow \Pi_{\mathsf{Cmp}}(\share{x})$\par\vspace{4pt}}%
+\noindent\textbf{Parameters:} Bitwidth $n \in [2, \ell]$ (signed input $x \in [-2^{n-1}, 2^{n-1})$), balanced chunk widths $(w_0, \dots, w_{C-1})$ summing to $n - 1$ (LSB first), $V := 2C - 1$ chunk bits, and Horner monomial list $\mathcal{M}_{C-1}$ ($|\mathcal{M}_{C-1}| = 3 \cdot 2^{C-1} - 1$).
 
-\textbf{Offline ($\Fdealer$):} Sample $r \leftarrow \Zring$; let $q = \MSB_n(r)$ and $r_0, \dots, r_{C-1}$ the chunks of $r \bmod 2^{n-1}$. Form the step tables $\mathrm{cdf}_i[v] = \ind{v < r_i}$ ($W_{\mathrm{cdf}} = \sum_i W_i$ words), sample $m \leftarrow \{0, 1\}^V$, and form $G_\emptyset = q$ and $G_T = (1 - 2q)\prod_{k \in T} m_k$ for $T \in \mathcal{M}_{C-1} \setminus \{\emptyset\}$. Share $\share{r}$, $\shareB{m}$, $\shareB{\mathrm{cdf}_i}$ and $\share{G}$.
+\protstage{Preprocessing ($\Fdealer$)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Sample $r \leftarrow \Zring$; set $q := \MSB_n(r)$ and split $r \bmod 2^{n-1}$ into chunks $(r_0, \dots, r_{C-1})$.
+  \item For each chunk $i \in \{0, \dots, C-1\}$, form the $2^{w_i}$-bit step table $\mathrm{cdf}_i[v] := \ind{v < r_i}$ ($v \in [0, 2^{w_i})$).
+  \item Sample $m = (m_{\mathrm{lt}_0}, \dots, m_{\mathrm{lt}_{C-1}}, m_{\mathrm{eq}_1}, \dots, m_{\mathrm{eq}_{C-1}}) \leftarrow \{0, 1\}^V$ and build the signed Horner monomials via~\eqref{eq:coeff_rec}:
+  \[
+    G_\emptyset := q, \qquad G_T := (1 - 2q) \prod_{k \in T} m_k \quad (T \in \mathcal{M}_{C-1} \setminus \{\emptyset\}).
+  \]
+  \item Share $\share{r}$, $\{\shareB{\mathrm{cdf}_i}\}$, $\shareB{m}$, and $\{\share{G_T}\}_{T \in \mathcal{M}_{C-1}}$ independently among $P_0, \dots, P_{N-1}$.
+\end{enumerate}
 
-\textbf{Round 1 ($8\text{ B}$):} Open $c = (x + r) \bmod 2^\ell$; let $p = \MSB_n(c)$ and $c_0, \dots, c_{C-1}$ the chunks of $c \bmod 2^{n-1}$. Read $\shareB{\mathrm{lt}_i}$ and $\shareB{\mathrm{eq}_i}$ by Lemma~\ref{lem:cdf_extract} and set $\shareB{e} = \shareB{y} \oplus \shareB{m}$.
+\protstage{Round 1 (Open Masked Input and Read Step Tables)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $c = (\share{x} + \share{r}) \bmod 2^\ell$ ($\ell$ bits/peer); set $p := \MSB_n(c)$ and split $c \bmod 2^{n-1}$ into chunks $(c_0, \dots, c_{C-1})$.
+  \item Each party locally reads $y := (\mathrm{lt}_0, \dots, \mathrm{lt}_{C-1}, \mathrm{eq}_1, \dots, \mathrm{eq}_{C-1})$ from the step tables (Lemma~\ref{lem:cdf_extract}):
+  \[
+    \shareB{\mathrm{lt}_i} = \shareB{\mathrm{cdf}_i[c_i]}, \qquad
+    \shareB{\mathrm{eq}_i} = \begin{cases}
+      \shareB{\mathrm{cdf}_i[c_i - 1]} \oplus \shareB{\mathrm{cdf}_i[c_i]} & \text{if } c_i > 0, \\
+      (1)_{P_0} \oplus \shareB{\mathrm{cdf}_i[0]} & \text{if } c_i = 0
+    \end{cases}
+    \quad (1 \le i < C).
+  \]
+  \item Locally mask the chunk bits: $\shareB{e} = \shareB{y} \oplus \shareB{m}$.
+\end{enumerate}
 
-\textbf{Round 2 ($V/8\text{ B}$):} Open $e$, compute $\boldsymbol{\alpha}(e)$ by~\eqref{eq:coeff_rec} and $\alpha'$ as in the template, and output
-\[
+\protstage{Round 2 (Open Masked Chunk Bits and Output)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $e \in \{0, 1\}^V$ ($V$ bits/peer) and set $a_k := e_k$ and $b_k := 1 - 2e_k$.
+  \item Compute the public Horner coefficients $\boldsymbol{\alpha}(e) = \boldsymbol{\alpha}^{(C-1)}$ by~\eqref{eq:coeff_rec}, and set $\alpha'_\emptyset := 1 - 2\alpha_\emptyset$, $\alpha'_T := \alpha_T$ ($T \ne \emptyset$).
+  \item Each party locally outputs
+  \[
     \share{\ind{x < 0}} = \big(p + (1 - 2p)\alpha_\emptyset\big)_{P_0} + (1 - 2p) \sum_{T \in \mathcal{M}_{C-1}} \alpha'_T(e)\, \share{G_T} \pmod{2^\ell}.
-\]
-
-\textbf{Cost ($n = 48$, $C = 5$, widths $(9, 9, 9, 10, 10)$):} $2$ rounds; $8 + 9/8 = \mathbf{9.125\text{ B}}$ to each peer ($7.125\text{ B}$ with $c$ packed); $8(2 + 56 + 47) = \mathbf{840\text{ B}}$ storage per party ($824\text{ B}$ dealer transfer to $P_0$).
+  \]
+\end{enumerate}
+\protcost{\textbf{Cost ($n = 48$, $C = 5$, widths $(9, 9, 9, 10, 10)$):} $2$ rounds; $8 + 9/8 = \mathbf{9.125\text{ B}}$/peer online ($7.125\text{ B}$ with $c$ packed); $8(2 + 56 + 47) = \mathbf{840\text{ B}}$ storage/party ($824\text{ B}$ dealer transfer to $P_0$).}
 }
 
 \subsection{Optimal Chunk Partitioning}
@@ -619,8 +751,41 @@ By Proposition~\ref{prop:f2_borrow} and Lemma~\ref{lem:sign_borrow}, after Round
     \shareB{\ind{x < 0}} = \big(p \oplus B(e)\big)_{P_0} \oplus \bigoplus_{W \subseteq E} e^W\, \shareB{\Gamma'_W} \oplus \bigoplus_{\emptyset \ne U \subseteq E} Q_U(e)\, \shareB{m^U}.
 \end{equation}
 Notice one subtlety for security: because $\shareB{\ind{x < 0}}$ feeds into the Round-3 opening below, the $2^C - 1$ merged bits---including the singleton masks $m^{\{\mathrm{eq}_i\}}$---are freshly shared independently of the Round-2 mask shares $\shareB{m}$, so Round~3 never reuses $\shareB{m}_j$ and Lemma~\ref{lem:masked_open}(i) holds.
-In Round~3, a preshared daBit $(\shareB{d}, \share{d})$~\cite{rotaru2019marbled,escudero2020improved} lifts the bit into $\Zring$: the parties open $u = z \oplus d$ ($1$ bit) and, by~\eqref{eq:xor_affine}, output $(u)_{P_0} + (1 - 2u)\share{d} \pmod{2^\ell}$.
+In Round~3, a preshared daBit $(\shareB{d}, \share{d})$~\cite{rotaru2019marbled,escudero2020improved} lifts the bit into $\Zring$: the parties open $u = z \oplus d$ ($1$ bit) and, by~\eqref{eq:xor_affine}, output $(u)_{P_0} + (1 - 2u)\share{d} \pmod{2^\ell}$. Protocol~\ref{prot:cmp3} summarizes the resulting three-round protocol $\Pi^{(3)}_{\mathsf{Cmp}}$.
 Because storing $1$-bit monomials is $64\times$ cheaper per entry than $64$-bit words, the storage optimum shifts to more, narrower chunks whose step tables fit in a single word each: at $n = 48$, $C = 8$ chunks $(5, 6^7)$ need $8$ step-table words, $255$ merged bits packed into $4$ words, the masks and a daBit, for $120.125\text{ B}$ ($7\times$ less than $\Pi_{\mathsf{Cmp}}$) and $10\text{ B}$ online; at $n = 64$, nine $7$-bit chunks give $232.125\text{ B}$ and $10.25\text{ B}$.
+
+\protocolbox{$\Pi^{(3)}_{\mathsf{Cmp}}$: Three-Round Compact Comparison via $\Ftwo$ Merging}{prot:cmp3}{
+{\centering $\share{\ind{x < 0}} \leftarrow \Pi^{(3)}_{\mathsf{Cmp}}(\share{x})$\par\vspace{4pt}}%
+\noindent\textbf{Parameters:} Bitwidth $n \in [2, \ell]$ (signed input $x \in [-2^{n-1}, 2^{n-1})$), balanced widths $(w_0, \dots, w_{C-1})$ of $n - 1$ bits, $V := 2C - 1$, $E := \{\mathrm{eq}_1, \dots, \mathrm{eq}_{C-1}\}$.
+
+\protstage{Preprocessing ($\Fdealer$)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Sample $r \leftarrow \Zring$, step tables $\mathrm{cdf}_i[v] = \ind{v < r_i}$, and mask bits $m \leftarrow \{0, 1\}^V$ as in Protocol~\ref{prot:cmp}, plus a uniform daBit $d \leftarrow \{0, 1\}$.
+  \item Form the $2^C - 1$ merged $\Ftwo$ bits of Proposition~\ref{prop:f2_borrow}: $\Gamma'_\emptyset := q \oplus \Gamma_\emptyset$, $\Gamma'_W := \Gamma_W$ ($\emptyset \ne W \subseteq E$), and $m^U := \prod_{k \in U} m_k$ ($\emptyset \ne U \subseteq E$).
+  \item Share $\share{r}$, $\{\shareB{\mathrm{cdf}_i}\}$, $\shareB{m}$, the $2^C - 1$ merged bits $\{\shareB{\Gamma'_W}, \shareB{m^U}\}$ (freshly, independent of $\shareB{m}$), and the daBit $(\shareB{d}, \share{d})$.
+\end{enumerate}
+
+\protstage{Round 1 (Open Masked Input and Read Step Tables)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Same as Round~1 of Protocol~\ref{prot:cmp}: open $c = (\share{x} + \share{r}) \bmod 2^\ell$ ($\ell$ bits/peer), set $p = \MSB_n(c)$, locally read $\shareB{y}$, and mask $\shareB{e} = \shareB{y} \oplus \shareB{m}$.
+\end{enumerate}
+
+\protstage{Round 2 (Unmask Chunk Bits and Reconstruct over $\Ftwo$)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $e \in \{0, 1\}^V$ ($V$ bits/peer) and compute the public bits $B(e)$, $e^W$, and $Q_U(e)$.
+  \item Locally compute the XOR share of the sign bit via a $(2^C - 1)$-bit $\Ftwo$ inner product:
+  \[
+    \shareB{z} = \big(p \oplus B(e)\big)_{P_0} \oplus \bigoplus_{W \subseteq E} e^W\, \shareB{\Gamma'_W} \oplus \bigoplus_{\emptyset \ne U \subseteq E} Q_U(e)\, \shareB{m^U}.
+  \]
+  \item Locally mask with the binary half of the daBit: $\shareB{u} = \shareB{z} \oplus \shareB{d}$.
+\end{enumerate}
+
+\protstage{Round 3 (Convert to $\Zring$ via daBit)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $u \in \{0, 1\}$ ($1$ bit/peer) and locally output $\share{\ind{x < 0}} = (u)_{P_0} + (1 - 2u)\share{d} \pmod{2^\ell}$.
+\end{enumerate}
+\protcost{\textbf{Cost ($n = 48$, $C = 8$, widths $(5, 6^7)$):} $3$ rounds; $8 + 15/8 + 1/8 = \mathbf{10.00\text{ B}}$/peer online; $\mathbf{120.1\text{ B}}$ storage/party ($104\text{ B}$ dealer transfer to $P_0$).}
+}
 
 \begin{example}[Three-round $\Ftwo$ merging on Example~\ref{ex:toy}]
 \label{ex:f2_3r}
@@ -711,30 +876,49 @@ To obtain faithful truncation for any $N \ge 2$ in two rounds, we exploit the st
         b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}}.
     \end{equation}
 \end{enumerate}
-Every term on the right-hand side of~\eqref{eq:ars_exact} is linear after Round~1 except the $s$-bit unsigned borrow $b_{\mathrm{lo}}$---which is our template with $f = B$ on the low $s$ bits and $p = q = 0$. Because there is no $q$ to fold, $\Fdealer$ stores only the step tables of the chunks of $r_{\mathrm{lo}}$ and the $3 \cdot 2^{C-1} - 2$ nonempty unsigned monomials $\prod_{k \in T} m_k$ ($P_0$ adds the constant $\alpha_\emptyset(e)$ locally), and $\share{r_{\mathrm{hi}}}$---which appears in no opening and enters~\eqref{eq:ars_exact} with unit coefficient $-1$---serves as the output pad. Reconstructing $b_{\mathrm{lo}}$ via the merged $\Ftwo$ values with $q = 0$ and converting with a daBit gives the 3-round variant $\Pi^{(3)}_{\mathsf{Trunc}}$.
+Every term on the right-hand side of~\eqref{eq:ars_exact} is linear after Round~1 except the $s$-bit unsigned borrow $b_{\mathrm{lo}}$---which is our template with $f = B$ on the low $s$ bits and $p = q = 0$ (Protocol~\ref{prot:ars}). Because there is no $q$ to fold, $\Fdealer$ stores only the step tables of the chunks of $r_{\mathrm{lo}}$ and the $3 \cdot 2^{C-1} - 2$ nonempty unsigned monomials $M_T = \prod_{k \in T} m_k$ ($P_0$ adds the constant $\alpha_\emptyset(e)$ locally), and $\share{r_{\mathrm{hi}}}$---which appears in no opening and enters~\eqref{eq:ars_exact} with unit coefficient $-1$---serves as the output pad. Reconstructing $b_{\mathrm{lo}}$ via the merged $\Ftwo$ values with $q = 0$ and converting with a daBit in Round~3 gives the compact 3-round variant $\Pi^{(3)}_{\mathsf{Trunc}}$ ($3$ rounds, $8.75\text{ B}$ online, and $72.125\text{ B}$ storage at $s = 16$ with widths $(5, 5, 6)$).
 
-\protocolbox{$\Pi_{\mathsf{Trunc}}$: 2-Round Faithful Deterministic Truncation over $\Zring$}{prot:ars}{
-\textbf{Parameters:} shift $s \in [1, \ell - 2]$, offset $\delta_{\mathrm{rnd}} \in \{0, 2^{s-1}\}$ (floor or round-half-up), balanced widths of $s$ bits.
+\protocolbox{$\Pi_{\mathsf{Trunc}}$: Two-Round Faithful Deterministic Truncation over $\Zring$}{prot:ars}{
+{\centering $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor} \leftarrow \Pi_{\mathsf{Trunc}}(\share{x})$\par\vspace{4pt}}%
+\noindent\textbf{Parameters:} Shift $s \in [1, \ell - 2]$, rounding offset $\delta_{\mathrm{rnd}} \in \{0, 2^{s-1}\}$ (floor or round-half-up), input promise $x + \delta_{\mathrm{rnd}} \in [-2^{\ell-2}, 2^{\ell-2})$, balanced chunk widths $(w_0, \dots, w_{C-1})$ of $s$ bits, $V := 2C - 1$.
 
-\textbf{Offline:} Sample $r \leftarrow \Zring$; share $r$, $r_{\mathrm{hi}} = \lfloor r / 2^s \rfloor$, $r_{\mathrm{msb}} = \MSB_\ell(r)$, the step tables of the chunks of $r \bmod 2^s$, masks $m$, and the nonempty unsigned monomials $\prod_{k \in T} m_k$ (for $\Pi^{(3)}_{\mathsf{Trunc}}$: the merged $\Ftwo$ values with $q = 0$ and a daBit).
+\protstage{Preprocessing ($\Fdealer$)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Sample $r \leftarrow \Zring$; set $r_{\mathrm{hi}} := \lfloor r / 2^s \rfloor$, $r_{\mathrm{lo}} := r \bmod 2^s$, and $r_{\mathrm{msb}} := \MSB_\ell(r)$.
+  \item Split $r_{\mathrm{lo}}$ into chunks $(r_0, \dots, r_{C-1})$ and form the step tables $\mathrm{cdf}_i[v] := \ind{v < r_i}$.
+  \item Sample $m \leftarrow \{0, 1\}^V$ and form the $3 \cdot 2^{C-1} - 2$ nonempty unsigned monomials $M_T := \prod_{k \in T} m_k$ ($T \in \mathcal{M}_{C-1} \setminus \{\emptyset\}$).
+  \item Share $\share{r}$, $\share{r_{\mathrm{hi}}}$, $\share{r_{\mathrm{msb}}}$, $\{\shareB{\mathrm{cdf}_i}\}$, $\shareB{m}$, and $\{\share{M_T}\}_{T \ne \emptyset}$ among the parties.
+\end{enumerate}
 
-\textbf{Round 1 ($8\text{ B}$):} Open $c = (x + 2^{\ell - 2} + \delta_{\mathrm{rnd}} + r) \bmod 2^\ell$, read the chunk bits of $c \bmod 2^s$, and mask them.
+\protstage{Round 1 (Shift to Half-Range, Open, and Read Low-Bit Tables)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Locally shift to the unsigned half-range: $\share{x'} = \share{x} + (2^{\ell-2} + \delta_{\mathrm{rnd}})_{P_0}$.
+  \item Parties open $c = (\share{x'} + \share{r}) \bmod 2^\ell$ ($\ell$ bits/peer) and split $c = c_{\mathrm{hi}} 2^s + c_{\mathrm{lo}}$ ($c_{\mathrm{lo}} \in [0, 2^s)$).
+  \item Read the $V$ chunk bits $\shareB{y} = (\shareB{\mathrm{lt}_i}, \shareB{\mathrm{eq}_i})$ of $c_{\mathrm{lo}}$ from $\shareB{\mathrm{cdf}_i}$ (Lemma~\ref{lem:cdf_extract}) and mask $\shareB{e} = \shareB{y} \oplus \shareB{m}$.
+\end{enumerate}
 
-\textbf{Round 2 ($V/8\text{ B}$):} Open $e$ and form $\share{b_{\mathrm{lo}}} = (\alpha_\emptyset(e))_{P_0} + \sum_{T \ne \emptyset} \alpha_T(e) \share{G_T}$ (for $\Pi^{(3)}_{\mathsf{Trunc}}$, XOR shares and a Round-3 daBit opening). Output $\share{\mathrm{out}}$ by~\eqref{eq:ars_exact}; for $\delta_{\mathrm{rnd}} = 0$ the residue is $\share{x} - 2^s \share{\mathrm{out}}$.
-
-\textbf{Cost ($s = 16$):} $\Pi_{\mathsf{Trunc}}$ with widths $(8, 8)$: $2$ rounds, $8.375\text{ B}$ online, $\mathbf{128\text{ B}}$ storage ($112\text{ B}$ dealer transfer). $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$ (\S\ref{sec:sum}, widths $(5, 5, 6)$, $T = (2, 1)$): $2$ rounds, $8.50\text{ B}$, $104.5\text{ B}$ ($96\text{ B}$ dealer transfer). $\Pi^{(3)}_{\mathsf{Trunc}}$ with widths $(5, 5, 6)$: $3$ rounds, $8.75\text{ B}$, $72.125\text{ B}$.
+\protstage{Round 2 (Unmask Borrow and Output Exact Quotient)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=2pt, topsep=2pt]
+  \item Parties open $e \in \{0, 1\}^V$ ($V$ bits/peer) and compute the Horner coefficients $\boldsymbol{\alpha}(e)$ via~\eqref{eq:coeff_rec}.
+  \item Locally reconstruct the $s$-bit borrow $\share{b_{\mathrm{lo}}} = (\alpha_\emptyset(e))_{P_0} + \sum_{T \ne \emptyset} \alpha_T(e)\, \share{M_T} \pmod{2^\ell}$.
+  \item Locally output (with exact residue $\share{x} - 2^s\share{\mathrm{out}}$ when $\delta_{\mathrm{rnd}} = 0$):
+  \[
+    \share{\mathrm{out}} = \big(c_{\mathrm{hi}} - 2^{\ell - 2 - s}\big)_{P_0} - \share{r_{\mathrm{hi}}} + 2^{\ell - s}\big(1 - \MSB_\ell(c)\big)\share{r_{\mathrm{msb}}} - \share{b_{\mathrm{lo}}} \pmod{2^\ell}.
+  \]
+\end{enumerate}
+\protcost{\textbf{Cost ($s = 16$, widths $(8, 8)$):} $2$ rounds; $8.375\text{ B}$/peer online; $\mathbf{128\text{ B}}$ storage/party ($112\text{ B}$ dealer transfer to $P_0$).}
 }
 
-At $s = 16$, $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$ needs $4.1\times$ less storage than SIGMA's ARS key and $2.1\times$ less than Zyskind et al.~\cite{zyskind2025high}; the 2-round $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$ stays under $\Pi_{\mathsf{Trunc}}$ through $s = 30$ ($281.0$ vs.\ $304\text{ B}$), while the 3-round $\Pi^{(3)}_{\mathsf{Trunc}}$ reaches $88.1\text{ B}$ at $s = 30$. Truncation of $x + \beta$ can also share the Round-1 opening of $\Pi_{\mathsf{Gate}}(x)$ through the public shift $c + \beta$ ($11.75\text{ B}$ online in two rounds).
+At $s = 16$, the weighted-sum variant $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$ (\S\ref{sec:sum}, widths $(5, 5, 6)$, $T = (2, 1)$) runs in $2$ rounds with $8.50\text{ B}$ online and $104.5\text{ B}$ storage ($96\text{ B}$ dealer transfer)---$4.1\times$ less storage than SIGMA's ARS key and $2.1\times$ less than Zyskind et al.~\cite{zyskind2025high}; $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$ stays under $\Pi_{\mathsf{Trunc}}$ through $s = 30$ ($281.0$ vs.\ $304\text{ B}$), while $\Pi^{(3)}_{\mathsf{Trunc}}$ reaches $88.1\text{ B}$ at $s = 30$. Truncation of $x + \beta$ can also share the Round-1 opening of $\Pi_{\mathsf{Gate}}(x)$ through the public shift $c + \beta$ ($11.75\text{ B}$ online in two rounds).
 
 \begin{example}[Faithful floor of $x = -11$ by $s = 4$ bits over $\mathbb{Z}_{2^8}$]
 \label{ex:trunc}
 Take $\ell = 8$, shift $s = 4$, floor ($\delta_{\mathrm{rnd}} = 0$) and $C = 2$ chunks of $2$ bits for the low $4$ bits. The input $x = -11 \equiv 245 \pmod{2^8}$ satisfies $x \in [-2^6, 2^6)$, so $x' = x + 2^6 = 53 \in [0, 128)$.
 \begin{enumerate}[leftmargin=1.8em]
-    \item \textbf{Offline.} Let $r = 221 = 13 \cdot 16 + 13$, so $r_{\mathrm{hi}} = 13$, $r_{\mathrm{lo}} = 13 = (\underline{11}\,\underline{01})_2$ ($r_1 = 3, r_0 = 1$) and $r_{\mathrm{msb}} = \MSB_8(221) = 1$. The dealer shares $r, r_{\mathrm{hi}}, r_{\mathrm{msb}}$, the step tables $\mathrm{cdf}_0 = (1, 0, 0, 0)$ and $\mathrm{cdf}_1 = (1, 1, 1, 0)$, masks $m = (m_{\mathrm{lt}_0}, m_{\mathrm{lt}_1}, m_{\mathrm{eq}_1}) = (1, 0, 1)$, and the $3 \cdot 2^{2-1} - 2 = 4$ nonempty unsigned monomials $G = (m_{\mathrm{lt}_0}, m_{\mathrm{eq}_1}, m_{\mathrm{lt}_0} m_{\mathrm{eq}_1}, m_{\mathrm{lt}_1}) = (1, 1, 1, 0)$.
+    \item \textbf{Offline.} Let $r = 221 = 13 \cdot 16 + 13$, so $r_{\mathrm{hi}} = 13$, $r_{\mathrm{lo}} = 13 = (\underline{11}\,\underline{01})_2$ ($r_1 = 3, r_0 = 1$) and $r_{\mathrm{msb}} = \MSB_8(221) = 1$. The dealer shares $r, r_{\mathrm{hi}}, r_{\mathrm{msb}}$, the step tables $\mathrm{cdf}_0 = (1, 0, 0, 0)$ and $\mathrm{cdf}_1 = (1, 1, 1, 0)$, masks $m = (m_{\mathrm{lt}_0}, m_{\mathrm{lt}_1}, m_{\mathrm{eq}_1}) = (1, 0, 1)$, and the $3 \cdot 2^{2-1} - 2 = 4$ nonempty unsigned monomials $M = (m_{\mathrm{lt}_0}, m_{\mathrm{eq}_1}, m_{\mathrm{lt}_0} m_{\mathrm{eq}_1}, m_{\mathrm{lt}_1}) = (1, 1, 1, 0)$.
     \item \textbf{Round 1.} Opening $c = (x' + r) \bmod 2^8 = (53 + 221) \bmod 2^8 = 18$ wraps modulo $2^8$, giving $c_{\mathrm{hi}} = 1$, $c_{\mathrm{lo}} = 2 = (\underline{00}\,\underline{10})_2$ ($c_1 = 0, c_0 = 2$) and $\MSB_8(c) = 0$. By Lemma~\ref{lem:cdf_extract}, $\mathrm{lt}_0 = \mathrm{cdf}_0[2] = 0$, $\mathrm{lt}_1 = \mathrm{cdf}_1[0] = 1$, and (using the $c_i = 0$ branch) $\mathrm{eq}_1 = 1 \oplus \mathrm{cdf}_1[0] = 0$.
     \item \textbf{Round 2.} The parties open $e = y \oplus m = (0, 1, 0) \oplus (1, 0, 1) = (1, 1, 1)$, so $a = (1, 1, 1)$ and $b = (-1, -1, -1)$.
-    \item \textbf{Local.} Recurrence~\eqref{eq:coeff_rec} gives $\boldsymbol{\alpha}^{(0)} = (1, -1)$ and $\boldsymbol{\alpha}^{(1)} = (2, -1, -1, 1, -1)$, so $b_{\mathrm{lo}} = \alpha_\emptyset + (-1, -1, 1, -1) \cdot G = 2 + (-1 - 1 + 1 + 0) = 1$. Plugging into~\eqref{eq:ars_exact} with $2^{\ell-2-s} = 4$ and $2^{\ell-s} = 16$ yields
+    \item \textbf{Local.} Recurrence~\eqref{eq:coeff_rec} gives $\boldsymbol{\alpha}^{(0)} = (1, -1)$ and $\boldsymbol{\alpha}^{(1)} = (2, -1, -1, 1, -1)$, so $b_{\mathrm{lo}} = \alpha_\emptyset + (-1, -1, 1, -1) \cdot M = 2 + (-1 - 1 + 1 + 0) = 1$. Plugging into~\eqref{eq:ars_exact} with $2^{\ell-2-s} = 4$ and $2^{\ell-s} = 16$ yields
     \[
         \mathrm{out} \equiv (1 - 4) - 13 + 16(1 - 0)(1) - 1 = -1 \pmod{2^8},
     \]
@@ -750,8 +934,66 @@ In two-party FSS and 2PC comparison, Boyle et al.~\cite{boyle2019fss} and Attrap
 Applying $\Pi_{\mathsf{SymFuncPow2}}$ directly at every bit position requires storing all $2^g$ subset products within $g$-bit blocks and opening $n - g$ sums ($5.1\text{ KB}$ and $25.5\text{ B}$ online at $n = 48$, Appendix~\ref{app:baselines}).
 Instead, we combine our monotonic $\mathbb{Z}_{2^{L_{\max}}}$ step tables with weighted block grouping: contiguous blocks of chunks are compressed into single radix-weighted integer tests over $\mathbb{Z}_{2^{L_k}}$ evaluated via preshared threshold tables, cutting Round-2 tables from $\Theta(2^C)$ words to $O(M^2)$ while also shrinking online openings ($\ell + 14$ bits at $n = 48$) in the same $2$ rounds over $\Zring$.
 
-\paragraph{Step tables over $\mathbb{Z}_{2^{L_{\max}}}$.}
-Split $\bar{c}$ and $\bar{r}$ (the low $n - 1$ bits) into $C$ chunks of widths $(w_0, \dots, w_{C-1})$, LSB first, and group these $C$ chunks from MSB down to LSB into $M \ge 1$ contiguous blocks of sizes $T = (T_0, \dots, T_{M-1})$ ($\sum_{k=0}^{M-1} T_k = C$).
+\paragraph{Warm-up: one sum per chunk ($T_k = 1$).}
+Before grouping chunks into blocks, consider the simplest case of $C$ individual chunks. Chunk~$h$ triggers the borrow if and only if $\mathrm{lt}_h = 1$ and all $u = C - 1 - h$ more-significant chunks tie ($\mathrm{eq}_j = 1$ for $j > h$). Because every indicator lies in $\{0, 1\}$, that conjunction is simply a threshold test on a small integer sum:
+\[
+    W_h := \mathrm{lt}_h + \sum_{j = h + 1}^{C - 1} \mathrm{eq}_j \;\ge\; u + 1
+    \qquad (\text{equivalently, equals } u + 1).
+\]
+If $\Fdealer$ shares each step table $\mathrm{cdf}_h[v] = \ind{v < r_h}$ additively modulo a tiny power of two $2^{L_{\max}} > C$ (instead of over $\Ftwo$), then after Round~1 parties read $\share{\mathrm{lt}_h}$ and $\share{\mathrm{eq}_h}$ locally by subtraction, sum them modulo $2^{L_h}$ (with $2^{L_h} \ge u + 2$), open the masked sum $s_h = (W_h + \rho_h) \bmod 2^{L_h}$ in Round~2, and look up the threshold indicator directly in a preshared $2^{L_h}$-entry table. That already drops Round-2 storage from $\Theta(2^C)$ words to $O(C^2)$ words. Grouping adjacent chunks near the MSB into blocks of size $T_k \ge 2$ with radix weights (Figure~\ref{fig:sum_blocks}) compresses several chunk tests into a single opening and table, improving concrete constants further.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+    font=\footnotesize,
+    bitbox/.style={draw=black!45, minimum height=0.78cm, align=center, inner sep=2pt},
+    blkbox/.style={draw=figblue!65, fill=figblue!5, rounded corners=2pt, align=center, inner sep=5pt}
+]
+  % Bit layout bar (MSB left -> LSB right)
+  \node[bitbox, fill=figamber!12, draw=figamber!70, minimum width=1.65cm] (msb) at (-5.85, 2.45)
+    {\textbf{bit $n{-}1$}\\$p = \MSB_n(c)$};
+  \node[bitbox, fill=figblue!10, minimum width=3.60cm] (c2) at (-3.225, 2.45)
+    {\textbf{Chunk 2 (MSB)}\\$\mathrm{lt}_2,\; \mathrm{eq}_2$};
+  \node[bitbox, fill=figblue!10, minimum width=3.60cm] (c1) at ( 0.375, 2.45)
+    {\textbf{Chunk 1}\\$\mathrm{lt}_1,\; \mathrm{eq}_1$};
+  \node[bitbox, fill=accentgreen!10, minimum width=3.60cm] (c0) at ( 3.975, 2.45)
+    {\textbf{Chunk 0 (LSB)}\\$\mathrm{lt}_0$};
+
+  % Block braces / callouts
+  \draw[figblue, thick] (-4.98, 1.98) -- (-4.98, 1.82) -- (2.13, 1.82) -- (2.13, 1.98);
+  \draw[figblue, thick] (-2.20, 1.82) -- (-2.20, 1.56);
+
+  \draw[accentgreen!80!black, thick] (2.22, 1.98) -- (2.22, 1.82) -- (5.73, 1.82) -- (5.73, 1.98);
+  \draw[accentgreen!80!black, thick] (3.975, 1.82) -- (3.975, 1.56);
+
+  % Block descriptions
+  \node[blkbox, text width=6.4cm] (b0) at (-2.20, 0.55) {%
+    \textbf{Block $k = 0$:} size $T_0 = 2$ (chunks $\{1, 2\}$, $u_0 = 0$ higher)\\[2pt]
+    $W_0 = 2\,\mathrm{lt}_2 + \mathrm{eq}_2 + \mathrm{lt}_1 \in [0, 4)$, \quad $\theta_0 = 2$\\[2pt]
+    {\scriptsize $W_0 \ge 2 \iff \mathrm{lt}_2 = 1 \;\text{ or }\; (\mathrm{eq}_2 = 1 \wedge \mathrm{lt}_1 = 1)$}%
+  };
+
+  \node[blkbox, draw=accentgreen!70!black, fill=accentgreen!6, text width=5.6cm] (b1) at (4.15, 0.55) {%
+    \textbf{Block $k = 1$:} size $T_1 = 1$ (chunk $\{0\}$, $u_1 = 2$ higher)\\[2pt]
+    $W_1 = \underbrace{\mathrm{eq}_2 + \mathrm{eq}_1}_{\text{higher ties}} + \mathrm{lt}_0 \in [0, 4)$, \quad $\theta_1 = 3$\\[1pt]
+    {\scriptsize $W_1 \ge 3 \iff \mathrm{eq}_2 = \mathrm{eq}_1 = \mathrm{lt}_0 = 1$}%
+  };
+
+  % Bottom combination bar
+  \node[draw=boxframe, fill=boxbg, rounded corners=2pt, align=center, inner xsep=10pt, inner ysep=5pt] (comb) at (0.85, -1.25) {%
+    \textbf{Round 2:} open $s_k = (W_k + \rho_k) \bmod 2^{L_k}$ in parallel $\;\longrightarrow\;$
+    sum folded tables $\sum_{k=0}^{M-1} \share{\tilde{\tau}_k[s_k]} = (1 - 2q)\share{B}$%
+  };
+
+  \draw[->, >=Stealth, black!50] (b0.south) -- ++(0, -0.22) -| ([xshift=-2.3cm]comb.north);
+  \draw[->, >=Stealth, black!50] (b1.south) -- ++(0, -0.22) -| ([xshift= 2.3cm]comb.north);
+\end{tikzpicture}
+\caption{Chunk slicing and MSB-first weighted block grouping in $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, illustrated on $C = 3$ chunks grouped as $T = (2, 1)$ (Example~\ref{ex:sum}). Because the events $\{W_k \ge \theta_k\}$ are mutually exclusive across blocks, summing their $(1 - 2q)$-folded threshold-table lookups yields $(1 - 2q)B$ directly over $\Zring$.}
+\label{fig:sum_blocks}
+\end{figure}
+
+\paragraph{Step tables over $\mathbb{Z}_{2^{L_{\max}}}$ and weighted block sums.}
+In general, split $\bar{c}$ and $\bar{r}$ (the low $n - 1$ bits) into $C$ chunks of widths $(w_0, \dots, w_{C-1})$, LSB first, and group these $C$ chunks from MSB down to LSB into $M \ge 1$ contiguous blocks of sizes $T = (T_0, \dots, T_{M-1})$ ($\sum_{k=0}^{M-1} T_k = C$).
 Block $k \in [M]$ has $u_k := \sum_{j=0}^{k-1} T_j$ chunks strictly above it and spans chunk indices $\{a_k, \dots, b_k\}$, where $b_k := C - 1 - u_k$ and $a_k := b_k - T_k + 1$; set
 \begin{equation}
 \label{eq:sum_Lk}
@@ -769,7 +1011,6 @@ Because $\mathrm{cdf}_h$ steps down from $1$ to $0$ at $v = r_h$, the identities
 \end{equation}
 hold \emph{over $\mathbb{Z}$}, and hence modulo $2^{L_{\max}}$, giving $\share{\mathrm{lt}_h}_{2^{L_{\max}}}$ and $\share{\mathrm{eq}_h}_{2^{L_{\max}}}$ in two local reads.
 
-\paragraph{Weighted block sums and folded threshold tables.}
 For each block $k \in [M]$, define the radix-weighted integer sum
 \begin{equation}
 \label{eq:sum_Wk}
@@ -778,6 +1019,8 @@ For each block $k \in [M]$, define the radix-weighted integer sum
 \end{equation}
 Since $\mathrm{lt}_h + \mathrm{eq}_h \le 1$ on every chunk, the block-local part $\sum_{m=0}^{T_k-1} 2^m \mathrm{lt}_{a_k+m} + \sum_{m=1}^{T_k-1} 2^{m-1}\mathrm{eq}_{a_k+m}$ lies in $[0, 2^{T_k})$ and is $\ge 2^{T_k - 1}$ iff some chunk in $\{a_k, \dots, b_k\}$ has $\mathrm{lt}_h = 1$ while all higher chunks inside block $k$ tie ($\mathrm{eq}_j = 1$); weighting the $u_k$ external equality bits above block $k$ by $2^{T_k - 1}$ ensures that $W_k \ge \theta_k$ iff all chunks above block $k$ tie and block $k$ produces a borrow, so $B = \sum_{k=0}^{M-1} \ind{W_k \ge \theta_k}$ (reducing Attrapadung et al.~\cite[Prot.~6]{attrapadung2022unit} to $2$-read monotonic step tables).
 Reducing~\eqref{eq:sum_step_reads} modulo $2^{L_k}$ is local, giving $\share{W_k}_{2^{L_k}}$.
+
+\paragraph{Folded threshold tables.}
 To fold $q = \MSB_n(r)$ directly into Round~2 over $\Zring$ without an extra round, $\Fdealer$ samples $\rho_k \leftarrow \mathbb{Z}_{2^{L_k}}$ independently for each $k \in [M]$ and shares $\share{\rho_k}_{2^{L_k}}$ along with the $(1 - 2q)$-folded cyclic threshold tables ($d_k := 2^{L_k} - \theta_k$)
 \begin{equation}
 \label{eq:sum_delta}
@@ -787,36 +1030,65 @@ omitting $z = 0$ because $\sum_{z=0}^{2^{L_k}-1} \tilde{\tau}_k[z] = d_k (1 - 2q
 \[
     \share{\tilde{\tau}_k[0]} = d_k\bigl((1)_{P_0} - 2\share{q}\bigr) - \sum_{z=1}^{2^{L_k}-1} \share{\tilde{\tau}_k[z]} \pmod{2^\ell}.
 \]
-(For singleton blocks $T_k = 1$,~\eqref{eq:sum_Wk} reduces to $\mathrm{lt}_{b_k} + \sum_{j > b_k} \mathrm{eq}_j$ with $\theta_k = u_k + 1$ and $d_k = 2^{L_k} - u_k - 1$, and for $k = 0$ with $T_0 = 1$, $L_0 = 1$ stores just one word $\tilde{\tau}_0[1]$; using blocks of size $T_k = 2$ near the MSB saves both online bits and table words.)
-Opening $s_k = (W_k + \rho_k) \bmod 2^{L_k}$ in Round~2 and indexing directly at $s_k$ gives $\sum_k \tilde{\tau}_k[s_k] = (1 - 2q)B$, landing $\ind{x < 0} = p + (1 - 2p)(q + (1 - 2q)B)$ directly over $\Zring$.
+Opening $s_k = (W_k + \rho_k) \bmod 2^{L_k}$ in Round~2 and indexing directly at $s_k$ gives $\sum_k \tilde{\tau}_k[s_k] = (1 - 2q)B$, landing $\ind{x < 0} = p + (1 - 2p)(q + (1 - 2q)B)$ directly over $\Zring$ (Protocol~\ref{prot:sum_cmp}). At $n = 48$ ($C = 7$, widths $(6^2, 7^5)$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$), storage is $16 + 288 + 1.75 + 248 = 553.8\text{ B}$ per party ($544\text{ B}$ dealer transfer to $P_0$; $560.0\text{ B}$ if $\rho$ is word-aligned, or $521.9\text{ B}$ and $9.88\text{ B}$ online if each $\mathrm{cdf}_h$ uses only its needed bitwidth).
 
-\protocolbox{$\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$: 2-Round Comparison via Weighted Chunk Sums over $\Zring$}{prot:sum_cmp}{
-\textbf{Parameters:} $n \in [2, \ell]$, chunk widths $(w_0, \dots, w_{C-1})$ of $n - 1$ bits, MSB-first block sizes $T = (T_0, \dots, T_{M-1})$, $\theta_k := 2^{T_k - 1}(u_k + 1)$, $L_k := T_k - 1 + \lceil \log_2(u_k + 2) \rceil$, $d_k := 2^{L_k} - \theta_k$.
-
-\textbf{Offline ($\Fdealer$):} Sample $r \leftarrow \Zring$ and let $q = \MSB_n(r)$ and $r_0, \dots, r_{C-1}$ be the chunks of $r \bmod 2^{n-1}$. Form $\mathrm{cdf}_h[v] = \ind{v < r_h} \in \mathbb{Z}_{2^{L_{\max}}}$; sample $\rho_k \leftarrow \mathbb{Z}_{2^{L_k}}$ independently and form $\tilde{\tau}_k[z] = (1 - 2q)\ind{(z - \rho_k) \bmod 2^{L_k} \ge \theta_k} \in \Zring$ for $z \in \{1, \dots, 2^{L_k} - 1\}$. Share $\share{r}$, $\share{q}$, $\share{\mathrm{cdf}_h}_{2^{L_{\max}}}$, $\share{\rho_k}_{2^{L_k}}$, and $\share{\tilde{\tau}_k[z]}$.
-
-\textbf{Round 1 ($\ell$ bits):} Open $c = (x + r) \bmod 2^\ell$; let $p = \MSB_n(c)$ and $c_0, \dots, c_{C-1}$ be the chunks of $c \bmod 2^{n-1}$. Compute $\share{\mathrm{lt}_h}_{2^{L_{\max}}}, \share{\mathrm{eq}_h}_{2^{L_{\max}}}$ by~\eqref{eq:sum_step_reads}, reduce locally to $\share{W_k}_{2^{L_k}}$ by~\eqref{eq:sum_Wk}, and set $\share{s_k}_{2^{L_k}} = \share{W_k}_{2^{L_k}} + \share{\rho_k}_{2^{L_k}} \pmod{2^{L_k}}$ for $k \in [M]$.
-
-\textbf{Round 2 ($\sum_{k=0}^{M-1} L_k$ bits):} Open $(s_0, \dots, s_{M-1})$ in parallel; reconstruct $\share{\tilde{\tau}_k[0]} = d_k\bigl((1)_{P_0} - 2\share{q}\bigr) - \sum_{z \ge 1} \share{\tilde{\tau}_k[z]}$ when $s_k = 0$, and output
+\protocolbox{$\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$: Two-Round Comparison via Weighted Chunk Sums over $\Zring$}{prot:sum_cmp}{
+{\centering $\share{\ind{x < 0}} \leftarrow \Pi^{\mathsf{sum}}_{\mathsf{Cmp}}(\share{x})$\par\vspace{4pt}}%
+\noindent\textbf{Parameters:} Bitwidth $n \in [2, \ell]$ (signed $x \in [-2^{n-1}, 2^{n-1})$), chunk widths $(w_0, \dots, w_{C-1})$ of $n - 1$ bits (LSB first), MSB-first block sizes $T = (T_0, \dots, T_{M-1})$ ($\sum_k T_k = C$). Block $k \in [M]$ has $u_k := \sum_{j < k} T_j$ higher chunks, spans $\{a_k, \dots, b_k\}$ ($b_k = C - 1 - u_k$, $a_k = b_k - T_k + 1$), and uses
 \[
-    \share{\ind{x < 0}} = (p)_{P_0} + (1 - 2p)\Big(\share{q} + \sum_{k=0}^{M-1} \share{\tilde{\tau}_k[s_k]}\Big) \pmod{2^\ell}.
+  \theta_k := 2^{T_k - 1}(u_k + 1), \quad
+  L_k := T_k - 1 + \lceil \log_2(u_k + 2) \rceil, \quad
+  L_{\max} := \max_{k \in [M]} L_k, \quad
+  d_k := 2^{L_k} - \theta_k.
 \]
 
-\textbf{Cost ($n = 48$, $C = 7$, widths $(6^2, 7^5)$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$):} $2$ rounds; $8 + 14/8 = \mathbf{9.75\text{ B}}$ to each peer ($7.75\text{ B}$ with $c$ packed); $16 + 288 + 1.75 + 248 = \mathbf{553.8\text{ B}}$ storage per party ($544\text{ B}$ dealer transfer to $P_0$; $560.0\text{ B}$ if $\rho$ is word-aligned; $521.9\text{ B}$ and $9.88\text{ B}$ online if each $\mathrm{cdf}_h$ uses only its needed bitwidth).
-}
+\protstage{Preprocessing ($\Fdealer$)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=1.5pt, topsep=2pt]
+  \item Sample $r \leftarrow \Zring$; set $q := \MSB_n(r)$ and split $r \bmod 2^{n-1}$ into chunks $(r_0, \dots, r_{C-1})$.
+  \item For each chunk $h \in [C]$, form the step table $\mathrm{cdf}_h[v] := \ind{v < r_h} \in \{0, 1\} \subset \mathbb{Z}_{2^{L_{\max}}}$.
+  \item For each block $k \in [M]$, sample $\rho_k \leftarrow \mathbb{Z}_{2^{L_k}}$ independently and form the $(1 - 2q)$-folded threshold table for $z \in \{1, \dots, 2^{L_k} - 1\}$ (omitting $z = 0$):
+  \[
+    \tilde{\tau}_k[z] := (1 - 2q)\,\ind{(z - \rho_k) \bmod 2^{L_k} \ge \theta_k} \in \Zring.
+  \]
+  \item Share $\share{r}$, $\share{q}$, $\{\share{\mathrm{cdf}_h}_{2^{L_{\max}}}\}$, $\{\share{\rho_k}_{2^{L_k}}\}$, and $\{\share{\tilde{\tau}_k[z]}\}_{z \ge 1}$ independently among $P_0, \dots, P_{N-1}$.
+\end{enumerate}
 
-\begin{theorem}[Weighted-sum comparison]
-\label{thm:sum_cmp}
-For every $N \ge 2$, $2 \le n \le \ell$, chunk partition of $n - 1$ bits, and block partition $T = (T_0, \dots, T_{M-1})$ of those $C$ chunks, Protocol~\ref{prot:sum_cmp} computes additive shares of $\ind{x < 0}$ over $\Zring$ with perfect UC security in the $\Fdealer$-hybrid model against any static semi-honest adversary corrupting up to $N - 1$ parties.
-\end{theorem}
-\begin{proof}
-Since $\mathrm{cdf}_h$ is monotonically non-increasing,~\eqref{eq:sum_step_reads} holds over $\mathbb{Z}$ and thus modulo $2^{L_{\max}}$ and $2^{L_k}$. Fix block $k \in [M]$ with $u_k$ higher chunks and write $Y_k := \sum_{m=0}^{T_k - 1} 2^m \mathrm{lt}_{a_k + m} + \sum_{m=1}^{T_k - 1} 2^{m - 1} \mathrm{eq}_{a_k + m}$. Because $\mathrm{lt}_h + \mathrm{eq}_h \le 1$, each $m \ge 1$ term contributes $2^m$, $2^{m-1}$, or $0$, so top-down induction gives $0 \le Y_k < 2^{T_k}$ and $Y_k \ge 2^{T_k - 1}$ iff some $h \in \{a_k, \dots, b_k\}$ has $\mathrm{lt}_h = 1$ and $\mathrm{eq}_j = 1$ for all $j \in \{h+1, \dots, b_k\}$. If any higher chunk $j > b_k$ has $\mathrm{eq}_j = 0$, then $W_k \le 2^{T_k - 1}(u_k - 1) + (2^{T_k} - 1) = \theta_k - 1 < \theta_k$; if all higher chunks tie, $W_k = 2^{T_k - 1} u_k + Y_k \in [2^{T_k - 1} u_k, 2^{L_k})$, so $W_k \ge \theta_k$ iff $Y_k \ge 2^{T_k - 1}$. Because $0 \le W_k < 2^{L_k}$, $(s_k - \rho_k) \bmod 2^{L_k} = W_k$, so $\tilde{\tau}_k[s_k] = (1 - 2q)\ind{W_k \ge \theta_k}$ and $\sum_{z=0}^{2^{L_k}-1} \tilde{\tau}_k[z] = d_k(1 - 2q)$ recovers $\tilde{\tau}_k[0]$. Summing over $k \in [M]$ yields $(1 - 2q)B$, and Lemma~\ref{lem:sign_borrow} with~\eqref{eq:xor_affine} gives $\ind{x < 0}$.
-For Lemma~\ref{lem:masked_open}: $c$ is masked by uniform $r \in \Zring$, and each $s_k$ is masked by an independent uniform $\rho_k \in \mathbb{Z}_{2^{L_k}}$ appearing in no output share, so $(c, s_0, \dots, s_{M-1})$ is uniform and independent of $x$. The output pad is $\tilde{\tau}_0[\max(1, s_0)]$ (chosen from public $s_0$): it appears in no opening and enters the output with coefficient $(1 - 2p) \in \{\pm 1\}$ when $s_0 \ge 1$ and $-(1 - 2p) \in \{\pm 1\}$ when $s_0 = 0$, always a unit in $\Zring^\times$.
-\end{proof}
+\protstage{Round 1 (Open Masked Input and Form Masked Block Sums)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=1.5pt, topsep=2pt]
+  \item Parties open $c = (\share{x} + \share{r}) \bmod 2^\ell$ ($\ell$ bits/peer); set $p := \MSB_n(c)$ and split $c \bmod 2^{n-1}$ into chunks $(c_0, \dots, c_{C-1})$.
+  \item Locally read $\share{\mathrm{lt}_h}_{2^{L_{\max}}} = \share{\mathrm{cdf}_h[c_h]}_{2^{L_{\max}}}$ and
+  \[
+    \share{\mathrm{eq}_h}_{2^{L_{\max}}} = \begin{cases}
+      \share{\mathrm{cdf}_h[c_h - 1]}_{2^{L_{\max}}} - \share{\mathrm{cdf}_h[c_h]}_{2^{L_{\max}}} & \text{if } c_h > 0, \\
+      (1)_{P_0} - \share{\mathrm{cdf}_h[0]}_{2^{L_{\max}}} & \text{if } c_h = 0.
+    \end{cases}
+  \]
+  \item For each block $k \in [M]$, locally form the weighted sum modulo $2^{L_k}$ and mask it as $\share{s_k}_{2^{L_k}} = \share{W_k}_{2^{L_k}} + \share{\rho_k}_{2^{L_k}} \pmod{2^{L_k}}$:
+  \[
+    \share{W_k}_{2^{L_k}} = 2^{T_k - 1}\!\sum_{j = b_k + 1}^{C - 1} \share{\mathrm{eq}_j}
+      + \sum_{m = 0}^{T_k - 1} 2^m \share{\mathrm{lt}_{a_k + m}}
+      + \sum_{m = 1}^{T_k - 1} 2^{m - 1} \share{\mathrm{eq}_{a_k + m}} \pmod{2^{L_k}}.
+  \]
+\end{enumerate}
+
+\protstage{Round 2 (Open Masked Sums and Read Threshold Tables)}
+\begin{enumerate}[leftmargin=1.8em, itemsep=1.5pt, topsep=2pt]
+  \item Parties open $(s_0, \dots, s_{M-1})$ in parallel ($\sum_{k=0}^{M-1} L_k$ bits/peer).
+  \item For any block $k$ with $s_k = 0$, recover the omitted entry locally:
+  \[
+    \share{\tilde{\tau}_k[0]} = d_k\bigl((1)_{P_0} - 2\share{q}\bigr) - \sum_{z = 1}^{2^{L_k} - 1} \share{\tilde{\tau}_k[z]} \pmod{2^\ell}.
+  \]
+  \item Each party locally outputs
+  \[
+    \share{\ind{x < 0}} = (p)_{P_0} + (1 - 2p)\!\left(\share{q} + \sum_{k=0}^{M-1} \share{\tilde{\tau}_k[s_k]}\right) \pmod{2^\ell}.
+  \]
+\end{enumerate}
+\protcost{\textbf{Cost ($n = 48$, $C = 7$, widths $(6^2, 7^5)$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$):} $2$ rounds; $8 + 14/8 = \mathbf{9.75\text{ B}}$/peer online ($7.75\text{ B}$ with $c$ packed); $\mathbf{553.8\text{ B}}$ storage/party ($544\text{ B}$ dealer transfer to $P_0$).}
+}
 
 \begin{example}[Weighted-sum comparison on $x = 54$ at $n = 7$ with $T = (2, 1)$]
 \label{ex:sum}
-Split the low $6$ bits into $C = 3$ chunks of width $(2, 2, 2)$ (LSB first: $h = 0, 1, 2$) and group them MSB-first into $M = 2$ blocks $T = (2, 1)$: block~$0$ covers $\{1, 2\}$ ($u_0 = 0$, $\theta_0 = 2$, $L_0 = 2$, $d_0 = 2$) and block~$1$ covers $\{0\}$ ($u_1 = 2$, $\theta_1 = 3$, $L_1 = 2$, $d_1 = 1$), so $L_{\max} = 2$ (step tables and block sums modulo $4$).
+Split the low $6$ bits into $C = 3$ chunks of width $(2, 2, 2)$ (LSB first: $h = 0, 1, 2$) and group them MSB-first into $M = 2$ blocks $T = (2, 1)$ (Figure~\ref{fig:sum_blocks}): block~$0$ covers $\{1, 2\}$ ($u_0 = 0$, $\theta_0 = 2$, $L_0 = 2$, $d_0 = 2$) and block~$1$ covers $\{0\}$ ($u_1 = 2$, $\theta_1 = 3$, $L_1 = 2$, $d_1 = 1$), so $L_{\max} = 2$ (step tables and block sums modulo $4$).
 \begin{enumerate}[leftmargin=1.8em]
     \item \textbf{Offline.} Let $r \bmod 2^7 = 107 = (1\,\underline{10}\,\underline{10}\,\underline{11})_2$, so $q = 1$ ($1 - 2q = -1$) and $(r_2, r_1, r_0) = (2, 2, 3)$. The dealer shares $\mathrm{cdf}_0 = (1, 1, 1, 0)$ and $\mathrm{cdf}_1 = \mathrm{cdf}_2 = (1, 1, 0, 0)$ modulo~$4$; masks $(\rho_0, \rho_1) = (2, 1) \in \mathbb{Z}_4^2$; and the $z \in \{1, 2, 3\}$ entries of~\eqref{eq:sum_delta}:
     $\tilde{\tau}_0[1..3] = (-1, 0, 0)$ (omitting $\tilde{\tau}_0[0] = -1$) and $\tilde{\tau}_1[1..3] = (0, 0, 0)$ (omitting $\tilde{\tau}_1[0] = -1$).
@@ -830,6 +1102,15 @@ Split the low $6$ bits into $C = 3$ chunks of width $(2, 2, 2)$ (LSB first: $h =
     \item \textbf{Local.} Since $s_0 = 0$, the parties recover the omitted entry locally as $\tilde{\tau}_0[0] = d_0(1 - 2q) - \sum_{z=1}^3 \tilde{\tau}_0[z] = 2(-1) - (-1 + 0 + 0) = -1$; for $s_1 = 3$ they read $\tilde{\tau}_1[3] = 0$. Summing gives $\tilde{\tau}_0[0] + \tilde{\tau}_1[3] = -1 = (1 - 2q)B$, and the output is $p + (1 - 2p)\big(q + \tilde{\tau}_0[0] + \tilde{\tau}_1[3]\big) = 0 + 1 \cdot (1 - 1) = 0 = \ind{54 < 0}$.
 \end{enumerate}
 \end{example}
+
+\begin{theorem}[Weighted-sum comparison]
+\label{thm:sum_cmp}
+For every $N \ge 2$, $2 \le n \le \ell$, chunk partition of $n - 1$ bits, and block partition $T = (T_0, \dots, T_{M-1})$ of those $C$ chunks, Protocol~\ref{prot:sum_cmp} computes additive shares of $\ind{x < 0}$ over $\Zring$ with perfect UC security in the $\Fdealer$-hybrid model against any static semi-honest adversary corrupting up to $N - 1$ parties.
+\end{theorem}
+\begin{proof}
+Since $\mathrm{cdf}_h$ is monotonically non-increasing,~\eqref{eq:sum_step_reads} holds over $\mathbb{Z}$ and thus modulo $2^{L_{\max}}$ and $2^{L_k}$. Fix block $k \in [M]$ with $u_k$ higher chunks and write $Y_k := \sum_{m=0}^{T_k - 1} 2^m \mathrm{lt}_{a_k + m} + \sum_{m=1}^{T_k - 1} 2^{m - 1} \mathrm{eq}_{a_k + m}$. Because $\mathrm{lt}_h + \mathrm{eq}_h \le 1$, each $m \ge 1$ term contributes $2^m$, $2^{m-1}$, or $0$, so top-down induction gives $0 \le Y_k < 2^{T_k}$ and $Y_k \ge 2^{T_k - 1}$ iff some $h \in \{a_k, \dots, b_k\}$ has $\mathrm{lt}_h = 1$ and $\mathrm{eq}_j = 1$ for all $j \in \{h+1, \dots, b_k\}$. If any higher chunk $j > b_k$ has $\mathrm{eq}_j = 0$, then $W_k \le 2^{T_k - 1}(u_k - 1) + (2^{T_k} - 1) = \theta_k - 1 < \theta_k$; if all higher chunks tie, $W_k = 2^{T_k - 1} u_k + Y_k \in [2^{T_k - 1} u_k, 2^{L_k})$, so $W_k \ge \theta_k$ iff $Y_k \ge 2^{T_k - 1}$. Because $0 \le W_k < 2^{L_k}$, $(s_k - \rho_k) \bmod 2^{L_k} = W_k$, so $\tilde{\tau}_k[s_k] = (1 - 2q)\ind{W_k \ge \theta_k}$ and $\sum_{z=0}^{2^{L_k}-1} \tilde{\tau}_k[z] = d_k(1 - 2q)$ recovers $\tilde{\tau}_k[0]$. Summing over $k \in [M]$ yields $(1 - 2q)B$, and Lemma~\ref{lem:sign_borrow} with~\eqref{eq:xor_affine} gives $\ind{x < 0}$.
+For Lemma~\ref{lem:masked_open}: $c$ is masked by uniform $r \in \Zring$, and each $s_k$ is masked by an independent uniform $\rho_k \in \mathbb{Z}_{2^{L_k}}$ appearing in no output share, so $(c, s_0, \dots, s_{M-1})$ is uniform and independent of $x$. The output pad is $\tilde{\tau}_0[\max(1, s_0)]$ (chosen from public $s_0$): it appears in no opening and enters the output with coefficient $(1 - 2p) \in \{\pm 1\}$ when $s_0 \ge 1$ and $-(1 - 2p) \in \{\pm 1\}$ when $s_0 = 0$, always a unit in $\Zring^\times$.
+\end{proof}
 
 \paragraph{Companion primitives under weighted chunk sums.}
 The same mechanism applies directly to all four extensions of~\S\ref{sec:extensions} (Table~\ref{tab:roadmap} and Appendix~\ref{app:layouts}):
