@@ -41,8 +41,8 @@
     "models": {
       "bert_small": "4L, d=256, H=4, L=64"
     },
-    "loadavg_start": 3.92236328125,
-    "wall_s": 53587.97356276307
+    "loadavg_start": 3.18896484375,
+    "wall_s": 49818.42303836899
   },
   "prix": {
     "spline": {
@@ -62,61 +62,61 @@
             "lora_rank": 4,
             "init_sha": "98b5933860b0bc77",
             "trainable_params": 74756,
-            "time_s": 220.3673742141109,
+            "time_s": 222.24228039500304,
             "online_time_s": null,
-            "tokens_per_min_m1": 278.8071520074671,
-            "peak_tokens_per_min": 384.55873708909354,
+            "tokens_per_min_m1": 276.4550466760844,
+            "peak_tokens_per_min": 378.2965549492467,
             "peak_microbatches": 4,
-            "pipeline_speedup": 1.3793001159410507,
-            "examples_per_min": 6.008730267017087,
+            "pipeline_speedup": 1.368383610636298,
+            "examples_per_min": 5.910883671081979,
             "rounds": 964,
             "online_bytes_1p": 1803024648.0,
-            "key_bytes_1p_l128": 65723299108.0,
+            "key_bytes_1p_l128": 65622645332.0,
             "pipeline_grid": {
               "M=1": {
                 "microbatches": 1,
-                "time_s": 220.3673742141109,
+                "time_s": 222.24228039500304,
                 "online_time_s": null,
-                "tokens_per_min": 278.8071520074671,
-                "examples_per_min": 4.356361750116673,
+                "tokens_per_min": 276.4550466760844,
+                "examples_per_min": 4.319610104313819,
                 "rounds": 964,
                 "online_bytes_1p": 1803024648.0,
-                "key_bytes_1p_l128": 65723299108.0,
+                "key_bytes_1p_l128": 65622645332.0,
                 "pipeline_speedup": 1.0
               },
               "M=2": {
                 "microbatches": 2,
-                "time_s": 166.2030527999159,
+                "time_s": 168.3234063560376,
                 "online_time_s": null,
-                "tokens_per_min": 369.6683001001477,
-                "examples_per_min": 5.776067189064808,
+                "tokens_per_min": 365.01162452738237,
+                "examples_per_min": 5.7033066332403495,
                 "rounds": 1729,
                 "online_bytes_1p": 1803024696.0,
-                "key_bytes_1p_l128": 65723895732.0,
-                "pipeline_speedup": 1.3258924580609293
+                "key_bytes_1p_l128": 65623241972.0,
+                "pipeline_speedup": 1.3203290332950859
               },
               "M=4": {
                 "microbatches": 4,
-                "time_s": 159.7675311320927,
+                "time_s": 162.4122641250142,
                 "online_time_s": null,
-                "tokens_per_min": 384.55873708909354,
-                "examples_per_min": 6.008730267017087,
+                "tokens_per_min": 378.2965549492467,
+                "examples_per_min": 5.910883671081979,
                 "rounds": 3257,
                 "online_bytes_1p": 1803024776.0,
-                "key_bytes_1p_l128": 65725090380.0,
-                "pipeline_speedup": 1.3793001159410507
+                "key_bytes_1p_l128": 65624438196.0,
+                "pipeline_speedup": 1.368383610636298
               }
             },
             "_env": {
               "git": {
-                "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-                "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+                "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+                "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
                 "dirty": true,
                 "diff_sha256": null,
                 "untracked_py": []
               },
-              "cfg_hash": "91aff0795e3de2c9",
-              "cfg_hash_noprg": "8739e6422d3629e7",
+              "cfg_hash": "8e943f6771afcaa3",
+              "cfg_hash_noprg": "fdc72dfe8dfc2bfd",
               "prg": {
                 "source": "prix.security_profile",
                 "verified": true,
@@ -143,12 +143,14 @@
                   "seed_bits": 128,
                   "world_size": 2,
                   "aes": {
-                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                     "arch": "x86_64",
                     "vaes": false,
+                    "matmul_isa": 1,
                     "openmp": true,
                     "pthreads": false,
-                    "threads": 32
+                    "threads": 32,
+                    "matmul_ffi": true
                   },
                   "metal": {},
                   "runtime": {
@@ -260,12 +262,14 @@
                 "seed_bits": 128,
                 "world_size": 2,
                 "aes": {
-                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                   "arch": "x86_64",
                   "vaes": false,
+                  "matmul_isa": 1,
                   "openmp": true,
                   "pthreads": false,
-                  "threads": 32
+                  "threads": 32,
+                  "matmul_ffi": true
                 },
                 "metal": {},
                 "runtime": {
@@ -431,9 +435,9 @@
               "cpu": "AMD EPYC 7B13",
               "nproc": 64,
               "loadavg": [
-                3.92236328125,
-                2.2890625,
-                1.39794921875
+                3.18896484375,
+                3.4208984375,
+                4.1455078125
               ],
               "affinity": [
                 0,
@@ -478,7 +482,7 @@
               },
               "python": "3.13.18",
               "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-              "timestamp": "2026-12-04T13:03:11+00:00",
+              "timestamp": "2026-12-08T22:47:11+00:00",
               "jax": "0.12.0",
               "backend": "cpu",
               "prix_version": "0.4.0",
@@ -716,7 +720,7 @@
                   "fss_prg": "aes128",
                   "fss_prg_rounds": 12,
                   "protocol": "fss",
-                  "cmp": "step_2r",
+                  "cmp": "step_auto",
                   "cmp_bits": 48,
                   "cmp_chunk_bits": 0,
                   "gate_input_bits": null,
@@ -757,7 +761,7 @@
             "test_acc": 0.9296875,
             "steps": 64,
             "order_sha": "88c6e6c820a0559c",
-            "train_wall_s": 4487.7477127381135
+            "train_wall_s": 4575.357606294041
           },
           "full": {
             "label": "4L, d=256, H=4, L=64",
@@ -772,61 +776,61 @@
             "lora_rank": null,
             "init_sha": "98b5933860b0bc77",
             "trainable_params": 3160068,
-            "time_s": 201.63859660807066,
+            "time_s": 200.14428520394722,
             "online_time_s": null,
-            "tokens_per_min_m1": 304.703568828255,
-            "peak_tokens_per_min": 405.1408807359975,
+            "tokens_per_min_m1": 306.978537695406,
+            "peak_tokens_per_min": 409.2770834343222,
             "peak_microbatches": 4,
-            "pipeline_speedup": 1.329623024416736,
-            "examples_per_min": 6.330326261499961,
+            "pipeline_speedup": 1.333243315662739,
+            "examples_per_min": 6.3949544286612845,
             "rounds": 791,
             "online_bytes_1p": 1693006088.0,
-            "key_bytes_1p_l128": 56718972196.0,
+            "key_bytes_1p_l128": 56982059604.0,
             "pipeline_grid": {
               "M=1": {
                 "microbatches": 1,
-                "time_s": 201.63859660807066,
+                "time_s": 200.14428520394722,
                 "online_time_s": null,
-                "tokens_per_min": 304.703568828255,
-                "examples_per_min": 4.760993262941485,
+                "tokens_per_min": 306.978537695406,
+                "examples_per_min": 4.796539651490718,
                 "rounds": 791,
                 "online_bytes_1p": 1693006088.0,
-                "key_bytes_1p_l128": 56718972196.0,
+                "key_bytes_1p_l128": 56982059604.0,
                 "pipeline_speedup": 1.0
               },
               "M=2": {
                 "microbatches": 2,
-                "time_s": 155.54188651987351,
+                "time_s": 154.807948379952,
                 "online_time_s": null,
-                "tokens_per_min": 395.006138697886,
-                "examples_per_min": 6.171970917154469,
+                "tokens_per_min": 396.878846615841,
+                "examples_per_min": 6.201231978372515,
                 "rounds": 1359,
                 "online_bytes_1p": 1693038904.0,
-                "key_bytes_1p_l128": 56744177588.0,
-                "pipeline_speedup": 1.2963620354592227
+                "key_bytes_1p_l128": 57007265012.0,
+                "pipeline_speedup": 1.2928553559325278
               },
               "M=4": {
                 "microbatches": 4,
-                "time_s": 151.6509513638448,
+                "time_s": 150.1183488810202,
                 "online_time_s": null,
-                "tokens_per_min": 405.1408807359975,
-                "examples_per_min": 6.330326261499961,
+                "tokens_per_min": 409.2770834343222,
+                "examples_per_min": 6.3949544286612845,
                 "rounds": 2493,
                 "online_bytes_1p": 1693104520.0,
-                "key_bytes_1p_l128": 56794589772.0,
-                "pipeline_speedup": 1.329623024416736
+                "key_bytes_1p_l128": 57057678772.0,
+                "pipeline_speedup": 1.333243315662739
               }
             },
             "_env": {
               "git": {
-                "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-                "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+                "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+                "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
                 "dirty": true,
                 "diff_sha256": null,
                 "untracked_py": []
               },
-              "cfg_hash": "91aff0795e3de2c9",
-              "cfg_hash_noprg": "8739e6422d3629e7",
+              "cfg_hash": "8e943f6771afcaa3",
+              "cfg_hash_noprg": "fdc72dfe8dfc2bfd",
               "prg": {
                 "source": "prix.security_profile",
                 "verified": true,
@@ -853,12 +857,14 @@
                   "seed_bits": 128,
                   "world_size": 2,
                   "aes": {
-                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                     "arch": "x86_64",
                     "vaes": false,
+                    "matmul_isa": 1,
                     "openmp": true,
                     "pthreads": false,
-                    "threads": 32
+                    "threads": 32,
+                    "matmul_ffi": true
                   },
                   "metal": {},
                   "runtime": {
@@ -970,12 +976,14 @@
                 "seed_bits": 128,
                 "world_size": 2,
                 "aes": {
-                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                   "arch": "x86_64",
                   "vaes": false,
+                  "matmul_isa": 1,
                   "openmp": true,
                   "pthreads": false,
-                  "threads": 32
+                  "threads": 32,
+                  "matmul_ffi": true
                 },
                 "metal": {},
                 "runtime": {
@@ -1141,9 +1149,9 @@
               "cpu": "AMD EPYC 7B13",
               "nproc": 64,
               "loadavg": [
-                3.92236328125,
-                2.2890625,
-                1.39794921875
+                3.18896484375,
+                3.4208984375,
+                4.1455078125
               ],
               "affinity": [
                 0,
@@ -1188,7 +1196,7 @@
               },
               "python": "3.13.18",
               "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-              "timestamp": "2026-12-04T13:03:11+00:00",
+              "timestamp": "2026-12-08T22:47:11+00:00",
               "jax": "0.12.0",
               "backend": "cpu",
               "prix_version": "0.4.0",
@@ -1426,7 +1434,7 @@
                   "fss_prg": "aes128",
                   "fss_prg_rounds": 12,
                   "protocol": "fss",
-                  "cmp": "step_2r",
+                  "cmp": "step_auto",
                   "cmp_bits": 48,
                   "cmp_chunk_bits": 0,
                   "gate_input_bits": null,
@@ -1467,20 +1475,20 @@
             "test_acc": 0.9140625,
             "steps": 64,
             "order_sha": "88c6e6c820a0559c",
-            "train_wall_s": 3995.162349741906
+            "train_wall_s": 3685.0847253769753
           }
         }
       },
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "91aff0795e3de2c9",
-        "cfg_hash_noprg": "8739e6422d3629e7",
+        "cfg_hash": "8e943f6771afcaa3",
+        "cfg_hash_noprg": "fdc72dfe8dfc2bfd",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -1507,12 +1515,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 32
+              "threads": 32,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -1624,12 +1634,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 32
+            "threads": 32,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -1795,9 +1807,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          3.92236328125,
-          2.2890625,
-          1.39794921875
+          3.18896484375,
+          3.4208984375,
+          4.1455078125
         ],
         "affinity": [
           0,
@@ -1842,7 +1854,7 @@
         },
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-04T13:03:11+00:00",
+        "timestamp": "2026-12-08T22:47:11+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -2080,7 +2092,7 @@
             "fss_prg": "aes128",
             "fss_prg_rounds": 12,
             "protocol": "fss",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": null,
@@ -2116,61 +2128,61 @@
             "lora_rank": 4,
             "init_sha": "98b5933860b0bc77",
             "trainable_params": 74756,
-            "time_s": 323.94240564410575,
+            "time_s": 317.5912426460418,
             "online_time_s": null,
-            "tokens_per_min_m1": 189.6633442535464,
-            "peak_tokens_per_min": 252.13214840208622,
+            "tokens_per_min_m1": 193.4562158833687,
+            "peak_tokens_per_min": 254.0415600641282,
             "peak_microbatches": 4,
-            "pipeline_speedup": 1.3293667756117917,
-            "examples_per_min": 3.939564818782597,
+            "pipeline_speedup": 1.3131734170655198,
+            "examples_per_min": 3.969399376002003,
             "rounds": 1118,
             "online_bytes_1p": 2821330968.0,
-            "key_bytes_1p_l128": 72253184580.0,
+            "key_bytes_1p_l128": 70016757876.0,
             "pipeline_grid": {
               "M=1": {
                 "microbatches": 1,
-                "time_s": 323.94240564410575,
+                "time_s": 317.5912426460418,
                 "online_time_s": null,
-                "tokens_per_min": 189.6633442535464,
-                "examples_per_min": 2.9634897539616625,
+                "tokens_per_min": 193.4562158833687,
+                "examples_per_min": 3.022753373177636,
                 "rounds": 1118,
                 "online_bytes_1p": 2821330968.0,
-                "key_bytes_1p_l128": 72253184580.0,
+                "key_bytes_1p_l128": 70016757876.0,
                 "pipeline_speedup": 1.0
               },
               "M=2": {
                 "microbatches": 2,
-                "time_s": 253.64417093410157,
+                "time_s": 248.45763861201704,
                 "online_time_s": null,
-                "tokens_per_min": 242.22910297419182,
-                "examples_per_min": 3.784829733971747,
+                "tokens_per_min": 247.28561513837215,
+                "examples_per_min": 3.863837736537065,
                 "rounds": 2037,
                 "online_bytes_1p": 2821331032.0,
-                "key_bytes_1p_l128": 72253781204.0,
-                "pipeline_speedup": 1.277152967683488
+                "key_bytes_1p_l128": 70017354516.0,
+                "pipeline_speedup": 1.278251070968204
               },
               "M=4": {
                 "microbatches": 4,
-                "time_s": 243.6817374911625,
+                "time_s": 241.85019169497536,
                 "online_time_s": null,
-                "tokens_per_min": 252.13214840208622,
-                "examples_per_min": 3.939564818782597,
+                "tokens_per_min": 254.0415600641282,
+                "examples_per_min": 3.969399376002003,
                 "rounds": 3873,
                 "online_bytes_1p": 2821331144.0,
-                "key_bytes_1p_l128": 72254975852.0,
-                "pipeline_speedup": 1.3293667756117917
+                "key_bytes_1p_l128": 70018550740.0,
+                "pipeline_speedup": 1.3131734170655198
               }
             },
             "_env": {
               "git": {
-                "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-                "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+                "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+                "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
                 "dirty": true,
                 "diff_sha256": null,
                 "untracked_py": []
               },
-              "cfg_hash": "5b540beab1cbe690",
-              "cfg_hash_noprg": "2a6adb5309436a3b",
+              "cfg_hash": "d9ae64d9e5ded0e6",
+              "cfg_hash_noprg": "9fa00814e08cadfd",
               "prg": {
                 "source": "prix.security_profile",
                 "verified": true,
@@ -2197,12 +2209,14 @@
                   "seed_bits": 128,
                   "world_size": 2,
                   "aes": {
-                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                     "arch": "x86_64",
                     "vaes": false,
+                    "matmul_isa": 1,
                     "openmp": true,
                     "pthreads": false,
-                    "threads": 32
+                    "threads": 32,
+                    "matmul_ffi": true
                   },
                   "metal": {},
                   "runtime": {
@@ -2314,12 +2328,14 @@
                 "seed_bits": 128,
                 "world_size": 2,
                 "aes": {
-                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                   "arch": "x86_64",
                   "vaes": false,
+                  "matmul_isa": 1,
                   "openmp": true,
                   "pthreads": false,
-                  "threads": 32
+                  "threads": 32,
+                  "matmul_ffi": true
                 },
                 "metal": {},
                 "runtime": {
@@ -2485,9 +2501,9 @@
               "cpu": "AMD EPYC 7B13",
               "nproc": 64,
               "loadavg": [
-                14.45068359375,
-                17.921875,
-                17.78759765625
+                19.63037109375,
+                13.68408203125,
+                13.55810546875
               ],
               "affinity": [
                 0,
@@ -2532,7 +2548,7 @@
               },
               "python": "3.13.18",
               "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-              "timestamp": "2026-12-04T16:57:04+00:00",
+              "timestamp": "2026-12-09T02:37:35+00:00",
               "jax": "0.12.0",
               "backend": "cpu",
               "prix_version": "0.4.0",
@@ -2649,11 +2665,11 @@
                   },
                   "sigmoid_tanh": {
                     "method": "haar",
-                    "haar_size_bits": 8,
+                    "haar_size_bits": 14,
                     "bior_size_bits": 9,
                     "lut_size_bits": 9,
-                    "sigmoid_lut_max_bits": 6,
-                    "tanh_lut_max_bits": 5,
+                    "sigmoid_lut_max_bits": 4,
+                    "tanh_lut_max_bits": 3,
                     "sigmoid_fs_period": 16,
                     "sigmoid_fs_terms": 8,
                     "tanh_fs_period": 16,
@@ -2770,7 +2786,7 @@
                   "fss_prg": "aes128",
                   "fss_prg_rounds": 12,
                   "protocol": "fss",
-                  "cmp": "step_2r",
+                  "cmp": "step_auto",
                   "cmp_bits": 48,
                   "cmp_chunk_bits": 0,
                   "gate_input_bits": null,
@@ -2811,7 +2827,7 @@
             "test_acc": 0.9296875,
             "steps": 64,
             "order_sha": "88c6e6c820a0559c",
-            "train_wall_s": 6283.0031578701455
+            "train_wall_s": 5949.803214621032
           },
           "full": {
             "label": "4L, d=256, H=4, L=64",
@@ -2826,61 +2842,61 @@
             "lora_rank": null,
             "init_sha": "98b5933860b0bc77",
             "trainable_params": 3160068,
-            "time_s": 308.7038827680517,
+            "time_s": 299.2728506010026,
             "online_time_s": null,
-            "tokens_per_min_m1": 199.02567939569346,
-            "peak_tokens_per_min": 262.64715073331996,
+            "tokens_per_min_m1": 205.29760677126444,
+            "peak_tokens_per_min": 264.94464715598656,
             "peak_microbatches": 4,
-            "pipeline_speedup": 1.319664635894232,
-            "examples_per_min": 4.103861730208124,
+            "pipeline_speedup": 1.2905393848608222,
+            "examples_per_min": 4.13976011181229,
             "rounds": 945,
             "online_bytes_1p": 2711312408.0,
-            "key_bytes_1p_l128": 62907546180.0,
+            "key_bytes_1p_l128": 61034860660.0,
             "pipeline_grid": {
               "M=1": {
                 "microbatches": 1,
-                "time_s": 308.7038827680517,
+                "time_s": 299.2728506010026,
                 "online_time_s": null,
-                "tokens_per_min": 199.02567939569346,
-                "examples_per_min": 3.1097762405577103,
+                "tokens_per_min": 205.29760677126444,
+                "examples_per_min": 3.207775105801007,
                 "rounds": 945,
                 "online_bytes_1p": 2711312408.0,
-                "key_bytes_1p_l128": 62907546180.0,
+                "key_bytes_1p_l128": 61034860660.0,
                 "pipeline_speedup": 1.0
               },
               "M=2": {
                 "microbatches": 2,
-                "time_s": 240.65519751701504,
+                "time_s": 237.0251693869941,
                 "online_time_s": null,
-                "tokens_per_min": 255.30302538201366,
-                "examples_per_min": 3.9891097715939634,
+                "tokens_per_min": 259.2129779250832,
+                "examples_per_min": 4.050202780079425,
                 "rounds": 1667,
                 "online_bytes_1p": 2711345240.0,
-                "key_bytes_1p_l128": 62932751572.0,
-                "pipeline_speedup": 1.2827642450823256
+                "key_bytes_1p_l128": 61060066068.0,
+                "pipeline_speedup": 1.262620553652578
               },
               "M=4": {
                 "microbatches": 4,
-                "time_s": 233.92600996606052,
+                "time_s": 231.89749504101928,
                 "online_time_s": null,
-                "tokens_per_min": 262.64715073331996,
-                "examples_per_min": 4.103861730208124,
+                "tokens_per_min": 264.94464715598656,
+                "examples_per_min": 4.13976011181229,
                 "rounds": 3109,
                 "online_bytes_1p": 2711410888.0,
-                "key_bytes_1p_l128": 62983163756.0,
-                "pipeline_speedup": 1.319664635894232
+                "key_bytes_1p_l128": 61110479828.0,
+                "pipeline_speedup": 1.2905393848608222
               }
             },
             "_env": {
               "git": {
-                "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-                "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+                "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+                "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
                 "dirty": true,
                 "diff_sha256": null,
                 "untracked_py": []
               },
-              "cfg_hash": "5b540beab1cbe690",
-              "cfg_hash_noprg": "2a6adb5309436a3b",
+              "cfg_hash": "d9ae64d9e5ded0e6",
+              "cfg_hash_noprg": "9fa00814e08cadfd",
               "prg": {
                 "source": "prix.security_profile",
                 "verified": true,
@@ -2907,12 +2923,14 @@
                   "seed_bits": 128,
                   "world_size": 2,
                   "aes": {
-                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                     "arch": "x86_64",
                     "vaes": false,
+                    "matmul_isa": 1,
                     "openmp": true,
                     "pthreads": false,
-                    "threads": 32
+                    "threads": 32,
+                    "matmul_ffi": true
                   },
                   "metal": {},
                   "runtime": {
@@ -3024,12 +3042,14 @@
                 "seed_bits": 128,
                 "world_size": 2,
                 "aes": {
-                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                   "arch": "x86_64",
                   "vaes": false,
+                  "matmul_isa": 1,
                   "openmp": true,
                   "pthreads": false,
-                  "threads": 32
+                  "threads": 32,
+                  "matmul_ffi": true
                 },
                 "metal": {},
                 "runtime": {
@@ -3195,9 +3215,9 @@
               "cpu": "AMD EPYC 7B13",
               "nproc": 64,
               "loadavg": [
-                14.45068359375,
-                17.921875,
-                17.78759765625
+                19.63037109375,
+                13.68408203125,
+                13.55810546875
               ],
               "affinity": [
                 0,
@@ -3242,7 +3262,7 @@
               },
               "python": "3.13.18",
               "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-              "timestamp": "2026-12-04T16:57:04+00:00",
+              "timestamp": "2026-12-09T02:37:35+00:00",
               "jax": "0.12.0",
               "backend": "cpu",
               "prix_version": "0.4.0",
@@ -3359,11 +3379,11 @@
                   },
                   "sigmoid_tanh": {
                     "method": "haar",
-                    "haar_size_bits": 8,
+                    "haar_size_bits": 14,
                     "bior_size_bits": 9,
                     "lut_size_bits": 9,
-                    "sigmoid_lut_max_bits": 6,
-                    "tanh_lut_max_bits": 5,
+                    "sigmoid_lut_max_bits": 4,
+                    "tanh_lut_max_bits": 3,
                     "sigmoid_fs_period": 16,
                     "sigmoid_fs_terms": 8,
                     "tanh_fs_period": 16,
@@ -3480,7 +3500,7 @@
                   "fss_prg": "aes128",
                   "fss_prg_rounds": 12,
                   "protocol": "fss",
-                  "cmp": "step_2r",
+                  "cmp": "step_auto",
                   "cmp_bits": 48,
                   "cmp_chunk_bits": 0,
                   "gate_input_bits": null,
@@ -3521,20 +3541,20 @@
             "test_acc": 0.8125,
             "steps": 64,
             "order_sha": "88c6e6c820a0559c",
-            "train_wall_s": 5612.188747065142
+            "train_wall_s": 5171.471127641038
           }
         }
       },
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "5b540beab1cbe690",
-        "cfg_hash_noprg": "2a6adb5309436a3b",
+        "cfg_hash": "d9ae64d9e5ded0e6",
+        "cfg_hash_noprg": "9fa00814e08cadfd",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -3561,12 +3581,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 32
+              "threads": 32,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -3678,12 +3700,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 32
+            "threads": 32,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -3849,9 +3873,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          14.45068359375,
-          17.921875,
-          17.78759765625
+          19.63037109375,
+          13.68408203125,
+          13.55810546875
         ],
         "affinity": [
           0,
@@ -3896,7 +3920,7 @@
         },
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-04T16:57:04+00:00",
+        "timestamp": "2026-12-09T02:37:35+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -4013,11 +4037,11 @@
             },
             "sigmoid_tanh": {
               "method": "haar",
-              "haar_size_bits": 8,
+              "haar_size_bits": 14,
               "bior_size_bits": 9,
               "lut_size_bits": 9,
-              "sigmoid_lut_max_bits": 6,
-              "tanh_lut_max_bits": 5,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
               "sigmoid_fs_period": 16,
               "sigmoid_fs_terms": 8,
               "tanh_fs_period": 16,
@@ -4134,7 +4158,7 @@
             "fss_prg": "aes128",
             "fss_prg_rounds": 12,
             "protocol": "fss",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": null,
@@ -4170,61 +4194,61 @@
             "lora_rank": 4,
             "init_sha": "98b5933860b0bc77",
             "trainable_params": 74756,
-            "time_s": 319.5932981010992,
+            "time_s": 304.73972113698255,
             "online_time_s": null,
-            "tokens_per_min_m1": 192.24433167107355,
-            "peak_tokens_per_min": 232.62265860707916,
+            "tokens_per_min_m1": 201.6146755361186,
+            "peak_tokens_per_min": 237.1294618896109,
             "peak_microbatches": 4,
-            "pipeline_speedup": 1.2100365019088946,
-            "examples_per_min": 3.634729040735612,
-            "rounds": 1742,
-            "online_bytes_1p": 2780621928.0,
-            "key_bytes_1p_l128": 45103201336.0,
+            "pipeline_speedup": 1.1761517918229616,
+            "examples_per_min": 3.7051478420251702,
+            "rounds": 1722,
+            "online_bytes_1p": 2784291064.0,
+            "key_bytes_1p_l128": 43172471644.0,
             "pipeline_grid": {
               "M=1": {
                 "microbatches": 1,
-                "time_s": 319.5932981010992,
+                "time_s": 304.73972113698255,
                 "online_time_s": null,
-                "tokens_per_min": 192.24433167107355,
-                "examples_per_min": 3.0038176823605243,
-                "rounds": 1742,
-                "online_bytes_1p": 2780621928.0,
-                "key_bytes_1p_l128": 45103201336.0,
+                "tokens_per_min": 201.6146755361186,
+                "examples_per_min": 3.150229305251853,
+                "rounds": 1722,
+                "online_bytes_1p": 2784291064.0,
+                "key_bytes_1p_l128": 43172471644.0,
                 "pipeline_speedup": 1.0
               },
               "M=2": {
                 "microbatches": 2,
-                "time_s": 272.7065510940738,
+                "time_s": 264.5884399560164,
                 "online_time_s": null,
-                "tokens_per_min": 225.29711792220732,
-                "examples_per_min": 3.5202674675344894,
-                "rounds": 3087,
-                "online_bytes_1p": 2780622088.0,
-                "key_bytes_1p_l128": 45103799456.0,
-                "pipeline_speedup": 1.171931135570158
+                "tokens_per_min": 232.20969143706137,
+                "examples_per_min": 3.628276428704084,
+                "rounds": 3047,
+                "online_bytes_1p": 2784291192.0,
+                "key_bytes_1p_l128": 43173069764.0,
+                "pipeline_speedup": 1.1517499448866348
               },
               "M=4": {
                 "microbatches": 4,
-                "time_s": 264.1187250111252,
+                "time_s": 259.09897281596204,
                 "online_time_s": null,
-                "tokens_per_min": 232.62265860707916,
-                "examples_per_min": 3.634729040735612,
-                "rounds": 5773,
-                "online_bytes_1p": 2780622248.0,
-                "key_bytes_1p_l128": 45104995600.0,
-                "pipeline_speedup": 1.2100365019088946
+                "tokens_per_min": 237.1294618896109,
+                "examples_per_min": 3.7051478420251702,
+                "rounds": 5693,
+                "online_bytes_1p": 2784291336.0,
+                "key_bytes_1p_l128": 43174265908.0,
+                "pipeline_speedup": 1.1761517918229616
               }
             },
             "_env": {
               "git": {
-                "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-                "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+                "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+                "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
                 "dirty": true,
-                "diff_sha256": "7c9ef92704644631",
+                "diff_sha256": null,
                 "untracked_py": []
               },
-              "cfg_hash": "f0dc108b60ff8f1a",
-              "cfg_hash_noprg": "b6f2c0381c588cb0",
+              "cfg_hash": "be864d8a9777d34d",
+              "cfg_hash_noprg": "36bc3dac92ea7ed7",
               "prg": {
                 "source": "prix.security_profile",
                 "verified": true,
@@ -4251,12 +4275,14 @@
                   "seed_bits": 128,
                   "world_size": 2,
                   "aes": {
-                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                     "arch": "x86_64",
                     "vaes": false,
+                    "matmul_isa": 1,
                     "openmp": true,
                     "pthreads": false,
-                    "threads": 32
+                    "threads": 32,
+                    "matmul_ffi": true
                   },
                   "metal": {},
                   "runtime": {
@@ -4368,12 +4394,14 @@
                 "seed_bits": 128,
                 "world_size": 2,
                 "aes": {
-                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                   "arch": "x86_64",
                   "vaes": false,
+                  "matmul_isa": 1,
                   "openmp": true,
                   "pthreads": false,
-                  "threads": 32
+                  "threads": 32,
+                  "matmul_ffi": true
                 },
                 "metal": {},
                 "runtime": {
@@ -4539,9 +4567,9 @@
               "cpu": "AMD EPYC 7B13",
               "nproc": 64,
               "loadavg": [
-                12.21044921875,
-                11.85888671875,
-                12.65087890625
+                13.38623046875,
+                14.96826171875,
+                12.96728515625
               ],
               "affinity": [
                 0,
@@ -4586,7 +4614,7 @@
               },
               "python": "3.13.18",
               "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-              "timestamp": "2026-12-04T22:36:03+00:00",
+              "timestamp": "2026-12-09T08:00:38+00:00",
               "jax": "0.12.0",
               "backend": "cpu",
               "prix_version": "0.4.0",
@@ -4824,7 +4852,7 @@
                   "fss_prg": "aes128",
                   "fss_prg_rounds": 12,
                   "protocol": "beaver",
-                  "cmp": "step_2r",
+                  "cmp": "step_auto",
                   "cmp_bits": 48,
                   "cmp_chunk_bits": 0,
                   "gate_input_bits": 12,
@@ -4865,7 +4893,7 @@
             "test_acc": 0.9296875,
             "steps": 64,
             "order_sha": "88c6e6c820a0559c",
-            "train_wall_s": 5521.145561951911
+            "train_wall_s": 4522.994081014011
           },
           "full": {
             "label": "4L, d=256, H=4, L=64",
@@ -4880,61 +4908,61 @@
             "lora_rank": null,
             "init_sha": "98b5933860b0bc77",
             "trainable_params": 3160068,
-            "time_s": 300.75252721388824,
+            "time_s": 281.89447635103716,
             "online_time_s": null,
-            "tokens_per_min_m1": 204.28756017170653,
-            "peak_tokens_per_min": 245.06048219269513,
+            "tokens_per_min_m1": 217.9538981937698,
+            "peak_tokens_per_min": 250.49080614290418,
             "peak_microbatches": 4,
-            "pipeline_speedup": 1.1995859267530455,
-            "examples_per_min": 3.8290700342608615,
-            "rounds": 1460,
-            "online_bytes_1p": 2662078184.0,
-            "key_bytes_1p_l128": 42304904248.0,
+            "pipeline_speedup": 1.149283441217499,
+            "examples_per_min": 3.9139188459828778,
+            "rounds": 1440,
+            "online_bytes_1p": 2665747320.0,
+            "key_bytes_1p_l128": 40374174556.0,
             "pipeline_grid": {
               "M=1": {
                 "microbatches": 1,
-                "time_s": 300.75252721388824,
+                "time_s": 281.89447635103716,
                 "online_time_s": null,
-                "tokens_per_min": 204.28756017170653,
-                "examples_per_min": 3.1919931276829145,
-                "rounds": 1460,
-                "online_bytes_1p": 2662078184.0,
-                "key_bytes_1p_l128": 42304904248.0,
+                "tokens_per_min": 217.9538981937698,
+                "examples_per_min": 3.405529659277653,
+                "rounds": 1440,
+                "online_bytes_1p": 2665747320.0,
+                "key_bytes_1p_l128": 40374174556.0,
                 "pipeline_speedup": 1.0
               },
               "M=2": {
                 "microbatches": 2,
-                "time_s": 257.5812973030843,
+                "time_s": 249.88027450599475,
                 "online_time_s": null,
-                "tokens_per_min": 238.52663467140755,
-                "examples_per_min": 3.726978666740743,
-                "rounds": 2475,
-                "online_bytes_1p": 2662111112.0,
-                "key_bytes_1p_l128": 42330111136.0,
-                "pipeline_speedup": 1.1676023467651315
+                "tokens_per_min": 245.8777513409768,
+                "examples_per_min": 3.8418398647027625,
+                "rounds": 2435,
+                "online_bytes_1p": 2665780216.0,
+                "key_bytes_1p_l128": 40399381444.0,
+                "pipeline_speedup": 1.1281181634217965
               },
               "M=4": {
                 "microbatches": 4,
-                "time_s": 250.71361751295626,
+                "time_s": 245.2784632939729,
                 "online_time_s": null,
-                "tokens_per_min": 245.06048219269513,
-                "examples_per_min": 3.8290700342608615,
-                "rounds": 4501,
-                "online_bytes_1p": 2662176808.0,
-                "key_bytes_1p_l128": 42380524816.0,
-                "pipeline_speedup": 1.1995859267530455
+                "tokens_per_min": 250.49080614290418,
+                "examples_per_min": 3.9139188459828778,
+                "rounds": 4421,
+                "online_bytes_1p": 2665845896.0,
+                "key_bytes_1p_l128": 40449795124.0,
+                "pipeline_speedup": 1.149283441217499
               }
             },
             "_env": {
               "git": {
-                "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-                "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+                "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+                "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
                 "dirty": true,
-                "diff_sha256": "7c9ef92704644631",
+                "diff_sha256": null,
                 "untracked_py": []
               },
-              "cfg_hash": "f0dc108b60ff8f1a",
-              "cfg_hash_noprg": "b6f2c0381c588cb0",
+              "cfg_hash": "be864d8a9777d34d",
+              "cfg_hash_noprg": "36bc3dac92ea7ed7",
               "prg": {
                 "source": "prix.security_profile",
                 "verified": true,
@@ -4961,12 +4989,14 @@
                   "seed_bits": 128,
                   "world_size": 2,
                   "aes": {
-                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                    "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                     "arch": "x86_64",
                     "vaes": false,
+                    "matmul_isa": 1,
                     "openmp": true,
                     "pthreads": false,
-                    "threads": 32
+                    "threads": 32,
+                    "matmul_ffi": true
                   },
                   "metal": {},
                   "runtime": {
@@ -5078,12 +5108,14 @@
                 "seed_bits": 128,
                 "world_size": 2,
                 "aes": {
-                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+                  "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
                   "arch": "x86_64",
                   "vaes": false,
+                  "matmul_isa": 1,
                   "openmp": true,
                   "pthreads": false,
-                  "threads": 32
+                  "threads": 32,
+                  "matmul_ffi": true
                 },
                 "metal": {},
                 "runtime": {
@@ -5249,9 +5281,9 @@
               "cpu": "AMD EPYC 7B13",
               "nproc": 64,
               "loadavg": [
-                12.21044921875,
-                11.85888671875,
-                12.65087890625
+                13.38623046875,
+                14.96826171875,
+                12.96728515625
               ],
               "affinity": [
                 0,
@@ -5296,7 +5328,7 @@
               },
               "python": "3.13.18",
               "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-              "timestamp": "2026-12-04T22:36:03+00:00",
+              "timestamp": "2026-12-09T08:00:38+00:00",
               "jax": "0.12.0",
               "backend": "cpu",
               "prix_version": "0.4.0",
@@ -5534,7 +5566,7 @@
                   "fss_prg": "aes128",
                   "fss_prg_rounds": 12,
                   "protocol": "beaver",
-                  "cmp": "step_2r",
+                  "cmp": "step_auto",
                   "cmp_bits": 48,
                   "cmp_chunk_bits": 0,
                   "gate_input_bits": 12,
@@ -5575,20 +5607,20 @@
             "test_acc": 0.9140625,
             "steps": 64,
             "order_sha": "88c6e6c820a0559c",
-            "train_wall_s": 5010.163122002967
+            "train_wall_s": 3743.4862855490064
           }
         }
       },
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
-          "diff_sha256": "7c9ef92704644631",
+          "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "f0dc108b60ff8f1a",
-        "cfg_hash_noprg": "b6f2c0381c588cb0",
+        "cfg_hash": "be864d8a9777d34d",
+        "cfg_hash_noprg": "36bc3dac92ea7ed7",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -5615,12 +5647,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 32
+              "threads": 32,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -5732,12 +5766,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 32
+            "threads": 32,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -5903,9 +5939,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          12.21044921875,
-          11.85888671875,
-          12.65087890625
+          13.38623046875,
+          14.96826171875,
+          12.96728515625
         ],
         "affinity": [
           0,
@@ -5950,7 +5986,7 @@
         },
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-04T22:36:03+00:00",
+        "timestamp": "2026-12-09T08:00:38+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -6188,7 +6224,7 @@
             "fss_prg": "aes128",
             "fss_prg_rounds": 12,
             "protocol": "beaver",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": 12,
@@ -6239,8 +6275,8 @@
         ],
         "_env": {
           "git": {
-            "describe": "v0.3.0-382-gd8d5999a636c-dirty",
-            "commit": "d8d5999a636c20d3bc3d25af2c985cb993a620c6",
+            "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+            "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
             "dirty": true,
             "diff_sha256": null,
             "untracked_py": []
@@ -6249,9 +6285,9 @@
           "cpu": "AMD EPYC 7B13",
           "nproc": 64,
           "loadavg": [
-            12.82568359375,
-            6.94580078125,
-            6.44970703125
+            7.05322265625,
+            6.4765625,
+            6.1826171875
           ],
           "affinity": [
             0,
@@ -6325,7 +6361,7 @@
           "network": {},
           "python": "3.13.18",
           "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-          "timestamp": "2026-12-05T03:56:12+00:00",
+          "timestamp": "2026-12-09T12:37:23+00:00",
           "jax": "0.12.0",
           "backend": "cpu",
           "prix_version": "0.4.0",
@@ -6361,8 +6397,8 @@
         ],
         "_env": {
           "git": {
-            "describe": "v0.3.0-382-gd8d5999a636c-dirty",
-            "commit": "d8d5999a636c20d3bc3d25af2c985cb993a620c6",
+            "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+            "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
             "dirty": true,
             "diff_sha256": null,
             "untracked_py": []
@@ -6371,9 +6407,9 @@
           "cpu": "AMD EPYC 7B13",
           "nproc": 64,
           "loadavg": [
-            12.27880859375,
-            6.9296875,
-            6.447265625
+            11.77392578125,
+            7.46484375,
+            6.50390625
           ],
           "affinity": [
             0,
@@ -6447,7 +6483,7 @@
           "network": {},
           "python": "3.13.18",
           "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-          "timestamp": "2026-12-05T03:56:19+00:00",
+          "timestamp": "2026-12-09T12:37:29+00:00",
           "jax": "0.12.0",
           "backend": "cpu",
           "prix_version": "0.4.0",
@@ -6458,13 +6494,13 @@
   },
   "_env": {
     "git": {
-      "describe": "v0.3.0-382-gd8d5999a636c-dirty",
-      "commit": "d8d5999a636c20d3bc3d25af2c985cb993a620c6",
+      "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+      "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
       "dirty": true,
       "diff_sha256": null,
       "untracked_py": []
     },
-    "git_commit": "d8d5999a636c",
+    "git_commit": "10df9f5fa438",
     "host": "ugurbil.c.googlers.com",
     "cpu": "AMD EPYC 7B13",
     "python": "3.13.18",
@@ -6494,12 +6530,14 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
           "arch": "x86_64",
           "vaes": false,
+          "matmul_isa": 1,
           "openmp": true,
           "pthreads": false,
-          "threads": 32
+          "threads": 32,
+          "matmul_ffi": true
         },
         "metal": {},
         "runtime": {
@@ -6587,6 +6625,6 @@
       "session_secure": false,
       "secure": true
     },
-    "timestamp": "2026-12-05T03:56:19+00:00"
+    "timestamp": "2026-12-09T12:37:30+00:00"
   }
 }

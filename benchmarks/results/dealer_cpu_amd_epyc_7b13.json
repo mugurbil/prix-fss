@@ -1,29 +1,33 @@
 {
   "spline/bert_base": {
     "secure": {
-      "recv_s": 7.996030789101496,
-      "prepare_s": 0.004130900138989091,
-      "online_s": 1.0737093870993704,
+      "recv_s": 3.8323916219815146,
+      "prepare_s": 0.010459538985742256,
+      "online_s": 0.504562296991935,
       "rounds": 47.0,
       "online_mb_1p": 36.24736,
-      "bundle_mb_1p": 1625.2416,
-      "gen_s": 2.8759375878144056,
+      "bundle_mb_1p": 1672.753152,
+      "gen_s": 2.2573668779805303,
       "setup_mb_1p": 56.702976,
-      "setup_recv_s": 12.230951203033328,
-      "bind_s": 0.15458758012391627,
-      "key_mb_1p": 1581.209216,
-      "key_mb_1p_l128": 1581.209216,
-      "mae": 0.00027013024506220934,
+      "setup_recv_s": 10.171765593026066,
+      "bind_s": 0.27351209698827006,
+      "key_mb_1p": 1628.720768,
+      "key_mb_1p_l128": 1628.720768,
+      "mae": 0.0007826617649560793,
+      "nmae": 0.0013321790361995904,
+      "checkpoint": "textattack/bert-base-uncased-SST-2",
+      "checkpoint_layer": 6,
+      "prescale": {},
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "012dac28a358d946",
-        "cfg_hash_noprg": "7f773bee07c3b3a6",
+        "cfg_hash": "f4df8ed60a90e64c",
+        "cfg_hash_noprg": "ef0eb42dcf9fde40",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -50,12 +54,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 21
+              "threads": 21,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -145,12 +151,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 21
+            "threads": 21,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -272,9 +280,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          2.2353515625,
-          5.99462890625,
-          5.78955078125
+          1.97314453125,
+          4.017578125,
+          4.890625
         ],
         "affinity": [
           0,
@@ -305,7 +313,7 @@
         "network": {},
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-02T18:29:38+00:00",
+        "timestamp": "2026-12-07T21:21:31+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -543,7 +551,7 @@
             "fss_prg": "auto",
             "fss_prg_rounds": 12,
             "protocol": "fss",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": null,
@@ -561,7 +569,7 @@
         "model": "bert_base",
         "n": 3
       },
-      "trace_s": 8.961390333948657,
+      "trace_s": 9.479272405995289,
       "trace_requests": 44,
       "net": "local",
       "secure": true
@@ -569,29 +577,33 @@
   },
   "sigma/bert_base": {
     "secure": {
-      "recv_s": 5.297421922907233,
-      "prepare_s": 0.0036345398984849453,
-      "online_s": 2.0584651369135827,
+      "recv_s": 4.813494189991616,
+      "prepare_s": 0.00796572002582252,
+      "online_s": 1.210901284008287,
       "rounds": 68.0,
       "online_mb_1p": 75.716288,
-      "bundle_mb_1p": 2067.402752,
-      "gen_s": 2.892434312030673,
+      "bundle_mb_1p": 2023.325696,
+      "gen_s": 2.8778426900098566,
       "setup_mb_1p": 56.702976,
-      "setup_recv_s": 13.12190318107605,
-      "bind_s": 0.1493547698482871,
-      "key_mb_1p": 1982.570016,
-      "key_mb_1p_l128": 1982.570016,
-      "mae": 0.0012341381898975563,
+      "setup_recv_s": 12.005945568002062,
+      "bind_s": 0.14454123700852506,
+      "key_mb_1p": 1938.49296,
+      "key_mb_1p_l128": 1938.49296,
+      "mae": 0.00333283015997902,
+      "nmae": 0.005672854698078848,
+      "checkpoint": "textattack/bert-base-uncased-SST-2",
+      "checkpoint_layer": 6,
+      "prescale": {},
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "3a889ac28b8796af",
-        "cfg_hash_noprg": "eb47fe4993ba65ee",
+        "cfg_hash": "46f90a8f17b1cab9",
+        "cfg_hash_noprg": "bc9081870cf27a1b",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -618,12 +630,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 21
+              "threads": 21,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -713,12 +727,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 21
+            "threads": 21,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -840,9 +856,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          5.72412109375,
-          5.908203125,
-          5.75390625
+          2.10400390625,
+          3.6826171875,
+          4.72314453125
         ],
         "affinity": [
           0,
@@ -873,7 +889,7 @@
         "network": {},
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-02T18:30:45+00:00",
+        "timestamp": "2026-12-07T21:22:26+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -990,11 +1006,11 @@
             },
             "sigmoid_tanh": {
               "method": "haar",
-              "haar_size_bits": 8,
+              "haar_size_bits": 14,
               "bior_size_bits": 9,
               "lut_size_bits": 9,
-              "sigmoid_lut_max_bits": 6,
-              "tanh_lut_max_bits": 5,
+              "sigmoid_lut_max_bits": 4,
+              "tanh_lut_max_bits": 3,
               "sigmoid_fs_period": 16,
               "sigmoid_fs_terms": 8,
               "tanh_fs_period": 16,
@@ -1111,7 +1127,7 @@
             "fss_prg": "auto",
             "fss_prg_rounds": 12,
             "protocol": "fss",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": null,
@@ -1129,7 +1145,7 @@
         "model": "bert_base",
         "n": 3
       },
-      "trace_s": 9.248492868850008,
+      "trace_s": 9.629599309002515,
       "trace_requests": 56,
       "net": "local",
       "secure": true
@@ -1137,29 +1153,33 @@
   },
   "wave/bert_base": {
     "secure": {
-      "recv_s": 9.481695720925927,
-      "prepare_s": 0.004143580095842481,
-      "online_s": 1.7413822871167213,
+      "recv_s": 4.916834450996248,
+      "prepare_s": 0.009868649998679757,
+      "online_s": 1.2583711969782598,
       "rounds": 56.0,
       "online_mb_1p": 64.679904,
-      "bundle_mb_1p": 2186.694656,
-      "gen_s": 2.9015888781286776,
+      "bundle_mb_1p": 2145.726464,
+      "gen_s": 2.81606584097608,
       "setup_mb_1p": 56.702976,
-      "setup_recv_s": 12.656131644034758,
-      "bind_s": 0.11842757207341492,
-      "key_mb_1p": 2123.796288,
-      "key_mb_1p_l128": 2123.796288,
-      "mae": 0.00017429848164455622,
+      "setup_recv_s": 11.801253917015856,
+      "bind_s": 0.2807306750037242,
+      "key_mb_1p": 2082.828096,
+      "key_mb_1p_l128": 2082.828096,
+      "mae": 0.0015794016222064518,
+      "nmae": 0.0026883205811914592,
+      "checkpoint": "textattack/bert-base-uncased-SST-2",
+      "checkpoint_layer": 6,
+      "prescale": {},
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "8a4b209d0f0564ed",
-        "cfg_hash_noprg": "817aa16b93c01d1f",
+        "cfg_hash": "eb8511ee28986497",
+        "cfg_hash_noprg": "9ab6e0d2c3ea6876",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -1186,12 +1206,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 21
+              "threads": 21,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -1281,12 +1303,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 21
+            "threads": 21,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -1408,9 +1432,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          8.5966796875,
-          6.2919921875,
-          5.87158203125
+          2.44677734375,
+          3.54345703125,
+          4.6162109375
         ],
         "affinity": [
           0,
@@ -1441,7 +1465,7 @@
         "network": {},
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-02T18:32:05+00:00",
+        "timestamp": "2026-12-07T21:23:21+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -1679,7 +1703,7 @@
             "fss_prg": "auto",
             "fss_prg_rounds": 12,
             "protocol": "fss",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": null,
@@ -1697,7 +1721,7 @@
         "model": "bert_base",
         "n": 3
       },
-      "trace_s": 9.777569997822866,
+      "trace_s": 9.58594446600182,
       "trace_requests": 49,
       "net": "local",
       "secure": true
@@ -1705,29 +1729,33 @@
   },
   "step/bert_base": {
     "secure": {
-      "recv_s": 4.517987823812291,
-      "prepare_s": 0.0037290588952600956,
-      "online_s": 1.064055253053084,
-      "rounds": 87.0,
-      "online_mb_1p": 78.015008,
-      "bundle_mb_1p": 1417.242624,
-      "gen_s": 2.537758029066026,
+      "recv_s": 3.2745674409961794,
+      "prepare_s": 0.00970506898011081,
+      "online_s": 0.7339905530097894,
+      "rounds": 85.0,
+      "online_mb_1p": 78.251904,
+      "bundle_mb_1p": 1283.842048,
+      "gen_s": 2.658001301024342,
       "setup_mb_1p": 56.702976,
-      "setup_recv_s": 15.756759122014046,
-      "bind_s": 0.16020046803168952,
-      "key_mb_1p": 1417.242624,
-      "key_mb_1p_l128": 1417.242624,
-      "mae": 0.00018667184791317423,
+      "setup_recv_s": 13.070424103003461,
+      "bind_s": 0.16237193497363478,
+      "key_mb_1p": 1281.386048,
+      "key_mb_1p_l128": 1281.386048,
+      "mae": 0.0006938753788503504,
+      "nmae": 0.0011810545433906027,
+      "checkpoint": "textattack/bert-base-uncased-SST-2",
+      "checkpoint_layer": 6,
+      "prescale": {},
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "1c28df2c2a34eeec",
-        "cfg_hash_noprg": "298893564f52c848",
+        "cfg_hash": "29a118a650ee9f9b",
+        "cfg_hash_noprg": "255b92476ee1e438",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -1754,12 +1782,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 21
+              "threads": 21,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -1849,12 +1879,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 21
+            "threads": 21,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -1976,9 +2008,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          7.8662109375,
-          6.3271484375,
-          5.89990234375
+          2.60888671875,
+          3.41650390625,
+          4.5107421875
         ],
         "affinity": [
           0,
@@ -2009,7 +2041,7 @@
         "network": {},
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-02T18:33:12+00:00",
+        "timestamp": "2026-12-07T21:24:18+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -2247,7 +2279,7 @@
             "fss_prg": "auto",
             "fss_prg_rounds": 12,
             "protocol": "beaver",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": 12,
@@ -2265,37 +2297,44 @@
         "model": "bert_base",
         "n": 3
       },
-      "trace_s": 11.775420509045944,
-      "trace_requests": 63,
+      "trace_s": 15.500395509006921,
+      "trace_requests": 67,
       "net": "local",
       "secure": true
     }
   },
   "curl/bert_base": {
     "secure": {
-      "recv_s": 2.5431474049109966,
-      "prepare_s": 0.0033783698454499245,
-      "online_s": 0.8343311289791018,
-      "rounds": 88.0,
-      "online_mb_1p": 64.036992,
-      "bundle_mb_1p": 1082.591232,
-      "gen_s": 1.9199394998140633,
+      "recv_s": 2.4708134529937524,
+      "prepare_s": 0.011317108990624547,
+      "online_s": 0.7022841860016342,
+      "rounds": 90.0,
+      "online_mb_1p": 65.740416,
+      "bundle_mb_1p": 935.725056,
+      "gen_s": 2.1629753519955557,
       "setup_mb_1p": 56.702976,
-      "setup_recv_s": 10.271794433007017,
-      "bind_s": 0.2618402410298586,
-      "key_mb_1p": 1082.397696,
-      "key_mb_1p_l128": 1082.397696,
-      "mae": 0.001229774224181801,
+      "setup_recv_s": 10.69262744198204,
+      "bind_s": 0.15384364599594846,
+      "key_mb_1p": 932.53632,
+      "key_mb_1p_l128": 932.53632,
+      "mae": 0.6436752597689145,
+      "nmae": 1.0956082506887166,
+      "checkpoint": "textattack/bert-base-uncased-SST-2",
+      "checkpoint_layer": 6,
+      "prescale": {
+        "ln1": 1,
+        "ln2": 3
+      },
       "_env": {
         "git": {
-          "describe": "v0.3.0-381-g604e7f96c2cf-dirty",
-          "commit": "604e7f96c2cf23d3f2551b582bb1b8200fe01693",
+          "describe": "v0.3.0-424-g10df9f5fa438-dirty",
+          "commit": "10df9f5fa4385b92f524dc85fce6ad96265ecee7",
           "dirty": true,
           "diff_sha256": null,
           "untracked_py": []
         },
-        "cfg_hash": "52f1658b1c752066",
-        "cfg_hash_noprg": "99e3ff5c89f6b184",
+        "cfg_hash": "3b30020c6b270093",
+        "cfg_hash_noprg": "e3aa85a42d0fbe00",
         "prg": {
           "source": "prix.security_profile",
           "verified": true,
@@ -2322,12 +2361,14 @@
             "seed_bits": 128,
             "world_size": 2,
             "aes": {
-              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+              "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
               "arch": "x86_64",
               "vaes": false,
+              "matmul_isa": 1,
               "openmp": true,
               "pthreads": false,
-              "threads": 21
+              "threads": 21,
+              "matmul_ffi": true
             },
             "metal": {},
             "runtime": {
@@ -2417,12 +2458,14 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-8e793f23eef67609.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-6c119433e435829d.so",
             "arch": "x86_64",
             "vaes": false,
+            "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
-            "threads": 21
+            "threads": 21,
+            "matmul_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -2544,9 +2587,9 @@
         "cpu": "AMD EPYC 7B13",
         "nproc": 64,
         "loadavg": [
-          5.24169921875,
-          5.86865234375,
-          5.76611328125
+          2.53271484375,
+          3.279296875,
+          4.412109375
         ],
         "affinity": [
           0,
@@ -2577,7 +2620,7 @@
         "network": {},
         "python": "3.13.18",
         "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-        "timestamp": "2026-12-02T18:33:55+00:00",
+        "timestamp": "2026-12-07T21:25:04+00:00",
         "jax": "0.12.0",
         "backend": "cpu",
         "prix_version": "0.4.0",
@@ -2815,7 +2858,7 @@
             "fss_prg": "auto",
             "fss_prg_rounds": 12,
             "protocol": "beaver",
-            "cmp": "step_2r",
+            "cmp": "step_auto",
             "cmp_bits": 48,
             "cmp_chunk_bits": 0,
             "gate_input_bits": null,
@@ -2833,22 +2876,22 @@
         "model": "bert_base",
         "n": 3
       },
-      "trace_s": 9.760050552897155,
-      "trace_requests": 62,
+      "trace_s": 13.229257743019843,
+      "trace_requests": 64,
       "net": "local",
       "secure": true
     }
   },
   "_env": {
-    "git_commit": "604e7f9",
+    "git_commit": "10df9f5",
     "prix_version": "0.4.0",
     "host": "ugurbil.c.googlers.com",
     "n": 3,
-    "loadavg_1m": 5.24169921875,
-    "loadavg_start": 1.85205078125,
+    "loadavg_1m": 2.53271484375,
+    "loadavg_start": 1.71728515625,
     "ignore_load": false,
     "python": "3.13.18",
-    "timestamp": "2026-12-02T18:33:55",
+    "timestamp": "2026-12-07T21:25:04",
     "nets": [
       "local"
     ]

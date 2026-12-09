@@ -1,51 +1,51 @@
 \begin{tabular}{lrrrrrr}
 \toprule
-\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & \textbf{Key GB} & \textbf{Time (s)} & \textbf{1L MAE} & \textbf{12L MAE} \\
+\textbf{Configuration} & \textbf{Blk Rds} & \textbf{Online MB} & \textbf{Key GB} & \textbf{Time (s)} & \textbf{1L NMAE} & \textbf{12L NMAE} \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Spline \& 2PC FSS gates}} \\
-SplineX (\texttt{spline}) & 47 & 36.2 & 1.58 & 1.86 & $2.70\text{e}-4$ & $1.00\text{e}-3$ \\
-activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow}) & 47 & 36.2 & 1.52 & 1.81 & $2.71\text{e}-4$ & $1.00\text{e}-3$ \\
-degree-2 activation and exp gates (\texttt{spline\_deg2}) & 48 & 41.0 & 2.06 & 2.09 & $8.63\text{e}-5$ & $3.14\text{e}-4$ \\
-Grotto DPF selection instead of the vector DCF (\texttt{spline\_grotto}) & 52 & 50.5 & 1.33 & 2.08 & $2.72\text{e}-4$ & $1.00\text{e}-3$ \\
-Wave (\texttt{mode="wave"}) & 56 & 64.7 & 2.12 & 2.66 & $1.74\text{e}-4$ & $1.21\text{e}-3$ \\
-FuseFSS (\texttt{mode="fusefss"}) & 48 & 41.0 & 12.60 & 9.03 & $2.80\text{e}-4$ & $5.18\text{e}-4$ \\
-\texttt{fusefss} on \texttt{spline}'s functions (\texttt{fusefss\_matched}) & 48 & 41.0 & 17.03 & 8.61 & $1.22\text{e}-3$ & $4.10\text{e}-3$ \\
-Grotto (\texttt{mode="grotto"}) & 53 & 59.9 & 1.88 & 2.59 & $8.62\text{e}-5$ & $3.11\text{e}-4$ \\
+SplineX (\texttt{spline}) & 47 & 36.2 & 1.63 & 1.62 & 0.0013 & 0.0051 \\
+activation gates to $|x| < 2^7$ only (\texttt{spline\_narrow}) & 47 & 36.2 & 1.57 & 1.65 & 0.0013 & \textbf{0.13} \\
+degree-2 activation and exp gates (\texttt{spline\_deg2}) & 48 & 41.0 & 2.15 & 1.95 & 0.0003 & 0.0007 \\
+Grotto DPF selection instead of the vector DCF (\texttt{spline\_grotto}) & 52 & 50.5 & 1.31 & 2.02 & 0.0013 & 0.0051 \\
+Wave (\texttt{mode="wave"}) & 56 & 64.7 & 2.08 & 2.59 & 0.0027 & 0.0077 \\
+FuseFSS (\texttt{mode="fusefss"}) & 48 & 41.0 & 12.65 & 8.88 & 0.0005 & \textbf{0.13} \\
+\texttt{fusefss} on \texttt{spline}'s functions (\texttt{fusefss\_matched}) & 48 & 41.0 & 16.99 & 9.02 & 0.0026 & 0.0072 \\
+Grotto (\texttt{mode="grotto"}) & 53 & 59.9 & 1.84 & 2.30 & 0.0003 & 0.0007 \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Cutoff-revealing $\mathsf{TruncPr}$ vs.\ $\Pi^{\text{ARS}}$}} \\
-$\mathsf{TruncPr}$ instead of $\Pi^{\text{ARS}}$ (\texttt{spline\_prob}) & 45 & 31.5 & 0.55 & 0.98 & $3.29\text{e}-4$ & $1.29\text{e}-3$ \\
-\texttt{wave} with $\mathsf{TruncPr}$ (\texttt{wave\_prob}) & 56 & 64.7 & 1.14 & 2.01 & $1.75\text{e}-4$ & $1.19\text{e}-3$ \\
-\texttt{fusefss} with $\mathsf{TruncPr}$ (\texttt{fusefss\_prob}) & 47 & 36.2 & 9.38 & 5.12 & $1.60\text{e}-4$ & $5.00\text{e}-4$ \\
-\texttt{grotto} with $\mathsf{TruncPr}$ (\texttt{grotto\_prob}) & 53 & 59.9 & 0.71 & 1.77 & $8.91\text{e}-5$ & $3.20\text{e}-4$ \\
-SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_prob}) & 68 & 75.7 & 1.10 & 2.18 & $1.35\text{e}-3$ & $4.41\text{e}-3$ \\
+$\mathsf{TruncPr}$ instead of $\Pi^{\text{ARS}}$ (\texttt{spline\_prob}) & 45 & 31.5 & 0.63 & 0.86 & 0.0015 & 0.0060 \\
+\texttt{wave} with $\mathsf{TruncPr}$ (\texttt{wave\_prob}) & 56 & 64.7 & 1.13 & 2.06 & 0.0027 & 0.0077 \\
+\texttt{fusefss} with $\mathsf{TruncPr}$ (\texttt{fusefss\_prob}) & 47 & 36.2 & 9.47 & 5.55 & 0.0005 & \textbf{0.13} \\
+\texttt{grotto} with $\mathsf{TruncPr}$ (\texttt{grotto\_prob}) & 53 & 59.9 & 0.71 & 1.71 & 0.0003 & 0.0007 \\
+SIGMA, $\mathsf{TruncPr}$ (\texttt{sigma\_prob}) & 68 & 75.7 & 1.09 & 2.15 & 0.0057 & 0.017 \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Table interpolation \& domain}} \\
-FSS LUTs instead of spline gates (\texttt{table}) & 55 & 66.3 & 2.06 & 2.49 & $2.07\text{e}-4$ & $7.71\text{e}-4$ \\
--- Chebyshev fit $\to$ \texttt{bior(5,3)} wavelets (\texttt{table\_bior}) & 55 & 66.3 & 2.06 & 2.39 & $1.87\text{e}-4$ & $6.44\text{e}-4$ \\
--- 1st-order tables (\texttt{table\_haar}) & 52 & 55.3 & 1.59 & 2.00 & $8.78\text{e}-3$ & $2.97\text{e}-2$ \\
--- tail gating (\texttt{table\_lutonly}) & 54 & 59.9 & 1.79 & 2.07 & $2.09\text{e}-4$ & $7.59\text{e}-4$ \\
--- range extension (\texttt{table\_norange}) & 55 & 66.3 & 2.06 & 2.24 & $2.07\text{e}-4$ & $7.74\text{e}-4$ \\
+FSS LUTs instead of spline gates (\texttt{table}) & 55 & 66.3 & 2.02 & 2.36 & 0.0012 & 0.0034 \\
+-- Chebyshev fit $\to$ \texttt{bior(5,3)} wavelets (\texttt{table\_bior}) & 55 & 66.3 & 2.02 & 2.29 & 0.0012 & 0.0035 \\
+-- 1st-order tables (\texttt{table\_haar}) & 52 & 55.3 & 1.56 & 1.91 & 0.022 & \textbf{0.079} \\
+-- tail gating (\texttt{table\_lutonly}) & 54 & 59.9 & 1.74 & 1.96 & \textbf{1.10} & \textbf{1.48} \\
+-- range extension (\texttt{table\_norange}) & 56 & 67.1 & 2.03 & 2.21 & 0.0012 & \textbf{0.17} \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{SIGMA accuracy \& ring controls}} \\
-SIGMA (\texttt{mode="sigma"}) & 68 & 75.7 & 1.98 & 2.79 & $1.22\text{e}-3$ & $4.38\text{e}-3$ \\
-SIGMA, midpoint tables (\texttt{sigma\_mid}) & 68 & 75.7 & 1.98 & 2.59 & $7.78\text{e}-4$ & $1.99\text{e}-3$ \\
-SIGMA, $8\times$ tables (\texttt{sigma\_big}) & 68 & 75.7 & 1.97 & 4.98 & $1.75\text{e}-4$ & $5.97\text{e}-4$ \\
-SIGMA paper settings ($f{=}12$, 50b) & 67 & 74.1 & 1.55 & 2.43 & $1.97\text{e}-3$ & $9.08\text{e}-3$ \\
+SIGMA (\texttt{mode="sigma"}) & 68 & 75.7 & 1.94 & 2.65 & 0.0057 & 0.017 \\
+SIGMA, midpoint tables (\texttt{sigma\_mid}) & 68 & 75.7 & 1.94 & 2.72 & 0.0029 & 0.0080 \\
+SIGMA, $8\times$ tables (\texttt{sigma\_big}) & 68 & 75.7 & 1.93 & 4.84 & 0.0008 & 0.0022 \\
+SIGMA paper settings ($f{=}12$, 50b) & 67 & 74.1 & 1.51 & 2.36 & 0.0093 & 0.026 \\
 \midrule
 \multicolumn{7}{@{}l}{\textit{Non-FSS comparisons \& cutoff-revealing $\mathsf{TruncPr}$ vs.\ $\Pi_{\mathsf{Trunc}}$}} \\
-PriX Step (\texttt{mode="step"}) & 87 & 78.0 & 1.42 & 2.36 & $1.87\text{e}-4$ & $6.49\text{e}-4$ \\
-\texttt{step} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ (\texttt{step\_3r}) & 95 & 78.7 & 0.92 & 2.82 & $1.87\text{e}-4$ & $6.49\text{e}-4$ \\
-\texttt{step} with $\mathsf{TruncPr}$ (\texttt{step\_prob}) & 69 & 77.0 & 1.12 & 1.99 & $1.88\text{e}-4$ & $6.54\text{e}-4$ \\
-\texttt{curl\_prob} with 8-round GMW (\texttt{curl\_gmw}) & 115 & 144.7 & 0.38 & 1.01 & $8.45\text{e}-3$ & $4.76\text{e}-2$ \\
-\texttt{curl} with $\mathsf{TruncPr}$ (\texttt{curl\_prob}) & 65 & 62.7 & 0.71 & 1.36 & $8.46\text{e}-3$ & $4.74\text{e}-2$ \\
-Curl (\texttt{mode="curl"}, 2-round $\Pi_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$) & 88 & 64.0 & 1.08 & 1.91 & $1.24\text{e}-3$ & $8.66\text{e}-3$ \\
-\texttt{curl} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ (\texttt{curl\_3r}) & 95 & 64.5 & 0.67 & 2.51 & $1.22\text{e}-3$ & $8.71\text{e}-3$ \\
-Polynomials (\texttt{mode="poly"}) & 293 & 90.2 & 1.91 & 3.69 & $1.54\text{e}-3$ & $4.32\text{e}-3$ \\
-\texttt{poly} with $\mathsf{TruncPr}$ (\texttt{poly\_prob}) & 197 & 88.5 & 1.37 & 2.64 & $2.09\text{e}-3$ & $5.81\text{e}-3$ \\
-SHAFT (\texttt{mode="shaft"}) & 314 & 203.4 & 2.61 & 4.60 & $1.12\text{e}-3$ & $3.95\text{e}-3$ \\
-\texttt{shaft} with $\mathsf{TruncPr}$ (\texttt{shaft\_prob}) & 204 & 200.1 & 1.57 & 3.31 & $1.10\text{e}-3$ & $3.99\text{e}-3$ \\
-CrypTen (\texttt{mode="crypten"}) & 424 & 368.7 & 3.40 & 6.28 & $1.42\text{e}-3$ & $3.81\text{e}-3$ \\
-\texttt{crypten} with $\mathsf{TruncPr}$ (\texttt{crypten\_prob}) & 279 & 360.6 & 0.80 & 2.34 & $2.03\text{e}-3$ & $5.59\text{e}-3$ \\
-PUMA ($f{=}18$, poly + SPU) & 132 & 147.7 & 1.34 & 2.59 & $2.71\text{e}-3$ & $9.66\text{e}-3$ \\
+PriX Step (\texttt{mode="step"}) & 85 & 78.3 & 1.28 & 2.05 & 0.0012 & 0.0035 \\
+\texttt{step} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ (\texttt{step\_3r}) & 92 & 78.6 & 0.92 & 1.60 & 0.0012 & 0.0035 \\
+\texttt{step} with $\mathsf{TruncPr}$ (\texttt{step\_prob}) & 67 & 77.2 & 0.98 & 1.73 & 0.0012 & 0.0035 \\
+\texttt{curl\_prob} with 8-round GMW (\texttt{curl\_gmw}) & 117 & 142.3 & 0.38 & 1.03 & \textbf{1.02} & \textbf{1.47} \\
+\texttt{curl} with $\mathsf{TruncPr}$ (\texttt{curl\_prob}) & 67 & 64.4 & 0.55 & 1.18 & \textbf{1.02} & \textbf{1.46} \\
+Curl (\texttt{mode="curl"}, 2-round $\Pi_{\mathsf{Cmp}}$, $\Pi_{\mathsf{Trunc}}$) & 90 & 65.7 & 0.93 & 1.70 & \textbf{1.10} & \textbf{1.46} \\
+\texttt{curl} with 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ (\texttt{curl\_3r}) & 96 & 65.9 & 0.68 & 1.33 & \textbf{1.10} & \textbf{1.46} \\
+Polynomials (\texttt{mode="poly"}) & 277 & 91.0 & 1.48 & 3.14 & 0.018 & \textbf{0.087} \\
+\texttt{poly} with $\mathsf{TruncPr}$ (\texttt{poly\_prob}) & 189 & 89.3 & 0.94 & 2.34 & 0.018 & \textbf{0.087} \\
+SHAFT (\texttt{mode="shaft"}) & 290 & 178.2 & 1.78 & 3.68 & 0.039 & \textbf{0.16} \\
+\texttt{shaft} with $\mathsf{TruncPr}$ (\texttt{shaft\_prob}) & 192 & 176.1 & 1.12 & 2.61 & 0.039 & \textbf{0.16} \\
+CrypTen (\texttt{mode="crypten"}) & 305 & 172.4 & 1.62 & 3.22 & \textbf{1.2e5} & \textbf{1.7e5} \\
+\texttt{crypten} with $\mathsf{TruncPr}$ (\texttt{crypten\_prob}) & 205 & 168.7 & 0.44 & 1.48 & \textbf{6.0e4} & \textbf{8.3e4} \\
+PUMA ($f{=}18$, poly + SPU) & 132 & 148.6 & 0.95 & 2.27 & 0.0095 & 0.030 \\
 \bottomrule
 \end{tabular}

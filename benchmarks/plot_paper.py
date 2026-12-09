@@ -1102,13 +1102,20 @@ def _draw_tradeoff_scatter(
         valid.append((k, lab, col, mk, float(xv), raw_y, plot_y, capped))
     if not valid:
         return
+    x_min = min(v[4] for v in valid)
+    x_max = max(v[4] for v in valid)
+    x_mid = math.sqrt(x_min * x_max)
     capped_items = sorted(
         (v for v in valid if v[7]),
         key=lambda v: v[4],
     )
-    cap_tier_offsets = [(-6, 7), (-20, 15), (-4, -13), (-24, 23)]
+    cap_tier_offsets_l = [(-4, 6), (-4, 14), (-4, -12), (-4, 22)]
+    cap_tier_offsets_r = [(4, 6), (4, 14), (4, -12), (4, 22)]
     cap_offsets = {
-        v[0]: cap_tier_offsets[i % len(cap_tier_offsets)]
+        v[0]: (
+            (cap_tier_offsets_r if v[4] > x_mid else cap_tier_offsets_l)[i % 4],
+            "right" if v[4] > x_mid else "left",
+        )
         for i, v in enumerate(capped_items)
     }
     for k, lab, col, mk, rx, raw_y, py, capped in valid:
@@ -1126,16 +1133,18 @@ def _draw_tradeoff_scatter(
             zorder=4 if is_spline else 3,
         )
         if capped:
-            dx, dy = cap_offsets[k]
+            (dx, dy), ha = cap_offsets[k]
             ann_txt = f"{lab} ({_fmt_nmae_cap(raw_y)})"
         else:
             dx, dy = label_offsets.get(k, (5, 3))
+            ha = "left"
             ann_txt = lab
         ax.annotate(
             ann_txt,
             (rx, py),
             xytext=(dx, dy),
             textcoords="offset points",
+            ha=ha,
             fontsize=6.5 if capped else 6.8,
             fontweight="bold" if is_spline else "normal",
             color=col if not is_wave else "#9c6800",
@@ -1162,8 +1171,6 @@ def _draw_tradeoff_scatter(
             color="#c0392b",
         )
     ax.set_ylim(ymin, ymax)
-    x_min = min(v[4] for v in valid)
-    x_max = max(v[4] for v in valid)
     ax.set_xlim(x_min * 0.76, x_max * 1.48 if capped_items else x_max * 1.38)
     xticks = [t for t in xticks_cand if 0.8 * x_min <= t <= 1.25 * x_max]
     if len(xticks) >= 2:
@@ -1332,28 +1339,28 @@ def _plot_tradeoff_presets(
 
     if rounds_offsets is None:
         rounds_offsets = {
-            "spline": (-10, 9),
+            "spline": (-14, 14),
             "grotto": (7, -3),
             "fusefss": (8, -2),
-            "wave": (4, -9),
-            "sigma": (-12, 7),
+            "wave": (6, -3),
+            "sigma": (6, 1),
             "step": (7, -3),
             "curl": (6, -3),
-            "shaft": (-16, -13),
-            "poly": (-26, 4),
+            "shaft": (-32, -2),
+            "poly": (-26, -7),
             "crypten": (-18, 8),
         }
     if key_offsets is None:
         key_offsets = {
-            "spline": (-20, 8),
+            "spline": (-28, 9),
             "grotto": (7, -3),
             "fusefss": (-38, -2),
-            "wave": (7, -3),
-            "sigma": (-28, -11),
-            "step": (-37, -3),
+            "wave": (6, -4),
+            "sigma": (6, 2),
+            "step": (-16, -12),
             "curl": (-6, -12),
-            "shaft": (-12, -13),
-            "poly": (-14, 7),
+            "shaft": (6, -2),
+            "poly": (-22, -2),
             "crypten": (7, -2),
         }
 
@@ -1500,26 +1507,26 @@ def plot_fig_prix_tradeoff():
 
 
 _PROB_ROUNDS_OFFSETS = {
-    "spline_prob": (-10, 9),
-    "fusefss_prob": (-20, -13),
+    "spline_prob": (-15, 5),
+    "fusefss_prob": (7, -2),
     "grotto_prob": (7, -3),
-    "wave_prob": (-6, 8),
+    "wave_prob": (-4, 10),
     "step_prob": (7, -3),
     "sigma_prob": (7, -3),
     "curl_prob": (7, -3),
-    "poly_prob": (-18, 7),
-    "shaft_prob": (-18, -12),
+    "poly_prob": (-26, -7),
+    "shaft_prob": (-32, -2),
     "crypten_prob": (-26, 7),
 }
 _PROB_KEY_OFFSETS = {
-    "spline_prob": (-6, 8),
+    "spline_prob": (-18, 10),
     "grotto_prob": (7, -3),
     "fusefss_prob": (-42, -2),
-    "step_prob": (7, 4),
-    "wave_prob": (7, -10),
-    "sigma_prob": (-34, -8),
+    "step_prob": (7, -5),
+    "wave_prob": (7, -4),
+    "sigma_prob": (7, 1),
     "curl_prob": (7, -3),
-    "poly_prob": (-6, 7),
+    "poly_prob": (-24, -2),
     "shaft_prob": (7, -3),
     "crypten_prob": (-14, 7),
 }
@@ -2377,7 +2384,7 @@ def plot_fig_pareto():
 
     def _add_fail_band(ax, any_capped):
         ylo, yhi = ax.get_ylim()
-        yhi = max(yhi, 14.0 if any_capped else 0.9)
+        yhi = max(yhi, 24.0 if any_capped else 0.9)
         ax.set_ylim(min(ylo, 1.5e-4), yhi)
         ax.axhspan(0.05, yhi, color="#fdf0f0", zorder=0)
         ax.axhline(

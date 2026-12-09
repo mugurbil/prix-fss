@@ -30,45 +30,45 @@ Section 1 compares all four non-FSS protocol families (`curl`, `shaft`, `poly`, 
 ### 1.2 CPU
 
 <!-- generated:cpu_env:begin -->
-cpu_model: `AMD EPYC 7B13` · python_version: `3.13.18` · jax_version: `0.12.0` · torch_version: `2.14.1+cpu` · prix_commit: `604e7f96c2cf23d3f2551b582bb1b8200fe01693` · timestamp_utc: `2026-12-02T18:44:55Z` · loadavg_1m_at_start: `21.64453125`
+cpu_model: `AMD EPYC 7B13` · python_version: `3.13.18` · jax_version: `0.12.0` · torch_version: `2.14.1+cpu` · prix_commit: `10df9f5fa4385b92f524dc85fce6ad96265ecee7` · timestamp_utc: `2026-12-07T21:36:42Z` · loadavg_1m_at_start: `14.16064453125`
 <!-- generated:cpu_env:end -->
 
 #### Transformer blocks: latency (ms)
 <!-- generated:cpu_llm_latency:begin -->
 | Model | CrypTen · Curl LUTs | PriX · Curl LUTs | CrypTen · SHAFT (Fourier + ODE) | PriX · SHAFT (Fourier + ODE) | CrypTen · Piecewise poly | PriX · Piecewise poly | CrypTen · CrypTen approx. | PriX · CrypTen approx. |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | 690.33 | 211.86 | 694.62 | 527.09 | 1312.50 | 616.28 | 873.99 | 709.44 |
-| BertBase (1-Block, seq=16) | 1922.91 | 188.74 | 2229.70 | 373.65 | 2645.57 | 411.89 | 2307.97 | 498.41 |
-| GPT2 (1-Block, seq=16) | 2224.71 | 169.75 | 2588.18 | 364.01 | 2947.36 | 393.17 | 2675.62 | 449.91 |
-| Llama (1-Block, d=768, seq=16) | 1719.91 | 190.99 | 1855.74 | 372.33 | 2340.28 | 426.05 | 2006.98 | 392.37 |
-| ModernBert (1-Block, seq=16) | 1346.67 | 156.38 | 1393.17 | 325.55 | 1709.10 | 370.43 | 1579.93 | 479.69 |
+| BertTiny (2-Block, seq=16) | 794.08 | 258.38 | 826.90 | 605.38 | 1704.65 | 612.92 | 993.71 | 620.41 |
+| BertBase (1-Block, seq=16) | 2133.27 | 195.40 | 2880.35 | 459.61 | 2974.94 | 346.15 | 2818.83 | 379.73 |
+| GPT2 (1-Block, seq=16) | 2571.91 | 185.03 | 3096.98 | 321.60 | 3443.14 | 432.27 | 3016.90 | 373.71 |
+| Llama (1-Block, d=768, seq=16) | 1956.12 | 181.24 | 2201.16 | 466.36 | 2769.19 | 501.96 | 2118.54 | 407.00 |
+| ModernBert (1-Block, seq=16) | 1441.68 | 172.66 | 1747.56 | 333.24 | 2017.43 | 334.73 | 1657.88 | 332.47 |
 <!-- generated:cpu_llm_latency:end -->
 
 #### Transformer blocks: PriX speedup over CrypTen
 <!-- generated:cpu_llm_speedup:begin -->
 | Model | Curl LUTs | SHAFT (Fourier + ODE) | Piecewise poly | CrypTen approx. |
 |---|---:|---:|---:|---:|
-| BertTiny (2-Block, seq=16) | **3.26x** | **1.32x** | **2.13x** | **1.23x** |
-| BertBase (1-Block, seq=16) | **10.19x** | **5.97x** | **6.42x** | **4.63x** |
-| GPT2 (1-Block, seq=16) | **13.11x** | **7.11x** | **7.50x** | **5.95x** |
-| Llama (1-Block, d=768, seq=16) | **9.01x** | **4.98x** | **5.49x** | **5.12x** |
-| ModernBert (1-Block, seq=16) | **8.61x** | **4.28x** | **4.61x** | **3.29x** |
+| BertTiny (2-Block, seq=16) | **3.07x** | **1.37x** | **2.78x** | **1.60x** |
+| BertBase (1-Block, seq=16) | **10.92x** | **6.27x** | **8.59x** | **7.42x** |
+| GPT2 (1-Block, seq=16) | **13.90x** | **9.63x** | **7.97x** | **8.07x** |
+| Llama (1-Block, d=768, seq=16) | **10.79x** | **4.72x** | **5.52x** | **5.21x** |
+| ModernBert (1-Block, seq=16) | **8.35x** | **5.24x** | **6.03x** | **4.99x** |
 <!-- generated:cpu_llm_speedup:end -->
 
 #### Primitives and nonlinearities (ms, CrypTen / PriX)
 <!-- generated:cpu_ops:begin -->
 | Benchmark | Curl LUTs | SHAFT (Fourier + ODE) | Piecewise poly | CrypTen approx. |
 |---|---:|---:|---:|---:|
-| Private MatMul (128x128) | 23.84 / 4.75 (**5.02x**) | 21.00 / 4.57 (**4.59x**) | 23.62 / 4.84 (**4.88x**) | 21.56 / 4.39 (**4.92x**) |
-| Private Mul (128x128) | 6.42 / 3.20 (**2.00x**) | 3.50 / 3.42 (**1.02x**) | 6.47 / 3.22 (**2.01x**) | 2.93 / 3.40 (**0.86x**) |
-| Comparison / ReLU (32x64) | 17.91 / 4.54 (**3.94x**) | 17.69 / 4.74 (**3.73x**) | 17.76 / 4.74 (**3.75x**) | 17.45 / 4.68 (**3.73x**) |
-| Exp (32x64) | 38.77 / 13.17 (**2.94x**) | 10.48 / 25.50 (**0.41x**) | 54.57 / 16.20 (**3.37x**) | 10.57 / 22.89 (**0.46x**) |
-| Reciprocal (32x64) | 29.72 / 8.62 (**3.45x**) | 54.69 / 68.32 (**0.80x**) | 100.32 / 69.15 (**1.45x**) | 78.03 / 72.19 (**1.08x**) |
-| InvSqrt (32x64) | 83.68 / 13.85 (**6.04x**) | 42.23 / 68.97 (**0.61x**) | 77.41 / 54.27 (**1.43x**) | 30.60 / 52.01 (**0.59x**) |
-| GeLU (32x64) | 18.18 / 7.66 (**2.38x**) | 51.53 / 12.23 (**4.21x**) | 36.74 / 19.03 (**1.93x**) | 63.67 / 96.05 (**0.66x**) |
-| SiLU (32x64) | 23.93 / 9.82 (**2.44x**) | 65.64 / 11.11 (**5.91x**) | 46.34 / 18.39 (**2.52x**) | 56.79 / 45.86 (**1.24x**) |
-| Softmax (4x32x32) | 211.73 / 47.12 (**4.49x**) | 113.49 / 94.08 (**1.21x**) | 283.37 / 132.69 (**2.14x**) | 216.66 / 117.09 (**1.85x**) |
-| LayerNorm (4x32x64) | 36.88 / 12.57 (**2.93x**) | 42.56 / 66.55 (**0.64x**) | 73.97 / 63.34 (**1.17x**) | 38.77 / 62.50 (**0.62x**) |
+| Private MatMul (128x128) | 24.05 / 7.35 (**3.27x**) | 21.19 / 6.69 (**3.17x**) | 24.93 / 5.27 (**4.73x**) | 21.27 / 5.61 (**3.79x**) |
+| Private Mul (128x128) | 7.93 / 4.79 (**1.66x**) | 3.37 / 7.06 (**0.48x**) | 9.80 / 4.20 (**2.34x**) | 3.65 / 3.61 (**1.01x**) |
+| Comparison / ReLU (32x64) | 20.39 / 4.86 (**4.19x**) | 18.45 / 4.38 (**4.22x**) | 21.16 / 4.79 (**4.42x**) | 18.88 / 3.68 (**5.13x**) |
+| Exp (32x64) | 43.81 / 16.26 (**2.70x**) | 11.76 / 22.17 (**0.53x**) | 53.56 / 17.43 (**3.07x**) | 15.17 / 21.02 (**0.72x**) |
+| Reciprocal (32x64) | 25.20 / 13.87 (**1.82x**) | 56.66 / 81.15 (**0.70x**) | 125.53 / 79.64 (**1.58x**) | 79.19 / 79.17 (**1.00x**) |
+| InvSqrt (32x64) | 82.71 / 13.43 (**6.16x**) | 45.36 / 66.94 (**0.68x**) | 84.14 / 49.96 (**1.68x**) | 31.41 / 67.37 (**0.47x**) |
+| GeLU (32x64) | 28.01 / 11.52 (**2.43x**) | 54.64 / 11.34 (**4.82x**) | 37.26 / 17.23 (**2.16x**) | 70.14 / 29.04 (**2.42x**) |
+| SiLU (32x64) | 40.85 / 9.79 (**4.17x**) | 51.53 / 12.78 (**4.03x**) | 36.60 / 19.11 (**1.92x**) | 56.94 / 54.37 (**1.05x**) |
+| Softmax (4x32x32) | 245.64 / 64.09 (**3.83x**) | 115.88 / 113.18 (**1.02x**) | 300.36 / 120.89 (**2.48x**) | 223.30 / 137.24 (**1.63x**) |
+| LayerNorm (4x32x64) | 44.56 / 20.89 (**2.13x**) | 53.85 / 78.15 (**0.69x**) | 80.67 / 66.24 (**1.22x**) | 45.10 / 54.77 (**0.82x**) |
 <!-- generated:cpu_ops:end -->
 
 ### 1.3 GPU
@@ -101,41 +101,41 @@ Two parties, CPU, $f=16$, `BERT-base` shapes ($L=128$). Online bytes and preproc
 
 ### 2.1 `BERT-base`, per party
 <!-- generated:fss_bert_base:begin -->
-| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block MAE |
+| `mode` | Nonlinearities | Rounds | Online | Key (λ=128) | CPU time | Block NMAE |
 |---|---|---:|---:|---:|---:|---:|
-| `spline` | SplineX (single-DCF spline gates + Wave-indexed spline LUTs) | **564** | **0.43 GB** | 19.0 GB | **21.3 s** | 0.0003 |
-| `fusefss` | FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026) | 576 | 0.49 GB | 151.3 GB | 101.5 s | 0.0003 |
-| `wave` | 2-round Wave (Grotto DPF + DCF) | 672 | 0.78 GB | 25.5 GB | 31.1 s | 0.0002 |
-| `grotto` | Grotto one-DPF prefix-parity spline gates | 636 | 0.72 GB | 22.5 GB | 29.6 s | **0.0001** |
-| `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 816 | 0.91 GB | 23.8 GB | 30.5 s | 0.0012 |
-| `step` | PriX Step (bior one-hot LUTs + exact tails, Step comparisons and Step-ARS, any N) | 1,044 | 0.94 GB | 17.0 GB | 27.9 s | 0.0002 |
-| `curl` | Curl wavelet LUTs (one-hot) + Step-ARS truncation | 1,056 | 0.77 GB | **13.0 GB** | 23.1 s | 0.0012 |
-| `shaft` | SHAFT Fourier activations + ODE Softmax | 3,768 | 2.44 GB | 31.3 GB | 55.7 s | 0.0011 |
-| `poly` | PUMA / Nimbus-style piecewise polynomials | 3,516 | 1.08 GB | 22.9 GB | 43.4 s | 0.0016 |
+| `spline` | SplineX (single-DCF spline gates + Wave-indexed spline LUTs) | **564** | **0.43 GB** | 19.5 GB | **20.7 s** | 0.0013 |
+| `fusefss` | FuseFSS DMPF piecewise-polynomial gates (Ma et al., ICML 2026) | 576 | 0.49 GB | 151.8 GB | 116.3 s | 0.0005 |
+| `wave` | 2-round Wave (Grotto DPF + DCF) | 672 | 0.78 GB | 25.0 GB | 31.9 s | 0.0027 |
+| `grotto` | Grotto one-DPF prefix-parity spline gates | 636 | 0.72 GB | 22.1 GB | 27.6 s | **0.0003** |
+| `sigma` | SIGMA 0th-order Haar FSS LUTs + float_lut inv_sqrt | 816 | 0.91 GB | 23.3 GB | 32.2 s | 0.0057 |
+| `step` | PriX Step (bior one-hot LUTs + exact tails, Step comparisons and Step-ARS, any N) | 1,020 | 0.94 GB | 15.4 GB | 25.5 s | 0.0012 |
+| `curl` | Curl wavelet LUTs (one-hot) + Step-ARS truncation | 1,080 | 0.79 GB | **11.2 GB** | 21.9 s | 1.10 |
+| `shaft` | SHAFT Fourier activations + ODE Softmax | 3,480 | 2.14 GB | 21.4 GB | 46.5 s | 0.039 |
+| `poly` | PUMA / Nimbus-style piecewise polynomials | 3,324 | 1.09 GB | 17.8 GB | 39.3 s | 0.018 |
 <!-- generated:fss_bert_base:end -->
 
 <!-- generated:fss_claim:begin -->
-- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 3% (Tables 2/5 of their paper). Against `sigma`, SplineX (`spline`) needs **31% fewer rounds, 52% less online traffic, 20% smaller keys and 1.4× less CPU time** (block MAE 0.00027 vs. 0.0012).
+- **vs. SIGMA**: PriX's `sigma` mode reproduces SIGMA's communication and key sizes within 4% (Tables 2/5 of their paper). Against `sigma`, SplineX (`spline`) needs **31% fewer rounds, 52% less online traffic, 16% smaller keys and 1.6× less CPU time** (block NMAE 0.0013 vs. 0.0057).
 <!-- generated:fss_claim:end -->
 
 ### 2.2 Sublayers and models
 <!-- generated:fss_sublayers:begin -->
 | Benchmark | Metric | **SplineX** | **FuseFSS** | **Wave** | **Grotto** | **SIGMA** | **PriX Step** | **Curl** | **SHAFT** | **Poly** | **CrypTen** |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **GeLU `(1,128,3072)`** | rounds / online 1P | 1 / 3.1 MB | 2 / 6.3 MB | 2 / 18.9 MB | 3 / 18.9 MB | 6 / 22.1 MB | 7 / 32.4 MB | 6 / 16.0 MB | 6 / 17.2 MB | 11 / 36.5 MB | 127 / 305.5 MB |
-| | key 1P (λ=128) / time / MAE | 374 MB / 0.48 s / 5.0e-04 | 7141 MB / 3.39 s / 9.9e-05 | 566 MB / 1.04 s / 4.4e-05 | 528 MB / 0.88 s / 6.2e-05 | 548 MB / 0.82 s / 7.6e-04 | 488 MB / 0.65 s / 1.1e-04 | 189 MB / 0.25 s / 4.4e-04 | 893 MB / 1.35 s / 9.8e-04 | 1013 MB / 1.48 s / 9.1e-04 | 2548 MB / 4.14 s / 6.8e-01 |
-| **Softmax `(1,12,128,128)`** | rounds / online 1P | 20 / 6.4 MB | 20 / 7.9 MB | 24 / 17.4 MB | 22 / 14.3 MB | 28 / 26.8 MB | 32 / 18.0 MB | 36 / 20.5 MB | 100 / 158.5 MB | 118 / 26.1 MB | 133 / 35.6 MB |
-| | key 1P (λ=128) / time / MAE | 476 MB / 0.59 s / 7.4e-06 | 4676 MB / 3.23 s / 1.0e-05 | 683 MB / 0.66 s / 7.5e-05 | 652 MB / 0.81 s / 4.0e-06 | 671 MB / 0.94 s / 1.6e-05 | 628 MB / 0.95 s / 6.6e-06 | 624 MB / 0.95 s / 1.3e-03 | 1444 MB / 2.20 s / 3.0e-04 | 625 MB / 1.16 s / 1.7e-04 | 584 MB / 1.10 s / 3.6e-05 |
-| **LayerNorm `(1,128,768)`** | rounds / online 1P | 7 / 3.9 MB | 7 / 3.9 MB | 9 / 4.8 MB | 8 / 3.9 MB | 11 / 3.9 MB | 15 / 4.1 MB | 14 / 4.1 MB | 95 / 4.1 MB | 73 / 4.1 MB | 73 / 4.1 MB |
-| | key 1P (λ=128) / time / MAE | 87 MB / 0.09 s / 9.8e-06 | 132 MB / 0.11 s / 2.0e-04 | 166 MB / 0.16 s / 2.4e-05 | 87 MB / 0.09 s / 9.8e-06 | 120 MB / 0.13 s / 5.1e-04 | 65 MB / 0.14 s / 9.3e-06 | 48 MB / 0.11 s / 9.3e-06 | 48 MB / 0.32 s / 1.1e-05 | 48 MB / 0.24 s / 2.0e-04 | 48 MB / 0.26 s / 2.0e-04 |
-| **`BERT-base` (12L, L=128)** | rounds / online 1P | 564 / 0.435 GB | 576 / 0.491 GB | 672 / 0.776 GB | 636 / 0.719 GB | 816 / 0.909 GB | 1,044 / 0.936 GB | 1,056 / 0.768 GB | 3,768 / 2.440 GB | 3,516 / 1.082 GB | 5,088 / 4.425 GB |
-| | key 1P (λ=128) / time / block MAE | 18.97 GB / 21.3 s / 0.0003 | 151.26 GB / 101.5 s / 0.0003 | 25.49 GB / 31.1 s / 0.0002 | 22.53 GB / 29.6 s / 0.0001 | 23.79 GB / 30.5 s / 0.0012 | 17.01 GB / 27.9 s / 0.0002 | 12.99 GB / 23.1 s / 0.0012 | 31.27 GB / 55.7 s / 0.0011 | 22.88 GB / 43.4 s / 0.0016 | 40.81 GB / 75.9 s / 0.0014 |
-| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,128 / 1.160 GB | 1,152 / 1.310 GB | 1,296 / 2.019 GB | 1,272 / 1.916 GB | 1,632 / 2.423 GB | 2,088 / 2.493 GB | 2,112 / 2.046 GB | 7,536 / 6.503 GB | 7,032 / 2.881 GB | 10,176 / 11.795 GB |
-| | key 1P (λ=128) / time / block MAE | 50.59 GB / 57.9 s / 0.0003 | 401.04 GB / 282.6 s / 0.0002 | 65.33 GB / 82.1 s / 0.0002 | 60.08 GB / 81.5 s / 0.0001 | 61.32 GB / 81.3 s / 0.0014 | 43.97 GB / 73.2 s / 0.0002 | 33.51 GB / 59.7 s / 0.0012 | 82.27 GB / 141.3 s / 0.0011 | 59.89 GB / 107.7 s / 0.0017 | 107.71 GB / 180.5 s / 0.0017 |
-| **`GPT-2` (12L, L=64)** | rounds / online 1P | 540 / 0.184 GB | 552 / 0.206 GB | 648 / 0.306 GB | 612 / 0.291 GB | 792 / 0.330 GB | 1,020 / 0.383 GB | 1,044 / 0.288 GB | 3,768 / 0.735 GB | 3,504 / 0.424 GB | 5,076 / 2.052 GB |
-| | key 1P (λ=128) / time / block MAE | 7.28 GB / 10.2 s / 0.0003 | 55.17 GB / 30.7 s / 0.0002 | 9.66 GB / 13.8 s / 0.0007 | 8.33 GB / 13.4 s / 0.0001 | 8.87 GB / 13.3 s / 0.0013 | 6.02 GB / 12.9 s / 0.0002 | 3.95 GB / 9.8 s / 0.0076 | 11.21 GB / 27.2 s / 0.0012 | 8.91 GB / 23.3 s / 0.0008 | 18.05 GB / 36.7 s / 0.0002 |
-| **`GPT-2` (12L, L=128)** | rounds / online 1P | 564 / 0.416 GB | 576 / 0.463 GB | 672 / 0.692 GB | 636 / 0.653 GB | 816 / 0.768 GB | 1,044 / 0.849 GB | 1,056 / 0.681 GB | 3,768 / 2.440 GB | 3,516 / 0.966 GB | 5,088 / 4.252 GB |
-| | key 1P (λ=128) / time / block MAE | 16.97 GB / 18.8 s / 0.0003 | 125.18 GB / 74.1 s / 0.0002 | 22.53 GB / 28.0 s / 0.0005 | 19.77 GB / 25.9 s / 0.0001 | 20.90 GB / 26.3 s / 0.0012 | 14.99 GB / 26.2 s / 0.0002 | 11.16 GB / 20.5 s / 0.0055 | 31.27 GB / 55.0 s / 0.0011 | 21.04 GB / 41.1 s / 0.0008 | 39.22 GB / 71.8 s / 0.0003 |
+| **GeLU `(1,128,3072)`** | rounds / online 1P | 1 / 3.1 MB | 2 / 6.3 MB | 2 / 18.9 MB | 3 / 18.9 MB | 6 / 22.1 MB | 7 / 32.4 MB | 6 / 16.0 MB | 6 / 17.9 MB | 11 / 37.3 MB | 24 / 109.2 MB |
+| | key 1P (λ=128) / time / NMAE | 425 MB / 0.35 s / 0.0051 | 7191 MB / 5.28 s / 0.0011 | 560 MB / 1.08 s / 0.0005 | 522 MB / 0.86 s / 0.0007 | 541 MB / 0.96 s / 0.0079 | 488 MB / 0.59 s / 0.0011 | 189 MB / 0.25 s / 1.22 | 628 MB / 1.07 s / 0.0100 | 748 MB / 1.32 s / 0.0086 | 871 MB / 1.33 s / 2.0e4 |
+| **Softmax `(1,12,128,128)`** | rounds / online 1P | 20 / 6.4 MB | 20 / 7.9 MB | 24 / 17.4 MB | 22 / 14.3 MB | 28 / 26.8 MB | 30 / 18.3 MB | 34 / 20.6 MB | 100 / 132.6 MB | 118 / 26.2 MB | 133 / 35.6 MB |
+| | key 1P (λ=128) / time / NMAE | 498 MB / 0.60 s / 0.0025 | 4699 MB / 3.49 s / 0.0009 | 677 MB / 0.74 s / 0.013 | 645 MB / 0.86 s / 0.0014 | 659 MB / 1.06 s / 0.020 | 492 MB / 0.85 s / 0.0052 | 465 MB / 0.88 s / 0.13 | 885 MB / 1.68 s / 0.15 | 466 MB / 1.10 s / 0.081 | 481 MB / 1.14 s / 0.0091 |
+| **LayerNorm `(1,128,768)`** | rounds / online 1P | 7 / 3.9 MB | 7 / 3.9 MB | 9 / 4.8 MB | 8 / 3.9 MB | 11 / 3.9 MB | 15 / 4.1 MB | 16 / 4.9 MB | 83 / 4.1 MB | 65 / 4.1 MB | 65 / 4.1 MB |
+| | key 1P (λ=128) / time / NMAE | 84 MB / 0.10 s / 0.0000 | 129 MB / 0.11 s / 0.0003 | 161 MB / 0.15 s / 0.0000 | 84 MB / 0.09 s / 0.0000 | 117 MB / 0.12 s / 0.0008 | 64 MB / 0.15 s / 0.0000 | 53 MB / 0.12 s / 0.0000 | 48 MB / 0.28 s / 0.0000 | 48 MB / 0.24 s / 0.0001 | 48 MB / 0.23 s / 0.0001 |
+| **`BERT-base` (12L, L=128)** | rounds / online 1P | 564 / 0.435 GB | 576 / 0.491 GB | 672 / 0.776 GB | 636 / 0.719 GB | 816 / 0.909 GB | 1,020 / 0.939 GB | 1,080 / 0.789 GB | 3,480 / 2.138 GB | 3,324 / 1.092 GB | 3,660 / 2.068 GB |
+| | key 1P (λ=128) / time / block NMAE | 19.54 GB / 20.7 s / 0.0013 | 151.83 GB / 116.3 s / 0.0005 | 24.99 GB / 31.9 s / 0.0027 | 22.08 GB / 27.6 s / 0.0003 | 23.26 GB / 32.2 s / 0.0057 | 15.38 GB / 25.5 s / 0.0012 | 11.19 GB / 21.9 s / 1.10 | 21.37 GB / 46.5 s / 0.039 | 17.78 GB / 39.3 s / 0.018 | 19.45 GB / 40.7 s / 1.2e5 |
+| **`BERT-large` (24L, L=128)** | rounds / online 1P | 1,128 / 1.160 GB | 1,152 / 1.310 GB | 1,296 / 2.019 GB | 1,272 / 1.916 GB | 1,632 / 2.423 GB | 2,040 / 2.500 GB | 2,112 / 2.075 GB | 6,960 / 5.698 GB | 6,648 / 2.908 GB | 7,320 / 5.512 GB |
+| | key 1P (λ=128) / time / block NMAE | 52.11 GB / 52.5 s / 0.0014 | 402.57 GB / 305.5 s / 0.0005 | 64.12 GB / 84.1 s / 0.0036 | 58.87 GB / 76.9 s / 0.0003 | 59.91 GB / 81.8 s / 0.0055 | 39.62 GB / 65.6 s / 0.0016 | 28.56 GB / 57.5 s / 1.28 | 55.88 GB / 116.1 s / 0.043 | 46.30 GB / 97.2 s / 0.026 | 50.76 GB / 101.7 s / div. |
+| **`GPT-2` (12L, L=64)** | rounds / online 1P | 540 / 0.184 GB | 552 / 0.206 GB | 648 / 0.306 GB | 612 / 0.291 GB | 792 / 0.330 GB | 996 / 0.383 GB | 1,068 / 0.297 GB | 3,528 / 0.672 GB | 3,360 / 0.437 GB | 3,696 / 0.883 GB |
+| | key 1P (λ=128) / time / block NMAE | 7.47 GB / 9.4 s / 0.0015 | 55.36 GB / 38.4 s / 0.0009 | 9.46 GB / 14.2 s / 0.0019 | 8.15 GB / 12.1 s / 0.0005 | 8.67 GB / 13.5 s / 0.0053 | 5.70 GB / 12.5 s / 0.0008 | 3.66 GB / 10.8 s / 3.02 | 8.00 GB / 24.8 s / 0.046 | 7.02 GB / 23.6 s / 0.13 | 7.78 GB / 24.4 s / 555.21 |
+| **`GPT-2` (12L, L=128)** | rounds / online 1P | 564 / 0.416 GB | 576 / 0.463 GB | 672 / 0.692 GB | 636 / 0.653 GB | 816 / 0.768 GB | 1,020 / 0.851 GB | 1,080 / 0.701 GB | 3,528 / 2.158 GB | 3,372 / 0.995 GB | 3,708 / 1.915 GB |
+| | key 1P (λ=128) / time / block NMAE | 17.41 GB / 17.8 s / 0.0015 | 125.62 GB / 97.2 s / 0.0010 | 22.07 GB / 28.4 s / 0.0022 | 19.35 GB / 25.8 s / 0.0005 | 20.44 GB / 26.2 s / 0.0054 | 13.70 GB / 24.7 s / 0.0009 | 9.72 GB / 19.5 s / 3.20 | 21.49 GB / 46.1 s / 0.062 | 16.40 GB / 41.4 s / 0.14 | 17.97 GB / 39.8 s / 285.32 |
 <!-- generated:fss_sublayers:end -->
 
 > [!IMPORTANT]
@@ -166,23 +166,23 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 `bash benchmarks/run_network.sh` runs one `BERT-base` block ($L=128$, 2 parties) per variant with the TCP transport's built-in network emulation (`PRIX_NET_LATENCY_MS` one-way delay, `PRIX_NET_BANDWIDTH_MBPS` per direction): now local (no emulation), `lan` (0.1 ms one-way / 10 Gbit/s, 0.2 ms RTT), `lan1g` (0.5 ms / 1 Gbit/s) and WAN (20 ms / 100 Mbit/s), 10 repeats, for `bert_base` ($L=128$) and `bert_base_16`; emulation details in [Transports](transports.md#emulating-lan-and-wan-on-one-machine). Rounds and online bytes are per block and per party; key bytes at $\lambda = 128$.
 
 <!-- generated:fss_net:begin -->
-| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block MAE |
+| Variant | Rounds | Online MB | Key GB | Local s | LAN s | WAN s | Block NMAE |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| SplineX | 47 | 36 | 1.58 | 0.72 | 0.75 | 4.44 | 0.00027 |
-| FuseFSS | 48 | 41 | 12.60 | 1.67 | 1.62 | 5.75 | 0.00027 |
-| Wave | 56 | 65 | 2.12 | 1.15 | 1.15 | 7.29 | 0.00017 |
-| Grotto | 53 | 60 | 1.88 | 1.18 | 1.21 | 6.95 | 8.6e-05 |
-| SIGMA | 68 | 76 | 1.98 | 1.25 | 1.30 | 8.57 | 0.0012 |
-| PriX Step | 87 | 78 | 1.42 | 0.95 | 0.94 | 8.72 | 0.00019 |
-| Curl | 88 | 64 | 1.08 | 0.74 | 0.74 | 7.52 | 0.0012 |
-| SHAFT | 314 | 203 | 2.61 | 2.01 | 2.05 | 24.37 | 0.0011 |
-| Poly | 293 | 90 | 1.91 | 1.63 | 1.61 | 14.56 | 0.0015 |
-| CrypTen | 424 | 369 | 3.40 | 2.23 | 2.30 | 39.79 | 0.0014 |
+| SplineX | 47 | 36 | 1.63 | 0.53 | 0.54 | 4.40 | 0.0013 |
+| FuseFSS | 48 | 41 | 12.65 | 2.07 | 2.09 | 6.27 | 0.0005 |
+| Wave | 56 | 65 | 2.08 | 1.14 | 1.23 | 7.52 | 0.0027 |
+| Grotto | 53 | 60 | 1.84 | 1.09 | 1.11 | 6.97 | 0.0003 |
+| SIGMA | 68 | 76 | 1.94 | 1.28 | 1.45 | 8.79 | 0.0057 |
+| PriX Step | 85 | 78 | 1.28 | 0.70 | 0.73 | 8.51 | 0.0012 |
+| Curl | 90 | 66 | 0.93 | 0.65 | 0.61 | 7.67 | 1.10 |
+| SHAFT | 290 | 178 | 1.78 | 1.62 | 1.64 | 21.55 | 0.039 |
+| Poly | 277 | 91 | 1.48 | 1.41 | 1.42 | 14.07 | 0.018 |
+| CrypTen | 305 | 172 | 1.62 | 1.27 | 1.28 | 20.99 | 1.2e5 |
 <!-- generated:fss_net:end -->
 
 ### 2.7 Modern architectures
 
-`benchmark_fss_modes.py --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full` runs one block of each model from `prix/models/modern.py` (registered in `benchmarks/model_registry.py`; released dimensions, random weights, $L = 128$; ViT $L = 197$) and, for SmolLM2, all 30 layers end to end. Cells: seconds per block (local, 24 vCPUs) / block MAE against float64.
+`benchmark_fss_modes.py --models gemma3_270m,gemma2_2b,qwen3_06b,smollm2_135m,vit_b16,smollm2_135m_full` runs one block of each model from `prix/models/modern.py` (registered in `benchmarks/model_registry.py`; real Hugging Face Layer-6 checkpoints cached via `benchmarks/model_registry.py`, $L = 128$; ViT $L = 197$) and, for SmolLM2, all 30 layers end to end. Cells: seconds per block (local, 24 vCPUs) / block NMAE against float32.
 
 <!-- generated:fss_modern:begin -->
 _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then `make tables`._
@@ -196,9 +196,9 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 | Model (layer 6) | max \|x\| | SplineX | FuseFSS | Wave | Grotto | SIGMA | PriX Step | Curl | SHAFT | Poly | CrypTen |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | Qwen3 0.6B | 6616 | 0.0004 | 0.00056 | 0.0016 | 0.00014 | 0.0041 | 0.0005 | **0.17** | **0.21** | **0.23** | **0.23** |
-| SmolLM2 135M | 747 | 0.0017 | 0.0037 | 0.0043 | 0.0005 | 0.0087 | 0.0016 | 0.083 | 0.041 | 0.034 | 0.0037 |
+| SmolLM2 135M | 747 | 0.0017 | 0.0037 | 0.0043 | 0.0005 | 0.0087 | 0.0016 | 0.083 | 0.041 | 0.034 | 0.0038 |
 | Gemma 3 270M | 42175 | 0.032 | 0.21 | 0.053 | 0.016 | 0.11 | 0.024 | **12** | 1.1 | **3.6** | **5e+04** |
-| Gemma 2 2B | 834 | 0.0059 | 0.019 | 0.0044 | 0.0024 | **0.34** | 0.0031 | **0.74** | **0.24** | **0.39** | **0.39** |
+| Gemma 2 2B | 834 | 0.0059 | 0.019 | 0.0044 | 0.0024 | 0.012 | 0.0031 | **0.74** | **0.24** | **0.39** | **0.39** |
 | ViT-B/16 | 990 | 0.0021 | 0.0013 | 0.0039 | 0.00035 | 0.0061 | 0.0012 | **4.2** | 0.045 | **0.16** | **1e+06** |
 <!-- generated:real_weights:end -->
 
@@ -232,28 +232,28 @@ Single-request latency (`batch_size = 1`) leaves both XLA GEMM units and link ba
 <!-- generated:throughput_prefill:begin -->
 | Model | Preset | Link | B=1 ms/tok | B=1 tok/min | Peak (B, M) | Peak tok/min | Batch speedup | Pipe speedup | BW (Mbps / util) |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|
-| `bert_base` | SplineX | LAN (10G) | 14.23 | 4,217.4 | (16, 4) | **5,003.5** | 1.19x | 1.05x | 188.9 (2%) |
-| `smollm2_135m` | SplineX | LAN (10G) | 9.67 | 6,207.0 | (16, 2) | **7,366.8** | 1.19x | 1.07x | 229.8 (2%) |
-| `bert_base` | SplineX | WAN (100M) | 43.85 | 1,368.2 | (16, 4) | **2,501.0** | 1.83x | 1.44x | 94.4 (94%) |
-| `smollm2_135m` | SplineX | WAN (100M) | 35.45 | 1,692.5 | (16, 4) | **3,088.6** | 1.82x | 1.38x | 96.4 (96%) |
-| `bert_base` | PriX Step | LAN (10G) | 19.81 | 3,029.5 | (16, 2) | **3,989.0** | 1.32x | 1.04x | 324.2 (3%) |
-| `smollm2_135m` | PriX Step | LAN (10G) | 15.84 | 3,787.7 | (16, 1) | **5,117.0** | 1.35x | 1.00x | 265.5 (3%) |
-| `bert_base` | PriX Step | WAN (100M) | 77.30 | 776.2 | (16, 4) | **1,149.1** | 1.48x | 1.20x | 93.4 (93%) |
-| `smollm2_135m` | PriX Step | WAN (100M) | 58.71 | 1,022.0 | (16, 4) | **1,676.4** | 1.64x | 1.20x | 87.0 (87%) |
+| `bert_base` | SplineX | LAN (10G) | 13.06 | 4,594.5 | (8, 2) | **5,736.1** | 1.25x | 1.04x | 216.6 (2%) |
+| `smollm2_135m` | SplineX | LAN (10G) | 8.83 | 6,791.7 | (8, 2) | **8,232.5** | 1.21x | 1.06x | 256.8 (3%) |
+| `bert_base` | SplineX | WAN (100M) | 42.89 | 1,398.8 | (16, 4) | **2,535.5** | 1.81x | 1.41x | 95.7 (96%) |
+| `smollm2_135m` | SplineX | WAN (100M) | 34.75 | 1,726.4 | (16, 4) | **3,096.0** | 1.79x | 1.35x | 96.6 (97%) |
+| `bert_base` | PriX Step | LAN (10G) | 17.64 | 3,401.2 | (16, 2) | **5,138.1** | 1.51x | 1.03x | 418.8 (4%) |
+| `smollm2_135m` | PriX Step | LAN (10G) | 16.00 | 3,749.3 | (8, 1) | **6,346.5** | 1.69x | 1.00x | 330.2 (3%) |
+| `bert_base` | PriX Step | WAN (100M) | 77.43 | 774.8 | (16, 4) | **1,177.7** | 1.52x | 1.15x | 96.0 (96%) |
+| `smollm2_135m` | PriX Step | WAN (100M) | 59.80 | 1,003.4 | (16, 4) | **1,732.4** | 1.73x | 1.18x | 90.1 (90%) |
 <!-- generated:throughput_prefill:end -->
 
 #### KV-cached autoregressive decode throughput (`tokens/min`)
 <!-- generated:throughput_decode:begin -->
 | Model | Preset | Link | B=1 s/tok | B=1 decode tok/min | Peak (B, M) | Peak decode tok/min | Prefill tok/min | Batch speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|
-| `smollm2_block` | SplineX | LAN (10G) | 0.450 | 133.3 | (16, 1) | **1,378.5** | 7,694.7 | 10.34x |
-| `gpt2_block` | SplineX | LAN (10G) | 0.549 | 109.2 | (16, 1) | **1,151.4** | 4,511.4 | 10.54x |
-| `smollm2_block` | SplineX | WAN (100M) | 2.389 | 25.1 | (16, 2) | **225.7** | 2,479.4 | 8.99x |
-| `gpt2_block` | SplineX | WAN (100M) | 2.475 | 24.2 | (16, 1) | **197.7** | 1,408.0 | 8.16x |
-| `smollm2_block` | PriX Step | LAN (10G) | 0.532 | 112.7 | (16, 1) | **975.5** | 5,181.0 | 8.66x |
-| `gpt2_block` | PriX Step | LAN (10G) | 0.632 | 94.9 | (16, 1) | **766.1** | 3,029.9 | 8.07x |
-| `smollm2_block` | PriX Step | WAN (100M) | 3.336 | 18.0 | (16, 2) | **185.9** | 1,548.4 | 10.34x |
-| `gpt2_block` | PriX Step | WAN (100M) | 3.448 | 17.4 | (16, 2) | **160.3** | 955.3 | 9.21x |
+| `smollm2_block` | SplineX | LAN (10G) | 0.435 | 137.8 | (16, 1) | **1,391.3** | 8,339.0 | 10.10x |
+| `gpt2_block` | SplineX | LAN (10G) | 0.474 | 126.6 | (16, 1) | **1,305.5** | 5,000.4 | 10.31x |
+| `smollm2_block` | SplineX | WAN (100M) | 2.433 | 24.7 | (16, 1) | **222.7** | 2,342.5 | 9.03x |
+| `gpt2_block` | SplineX | WAN (100M) | 2.484 | 24.2 | (16, 1) | **195.6** | 1,450.7 | 8.10x |
+| `smollm2_block` | PriX Step | LAN (10G) | 0.637 | 94.2 | (16, 1) | **928.9** | 7,183.7 | 9.86x |
+| `gpt2_block` | PriX Step | LAN (10G) | 0.681 | 88.1 | (16, 1) | **876.5** | 4,278.6 | 9.95x |
+| `smollm2_block` | PriX Step | WAN (100M) | 3.437 | 17.5 | (16, 1) | **183.3** | 1,608.3 | 10.50x |
+| `gpt2_block` | PriX Step | WAN (100M) | 3.463 | 17.3 | (16, 1) | **161.0** | 915.6 | 9.29x |
 <!-- generated:throughput_decode:end -->
 
 ## 3. Private Training & Fine-Tuning
@@ -273,12 +273,12 @@ _Pending: no current results. Regenerate with `benchmarks/run_studies.sh`, then 
 <!-- generated:training_finetune:begin -->
 | Model | Regime | Preset | MPC acc (%) | Plain acc (%) | Rounds | Online MB (1P) | Key GB (1P) | s/step | Peak tok/min | Pipe speedup |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| `bert_small` | LoRA | SplineX | 92.97 | 92.97 | 964 | 1803.0 | 65.7 | 220.367 | **384.6** | 1.38x |
-| `bert_small` | LoRA | SIGMA | 92.97 | 92.97 | 1,118 | 2821.3 | 72.3 | 323.942 | **252.1** | 1.33x |
-| `bert_small` | LoRA | PriX Step | 92.97 | 92.97 | 1,742 | 2780.6 | 45.1 | 319.593 | **232.6** | 1.21x |
-| `bert_small` | Full | SplineX | 91.41 | 91.41 | 791 | 1693.0 | 56.7 | 201.639 | **405.1** | 1.33x |
-| `bert_small` | Full | SIGMA | 81.25 | 91.41 | 945 | 2711.3 | 62.9 | 308.704 | **262.6** | 1.32x |
-| `bert_small` | Full | PriX Step | 91.41 | 91.41 | 1,460 | 2662.1 | 42.3 | 300.753 | **245.1** | 1.20x |
+| `bert_small` | LoRA | SplineX | 92.97 | 92.97 | 964 | 1803.0 | 65.6 | 222.242 | **378.3** | 1.37x |
+| `bert_small` | LoRA | SIGMA | 92.97 | 92.97 | 1,118 | 2821.3 | 70.0 | 317.591 | **254.0** | 1.31x |
+| `bert_small` | LoRA | PriX Step | 92.97 | 92.97 | 1,722 | 2784.3 | 43.2 | 304.740 | **237.1** | 1.18x |
+| `bert_small` | Full | SplineX | 91.41 | 91.41 | 791 | 1693.0 | 57.0 | 200.144 | **409.3** | 1.33x |
+| `bert_small` | Full | SIGMA | 81.25 | 91.41 | 945 | 2711.3 | 61.0 | 299.273 | **264.9** | 1.29x |
+| `bert_small` | Full | PriX Step | 91.41 | 91.41 | 1,440 | 2665.7 | 40.4 | 281.894 | **250.5** | 1.15x |
 <!-- generated:training_finetune:end -->
 
 ## 4. GLUE accuracy and external baselines
