@@ -154,7 +154,7 @@ Two-party function secret sharing (FSS) stacks such as SIGMA and FuseFSS achieve
 Conversely, existing $N$-party ring protocols either pay $5$--$8$ online rounds per comparison and faithful truncation via carry circuits, move to prime fields, or fall back to probabilistic truncation ($\TruncPr$) and bare lookup tables (LUTs) such as Curl that leak mask-dependent rounding error and wrap silently on real checkpoint ranges.
 
 We present \textbf{PriX}, a semi-honest $N$-party ($N \ge 2$) private Transformer protocol suite over $\Zring$ built from a unified family of \textbf{two-round ring primitives} in the preprocessing model---without prime fields or two-party FSS.
-From a single Round-1 masked opening and two local reads per chunk from preshared step tables over tiny power-of-two moduli $\mathbb{Z}_{2^{L_{\max}}}$, weighted chunk-sum combining yields two-round $N$-party comparison ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, $9.75\text{ B}$/peer online and $553.8\text{ B}$ storage at $48$ bits), two-round Beaver-free ReLU ($\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$, zero extra online rounds or bytes), two-round faithful deterministic truncation ($\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$, $8.5\text{ B}$ online and $104.5\text{ B}$ storage at $16$-bit shifts), and shared-mask multi-threshold gates.
+From a single Round-1 masked opening and two local reads per chunk from preshared step tables over tiny power-of-two moduli $\mathbb{Z}_{2^{L_{\max}}}$, weighted chunk-sum combining yields two-round $N$-party comparison ($\Pi_{\mathsf{Cmp}}$, $9.75\text{ B}$/peer online and $553.8\text{ B}$ storage at $48$ bits), two-round Beaver-free ReLU ($\Pi_{\mathsf{ReLU}}$, zero extra online rounds or bytes), two-round faithful deterministic truncation ($\Pi_{\mathsf{Trunc}}$, $8.5\text{ B}$ online and $104.5\text{ B}$ storage at $16$-bit shifts), and shared-mask multi-threshold gates.
 Composing these primitives, we construct full-range, real-checkpoint-accurate Transformer nonlinearities using exact-indexed continuous $\mathrm{bior}(5,3)$ LUTs, lockstep round-overlapping exact-tail activation gates (GeLU, SiLU, $\exp$ in $7$ rounds), four-window range-extended inverse square root across $[2^{-16}, 2^{16})$ ($7$ rounds), and Beaver-free binary-tree maxima ($2\lceil\log_2 L\rceil$ rounds), implemented in JAX/XLA with a PyTorch/JAX-compatible API, a separate non-colluding dealer, and masked-weight linear layers.
 \end{abstract}
 
@@ -247,7 +247,7 @@ def train_step(x_b, y_b):
 \end{figure}
 
 Section~\ref{sec:prelims} fixes notation and our threat model.
-Sections~\ref{sec:cmp}--\ref{sec:trunc} develop our core two-round primitives---weighted chunk-sum comparison ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$), Beaver-free ReLU ($\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$), and faithful deterministic truncation ($\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$)---each requiring only two online rounds and zero prime-field conversions.
+Section~\ref{sec:primitives} develops our core two-round primitives---weighted chunk-sum comparison ($\Pi_{\mathsf{Cmp}}$, \S\ref{sec:cmp}), Beaver-free ReLU ($\Pi_{\mathsf{ReLU}}$, \S\ref{sec:relu}), and faithful deterministic truncation ($\Pi_{\mathsf{Trunc}}$, \S\ref{sec:trunc})---each requiring only two online rounds and zero prime-field conversions.
 Section~\ref{sec:step} composes them into full-range $N$-party Transformer nonlinearities via exact-indexed continuous $\mathrm{bior}(5,3)$ LUTs, lockstep round-overlapping exact-tail activation gates, four-window range-extended inverse square root, and Beaver-free binary-tree maxima.
 Section~\ref{sec:eval} evaluates PriX against SIGMA, FuseFSS, SHAFT, CrypTen, and Curl; Section~\ref{sec:related} surveys related work; and Section~\ref{sec:conclusion} concludes.
 
@@ -269,13 +269,21 @@ A non-colluding dealer $\Fdealer$ distributes input-independent correlated rando
 In PriX's implementation, $P_1, \dots, P_{N-1}$ expand their shares of independent masks and dependent correlations locally from 128-bit cryptographic PRF seeds (AES-128-CTR or ChaCha12), while $P_0$ receives corrective shares from $\Fdealer$.
 
 %======================================================================
-\section{Two-Round \texorpdfstring{$N$}{N}-Party Comparison over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
-\label{sec:cmp}
+\section{Two-Round Primitives}
+\label{sec:primitives}
 %======================================================================
+
+All nonlinear layers in PriX reduce to a single family of two-round $N$-party ($N \ge 2$) ring primitives over $\Zring$ built from one Round-1 masked opening, two local reads per chunk from preshared step tables over small power-of-two moduli $\mathbb{Z}_{2^{L_{\max}}}$, and a Round-2 weighted chunk-sum combiner.
+We instantiate this template for signed comparison and multi-threshold gating (\S\ref{sec:cmp}), Beaver-free ReLU and oblivious selection (\S\ref{sec:relu}), and faithful deterministic truncation with exact remainders (\S\ref{sec:trunc}), each taking $2$ online rounds with zero prime-field conversions.
+
+%----------------------------------------------------------------------
+\subsection{\texorpdfstring{$N$}{N}-Party Comparison over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
+\label{sec:cmp}
+%----------------------------------------------------------------------
 
 Let $N \ge 2$ parties hold additive shares $\share{x} \in \Zring$ of a signed integer $x \in [-2^{n-1}, 2^{n-1})$ ($2 \le n \le 64$, default $n = 48$).
 The goal is to compute additive shares $\share{\ind{x < 0}} \in \Zring$ in $2$ online rounds without switching to a prime field or using two-party FSS.
-Our protocol $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}) follows a three-step structure.
+Our protocol $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}) follows a three-step structure.
 
 \paragraph{1. Sign-to-borrow reduction.}
 In Round~1, the parties open a single masked ring element $c = (\share{x} + \share{r}) \bmod 2^{64}$ using a dealer-supplied mask $r \leftarrow \Zring$.
@@ -331,8 +339,8 @@ The same Round-1 opening $c = (x + r) \bmod 2^{64}$ directly supports comparing 
 Parties therefore pay only one Round-1 opening ($8\text{ B}$/peer) and one set of step tables, reading per-threshold chunk bits locally and opening $K$ independent Round-2 mask vectors $\rho^{(t)}$ in parallel (independent Round-2 masks are essential because the shifted words $c^{(t)}$ are correlated).
 We also note that for narrow bitwidths with $C \le 3$ chunks (such as $30$-bit activation tail gates or $16$-bit truncations), expanding~\eqref{eq:cmp_disjoint_borrow} directly over $\Ftwo$-shared step tables via $3 \cdot 2^{C-1} - 1$ Horner monomials avoids small-modulus bit-plane extraction and is slightly faster locally; our implementation selects this specialization automatically for $n < 32$.
 
-\protocolbox[htbp]{$\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$: Two-Round Weighted Chunk-Sum Comparison over $\Zring$}{prot:sum_cmp}{
-{\centering $\share{\ind{x < 0}} \leftarrow \Pi^{\mathsf{sum}}_{\mathsf{Cmp}}(\share{x})$\par\vspace{3pt}}%
+\protocolbox[htbp]{$\Pi_{\mathsf{Cmp}}$: Two-Round Weighted Chunk-Sum Comparison over $\Zring$}{prot:sum_cmp}{
+{\centering $\share{\ind{x < 0}} \leftarrow \Pi_{\mathsf{Cmp}}(\share{x})$\par\vspace{3pt}}%
 \noindent\textbf{Parameters:} Bitwidth $n \in [2, 64]$ ($x \in [-2^{n-1}, 2^{n-1})$); chunk widths $w = (w_0, \dots, w_{C-1})$ summing to $n - 1$ (LSB first); MSB-first block sizes $T = (T_0, \dots, T_{M-1})$ ($\sum_k T_k = C$). Block $k$ has $u_k = \sum_{j<k} T_j$ higher chunks, spans $\{a_k, \dots, b_k\}$ ($b_k = C - 1 - u_k$, $a_k = b_k - T_k + 1$), threshold $\theta_k = 2^{T_k-1}(u_k+1)$, modulus width $L_k = T_k - 1 + \lceil\log_2(u_k+2)\rceil$, $L_{\max} = \max_k L_k$, $d_k = 2^{L_k} - \theta_k$.
 
 \protstage{Offline ($\Fdealer$)}
@@ -370,13 +378,13 @@ We also note that for narrow bitwidths with $C \le 3$ chunks (such as $30$-bit a
 
 \FloatBarrier
 
-%======================================================================
-\section{Two-Round Beaver-Free ReLU over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
+%----------------------------------------------------------------------
+\subsection{Beaver-Free ReLU over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
 \label{sec:relu}
-%======================================================================
+%----------------------------------------------------------------------
 
 With a black-box comparison, computing $\operatorname{ReLU}(x) = x(1 - \ind{x < 0}) = x - x \cdot \ind{x < 0}$ multiplies two secret-shared values $\share{x}$ and $\share{\ind{x < 0}}$, costing a Beaver triple: a third online round and $16\text{ B}$/peer of extra communication.
-Because $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ already opens $c = (x + r) \bmod 2^{64}$ in Round~1, we eliminate that multiplication completely.
+Because $\Pi_{\mathsf{Cmp}}$ already opens $c = (x + r) \bmod 2^{64}$ in Round~1, we eliminate that multiplication completely.
 
 \paragraph{Splitting $x \cdot z$ via the Round-1 mask.}
 Write $z := \ind{x < 0}$ and substitute $x \equiv c - r \pmod{2^{64}}$:
@@ -393,16 +401,16 @@ Multiplying both sides by the dealer-known mask $r$ gives
 \end{equation}
 where $h_q := r \cdot q \bmod 2^{64}$ and $\tilde{\eta}_k[z] := r \cdot \tilde{\tau}_k[z] \bmod 2^{64}$ ($z = 1, \dots, 2^{L_k} - 1$) are preshared offline by $\Fdealer$.
 Crucially, the omitted $z = 0$ entry keeps its constant-row-sum compression: since $\sum_{z=0}^{2^{L_k}-1} \tilde{\tau}_k[z] = d_k(1 - 2q)$, multiplying by $r$ gives $\sum_{z=0}^{2^{L_k}-1} \tilde{\eta}_k[z] = d_k(r - 2 h_q)$, so parties recover $\share{\tilde{\eta}_k[0]}$ locally whenever $s_k = 0$.
-Protocol~\ref{prot:relu} therefore evaluates $(\share{z}, \share{\operatorname{ReLU}(x)})$ in $2$ rounds with the exact same $9.75\text{ B}$/peer online communication as $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ and zero Beaver triples ($809.8\text{ B}$ storage/party at $n = 48$, $+256\text{ B}$ over $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$).
+Protocol~\ref{prot:relu} therefore evaluates $(\share{z}, \share{\operatorname{ReLU}(x)})$ in $2$ rounds with the exact same $9.75\text{ B}$/peer online communication as $\Pi_{\mathsf{Cmp}}$ and zero Beaver triples ($809.8\text{ B}$ storage/party at $n = 48$, $+256\text{ B}$ over $\Pi_{\mathsf{Cmp}}$).
 
 \paragraph{Local corollaries and oblivious selection.}
 Because Protocol~\ref{prot:relu} returns both $\share{z}$ and $\share{\operatorname{ReLU}(x)} = \share{x} - \share{x z}$, two key operations follow locally:
 (i)~absolute value $\share{|x|} = \share{x} - 2\share{x z}$ (used inside the 3-threshold band gate $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ of \S\ref{sec:step_gate}), and
-(ii)~pairwise maximum $\share{\max(a, b)} = \share{b} + \Pi^{\mathsf{sum}}_{\mathsf{ReLU}}(\share{a} - \share{b})$ (driving the Beaver-free binary-tree maximum of Protocol~\ref{prot:step_max}).
+(ii)~pairwise maximum $\share{\max(a, b)} = \share{b} + \Pi_{\mathsf{ReLU}}(\share{a} - \share{b})$ (driving the Beaver-free binary-tree maximum of Protocol~\ref{prot:step_max}).
 Finally, the same mask splitting evaluates $w \cdot z$---and hence oblivious selection $w_0 + z(w_1 - w_0)$ with $w := w_1 - w_0$---for any secret $w$ in $2$ rounds by opening a fresh mask $c_w = (w + r_w) \bmod 2^{64}$ alongside $c$ in Round~1 and presharing $r_w$-scaled tables.
 
-\protocolbox[htbp]{$\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$: Two-Round Beaver-Free ReLU over $\Zring$}{prot:relu}{
-{\centering $(\share{\ind{x < 0}},\, \share{\operatorname{ReLU}(x)}) \leftarrow \Pi^{\mathsf{sum}}_{\mathsf{ReLU}}(\share{x})$\par\vspace{3pt}}%
+\protocolbox[htbp]{$\Pi_{\mathsf{ReLU}}$: Two-Round Beaver-Free ReLU over $\Zring$}{prot:relu}{
+{\centering $(\share{\ind{x < 0}},\, \share{\operatorname{ReLU}(x)}) \leftarrow \Pi_{\mathsf{ReLU}}(\share{x})$\par\vspace{3pt}}%
 \noindent\textbf{Parameters:} Same bitwidth $n$, chunk widths $w$, blocks $T$, thresholds $\theta_k$, modulus widths $L_k$, and counts $d_k = 2^{L_k} - \theta_k$ as Protocol~\ref{prot:sum_cmp}.
 
 \protstage{Offline ($\Fdealer$)}
@@ -435,16 +443,16 @@ Finally, the same mask splitting evaluates $w \cdot z$---and hence oblivious sel
 
 \FloatBarrier
 
-%======================================================================
-\section{Two-Round Faithful Deterministic Truncation over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
+%----------------------------------------------------------------------
+\subsection{Faithful Deterministic Truncation over \texorpdfstring{$\Zring$}{Z\_\{2\^{}64\}}}
 \label{sec:trunc}
-%======================================================================
+%----------------------------------------------------------------------
 
 Given additive shares $\share{x} \in \Zring$ and a right-shift $s$ ($1 \le s \le 62$ for floor, $1 \le s \le 61$ for round-half-up), fixed-point rescaling and exact LUT indexing compute $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor}$ for either floor ($\delta_{\mathrm{rnd}} = 0$) or round-half-up ($\delta_{\mathrm{rnd}} = 2^{s-1}$), under the standard half-range promise $x + \delta_{\mathrm{rnd}} \in [-2^{62}, 2^{62})$.
 One-round probabilistic truncation $\TruncPr$~\cite{escudero2020improved} opens a masked value $c = x' + r$ and shifts locally, leaving an uncorrected $+1$ rounding error whenever the low $s$ bits borrow ($b_{\mathrm{lo}} := \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}} = 1$).
 Because that error depends on the secret mask $r$, $\TruncPr$ misses the standard hidden-coin truncation functionality~\cite{li2023efficient,ugurbil2023truncation} and realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl}.
 
-Our faithful truncation protocol ($\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$, Protocol~\ref{prot:trunc}) eliminates that error for any $N \ge 2$ parties in $2$ online rounds by reducing exact truncation to a single $s$-bit unsigned borrow.
+Our faithful truncation protocol ($\Pi_{\mathsf{Trunc}}$, Protocol~\ref{prot:trunc}) eliminates that error for any $N \ge 2$ parties in $2$ online rounds by reducing exact truncation to a single $s$-bit unsigned borrow.
 
 \paragraph{Exact three-step decomposition.}
 \begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
@@ -480,12 +488,12 @@ Our faithful truncation protocol ($\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$, Protoco
 
 \paragraph{Reusing the weighted-sum borrow and exact LUT remainders.}
 Every term in~\eqref{eq:trunc_exact} is linear after Round~1 except the $s$-bit unsigned borrow $b_{\mathrm{lo}} = \ind{c_{\mathrm{lo}} < r_{\mathrm{lo}}}$.
-This is identically the weighted-sum borrow $B$ of Section~\ref{sec:cmp} restricted to the $s$ low bits with no sign bits ($p = q = 0$): $\Fdealer$ stores step tables on chunks of $r_{\mathrm{lo}}$ and unsigned threshold tables $\tau_k[z] := \ind{(z - \rho_k) \bmod 2^{L_k} \ge \theta_k} \in \Zring$ (with $z = 0$ recovered locally via $(d_k)_{P_0} - \sum_{z \ge 1}\share{\tau_k[z]}$; narrow shifts such as $s = 16$ can equivalently expand $b_{\mathrm{lo}}$ via direct ring monomials over $\Ftwo$ step tables).
+This is identically the weighted-sum borrow $B$ of \S\ref{sec:cmp} restricted to the $s$ low bits with no sign bits ($p = q = 0$): $\Fdealer$ stores step tables on chunks of $r_{\mathrm{lo}}$ and unsigned threshold tables $\tau_k[z] := \ind{(z - \rho_k) \bmod 2^{L_k} \ge \theta_k} \in \Zring$ (with $z = 0$ recovered locally via $(d_k)_{P_0} - \sum_{z \ge 1}\share{\tau_k[z]}$; narrow shifts such as $s = 16$ can equivalently expand $b_{\mathrm{lo}}$ via direct ring monomials over $\Ftwo$ step tables).
 Because $r_{\mathrm{hi}}$ appears in no opening, $-\share{r_{\mathrm{hi}}}$ already masks the output share.
 Finally, when $\delta_{\mathrm{rnd}} = 0$ (floor mode), subtracting $2^s$ times the exact quotient gives the exact residue $\share{\mathrm{rem}} = \share{x} - 2^s \share{\lfloor x / 2^s \rfloor} \in [0, 2^s)$ locally with zero extra communication---supplying both the exact table index and the interpolation offset for Protocol~\ref{prot:step_lut}.
 
-\protocolbox[htbp]{$\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$: Two-Round Faithful Deterministic Truncation over $\Zring$}{prot:trunc}{
-{\centering $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor} \leftarrow \Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\share{x}, s)$\par\vspace{3pt}}%
+\protocolbox[htbp]{$\Pi_{\mathsf{Trunc}}$: Two-Round Faithful Deterministic Truncation over $\Zring$}{prot:trunc}{
+{\centering $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor} \leftarrow \Pi_{\mathsf{Trunc}}(\share{x}, s)$\par\vspace{3pt}}%
 \noindent\textbf{Parameters:} Shift $s$ ($1 \le s \le 62$ for floor $\delta_{\mathrm{rnd}} = 0$; $1 \le s \le 61$ for round-half-up $\delta_{\mathrm{rnd}} = 2^{s-1}$); promise $x + \delta_{\mathrm{rnd}} \in [-2^{62}, 2^{62})$; chunk widths $w = (w_0, \dots, w_{C-1})$ summing to $s$ (LSB first) and MSB-first blocks $T = (T_0, \dots, T_{M-1})$ with $(\theta_k, L_k, d_k)$ as in Protocol~\ref{prot:sum_cmp}.
 
 \protstage{Offline ($\Fdealer$)}
@@ -529,7 +537,7 @@ Two-party function secret sharing (FSS) protocols achieve low online communicati
 We build a complete, semi-honest $N$-party ($N \ge 2$) Transformer protocol suite over $\Zring$ ($f = 16$) on top of our two-round comparison (\S\ref{sec:cmp}), Beaver-free ReLU (\S\ref{sec:relu}), and faithful truncation (\S\ref{sec:trunc}) primitives.
 Beyond those core primitives, we introduce five protocol-level designs that eliminate the silent out-of-range failures and round inflation of prior $N$-party lookup-table (LUT) stacks such as Curl~\cite{santos2024curl}:
 \begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
-  \item \textbf{Fused templates and exact indexing} (\S\ref{sec:step_primitives}): two-round weighted chunk-sum comparisons ($\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$), Beaver-free fused ReLU ($\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$), shared-mask multi-threshold and band gates, and two-round faithful deterministic truncation ($\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$).
+  \item \textbf{Fused templates and exact indexing} (\S\ref{sec:step_primitives}): two-round weighted chunk-sum comparisons ($\Pi_{\mathsf{Cmp}}$), Beaver-free fused ReLU ($\Pi_{\mathsf{ReLU}}$), shared-mask multi-threshold and band gates, and two-round faithful deterministic truncation ($\Pi_{\mathsf{Trunc}}$).
   \item \textbf{Exact-indexed continuous $\mathrm{bior}(5,3)$ one-hot LUTs} (\S\ref{sec:step_lut}, Protocol~\ref{prot:step_lut}): unbiased first-order biorthogonal wavelet tables indexed by exact truncation quotients and local remainders rather than probabilistic $\TruncPr$.
   \item \textbf{Lockstep exact-tail activation gates with narrowed comparisons} (\S\ref{sec:step_gate}, Protocol~\ref{prot:step_gate}): overlapping the 3-round LUT opening with a narrowed 2-round multi-threshold comparison via lockstep round generators so GeLU, SiLU, and $\exp$ carry exact tails at zero extra comparison rounds.
   \item \textbf{Lockstep four-window range-extended inverse square root} (\S\ref{sec:step_rsqrt}, Protocol~\ref{prot:step_rsqrt}): covering $[2^{-16}, 2^{16})$ with unshifted per-window truncation depths, an endpoint-knot fast path that skips both truncation and interpolation on the finest window, and a 1-round telescoping saturation combination.
@@ -541,12 +549,12 @@ Beyond those core primitives, we introduce five protocol-level designs that elim
 \label{sec:step_primitives}
 %----------------------------------------------------------------------
 
-Every nonlinearity in PriX lowers onto the $N$-party primitives of Sections~\ref{sec:cmp}--\ref{sec:trunc} through three design choices:
+Every nonlinearity in PriX lowers onto the $N$-party primitives of Section~\ref{sec:primitives} through three design choices:
 \begin{itemize}[leftmargin=1.6em, itemsep=2pt]
   \item \textbf{Width-aware two-round comparisons.}
-  Full-width comparisons ($n \ge 32$, default $n = 48$) use weighted chunk-sum $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}), while narrowed activation tail gates ($n < 32$, e.g., $n = 30$ for $|x| < 2^{12}$) use the narrow-width monomial fast path noted in Section~\ref{sec:cmp}.
+  Full-width comparisons ($n \ge 32$, default $n = 48$) use weighted chunk-sum $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}), while narrowed activation tail gates ($n < 32$, e.g., $n = 30$ for $|x| < 2^{12}$) use the narrow-width monomial fast path noted in \S\ref{sec:cmp}.
   \item \textbf{Fused multi-threshold and band templates.}
-  In addition to Beaver-free ReLU ($\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$, \S\ref{sec:relu}) and multi-threshold comparison ($\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$, \S\ref{sec:cmp}), odd/symmetric activations use the 3-threshold combined band check $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}(\share{x}, w)$, which evaluates $(\share{\ind{x < 0}}, \share{\ind{|x| < w}}, \share{x \cdot \ind{x < 0}})$ in $2$ rounds from one opening via thresholds $\{0, w, -(w - 2^{-f})\}$, since $\ind{|x| < w} = \ind{x < w} - \ind{x < -(w - 2^{-f})}$ is linear and $x \cdot \ind{x < 0}$ is Beaver-free fused.
+  In addition to Beaver-free ReLU ($\Pi_{\mathsf{ReLU}}$, \S\ref{sec:relu}) and multi-threshold comparison ($\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$, \S\ref{sec:cmp}), odd/symmetric activations use the 3-threshold combined band check $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}(\share{x}, w)$, which evaluates $(\share{\ind{x < 0}}, \share{\ind{|x| < w}}, \share{x \cdot \ind{x < 0}})$ in $2$ rounds from one opening via thresholds $\{0, w, -(w - 2^{-f})\}$, since $\ind{|x| < w} = \ind{x < w} - \ind{x < -(w - 2^{-f})}$ is linear and $x \cdot \ind{x < 0}$ is Beaver-free fused.
   \item \textbf{Faithful truncation and exact LUT indexing.}
   Products and interpolations truncate via 2-round faithful truncation (Protocol~\ref{prot:trunc}), and LUT indexing uses its floor mode ($\delta_{\mathrm{rnd}} = 0$) to obtain exact quotients and local remainders.
   We also consider a probabilistic-truncation variant (\textbf{PriX-Prob}) that swaps in 1-round $\TruncPr$ for arithmetic products (targeting Curl's cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}) while retaining exact LUT indexing.
@@ -578,14 +586,14 @@ Splitting the opening into a round generator is what allows Protocols~\ref{prot:
 
 \protstage{Offline ($\Fdealer$)}
 \pcode{
-\pl{Deal floor $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\cdot, m)$ (if $m > 0$), rescale $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\cdot, m)$ (or $\TruncPr$ in PriX-Prob), and $1$ Beaver triple}
+\pl{Deal floor $\Pi_{\mathsf{Trunc}}(\cdot, m)$ (if $m > 0$), rescale $\Pi_{\mathsf{Trunc}}(\cdot, m)$ (or $\TruncPr$ in PriX-Prob), and $1$ Beaver triple}
 \pl{$r_{\mathrm{oh}} \leftarrow \mathbb{Z}_S;\quad \mathbf{e}_{\mathrm{oh}} = \fn{OneHot}(r_{\mathrm{oh}}, S);\quad \fn{Share}(r_{\mathrm{oh}},\, \mathbf{e}_{\mathrm{oh}})$ over $\Zring$}
 }
 
 \protstage{Phase A: Opening Generator ($\fn{LUTOpen}$, Rounds 1--3)}
 \pcode{
 \pl{\kw{if} $m > 0$:\cmt{Rounds 1--2: exact quotient + local remainder}}
-\pli{$\share{q} = \Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\share{x}, m;\, \delta_{\mathrm{rnd}}{=}0);\quad \share{\fn{rem}} = \share{x} - 2^m \share{q}$}
+\pli{$\share{q} = \Pi_{\mathsf{Trunc}}(\share{x}, m;\, \delta_{\mathrm{rnd}}{=}0);\quad \share{\fn{rem}} = \share{x} - 2^m \share{q}$}
 \pl{\kw{else}: $\share{q} = \share{x};\quad \share{\fn{rem}} = 0$\cmt{skip truncation when input lies on knots}}
 \pl{$z = \fn{Open}(\share{q} - \share{r_{\mathrm{oh}}}) \bmod S$\cmt{Round 3: one-hot rotation opening}}
 \pl{$\share{c_0[q]} = \sum_{k=0}^{S-1} \share{\mathbf{e}_{\mathrm{oh}}[(k - z) \bmod S]} \cdot c_0[k] \pmod{2^{64}}$}
@@ -597,7 +605,7 @@ Splitting the opening into a round generator is what allows Protocols~\ref{prot:
 \pcode{
 \pl{\kw{if} $m == 0$: \kw{return} $\share{c_0[q]}$\cmt{skip multiply and rescale}}
 \pl{$\share{y_{\mathrm{raw}}} = \fn{BeaverMul}(\share{d[q]},\, \share{\fn{rem}}) + 2^m \share{c_0[q]} \pmod{2^{64}}$\cmt{Round 4}}
-\pl{\kw{return} $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\share{y_{\mathrm{raw}}}, m)$\cmt{Rounds 5--6 ($1$ r.\ under PriX-Prob)}}
+\pl{\kw{return} $\Pi_{\mathsf{Trunc}}(\share{y_{\mathrm{raw}}}, m)$\cmt{Rounds 5--6 ($1$ r.\ under PriX-Prob)}}
 }
 \protcost{\textbf{Cost:} $6$ online rounds ($5$ under PriX-Prob); when $m = 0$, Phase~A takes $1$ round and Phase~B is skipped entirely.}
 }
@@ -681,7 +689,7 @@ We solve this in $7$ rounds ($6$ under PriX-Prob) over the full 32-bit positive 
   On the finest window $e_3 = 20$, $j_3 = 0$ (since $e_3 - f = 4 = M - B$): every fixed-point input in $[2^{-16}, 2^{-4})$ lands \emph{exactly on a table knot}!
   We therefore build that window as an exact endpoint table ($c_0^{(3)}[u] = (\max(u, 1) \cdot 2^{-16})^{-1/2}$) and set $\share{q_3} = \share{x}$, $\share{\mathrm{rem}_3} = 0$, skipping both index truncation and the entire interpolation multiply/truncation for window $3$.
   \item \textbf{Lockstep 5-threshold comparison and 1-round telescoping selection.}
-  The batched truncation ($j_0, j_1, j_2$) and 4-table one-hot opening run in lockstep with a single 2-round 48-bit 5-threshold $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ call against $(t_0, t_1, t_2, x_{\mathrm{hi}}, x_{\mathrm{lo}}) = (1024, 16, 2^{-4}, 2^{16}, 2^{-16})$.
+  The batched truncation ($j_0, j_1, j_2$) and 4-table one-hot opening run in lockstep with a single 2-round 48-bit 5-threshold $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$ call against $(t_0, t_1, t_2, x_{\mathrm{hi}}, x_{\mathrm{lo}}) = (1024, 16, 2^{-4}, 2^{16}, 2^{-16})$.
   After interpolating only the 3 active windows ($k \in \{0, 1, 2\}$), a single batched precision-0 Beaver multiply evaluates a telescoping sum across all four windows and both saturation bounds.
 \end{enumerate}
 
@@ -691,20 +699,20 @@ We solve this in $7$ rounds ($6$ under PriX-Prob) over the full 32-bit positive 
 
 \protstage{Offline ($\Fdealer$)}
 \pcode{
-\pl{Deal floor $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\cdot, j_k)$ for $k \in \mathcal{A}$, $4$ one-hot pairs $(r_{\mathrm{oh}}[k], \mathbf{e}_{\mathrm{oh}}[k])$ mod $S$, $3$ interpolation mul+trunc ($m$), 5-threshold 48-bit $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$, and $5$ precision-0 Beaver triples}
+\pl{Deal floor $\Pi_{\mathsf{Trunc}}(\cdot, j_k)$ for $k \in \mathcal{A}$, $4$ one-hot pairs $(r_{\mathrm{oh}}[k], \mathbf{e}_{\mathrm{oh}}[k])$ mod $S$, $3$ interpolation mul+trunc ($m$), 5-threshold 48-bit $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$, and $5$ precision-0 Beaver triples}
 }
 
 \protstage{Rounds 1--3: Lockstep Multi-Window Lookup $\parallel$ 5-Threshold Comparison}
 \pcode{
 \pl{\kw{parallel} (lockstep):\cmt{Rounds 1--2 coalesce; total 3 r.}}
 \pli{\kw{thread A} (3 r., multi-window LUT open):}
-\plii{$(\share{q_0}, \share{q_1}, \share{q_2}) = \fn{Batch}\bigl(\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}(\share{x}, j_k;\, \delta_{\mathrm{rnd}}{=}0) \;\kw{for}\; k \in \mathcal{A}\bigr)$\cmt{Rounds 1--2}}
+\plii{$(\share{q_0}, \share{q_1}, \share{q_2}) = \fn{Batch}\bigl(\Pi_{\mathsf{Trunc}}(\share{x}, j_k;\, \delta_{\mathrm{rnd}}{=}0) \;\kw{for}\; k \in \mathcal{A}\bigr)$\cmt{Rounds 1--2}}
 \plii{\kw{for} $k \in \mathcal{A}$: $\share{\fn{rem}_k} = (\share{x} - 2^{j_k}\share{q_k}) \cdot 2^{e_k}$}
 \plii{$\share{q_3} = \share{x};\quad \share{\fn{rem}_3} = 0$\cmt{$j_3{=}0$: exact knot, skip truncation}}
 \plii{$z[0..3] = \fn{Open}(\share{q[0..3]} - \share{r_{\mathrm{oh}}[0..3]}) \bmod S$\cmt{Round 3}}
 \plii{\kw{for} $k \in \{0..3\}$: gather $(\share{c_0^{(k)}[q_k]},\, \share{d^{(k)}[q_k]})$ via rotated $\share{\mathbf{e}_{\mathrm{oh}}[k]}$}
 \pli{\kw{thread B} (2 r., 5-threshold comparison):}
-\plii{$\share{b[0..4]} = \Pi^{\mathsf{sum}}_{\mathsf{Cmp}}(\share{x};\, \boldsymbol{t},\, n{=}48)$\cmt{$b_i = \ind{x < t_i}$; finishes at Round 2}}
+\plii{$\share{b[0..4]} = \Pi^{\mathsf{multi}}_{\mathsf{Cmp}}(\share{x};\, \boldsymbol{t},\, n{=}48)$\cmt{$b_i = \ind{x < t_i}$; finishes at Round 2}}
 }
 
 \protstage{Rounds 4--6: Active-Window Interpolation Only}
@@ -729,19 +737,19 @@ We solve this in $7$ rounds ($6$ under PriX-Prob) over the full 32-bit positive 
 %----------------------------------------------------------------------
 
 In Softmax over a row of length $L$, subtracting the row maximum stabilizes $\exp$ to $(-\infty, 0]$.
-Whereas CrypTen and Curl use \texttt{log\_reduction}---which runs only $\lfloor \ln L \rfloor$ pairwise halving steps and then switches to a quadratic all-pairs comparison plus Beaver selection---each pairwise step in our protocol requires only $2$ rounds and \emph{zero} Beaver multiplications via the identity $\max(a, b) = b + \mathsf{ReLU}(a - b)$ evaluated with fused $\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$.
+Whereas CrypTen and Curl use \texttt{log\_reduction}---which runs only $\lfloor \ln L \rfloor$ pairwise halving steps and then switches to a quadratic all-pairs comparison plus Beaver selection---each pairwise step in our protocol requires only $2$ rounds and \emph{zero} Beaver multiplications via the identity $\max(a, b) = b + \mathsf{ReLU}(a - b)$ evaluated with fused $\Pi_{\mathsf{ReLU}}$.
 We therefore use a full binary reduction tree (Protocol~\ref{prot:step_max}), completing in $2\lceil\log_2 L\rceil$ rounds ($14$ rounds at $L = 128$) with $L - 1$ total fused ReLU evaluations and zero Beaver triples.
 
 \protocolbox[htbp]{$\Pi_{\mathsf{Max}}$: Beaver-Free Binary-Tree Maximum via Fused ReLU}{prot:step_max}{
 {\centering $\share{\max_j x_j} \leftarrow \Pi_{\mathsf{Max}}(\share{x_0}, \dots, \share{x_{L-1}})$\par\vspace{3pt}}%
-\noindent\textbf{Parameters:} Vector length $L \ge 1$; 48-bit fused $\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$ (Protocol~\ref{prot:relu}).
+\noindent\textbf{Parameters:} Vector length $L \ge 1$; 48-bit fused $\Pi_{\mathsf{ReLU}}$ (Protocol~\ref{prot:relu}).
 
 \protstage{Online Execution ($\lceil \log_2 L \rceil$ Levels, 2 Rounds per Level)}
 \pcode{
 \pl{$v = [\,\share{x_0}, \dots, \share{x_{L-1}}\,]$}
 \pl{\kw{while} $\fn{len}(v) > 1$:}
 \pli{$h = \lfloor \fn{len}(v) / 2 \rfloor;\quad a = v[0 : 2h : 2];\quad b = v[1 : 2h : 2]$\cmt{even / odd pairs}}
-\pli{$d = \fn{Batch}\bigl(\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}(a[i] - b[i]) \;\kw{for}\; i = 0, \dots, h{-}1\bigr)$\cmt{2 rounds, 0 Beaver triples}}
+\pli{$d = \fn{Batch}\bigl(\Pi_{\mathsf{ReLU}}(a[i] - b[i]) \;\kw{for}\; i = 0, \dots, h{-}1\bigr)$\cmt{2 rounds, 0 Beaver triples}}
 \pli{$v = [\, b[i] + d[i] \;\kw{for}\; i = 0, \dots, h{-}1 \,] + \bigl(v[-1:] \;\kw{if}\; \fn{len}(v) \text{ odd} \;\kw{else}\; []\bigr)$}
 \pl{\kw{return} $v[0]$}
 }
@@ -767,12 +775,12 @@ Table~\ref{tab:step_summary} summarizes the exact parameters, comparison widths,
 \toprule
 \textbf{Op} & \textbf{Protocol} & \textbf{Domain / Tails} & \textbf{Table ($\mathrm{bior}(5,3)$)} & \textbf{Comparison} & \textbf{Lockstep} & \textbf{PriX r.} & \textbf{PriX-Prob r.} \\
 \midrule
-\texttt{relu} & $\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$ & $[-2^{31}, 2^{31})$ & --- & 48-bit $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ & --- & 2 & 2 \\
-\texttt{max} ($L$) & Protocol~\ref{prot:step_max} & $[-2^{31}, 2^{31})$ & --- & 48-bit $\Pi^{\mathsf{sum}}_{\mathsf{ReLU}}$ & --- & $2\lceil\log_2 L\rceil$ & $2\lceil\log_2 L\rceil$ \\
+\texttt{relu} & $\Pi_{\mathsf{ReLU}}$ & $[-2^{31}, 2^{31})$ & --- & 48-bit $\Pi_{\mathsf{Cmp}}$ & --- & 2 & 2 \\
+\texttt{max} ($L$) & Protocol~\ref{prot:step_max} & $[-2^{31}, 2^{31})$ & --- & 48-bit $\Pi_{\mathsf{ReLU}}$ & --- & $2\lceil\log_2 L\rceil$ & $2\lceil\log_2 L\rceil$ \\
 \texttt{gelu} & Protocol~\ref{prot:step_gate} & $[-4, 4)$ + exact ($|x|<2^{12}$) & $2^6$ bins ($B{=}5$) & 30-bit 2-thr.\ $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
 \texttt{silu} & Protocol~\ref{prot:step_gate} & $[-16, 16)$ + exact ($|x|<2^{12}$) & $2^8$ bins ($B{=}7$) & 30-bit 2-thr.\ $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
-\texttt{exp} ($\le 0$) & Protocol~\ref{prot:step_gate} & $[-8, 0)$ + exact $0$ tail & $2^6$ bins ($B{=}6$) & 48-bit 1-thr.\ $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
-\texttt{inv\_sqrt} & Protocol~\ref{prot:step_rsqrt} & $[2^{-16}, 2^{16})$ + saturation & $4 \times 2^{12}$ ($e{=}20$ knot) & 48-bit 5-thr.\ $\Pi^{\mathsf{sum}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
+\texttt{exp} ($\le 0$) & Protocol~\ref{prot:step_gate} & $[-8, 0)$ + exact $0$ tail & $2^6$ bins ($B{=}6$) & 48-bit 1-thr.\ $\Pi_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
+\texttt{inv\_sqrt} & Protocol~\ref{prot:step_rsqrt} & $[2^{-16}, 2^{16})$ + saturation & $4 \times 2^{12}$ ($e{=}20$ knot) & 48-bit 5-thr.\ $\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$ & Yes (3 r.) & 7 & 6 \\
 \texttt{reciprocal} & Protocol~\ref{prot:step_lut} & $(0, 64)$ (or $[1, L]$) & $2^{10}$ bins ($B{=}10$) & --- & --- & 6 & 5 \\
 \texttt{log}, \texttt{sqrt}, \texttt{trig} & Protocol~\ref{prot:step_lut} & $(0, 64)$ / $[0, 2\pi)$ & $2^8$, $2^6$, $2^8$ bins & --- & --- & 6 & 5 \\
 \texttt{sigmoid} & $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ + Prot.~\ref{prot:step_lut} & $[-16, 16)$ + exact ($|x|<2^{12}$) & $2^9$ half-dom.\ bins & 30-bit $\Pi^{\mathsf{band}}_{\mathsf{Cmp}}$ & --- & 10 & 9 \\
@@ -785,7 +793,7 @@ Table~\ref{tab:step_summary} summarizes the exact parameters, comparison widths,
 \FloatBarrier
 
 \paragraph{Security.}
-Every protocol in Sections~\ref{sec:cmp}--\ref{sec:step} is secure in the semi-honest $\Fdealer$-hybrid model against a static adversary corrupting up to $N - 1$ parties.
+Every protocol in Sections~\ref{sec:primitives}--\ref{sec:step} is secure in the semi-honest $\Fdealer$-hybrid model against a static adversary corrupting up to $N - 1$ parties.
 Every value opened during execution---the Round-1 masked input $c = (x + r) \bmod 2^{64}$, each Round-2 masked block sum $s^{(t)}_k = (W^{(t)}_k + \rho^{(t)}_k) \bmod 2^{L_k}$ (masked by fresh independent $\rho^{(t)}_k$ per threshold $t$ even when shifted openings $c - \tau_t$ are correlated, and independent across lockstep-overlapped threads), the one-hot rotation $z = (q - r_{\mathrm{oh}}) \bmod S$, and Beaver/masked-weight openings---is blinded by a fresh uniform pad from $\Fdealer$, so the adversary's view is identically distributed to uniform random elements independent of all secret inputs and weights.
 Under the documented input promises (half-range for truncation and $|x| < 2^{12}$ for narrowed tail gates), every output is exact and deterministic, avoiding the mask-dependent rounding error of $\TruncPr$ (while PriX-Prob explicitly targets Curl's weaker cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}); end-to-end security across full Transformer blocks follows by standard semi-honest composition~\cite{canetti2000security}, and masked-weight setup ensures $\Fdealer$ never sees model weights.
 
@@ -819,7 +827,7 @@ Classical $N$-party comparisons use constant-round prime-field bit decomposition
 Natively over $\Zring$, GMW carry-lookahead circuits~\cite{goldreich1987how}, Rabbit~\cite{makri2021rabbit}, and edaBits~\cite{escudero2020improved,damgard2019new} require $5$--$8$ online rounds.
 In the preprocessing model, Attrapadung et al.~\cite{attrapadung2022unit} and Damg{\aa}rd et al.~\cite{damgard2026modulus} reduce round complexity via unit vectorization and weighted carry-sum grouping; PriX combines weighted chunk-sum grouping with two-read step tables over tiny moduli $\mathbb{Z}_{2^{L_{\max}}}$ and extends the same template to Beaver-free ReLU, multi-threshold gates, and faithful truncation.
 For truncation, local truncation~\cite{mohassel2017secureml} leaks wrap errors, and probabilistic $\TruncPr$~\cite{catrina2010secure,escudero2020improved} fails the standard hidden-coin functionality~\cite{li2023efficient,ugurbil2023truncation}.
-Faithful deterministic $N$-party ring truncation previously required $3$--$6$ online rounds~\cite{damgard2019new,escudero2020improved,keller2022secure} (whereas SIGMA's 1-round DCF ARS~\cite{gupta2024sigma} is 2-party only); $\Pi^{\mathsf{sum}}_{\mathsf{Trunc}}$ achieves faithful deterministic truncation for any $N \ge 2$ in $2$ online rounds and supplies exact local remainders for LUT interpolation.
+Faithful deterministic $N$-party ring truncation previously required $3$--$6$ online rounds~\cite{damgard2019new,escudero2020improved,keller2022secure} (whereas SIGMA's 1-round DCF ARS~\cite{gupta2024sigma} is 2-party only); $\Pi_{\mathsf{Trunc}}$ achieves faithful deterministic truncation for any $N \ge 2$ in $2$ online rounds and supplies exact local remainders for LUT interpolation.
 
 %======================================================================
 \section{Conclusion}
