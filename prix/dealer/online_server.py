@@ -266,7 +266,7 @@ class OnlineDealerServer:
             kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
         )
         k_masks, _ = step_kernels.mode_k_and_neg(mode)
-        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (n, k_masks)
+        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (k_masks, n)
 
         r = self._get_additive_prss((n,))
         m = self._get_binary_prss(m_shape)
@@ -275,26 +275,33 @@ class OnlineDealerServer:
         n_xor = step_kernels.block_xor_words(lay, mode)
         tag = prng_tag()
         prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
+        if n == 0:
+            return jnp.zeros((width, 0), dtype=DATATYPE)
         chunk_rows = max(1, (1 << 22) // max(1, width))
-        out = np.empty((n, width), dtype=np.int64)
+        out = np.empty((width, n), dtype=np.int64)
         for row0 in range(0, n, chunk_rows):
             rows = min(chunk_rows, n - row0)
             r_sl = r[row0 : row0 + rows]
-            m_sl = m[row0 : row0 + rows]
-            out[row0 : row0 + rows] = np.asarray(
+            m_sl = (
+                m[row0 : row0 + rows]
+                if m.ndim == 1
+                else m[:, row0 : row0 + rows]
+            )
+            out[:, row0 : row0 + rows] = np.asarray(
                 step_kernels.dealer_material(r_sl, m_sl, lay, mode),
                 dtype=np.int64,
             )
-            word_off = np.uint64(row0 * width)
-            xor_part = out[row0 : row0 + rows, :n_xor]
-            arith_part = out[row0 : row0 + rows, n_xor:]
             with np.errstate(over="ignore"):
                 for key, off0 in prss_gens:
-                    blk = stream_np(
-                        tag, key, off0 + word_off, (rows, width)
-                    ).view(np.int64)
-                    xor_part ^= blk[:, :n_xor]
-                    arith_part -= blk[:, n_xor:]
+                    for w in range(width):
+                        w_off = off0 + np.uint64(w * n + row0)
+                        s_row = stream_np(tag, key, w_off, (rows,)).view(
+                            np.int64
+                        )
+                        if w < n_xor:
+                            out[w, row0 : row0 + rows] ^= s_row
+                        else:
+                            out[w, row0 : row0 + rows] -= s_row
         return jnp.asarray(out)
 
     def step_sum(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
@@ -311,34 +318,34 @@ class OnlineDealerServer:
         width = sum_kernels.block_width(lay, mode)
         r = self._get_additive_prss((n,))
         tag = prng_tag()
-        rho_acc = np.zeros((n, k_masks, len(lay.l_ks)), dtype=np.uint64)
+        rho_acc = np.zeros((k_masks, len(lay.l_ks), n), dtype=np.uint64)
         n_rho = n * k_masks * lay.rho_words
         with np.errstate(over="ignore"):
             for gen in self.generators:
                 key, off0 = gen.next_offset(n_rho)
                 raw = (
-                    stream_np(tag, key, off0, (n, k_masks, lay.rho_words)).view(
+                    stream_np(tag, key, off0, (k_masks, lay.rho_words, n)).view(
                         np.int64
                     )
                     if n_rho > 0
-                    else np.zeros((n, k_masks, lay.rho_words), dtype=np.int64)
+                    else np.zeros((k_masks, lay.rho_words, n), dtype=np.int64)
                 )
                 rho_acc += sum_kernels.unpack_rho_np(raw, lay)
         slot_masks = np.asarray(
             [(1 << lk) - 1 for lk in lay.l_ks], dtype=np.uint64
         )
-        rho_slots = rho_acc & slot_masks[None, None, :]
+        rho_slots = rho_acc & slot_masks[None, :, None]
         prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
         if n == 0:
-            return jnp.zeros((0, width), dtype=DATATYPE)
+            return jnp.zeros((width, 0), dtype=DATATYPE)
         chunk_rows = max(1, (1 << 22) // max(1, width))
-        out = np.empty((n, width), dtype=np.int64)
+        out = np.empty((width, n), dtype=np.int64)
         cdf_w = lay.cdf_words
         for row0 in range(0, n, chunk_rows):
             rows = min(chunk_rows, n - row0)
             r_sl = r[row0 : row0 + rows]
             rho_sl = sum_kernels.pack_rho_jax(
-                jnp.asarray(rho_slots[row0 : row0 + rows]), lay
+                jnp.asarray(rho_slots[:, :, row0 : row0 + rows]), lay
             )
             plane0_j, arith_j = sum_kernels.dealer_material_parts(
                 r_sl, rho_sl, lay, mode
@@ -346,28 +353,29 @@ class OnlineDealerServer:
             plane0_np = np.asarray(plane0_j, dtype=np.uint64)
             arith_part = np.array(arith_j, dtype=np.int64, copy=True)
             cdf_part = np.zeros(
-                (rows, lay.n_blocks, lay.l_max), dtype=np.uint64
+                (lay.n_blocks, lay.l_max, rows), dtype=np.uint64
             )
-            cdf_part[:, :, 0] = plane0_np
-            word_off = np.uint64(row0 * width)
+            cdf_part[:, 0, :] = plane0_np
             with np.errstate(over="ignore"):
                 for key, off0 in prss_gens:
-                    blk = stream_np(
-                        tag, key, off0 + word_off, (rows, width)
-                    ).view(np.int64)
-                    cdf_blk = (
-                        np.ascontiguousarray(blk[:, :cdf_w])
-                        .view(np.uint64)
-                        .reshape(rows, lay.n_blocks, lay.l_max)
-                    )
+                    cdf_blk = np.empty((cdf_w, rows), dtype=np.uint64)
+                    for w in range(cdf_w):
+                        cdf_blk[w] = stream_np(
+                            tag, key, off0 + np.uint64(w * n + row0), (rows,)
+                        )
                     cdf_part = sum_kernels.sub_planes_mod2l_np(
-                        cdf_part, cdf_blk, lay.l_max
+                        cdf_part,
+                        cdf_blk.reshape(lay.n_blocks, lay.l_max, rows),
+                        lay.l_max,
                     )
-                    arith_part -= blk[:, cdf_w:]
-            out[row0 : row0 + rows, :cdf_w] = cdf_part.reshape(
-                rows, cdf_w
+                    for w in range(cdf_w, width):
+                        arith_part[w - cdf_w] -= stream_np(
+                            tag, key, off0 + np.uint64(w * n + row0), (rows,)
+                        ).view(np.int64)
+            out[:cdf_w, row0 : row0 + rows] = cdf_part.reshape(
+                cdf_w, rows
             ).view(np.int64)
-            out[row0 : row0 + rows, cdf_w:] = arith_part
+            out[cdf_w:, row0 : row0 + rows] = arith_part
         return jnp.asarray(out)
 
     def prob_trunc(self, size, l_bits, m):

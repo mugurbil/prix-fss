@@ -871,7 +871,7 @@ class _SymbolicDealer(Dealer):
             kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
         )
         k_masks, _ = step_kernels.mode_k_and_neg(mode)
-        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (n, k_masks)
+        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (k_masks, n)
         width = step_kernels.block_width(lay, mode)
         bits = step_kernels.preproc_bits(lay, n, mode)
         _acct_compute(elem_ops=2 * n * width)
@@ -879,7 +879,7 @@ class _SymbolicDealer(Dealer):
         return (
             meta_array((n,), precision=0, ptype="arithmetic"),
             meta_array(m_shape, precision=0, ptype="binary"),
-            meta_array((n, width), precision=0, ptype="arithmetic"),
+            meta_array((width, n), precision=0, ptype="arithmetic"),
         )
 
     def generate_step_sum(
@@ -905,9 +905,9 @@ class _SymbolicDealer(Dealer):
         return (
             meta_array((n,), precision=0, ptype="arithmetic"),
             meta_array(
-                (n, k_masks, lay.rho_words), precision=0, ptype="arithmetic"
+                (k_masks, lay.rho_words, n), precision=0, ptype="arithmetic"
             ),
-            meta_array((n, width), precision=0, ptype="arithmetic"),
+            meta_array((width, n), precision=0, ptype="arithmetic"),
         )
 
     def prob_trunc_rng(self, size, l_bits, m, device=None):

@@ -8,8 +8,10 @@
 """Weighted chunk-sum 2-round Step kernels over Z_{2^64} (Pi^sum).
 
 Combines monotonic step tables over Z_{2^{L_max}} (packed into L_max
-64-entry uint64 bit-planes) with radix-weighted contiguous block sums
-(Z_{2^{L_k}}) and omitted-zero folded threshold LUTs over Z_{2^64}.
+64-entry uint64 bit-planes in SoA `(n_blocks, l_max, n)` layout) with
+radix-weighted contiguous block sums (Z_{2^{L_k}}) and omitted-zero folded
+threshold LUTs over Z_{2^64}. All tensors place element axis `n` last (SoA)
+for TPU 128-lane tiling, GPU coalescing, and XLA:CPU SIMD.
 """
 
 from dataclasses import dataclass
@@ -20,7 +22,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from prix.communicator.bits import _pack_mod_soa_block
 from prix.step.kernels import DATATYPE
+from prix.step.kernels import _ars_finish_core
+from prix.step.kernels import _extract_chunk_u32
 from prix.step.kernels import _step_eval_chunk
 from prix.step.kernels import ars_finish
 from prix.step.kernels import mode_k_and_neg
@@ -42,11 +47,16 @@ __all__ = [
     "resolve_sum_layout",
     "sub_planes_mod2l_jax",
     "sub_planes_mod2l_np",
+    "sum_ars_output_share",
     "sum_ltz_abs_lt_masked_sums",
+    "sum_ltz_abs_lt_masked_sums_wire",
     "sum_ltz_abs_lt_output_shares",
     "sum_masked_sums",
+    "sum_masked_sums_wire",
     "sum_multi_masked_sums",
+    "sum_multi_masked_sums_wire",
     "sum_multi_output_shares",
+    "sum_multi_output_shares_from_offsets",
     "sum_output_share",
     "sum_relu_output_shares",
     "unpack_rho_jax",
@@ -319,130 +329,144 @@ def arith_words(lay: SumLayout, mode: str) -> int:
 
 
 def block_width(lay: SumLayout, mode: str) -> int:
-    """Total 64-bit columns per element in `blk` for `(lay, mode)`."""
+    """Total 64-bit rows per element in SoA `blk` `(width, n)`."""
     return lay.cdf_words + arith_words(lay, mode)
 
 
 def preproc_bits(lay: SumLayout, n: int, mode: str) -> int:
     """Dealer/storage preprocessing bits per party for `n` elements."""
     k_masks, _ = mode_k_and_neg(mode)
-    # r (1 word) + blk (cdf_words + arith_words) words + k_masks * r2_bits rho.
     return int(n) * (64 * (1 + block_width(lay, mode)) + k_masks * lay.r2_bits)
 
 
+# ------------------------------------------------------------------------------
+# Bit-plane arithmetic on SoA `(..., l_max, n)` arrays (element axis last)
+# ------------------------------------------------------------------------------
+
+
 def add_planes_mod2l_jax(a_u64, b_u64, l_max: int):
-    """Bit-parallel ``(a + b) mod 2^{l_max}`` across `(..., l_max)` planes."""
+    """Bit-parallel ``(a + b) mod 2^{l_max}`` across `(..., l_max, n)`."""
     if l_max == 1:
-        return (a_u64 ^ b_u64)[..., :1]
-    carry = jnp.zeros_like(a_u64[..., 0])
+        return (a_u64 ^ b_u64)[..., :1, :]
+    carry = jnp.zeros_like(a_u64[..., 0, :])
     out = []
     for p in range(l_max):
-        ap = a_u64[..., p]
-        bp = b_u64[..., p]
+        ap = a_u64[..., p, :]
+        bp = b_u64[..., p, :]
         out.append(ap ^ bp ^ carry)
         if p + 1 < l_max:
             carry = (ap & bp) | ((ap | bp) & carry)
-    return jnp.stack(out, axis=-1)
+    return jnp.stack(out, axis=-2)
 
 
 def half_add_plane0_mod2l_jax(a_u64, plane0_u64, l_max: int):
-    """Bit-parallel ``(a + plane0) mod 2^{l_max}`` for 1-bit ``plane0``."""
+    """Bit-parallel ``(a + plane0) mod 2^{l_max}`` on `(..., l_max, n)`."""
     if l_max == 1:
-        return (a_u64[..., 0] ^ plane0_u64)[..., None]
-    out = [a_u64[..., 0] ^ plane0_u64]
-    carry = a_u64[..., 0] & plane0_u64
+        return (a_u64[..., 0, :] ^ plane0_u64)[..., None, :]
+    out = [a_u64[..., 0, :] ^ plane0_u64]
+    carry = a_u64[..., 0, :] & plane0_u64
     for p in range(1, l_max):
-        ap = a_u64[..., p]
+        ap = a_u64[..., p, :]
         out.append(ap ^ carry)
         if p + 1 < l_max:
             carry = ap & carry
-    return jnp.stack(out, axis=-1)
+    return jnp.stack(out, axis=-2)
 
 
 def sub_planes_mod2l_jax(a_u64, b_u64, l_max: int):
-    """Bit-parallel ``(a - b) mod 2^{l_max}`` across `(..., l_max)` planes."""
+    """Bit-parallel ``(a - b) mod 2^{l_max}`` across `(..., l_max, n)`."""
     if l_max == 1:
-        return (a_u64 ^ b_u64)[..., :1]
-    borrow = jnp.zeros_like(a_u64[..., 0])
+        return (a_u64 ^ b_u64)[..., :1, :]
+    borrow = jnp.zeros_like(a_u64[..., 0, :])
     out = []
     for p in range(l_max):
-        ap = a_u64[..., p]
-        bp = b_u64[..., p]
+        ap = a_u64[..., p, :]
+        bp = b_u64[..., p, :]
         out.append(ap ^ bp ^ borrow)
         if p + 1 < l_max:
             borrow = (~ap & (bp | borrow)) | (bp & borrow)
-    return jnp.stack(out, axis=-1)
+    return jnp.stack(out, axis=-2)
 
 
 def add_planes_mod2l_np(a_u64, b_u64, l_max: int):
-    """NumPy bit-parallel ``(a + b) mod 2^{l_max}`` across `(..., l_max)`."""
+    """NumPy bit-parallel ``(a + b) mod 2^{l_max}`` on `(..., l_max, n)`."""
     if l_max == 1:
-        return (a_u64 ^ b_u64)[..., :1]
+        return (a_u64 ^ b_u64)[..., :1, :]
     out = np.empty_like(a_u64)
-    carry = np.zeros(a_u64.shape[:-1], dtype=np.uint64)
+    carry = np.zeros(a_u64.shape[:-2] + (a_u64.shape[-1],), dtype=np.uint64)
     for p in range(l_max):
-        ap = a_u64[..., p]
-        bp = b_u64[..., p]
-        out[..., p] = ap ^ bp ^ carry
+        ap = a_u64[..., p, :]
+        bp = b_u64[..., p, :]
+        out[..., p, :] = ap ^ bp ^ carry
         if p + 1 < l_max:
             carry = (ap & bp) | ((ap | bp) & carry)
     return out
 
 
 def sub_planes_mod2l_np(a_u64, b_u64, l_max: int):
-    """NumPy bit-parallel ``(a - b) mod 2^{l_max}`` across `(..., l_max)`."""
+    """NumPy bit-parallel ``(a - b) mod 2^{l_max}`` on `(..., l_max, n)`."""
     if l_max == 1:
-        return (a_u64 ^ b_u64)[..., :1]
+        return (a_u64 ^ b_u64)[..., :1, :]
     out = np.empty_like(a_u64)
-    borrow = np.zeros(a_u64.shape[:-1], dtype=np.uint64)
+    borrow = np.zeros(a_u64.shape[:-2] + (a_u64.shape[-1],), dtype=np.uint64)
     for p in range(l_max):
-        ap = a_u64[..., p]
-        bp = b_u64[..., p]
-        out[..., p] = ap ^ bp ^ borrow
+        ap = a_u64[..., p, :]
+        bp = b_u64[..., p, :]
+        out[..., p, :] = ap ^ bp ^ borrow
         if p + 1 < l_max:
             borrow = (~ap & (bp | borrow)) | (bp & borrow)
     return out
 
 
+# ------------------------------------------------------------------------------
+# SoA rho packing/unpacking: `(..., rho_words, n)` <-> `(..., len(l_ks), n)`
+# ------------------------------------------------------------------------------
+
+
 def unpack_rho_jax(rho_i64, lay: SumLayout):
-    """Unpack `(..., rho_words)` words into `(..., len(l_ks))` uint64 slots."""
+    """Unpack SoA `(..., rho_words, n)` words into `(..., len(l_ks), n)` u64."""
     rho_u = jax.lax.bitcast_convert_type(rho_i64, jnp.uint64)
-    cols = []
+    rows = []
     for w_idx, bit_off, lk in lay.rho_slots:
         mask = jnp.uint64((1 << lk) - 1)
-        cols.append((rho_u[..., w_idx] >> jnp.uint64(bit_off)) & mask)
-    return jnp.stack(cols, axis=-1)
+        rows.append((rho_u[..., w_idx, :] >> jnp.uint64(bit_off)) & mask)
+    return jnp.stack(rows, axis=-2)
 
 
 def unpack_rho_np(rho_i64, lay: SumLayout):
-    """NumPy unpack of `(..., rho_words)` words into `(..., len(l_ks))`."""
+    """NumPy unpack of SoA `(..., rho_words, n)` into `(..., len(l_ks), n)`."""
     rho_u = np.asarray(rho_i64, dtype=np.int64).view(np.uint64)
-    cols = []
+    rows = []
     for w_idx, bit_off, lk in lay.rho_slots:
         mask = np.uint64((1 << lk) - 1)
-        cols.append((rho_u[..., w_idx] >> np.uint64(bit_off)) & mask)
-    return np.stack(cols, axis=-1)
+        rows.append((rho_u[..., w_idx, :] >> np.uint64(bit_off)) & mask)
+    return np.stack(rows, axis=-2)
 
 
 def pack_rho_jax(slots_u64, lay: SumLayout):
-    """Pack `(..., len(l_ks))` slots into `(..., rho_words)` int64 words."""
+    """Pack SoA `(..., len(l_ks), n)` slots into `(..., rho_words, n)` i64."""
+    lead_and_n = slots_u64.shape[:-2] + (slots_u64.shape[-1],)
     out_words = [
-        jnp.zeros(slots_u64.shape[:-1], dtype=jnp.uint64)
-        for _ in range(lay.rho_words)
+        jnp.zeros(lead_and_n, dtype=jnp.uint64) for _ in range(lay.rho_words)
     ]
     for k, (w_idx, bit_off, lk) in enumerate(lay.rho_slots):
         mask = jnp.uint64((1 << lk) - 1)
-        part = (slots_u64[..., k] & mask) << jnp.uint64(bit_off)
+        part = (slots_u64[..., k, :] & mask) << jnp.uint64(bit_off)
         out_words[w_idx] = out_words[w_idx] | part
-    stacked = jnp.stack(out_words, axis=-1)
+    stacked = jnp.stack(out_words, axis=-2)
     return jax.lax.bitcast_convert_type(stacked, DATATYPE)
 
 
-def _build_lut_col(rho_k_u64, lk: int, theta_k: int, is_eq: bool, scale=None):
-    """Build omitted-zero LUT columns `(n, 2^{lk} - 1)` in Z_{2^64}."""
+# ------------------------------------------------------------------------------
+# Dealer material generation (SoA `(width, n)`)
+# ------------------------------------------------------------------------------
+
+
+def _build_lut_rows(rho_k_u64, lk: int, theta_k: int, is_eq: bool, scale=None):
+    """Build omitted-zero LUT rows SoA `(2^{lk} - 1, n)` in Z_{2^64}."""
     mk = 1 << lk
-    z = jnp.arange(1, mk, dtype=jnp.uint64)[None, :]
-    diff = (z - rho_k_u64[:, None]) & jnp.uint64(mk - 1)
+    z = jnp.arange(1, mk, dtype=jnp.uint64)[:, None]
+    diff = (z - rho_k_u64[None, :]) & jnp.uint64(mk - 1)
     cond = (
         (diff == jnp.uint64(theta_k))
         if is_eq
@@ -450,12 +474,12 @@ def _build_lut_col(rho_k_u64, lk: int, theta_k: int, is_eq: bool, scale=None):
     )
     tbl = cond.astype(DATATYPE)
     if scale is not None:
-        tbl = tbl * scale[:, None]
+        tbl = tbl * scale[None, :]
     return tbl
 
 
 def _build_plane0_words(r_u, lay: SumLayout):
-    """Build packed CDF plane-0 bitmasks `(n, n_blocks)` word-by-word."""
+    """Build packed CDF plane-0 bitmasks SoA `(n_blocks, n)` word-by-word."""
     n = r_u.shape[0]
     words = [jnp.zeros((n,), dtype=jnp.uint64) for _ in range(lay.n_blocks)]
     for h, w in enumerate(lay.chunks):
@@ -484,7 +508,6 @@ def _build_plane0_words(r_u, lay: SumLayout):
                 ]
         else:
             if n_w == 1:
-                # r_h <= 63, so (1 << r_h) - 1 never overflows uint64.
                 chunk_words = [(jnp.uint64(1) << r_h) - jnp.uint64(1)]
             else:
                 chunk_words = []
@@ -516,152 +539,165 @@ def _build_plane0_words(r_u, lay: SumLayout):
                     words[blk + 1] = words[blk + 1] | (
                         cw >> jnp.uint64(64 - bo)
                     )
-    return jnp.stack(words, axis=1)
+    return jnp.stack(words, axis=0)
 
 
-def _dealer_arith_cols(r, r_u, rho, lay: SumLayout, mode: str):
-    """Build Z_{2^64} arithmetic columns of `blk` after `cdf_words`."""
+def _dealer_arith_rows(r, r_u, rho, lay: SumLayout, mode: str):
+    """Build Z_{2^64} arithmetic rows SoA `(arith_words, n)` after cdf."""
     k_masks, with_neg = mode_k_and_neg(mode)
-    rho_slots = unpack_rho_jax(rho, lay)
-    cols = []
+    rho_slots = unpack_rho_jax(rho, lay)  # (k_masks, len(l_ks), n)
+    rows = []
     if lay.kind == "ltz":
         q = ((r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(
             DATATYPE
         )
         sign_q = 1 - 2 * q
-        cols.append(q[:, None])
+        rows.append(q[None, :])
         tau_0 = None
         for t in range(k_masks):
-            t_cols = []
+            t_rows = []
             for k, (lk, theta_k) in enumerate(
                 zip(lay.l_ks, lay.theta_ks, strict=True)
             ):
-                t_cols.append(
-                    _build_lut_col(
-                        rho_slots[:, t, k], lk, theta_k, False, scale=sign_q
+                t_rows.append(
+                    _build_lut_rows(
+                        rho_slots[t, k], lk, theta_k, False, scale=sign_q
                     )
                 )
-            tau_t = jnp.concatenate(t_cols, axis=1)
+            tau_t = jnp.concatenate(t_rows, axis=0)
             if t == 0:
                 tau_0 = tau_t
-            cols.append(tau_t)
+            rows.append(tau_t)
         if with_neg:
-            cols.append((r * q)[:, None])
-            cols.append(tau_0 * r[:, None])
+            rows.append((r * q)[None, :])
+            rows.append(tau_0 * r[None, :])
     elif lay.kind == "eqz":
         for t in range(k_masks):
-            cols.append(
-                _build_lut_col(
-                    rho_slots[:, t, 0], lay.l_ks[0], lay.theta_ks[0], True
+            rows.append(
+                _build_lut_rows(
+                    rho_slots[t, 0], lay.l_ks[0], lay.theta_ks[0], True
                 )
             )
     else:
         for k, (lk, theta_k) in enumerate(
             zip(lay.l_ks, lay.theta_ks, strict=True)
         ):
-            cols.append(_build_lut_col(rho_slots[:, 0, k], lk, theta_k, False))
+            rows.append(_build_lut_rows(rho_slots[0, k], lk, theta_k, False))
         r_hi = (
             jnp.zeros_like(r)
             if lay.span == 64
             else (r_u >> jnp.uint64(lay.span)).astype(DATATYPE)
         )
         r_msb = (r_u >> jnp.uint64(63)).astype(DATATYPE)
-        cols.append(r_hi[:, None])
-        cols.append(r_msb[:, None])
-    return jnp.concatenate(cols, axis=1)
+        rows.append(r_hi[None, :])
+        rows.append(r_msb[None, :])
+    return jnp.concatenate(rows, axis=0)
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "mode"))
 def dealer_material_parts(r, rho, lay: SumLayout, mode: str = "cmp"):
-    """Compute `(plane0_u64, arith_i64)` without zero upper planes."""
+    """Compute SoA `(plane0_u64: (n_blocks, n), arith_i64: (arith_w, n))`."""
     arith_words(lay, mode)
     n = r.shape[0]
     if n == 0:
         return (
-            jnp.zeros((0, lay.n_blocks), dtype=jnp.uint64),
-            jnp.zeros((0, arith_words(lay, mode)), dtype=DATATYPE),
+            jnp.zeros((lay.n_blocks, 0), dtype=jnp.uint64),
+            jnp.zeros((arith_words(lay, mode), 0), dtype=DATATYPE),
         )
     r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
     plane0 = _build_plane0_words(r_u, lay)
-    arith = _dealer_arith_cols(r, r_u, rho, lay, mode)
+    arith = _dealer_arith_rows(r, r_u, rho, lay, mode)
     return plane0, arith
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "mode"))
 def dealer_material(r, rho, lay: SumLayout, mode: str = "cmp"):
-    """Compute cleartext dealer table `blk` of shape `(n, block_width)`.
-
-    Columns are ``cdf`` bit-planes mod ``2^{L_max}`` followed by Z_{2^64}
-    arithmetic columns for ``(q, tau_nz[, hq, h_nz])``, ``tau_nz`` (eqz), or
-    ``(tau_nz, r_hi, r_msb)`` (ars).
-    """
-    arith_words(lay, mode)  # validates (lay.kind, mode) compatibility
+    """Compute cleartext SoA dealer table `blk` of shape `(block_width, n)`."""
+    arith_words(lay, mode)
     n = r.shape[0]
     if n == 0:
-        return jnp.zeros((0, block_width(lay, mode)), dtype=DATATYPE)
+        return jnp.zeros((block_width(lay, mode), 0), dtype=DATATYPE)
 
     r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
     plane0 = _build_plane0_words(r_u, lay)
     cdf_planes = (
-        jnp.zeros((n, lay.n_blocks, lay.l_max), dtype=jnp.uint64)
-        .at[:, :, 0]
+        jnp.zeros((lay.n_blocks, lay.l_max, n), dtype=jnp.uint64)
+        .at[:, 0, :]
         .set(plane0)
     )
-    cdf_cols = jax.lax.bitcast_convert_type(
-        cdf_planes.reshape(n, lay.cdf_words), DATATYPE
+    cdf_rows = jax.lax.bitcast_convert_type(
+        cdf_planes.reshape(lay.cdf_words, n), DATATYPE
     )
-    arith_cols = _dealer_arith_cols(r, r_u, rho, lay, mode)
-    return jnp.concatenate([cdf_cols, arith_cols], axis=1)
+    arith_rows = _dealer_arith_rows(r, r_u, rho, lay, mode)
+    return jnp.concatenate([cdf_rows, arith_rows], axis=0)
 
 
-def _select_plane_words(cdf_planes_u64, blk_idx, b_lo: int, b_hi: int):
-    """Select `(n, l_max)` plane words for `blk_idx in [b_lo, b_hi]`."""
-    n_span = b_hi - b_lo + 1
+# ------------------------------------------------------------------------------
+# Round-1 masked block sums (native 32-bit, carry-shifted prev, SoA `(M, n)`)
+# ------------------------------------------------------------------------------
+
+
+def _cdf_planes_to_u32(cdf_planes_u64, lay: SumLayout):
+    """Split `(n_blocks, l_max, n)` u64 into `(2 * n_blocks, l_max, n)` u32."""
+    n = cdf_planes_u64.shape[2]
+    lo = cdf_planes_u64.astype(jnp.uint32)
+    hi = (cdf_planes_u64 >> jnp.uint64(32)).astype(jnp.uint32)
+    return jnp.stack([lo, hi], axis=1).reshape(2 * lay.n_blocks, lay.l_max, n)
+
+
+def _select_plane_u32(span_list, rel_idx, n_span: int):
+    """Select `(l_max, n)` uint32 words for `rel_idx in [0, n_span)`."""
     if n_span == 1:
-        return cdf_planes_u64[:, b_lo, :]
+        return span_list[0]
     if n_span == 2:
         return jnp.where(
-            (blk_idx == jnp.int32(b_lo))[:, None],
-            cdf_planes_u64[:, b_lo, :],
-            cdf_planes_u64[:, b_lo + 1, :],
+            (rel_idx & jnp.int32(1))[None, :] != 0, span_list[1], span_list[0]
         )
     if n_span <= 4:
-        rel = blk_idx - jnp.int32(b_lo)
-        b0 = cdf_planes_u64[:, b_lo, :]
-        b1 = cdf_planes_u64[:, b_lo + 1, :]
-        b2 = cdf_planes_u64[:, b_lo + 2, :]
-        b3 = cdf_planes_u64[:, b_hi, :]
-        lo = jnp.where((rel & jnp.int32(1))[:, None] != 0, b1, b0)
-        hi = jnp.where((rel & jnp.int32(1))[:, None] != 0, b3, b2)
-        return jnp.where((rel & jnp.int32(2))[:, None] != 0, hi, lo)
-    rel = (blk_idx - jnp.int32(b_lo))[:, None, None]
-    return jnp.take_along_axis(
-        cdf_planes_u64[:, b_lo : b_hi + 1, :], rel, axis=1
-    )[:, 0, :]
+        b0 = (rel_idx & jnp.int32(1))[None, :] != 0
+        b1 = (rel_idx & jnp.int32(2))[None, :] != 0
+        s0 = span_list[0]
+        s1 = span_list[1]
+        s2 = span_list[2]
+        s3 = span_list[n_span - 1]
+        lo = jnp.where(b0, s1, s0)
+        hi = jnp.where(b0, s3, s2)
+        return jnp.where(b1, hi, lo)
+    if n_span <= 8:
+        b0 = (rel_idx & jnp.int32(1))[None, :] != 0
+        b1 = (rel_idx & jnp.int32(2))[None, :] != 0
+        b2 = (rel_idx & jnp.int32(4))[None, :] != 0
+        s = [span_list[min(j, n_span - 1)] for j in range(8)]
+        p0 = jnp.where(b0, s[1], s[0])
+        p1 = jnp.where(b0, s[3], s[2])
+        p2 = jnp.where(b0, s[5], s[4])
+        p3 = jnp.where(b0, s[7], s[6])
+        lo = jnp.where(b1, p1, p0)
+        hi = jnp.where(b1, p3, p2)
+        return jnp.where(b2, hi, lo)
+    return jnp.take_along_axis(span_list, rel_idx[None, None, :], axis=0)[0]
 
 
-def _extract_plane_val(words_u64, bit_off_u64, l_max: int):
-    """Extract `l_max`-bit unsigned value `(n,)` from `(n, l_max)` planes."""
-    val = ((words_u64[:, 0] >> bit_off_u64) & jnp.uint64(1)).astype(jnp.uint32)
+def _extract_plane_val_u32(words_u32, bit_off_u32, l_max: int):
+    """Extract `l_max`-bit unsigned value `(n,)` from `(l_max, n)` u32."""
+    val = (words_u32[0] >> bit_off_u32) & jnp.uint32(1)
     for p in range(1, l_max):
-        bit_p = ((words_u64[:, p] >> bit_off_u64) & jnp.uint64(1)).astype(
-            jnp.uint32
-        )
+        bit_p = (words_u32[p] >> bit_off_u32) & jnp.uint32(1)
         val = val | (bit_p << jnp.uint32(p))
     return val
 
 
-def _sum_masked_sums_from_planes(
-    c, cdf_planes, rho_2d, lay: SumLayout, is_rank0: bool
+def _sum_masked_sums_from_planes_u32(
+    c, planes_u32, rho_2d, lay: SumLayout, is_rank0: bool
 ):
-    """Compute Round-1 masked block sums `(n, M)` from pre-reshaped planes."""
+    """Compute Round-1 masked block sums SoA `(M, n)` uint32 from u32 planes."""
     n = c.shape[0]
-    rho_slots = unpack_rho_jax(rho_2d, lay).astype(jnp.uint32)
+    rho_slots = unpack_rho_jax(rho_2d, lay).astype(jnp.uint32)  # (M, n)
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
+    c_lo = c_u.astype(jnp.uint32)
+    c_hi = (c_u >> jnp.uint64(32)).astype(jnp.uint32)
     c_chunks = [
-        (
-            (c_u >> jnp.uint64(lay.chunk_shifts[h])) & jnp.uint64((1 << w) - 1)
-        ).astype(jnp.uint32)
+        _extract_chunk_u32(c_lo, c_hi, lay.chunk_shifts[h], w)
         for h, w in enumerate(lay.chunks)
     ]
     c_chunks_n = len(lay.chunks)
@@ -674,21 +710,27 @@ def _sum_masked_sums_from_planes(
         for h, w in enumerate(lay.chunks):
             off = lay.chunk_offsets[h]
             if w == 1:
-                v = _extract_plane_val(
-                    cdf_planes[:, off >> 6, :], jnp.uint64(off & 63), l_max
+                v = _extract_plane_val_u32(
+                    planes_u32[off >> 5], jnp.uint32(off & 31), l_max
                 )
-                eq_h = jnp.where(c_chunks[h] == 0, r0 - v, v)
+                eq_h = jnp.where(c_chunks[h] == jnp.uint32(0), r0 - v, v)
             else:
-                b_lo = off >> 6
-                b_hi = (off + (1 << w) - 1) >> 6
+                b_lo = off >> 5
+                b_hi = (off + (1 << w) - 1) >> 5
+                n_span = b_hi - b_lo + 1
                 idx = jnp.uint32(off) + c_chunks[h]
-                blk = (idx >> jnp.uint32(6)).astype(jnp.int32)
-                bo = (idx & jnp.uint32(63)).astype(jnp.uint64)
-                words = _select_plane_words(cdf_planes, blk, b_lo, b_hi)
-                eq_h = _extract_plane_val(words, bo, l_max)
+                rel = (idx >> jnp.uint32(5)).astype(jnp.int32) - jnp.int32(b_lo)
+                bo = idx & jnp.uint32(31)
+                span_src = (
+                    [planes_u32[b] for b in range(b_lo, b_hi + 1)]
+                    if n_span <= 8
+                    else planes_u32[b_lo : b_hi + 1]
+                )
+                words = _select_plane_u32(span_src, rel, n_span)
+                eq_h = _extract_plane_val_u32(words, bo, l_max)
             w0 = w0 + eq_h
-        s0 = (w0 + rho_slots[:, 0]) & mask_0
-        return s0[:, None].astype(DATATYPE)
+        s0 = (w0 + rho_slots[0]) & mask_0
+        return s0[None, :]
 
     mask_max = jnp.uint32((1 << l_max) - 1)
     lts = []
@@ -697,69 +739,99 @@ def _sum_masked_sums_from_planes(
         off = lay.chunk_offsets[h]
         ch = c_chunks[h]
         if w == 1:
-            v = _extract_plane_val(
-                cdf_planes[:, off >> 6, :], jnp.uint64(off & 63), l_max
+            v = _extract_plane_val_u32(
+                planes_u32[off >> 5], jnp.uint32(off & 31), l_max
             )
-            lt_h = jnp.where(ch == 0, v, jnp.uint32(0))
+            lt_h = jnp.where(ch == jnp.uint32(0), v, jnp.uint32(0))
             lts.append(lt_h)
             if h >= 1:
-                eq_h = jnp.where(ch == 0, r0 - v, v)
+                eq_h = jnp.where(ch == jnp.uint32(0), r0 - v, v)
                 eqs.append(eq_h & mask_max)
             continue
 
-        b_lo = off >> 6
-        b_hi = (off + (1 << w) - 1) >> 6
+        b_lo = off >> 5
+        b_hi = (off + (1 << w) - 1) >> 5
+        n_span = b_hi - b_lo + 1
         idx = jnp.uint32(off) + ch
-        blk = (idx >> jnp.uint32(6)).astype(jnp.int32)
-        bo = (idx & jnp.uint32(63)).astype(jnp.uint64)
-        words = _select_plane_words(cdf_planes, blk, b_lo, b_hi)
-        v = _extract_plane_val(words, bo, l_max)
-        lts.append(v)
-
-        if h >= 1:
-            prev_ch = jnp.where(ch > 0, ch - jnp.uint32(1), jnp.uint32(0))
-            prev_idx = jnp.uint32(off) + prev_ch
-            prev_bo = (prev_idx & jnp.uint32(63)).astype(jnp.uint64)
-            if b_lo == b_hi:
-                prev_words = words
-            else:
-                prev_blk = (prev_idx >> jnp.uint32(6)).astype(jnp.int32)
-                prev_words = _select_plane_words(
-                    cdf_planes, prev_blk, b_lo, b_hi
+        rel = (idx >> jnp.uint32(5)).astype(jnp.int32) - jnp.int32(b_lo)
+        bo = idx & jnp.uint32(31)
+        if n_span <= 8:
+            span_list = [planes_u32[b] for b in range(b_lo, b_hi + 1)]
+            words = _select_plane_u32(span_list, rel, n_span)
+            v = _extract_plane_val_u32(words, bo, l_max)
+            lts.append(v)
+            if h >= 1:
+                prev_list = [span_list[0] << jnp.uint32(1)] + [
+                    (span_list[j] << jnp.uint32(1))
+                    | (span_list[j - 1] >> jnp.uint32(31))
+                    for j in range(1, n_span)
+                ]
+                prev_words = _select_plane_u32(prev_list, rel, n_span)
+                pv = _extract_plane_val_u32(prev_words, bo, l_max)
+                eq_h = jnp.where(ch > jnp.uint32(0), pv - v, r0 - v)
+                eqs.append(eq_h & mask_max)
+        else:
+            span_arr = planes_u32[b_lo : b_hi + 1]
+            words = _select_plane_u32(span_arr, rel, n_span)
+            v = _extract_plane_val_u32(words, bo, l_max)
+            lts.append(v)
+            if h >= 1:
+                prev_ch = jnp.where(
+                    ch > jnp.uint32(0), ch - jnp.uint32(1), jnp.uint32(0)
                 )
-            pv = _extract_plane_val(prev_words, prev_bo, l_max)
-            eq_h = jnp.where(ch > 0, pv - v, r0 - v)
-            eqs.append(eq_h & mask_max)
+                prev_idx = jnp.uint32(off) + prev_ch
+                prev_rel = (prev_idx >> jnp.uint32(5)).astype(
+                    jnp.int32
+                ) - jnp.int32(b_lo)
+                prev_bo = prev_idx & jnp.uint32(31)
+                prev_words = _select_plane_u32(span_arr, prev_rel, n_span)
+                pv = _extract_plane_val_u32(prev_words, prev_bo, l_max)
+                eq_h = jnp.where(ch > jnp.uint32(0), pv - v, r0 - v)
+                eqs.append(eq_h & mask_max)
+
+    # Single O(C) reverse suffix sum for external equalities.
+    suffix_eq = [None] * c_chunks_n
+    acc_eq = jnp.zeros((n,), dtype=jnp.uint32)
+    for j in range(c_chunks_n - 1, -1, -1):
+        suffix_eq[j] = acc_eq
+        if j > 0:
+            acc_eq = acc_eq + eqs[j]
 
     sks = []
     for k, (a_k, b_k, lk) in enumerate(
         zip(lay.a_ks, lay.b_ks, lay.l_ks, strict=True)
     ):
-        ext_eq = jnp.zeros((n,), dtype=jnp.uint32)
-        for j in range(b_k + 1, c_chunks_n):
-            ext_eq = ext_eq + eqs[j]
-        wk = ext_eq << jnp.uint32(b_k - a_k)
+        wk = suffix_eq[b_k] << jnp.uint32(b_k - a_k)
         for m in range(b_k - a_k + 1):
             wk = wk + (lts[a_k + m] << jnp.uint32(m))
         for m in range(1, b_k - a_k + 1):
             wk = wk + (eqs[a_k + m] << jnp.uint32(m - 1))
         mask_k = jnp.uint32((1 << lk) - 1)
-        sks.append((wk + rho_slots[:, k]) & mask_k)
+        sks.append((wk + rho_slots[k]) & mask_k)
 
-    return jnp.stack(sks, axis=1).astype(DATATYPE)
+    return jnp.stack(sks, axis=0)
+
+
+def _sum_masked_sums_core(
+    c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool
+):
+    n = c.shape[0]
+    rho_2d = rho_share if rho_share.ndim == 2 else rho_share[0]
+    cdf_planes = jax.lax.bitcast_convert_type(
+        cdf_share[: lay.cdf_words], jnp.uint64
+    ).reshape(lay.n_blocks, lay.l_max, n)
+    planes_u32 = _cdf_planes_to_u32(cdf_planes, lay)
+    return _sum_masked_sums_from_planes_u32(
+        c, planes_u32, rho_2d, lay, is_rank0
+    )
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
 def _sum_masked_sums_block(
     c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool
 ):
-    """Compute Round-1 masked block sums `s_k` mod ``2^{l_k}``."""
-    n = c.shape[0]
-    rho_2d = rho_share if rho_share.ndim == 2 else rho_share[:, 0, :]
-    cdf_planes = jax.lax.bitcast_convert_type(
-        cdf_share[:, : lay.cdf_words], jnp.uint64
-    ).reshape(n, lay.n_blocks, lay.l_max)
-    return _sum_masked_sums_from_planes(c, cdf_planes, rho_2d, lay, is_rank0)
+    """Compute Round-1 masked block sums SoA `(M, n)` uint32."""
+    return _sum_masked_sums_core(c, cdf_share, rho_share, lay, is_rank0)
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
@@ -771,33 +843,42 @@ def _sum_masked_sums_chunked(
     n_full = n // chunk_size
     tail = n % chunk_size
     n_main = n_full * chunk_size
+    rho_2d = rho_share if rho_share.ndim == 2 else rho_share[0]
     if n_full > 0:
         xs = (
             c[:n_main].reshape((n_full, chunk_size)),
-            cdf_share[:n_main].reshape((n_full, chunk_size, -1)),
-            rho_share[:n_main].reshape((n_full, chunk_size, -1)),
+            cdf_share[: lay.cdf_words, :n_main]
+            .reshape((lay.cdf_words, n_full, chunk_size))
+            .swapaxes(0, 1),
+            rho_2d[:, :n_main]
+            .reshape((lay.rho_words, n_full, chunk_size))
+            .swapaxes(0, 1),
         )
 
         def step(_carry, item):
             cb, tb, rb = item
-            return None, _sum_masked_sums_block(cb, tb, rb, lay, is_rank0)
+            return None, _sum_masked_sums_core(cb, tb, rb, lay, is_rank0)
 
         _, ys = jax.lax.scan(step, None, xs)
-        out = ys.reshape((n_main, m_blocks))
+        out = ys.swapaxes(0, 1).reshape((m_blocks, n_main))
     else:
-        out = jnp.zeros((0, m_blocks), dtype=DATATYPE)
+        out = jnp.zeros((m_blocks, 0), dtype=jnp.uint32)
     if tail > 0:
-        res = _sum_masked_sums_block(
-            c[n_main:], cdf_share[n_main:], rho_share[n_main:], lay, is_rank0
+        res = _sum_masked_sums_core(
+            c[n_main:],
+            cdf_share[: lay.cdf_words, n_main:],
+            rho_2d[:, n_main:],
+            lay,
+            is_rank0,
         )
-        out = jnp.concatenate([out, res], axis=0) if n_full > 0 else res
+        out = jnp.concatenate([out, res], axis=1) if n_full > 0 else res
     return out
 
 
 def sum_masked_sums(c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool):
-    """Local Round-1 step: ``s_k = (W_k + rho_k) mod 2^{L_k}`` shares."""
+    """Local Round-1 step: SoA `(M, n)` uint32 shares of `(W_k + rho_k)`."""
     if c.shape[0] == 0:
-        return jnp.zeros((0, len(lay.l_ks)), dtype=DATATYPE)
+        return jnp.zeros((len(lay.l_ks), 0), dtype=jnp.uint32)
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_masked_sums_block(c, cdf_share, rho_share, lay, is_rank0)
@@ -806,24 +887,86 @@ def sum_masked_sums(c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool):
     )
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
-def _sum_multi_masked_sums_block(
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
+def _sum_masked_sums_wire_jit(
+    c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool, chunk_size: int
+):
+    """Fused Round-1 eval + mod wire packing directly into 1D int64 words."""
+    n = c.shape[0]
+    rho_2d = rho_share if rho_share.ndim == 2 else rho_share[0]
+    if chunk_size <= 0 or n <= chunk_size:
+        s_soa = _sum_masked_sums_core(c, cdf_share, rho_2d, lay, is_rank0)
+        return _pack_mod_soa_block(s_soa, lay.l_ks)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        c[:n_main].reshape((n_full, chunk_size)),
+        cdf_share[: lay.cdf_words, :n_main]
+        .reshape((lay.cdf_words, n_full, chunk_size))
+        .swapaxes(0, 1),
+        rho_2d[:, :n_main]
+        .reshape((lay.rho_words, n_full, chunk_size))
+        .swapaxes(0, 1),
+    )
+
+    def step(_carry, item):
+        cb, tb, rb = item
+        s_b = _sum_masked_sums_core(cb, tb, rb, lay, is_rank0)
+        return None, _pack_mod_soa_block(s_b, lay.l_ks)
+
+    _, ys = jax.lax.scan(step, None, xs)
+    out = ys.reshape((-1,))
+    if tail > 0:
+        s_t = _sum_masked_sums_core(
+            c[n_main:],
+            cdf_share[: lay.cdf_words, n_main:],
+            rho_2d[:, n_main:],
+            lay,
+            is_rank0,
+        )
+        out = jnp.concatenate([out, _pack_mod_soa_block(s_t, lay.l_ks)], axis=0)
+    return out
+
+
+def sum_masked_sums_wire(
+    c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool
+):
+    """Fused Round-1 masked sums + wire packing into 1D int64 words."""
+    if c.shape[0] == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    return _sum_masked_sums_wire_jit(
+        c, cdf_share, rho_share, lay, is_rank0, _step_eval_chunk()
+    )
+
+
+def _sum_multi_masked_sums_core(
     c_stack, cdf_share, rho_multi_share, lay: SumLayout, is_rank0: bool
 ):
-    """Fused Round-1 `(K, n, M)` shares reading `cdf_share` once."""
+    """Fused Round-1 `(K, M, n)` uint32 shares reading `cdf_share` once."""
     n = c_stack.shape[1]
     k_thresh = c_stack.shape[0]
     cdf_planes = jax.lax.bitcast_convert_type(
-        cdf_share[:, : lay.cdf_words], jnp.uint64
-    ).reshape(n, lay.n_blocks, lay.l_max)
+        cdf_share[: lay.cdf_words], jnp.uint64
+    ).reshape(lay.n_blocks, lay.l_max, n)
+    planes_u32 = _cdf_planes_to_u32(cdf_planes, lay)
     return jnp.stack(
         [
-            _sum_masked_sums_from_planes(
-                c_stack[t], cdf_planes, rho_multi_share[:, t, :], lay, is_rank0
+            _sum_masked_sums_from_planes_u32(
+                c_stack[t], planes_u32, rho_multi_share[t], lay, is_rank0
             )
             for t in range(k_thresh)
         ],
         axis=0,
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def _sum_multi_masked_sums_block(
+    c_stack, cdf_share, rho_multi_share, lay: SumLayout, is_rank0: bool
+):
+    return _sum_multi_masked_sums_core(
+        c_stack, cdf_share, rho_multi_share, lay, is_rank0
     )
 
 
@@ -846,43 +989,45 @@ def _sum_multi_masked_sums_chunked(
             c_stack[:, :n_main]
             .reshape((k_thresh, n_full, chunk_size))
             .swapaxes(0, 1),
-            cdf_share[:n_main, : lay.cdf_words].reshape(
-                (n_full, chunk_size, lay.cdf_words)
-            ),
-            rho_multi_share[:n_main].reshape(
-                (n_full, chunk_size, k_thresh, -1)
-            ),
+            cdf_share[: lay.cdf_words, :n_main]
+            .reshape((lay.cdf_words, n_full, chunk_size))
+            .swapaxes(0, 1),
+            rho_multi_share[:, :, :n_main]
+            .reshape((k_thresh, lay.rho_words, n_full, chunk_size))
+            .transpose(2, 0, 1, 3),
         )
 
         def step(_carry, item):
             cb, tb, rb = item
-            return None, _sum_multi_masked_sums_block(cb, tb, rb, lay, is_rank0)
+            return None, _sum_multi_masked_sums_core(cb, tb, rb, lay, is_rank0)
 
         _, ys = jax.lax.scan(step, None, xs)
-        out = ys.swapaxes(0, 1).reshape((k_thresh, n_main, m_blocks))
+        out = ys.transpose(1, 2, 0, 3).reshape((k_thresh, m_blocks, n_main))
     else:
-        out = jnp.zeros((k_thresh, 0, m_blocks), dtype=DATATYPE)
+        out = jnp.zeros((k_thresh, m_blocks, 0), dtype=jnp.uint32)
     if tail > 0:
-        res = _sum_multi_masked_sums_block(
+        res = _sum_multi_masked_sums_core(
             c_stack[:, n_main:],
-            cdf_share[n_main:, : lay.cdf_words],
-            rho_multi_share[n_main:],
+            cdf_share[: lay.cdf_words, n_main:],
+            rho_multi_share[:, :, n_main:],
             lay,
             is_rank0,
         )
-        out = jnp.concatenate([out, res], axis=1) if n_full > 0 else res
+        out = jnp.concatenate([out, res], axis=2) if n_full > 0 else res
     return out
 
 
 def sum_multi_masked_sums(
     c_list, cdf_share, rho_multi_share, lay: SumLayout, is_rank0: bool
 ):
-    """Compute Round-1 ``(K, n, M)`` shares sharing ``cdf_share``."""
+    """Compute Round-1 ``(K, M, n)`` uint32 shares sharing ``cdf_share``."""
     if not c_list:
-        return jnp.zeros((0, cdf_share.shape[0], len(lay.l_ks)), dtype=DATATYPE)
+        return jnp.zeros(
+            (0, len(lay.l_ks), cdf_share.shape[1]), dtype=jnp.uint32
+        )
     n = c_list[0].shape[0]
     if n == 0:
-        return jnp.zeros((len(c_list), 0, len(lay.l_ks)), dtype=DATATYPE)
+        return jnp.zeros((len(c_list), len(lay.l_ks), 0), dtype=jnp.uint32)
     c_stack = jnp.stack(c_list, axis=0)
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or n <= chunk_size:
@@ -891,6 +1036,94 @@ def sum_multi_masked_sums(
         )
     return _sum_multi_masked_sums_chunked(
         c_stack, cdf_share, rho_multi_share, lay, is_rank0, chunk_size
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
+def _sum_multi_masked_sums_wire_jit(
+    c,
+    offsets_i64,
+    cdf_share,
+    rho_multi_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    chunk_size: int,
+):
+    """Fused multi-threshold Round-1 eval + wire pack from `(c, offsets)`."""
+    k_thresh = offsets_i64.shape[0]
+    n = c.shape[0]
+    m_blocks = len(lay.l_ks)
+    if chunk_size <= 0 or n <= chunk_size:
+        c_stack = c[None, :] - offsets_i64[:, None]
+        s_k = _sum_multi_masked_sums_core(
+            c_stack, cdf_share, rho_multi_share, lay, is_rank0
+        )
+        s_2d = jnp.moveaxis(s_k, 1, 0).reshape((m_blocks, k_thresh * n))
+        return _pack_mod_soa_block(s_2d, lay.l_ks)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        c[:n_main].reshape((n_full, chunk_size)),
+        cdf_share[: lay.cdf_words, :n_main]
+        .reshape((lay.cdf_words, n_full, chunk_size))
+        .swapaxes(0, 1),
+        rho_multi_share[:, :, :n_main]
+        .reshape((k_thresh, lay.rho_words, n_full, chunk_size))
+        .transpose(2, 0, 1, 3),
+    )
+
+    def step(_carry, item):
+        cb, tb, rb = item
+        c_st = cb[None, :] - offsets_i64[:, None]
+        return None, _sum_multi_masked_sums_core(c_st, tb, rb, lay, is_rank0)
+
+    _, ys = jax.lax.scan(step, None, xs)
+    s_k = ys.transpose(1, 2, 0, 3).reshape((k_thresh, m_blocks, n_main))
+    if tail > 0:
+        c_st_t = c[n_main:][None, :] - offsets_i64[:, None]
+        res = _sum_multi_masked_sums_core(
+            c_st_t,
+            cdf_share[: lay.cdf_words, n_main:],
+            rho_multi_share[:, :, n_main:],
+            lay,
+            is_rank0,
+        )
+        s_k = jnp.concatenate([s_k, res], axis=2)
+    s_2d = jnp.moveaxis(s_k, 1, 0).reshape((m_blocks, k_thresh * n))
+    m_tot = k_thresh * n
+    if m_tot <= chunk_size:
+        return _pack_mod_soa_block(s_2d, lay.l_ks)
+    nf_p = m_tot // chunk_size
+    t_p = m_tot % chunk_size
+    nm_p = nf_p * chunk_size
+    _, wp = jax.lax.scan(
+        lambda _, b: (None, _pack_mod_soa_block(b, lay.l_ks)),
+        None,
+        s_2d[:, :nm_p].reshape((m_blocks, nf_p, chunk_size)).swapaxes(0, 1),
+    )
+    out = wp.reshape((-1,))
+    if t_p > 0:
+        out = jnp.concatenate(
+            [out, _pack_mod_soa_block(s_2d[:, nm_p:], lay.l_ks)], axis=0
+        )
+    return out
+
+
+def sum_multi_masked_sums_wire(
+    c, offsets_i64, cdf_share, rho_multi_share, lay: SumLayout, is_rank0: bool
+):
+    """Fused multi-threshold Round-1 + wire pack into 1D int64 words."""
+    if offsets_i64.shape[0] == 0 or c.shape[0] == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    return _sum_multi_masked_sums_wire_jit(
+        c,
+        offsets_i64,
+        cdf_share,
+        rho_multi_share,
+        lay,
+        is_rank0,
+        _step_eval_chunk(),
     )
 
 
@@ -905,19 +1138,34 @@ def sum_ltz_abs_lt_masked_sums(
     )
 
 
+def sum_ltz_abs_lt_masked_sums_wire(
+    c, w_int: int, cdf_share, rho_3_share, lay: SumLayout, is_rank0: bool
+):
+    """Fused Round-1 + wire pack for `(x < 0, x - w < 0, x + w - 1 < 0)`."""
+    offsets = jnp.asarray([0, int(w_int), -(int(w_int) - 1)], dtype=DATATYPE)
+    return sum_multi_masked_sums_wire(
+        c, offsets, cdf_share, rho_3_share, lay, is_rank0
+    )
+
+
+# ------------------------------------------------------------------------------
+# Round-2 LUT evaluation (gather-free mux on GPU & TPU, SoA `(width, n)`)
+# ------------------------------------------------------------------------------
+
+
 def _eval_lut_sum(s, blk_share, lay: SumLayout, lut_offset: int, zero_terms):
-    """Reconstruct omitted-0 LUT lookup sum across all blocks."""
-    use_mux = jax.default_backend() == "tpu"
-    acc = jnp.zeros((s.shape[0],), dtype=DATATYPE)
+    """Reconstruct omitted-0 LUT lookup sum from SoA `s (M, n)` & `blk`."""
+    # Gather-free binary mux tree on both GPU and TPU (coalesced SoA reads).
+    use_mux = jax.default_backend() != "cpu"
+    acc = jnp.zeros((s.shape[1],), dtype=DATATYPE)
     off = lut_offset
     for k, lk in enumerate(lay.l_ks):
         width_k = (1 << lk) - 1
-        tbl_k = blk_share[:, off : off + width_k]
-        sk = s[:, k].astype(jnp.int32)
-        val_0 = zero_terms[k] - jnp.sum(tbl_k, axis=1)
+        tbl_k = blk_share[off : off + width_k]  # (width_k, n)
+        sk = s[k].astype(jnp.int32)
+        val_0 = zero_terms[k] - jnp.sum(tbl_k, axis=0)
         if use_mux and lk <= 4:
-            # Gather-free binary mux tree on TPU VPU.
-            nodes = [val_0] + [tbl_k[:, j] for j in range(width_k)]
+            nodes = [val_0] + [tbl_k[j] for j in range(width_k)]
             for bit in range(lk):
                 sel = (sk & jnp.int32(1 << bit)) != 0
                 nodes = [
@@ -926,15 +1174,14 @@ def _eval_lut_sum(s, blk_share, lay: SumLayout, lut_offset: int, zero_terms):
                 ]
             acc = acc + nodes[0]
         else:
-            idx = jnp.maximum(sk - jnp.int32(1), jnp.int32(0))[:, None]
-            val_nz = jnp.take_along_axis(tbl_k, idx, axis=1)[:, 0]
+            idx = jnp.maximum(sk - jnp.int32(1), jnp.int32(0))[None, :]
+            val_nz = jnp.take_along_axis(tbl_k, idx, axis=0)[0]
             acc = acc + jnp.where(sk == jnp.int32(0), val_0, val_nz)
         off += width_k
     return acc
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "lut_offset"))
-def _sum_output_share_block(
+def _sum_output_share_core(
     c,
     s,
     blk_share,
@@ -943,10 +1190,10 @@ def _sum_output_share_block(
     lut_offset: int | None = None,
     q_share=None,
 ):
-    """Local Round-2 block: share of `[x < 0]`, `[x == 0]`, or borrow."""
+    """Unjitted Round-2 core on SoA `s (M, n)` and `blk_share (W, n)`."""
     n = c.shape[0]
     if lay.kind == "ltz":
-        q = blk_share[:, lay.cdf_words] if q_share is None else q_share
+        q = blk_share[lay.cdf_words] if q_share is None else q_share
         off = (lay.cdf_words + 1) if lut_offset is None else lut_offset
         q_coeff = (jnp.int64(1) if is_rank0 else jnp.int64(0)) - 2 * q
         z_terms = [dk * q_coeff for dk in lay.d_ks]
@@ -966,6 +1213,22 @@ def _sum_output_share_block(
     return _eval_lut_sum(s, blk_share, lay, off, z_terms)
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "lut_offset"))
+def _sum_output_share_block(
+    c,
+    s,
+    blk_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    lut_offset: int | None = None,
+    q_share=None,
+):
+    """Local Round-2 block: share of `[x < 0]`, `[x == 0]`, or borrow."""
+    return _sum_output_share_core(
+        c, s, blk_share, lay, is_rank0, lut_offset=lut_offset, q_share=q_share
+    )
+
+
 @functools.partial(
     jax.jit, static_argnames=("lay", "is_rank0", "lut_offset", "chunk_size")
 )
@@ -980,15 +1243,18 @@ def _sum_output_share_chunked(
     chunk_size: int,
 ):
     n = c.shape[0]
+    m_blocks = len(lay.l_ks)
     n_full = n // chunk_size
     tail = n % chunk_size
     n_main = n_full * chunk_size
     if n_full > 0:
-        lut_blk = blk_share[:n_main, lut_offset : lut_offset + lay.lut_words]
+        lut_blk = blk_share[lut_offset : lut_offset + lay.lut_words, :n_main]
         xs = (
             c[:n_main].reshape((n_full, chunk_size)),
-            s[:n_main].reshape((n_full, chunk_size, -1)),
-            lut_blk.reshape((n_full, chunk_size, lay.lut_words)),
+            s[:, :n_main]
+            .reshape((m_blocks, n_full, chunk_size))
+            .swapaxes(0, 1),
+            lut_blk.reshape((lay.lut_words, n_full, chunk_size)).swapaxes(0, 1),
             None
             if q_share is None
             else q_share[:n_main].reshape((n_full, chunk_size)),
@@ -996,7 +1262,7 @@ def _sum_output_share_chunked(
 
         def step(_carry, item):
             cb, sb, lb, qb = item
-            return None, _sum_output_share_block(
+            return None, _sum_output_share_core(
                 cb, sb, lb, lay, is_rank0, lut_offset=0, q_share=qb
             )
 
@@ -1005,10 +1271,10 @@ def _sum_output_share_chunked(
     else:
         out = jnp.zeros((0,), dtype=DATATYPE)
     if tail > 0:
-        res = _sum_output_share_block(
+        res = _sum_output_share_core(
             c[n_main:],
-            s[n_main:],
-            blk_share[n_main:, lut_offset : lut_offset + lay.lut_words],
+            s[:, n_main:],
+            blk_share[lut_offset : lut_offset + lay.lut_words, n_main:],
             lay,
             is_rank0,
             lut_offset=0,
@@ -1031,7 +1297,7 @@ def sum_output_share(
     if c.shape[0] == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
     if lay.kind == "ltz":
-        q = blk_share[:, lay.cdf_words] if q_share is None else q_share
+        q = blk_share[lay.cdf_words] if q_share is None else q_share
         off = (lay.cdf_words + 1) if lut_offset is None else lut_offset
     else:
         q = q_share
@@ -1046,8 +1312,62 @@ def sum_output_share(
     )
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
-def _sum_relu_output_block(
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
+def _sum_ars_output_jit(
+    c, s, blk_share, lay: SumLayout, shift, is_rank0: bool, chunk_size: int
+):
+    """Fused Pi^sum Round-2 borrow + exact ARS finish on SoA `blk_share`."""
+    n = c.shape[0]
+    m_blocks = len(lay.l_ks)
+    off = lay.cdf_words
+    cols_needed = lay.lut_words + 2  # [tau_nz, r_hi, r_msb]
+    sub_all = blk_share[off : off + cols_needed]
+
+    def _one(cb, sb, sub):
+        b_lo = _sum_output_share_core(
+            cb, sb, sub[: lay.lut_words], lay, is_rank0, lut_offset=0
+        )
+        return _ars_finish_core(
+            cb,
+            b_lo,
+            sub[lay.lut_words],
+            sub[lay.lut_words + 1],
+            shift,
+            is_rank0,
+        )
+
+    if chunk_size <= 0 or n <= chunk_size:
+        return _one(c, s, sub_all)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        c[:n_main].reshape((n_full, chunk_size)),
+        s[:, :n_main].reshape((m_blocks, n_full, chunk_size)).swapaxes(0, 1),
+        sub_all[:, :n_main]
+        .reshape((cols_needed, n_full, chunk_size))
+        .swapaxes(0, 1),
+    )
+    _, ys = jax.lax.scan(lambda _, it: (None, _one(*it)), None, xs)
+    out = ys.reshape((n_main,))
+    if tail > 0:
+        res = _one(c[n_main:], s[:, n_main:], sub_all[:, n_main:])
+        out = jnp.concatenate([out, res], axis=0)
+    return out
+
+
+def sum_ars_output_share(
+    c, s, blk_share, lay: SumLayout, shift, is_rank0: bool
+):
+    """Fused Pi^sum ARS Round-2 borrow evaluation + ARS assembly."""
+    if c.shape[0] == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    return _sum_ars_output_jit(
+        c, s, blk_share, lay, shift, is_rank0, _step_eval_chunk()
+    )
+
+
+def _sum_relu_output_core(
     c,
     s,
     blk_share,
@@ -1055,12 +1375,13 @@ def _sum_relu_output_block(
     lay: SumLayout,
     is_rank0: bool,
     x_share=None,
+    arith_offset: int | None = None,
 ):
-    """Local Round-2 block for Beaver-free weighted-sum ReLU."""
-    off = lay.cdf_words
-    q = blk_share[:, off]
+    """Unjitted Round-2 core for Beaver-free weighted-sum ReLU on SoA."""
+    off = lay.cdf_words if arith_offset is None else arith_offset
+    q = blk_share[off]
     tau_off = off + 1
-    hq = blk_share[:, off + 1 + lay.lut_words]
+    hq = blk_share[off + 1 + lay.lut_words]
     h_off = off + 2 + lay.lut_words
 
     q_coeff = (jnp.int64(1) if is_rank0 else jnp.int64(0)) - 2 * q
@@ -1087,6 +1408,22 @@ def _sum_relu_output_block(
     return z, base_x - xz
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def _sum_relu_output_block(
+    c,
+    s,
+    blk_share,
+    r_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    x_share=None,
+):
+    """Local Round-2 block for Beaver-free weighted-sum ReLU."""
+    return _sum_relu_output_core(
+        c, s, blk_share, r_share, lay, is_rank0, x_share=x_share
+    )
+
+
 @functools.partial(
     jax.jit, static_argnames=("lay", "is_rank0", "chunk_size", "has_x")
 )
@@ -1102,22 +1439,29 @@ def _sum_relu_output_chunked(
     has_x: bool,
 ):
     n = c.shape[0]
+    m_blocks = len(lay.l_ks)
+    arith_w = 2 + 2 * lay.lut_words
+    arith_blk = blk_share[lay.cdf_words : lay.cdf_words + arith_w]
     n_full = n // chunk_size
     tail = n % chunk_size
     n_main = n_full * chunk_size
     if n_full > 0:
         xs = (
             c[:n_main].reshape((n_full, chunk_size)),
-            s[:n_main].reshape((n_full, chunk_size, -1)),
-            blk_share[:n_main].reshape((n_full, chunk_size, -1)),
+            s[:, :n_main]
+            .reshape((m_blocks, n_full, chunk_size))
+            .swapaxes(0, 1),
+            arith_blk[:, :n_main]
+            .reshape((arith_w, n_full, chunk_size))
+            .swapaxes(0, 1),
             r_share[:n_main].reshape((n_full, chunk_size)),
             x_share[:n_main].reshape((n_full, chunk_size)) if has_x else None,
         )
 
         def step(_carry, item):
             cb, sb, bb, rb, xb = item
-            return None, _sum_relu_output_block(
-                cb, sb, bb, rb, lay, is_rank0, x_share=xb
+            return None, _sum_relu_output_core(
+                cb, sb, bb, rb, lay, is_rank0, x_share=xb, arith_offset=0
             )
 
         _, (zs, rs) = jax.lax.scan(step, None, xs)
@@ -1128,14 +1472,15 @@ def _sum_relu_output_chunked(
         r_out = jnp.zeros((0,), dtype=DATATYPE)
     if tail > 0:
         xb = x_share[n_main:] if has_x else None
-        zb, rb = _sum_relu_output_block(
+        zb, rb = _sum_relu_output_core(
             c[n_main:],
-            s[n_main:],
-            blk_share[n_main:],
+            s[:, n_main:],
+            arith_blk[:, n_main:],
             r_share[n_main:],
             lay,
             is_rank0,
             x_share=xb,
+            arith_offset=0,
         )
         if n_full > 0:
             z_out = jnp.concatenate([z_out, zb], axis=0)
@@ -1169,8 +1514,7 @@ def sum_relu_output_shares(
     )
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "lut_base"))
-def _sum_multi_output_block(
+def _sum_multi_output_core(
     c_stack,
     s_stack,
     blk_share,
@@ -1179,16 +1523,15 @@ def _sum_multi_output_block(
     lut_base: int,
     q_share=None,
 ):
-    """Fused Round-2 `(K, n)` shares for multi-threshold weighted sums."""
     k_thresh = c_stack.shape[0]
     q = (
-        (blk_share[:, lay.cdf_words] if q_share is None else q_share)
+        (blk_share[lay.cdf_words] if q_share is None else q_share)
         if lay.kind == "ltz"
         else None
     )
     return jnp.stack(
         [
-            _sum_output_share_block(
+            _sum_output_share_core(
                 c_stack[t],
                 s_stack[t],
                 blk_share,
@@ -1200,6 +1543,22 @@ def _sum_multi_output_block(
             for t in range(k_thresh)
         ],
         axis=0,
+    )
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "lut_base"))
+def _sum_multi_output_block(
+    c_stack,
+    s_stack,
+    blk_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    lut_base: int,
+    q_share=None,
+):
+    """Fused Round-2 `(K, n)` shares for multi-threshold weighted sums."""
+    return _sum_multi_output_core(
+        c_stack, s_stack, blk_share, lay, is_rank0, lut_base, q_share=q_share
     )
 
 
@@ -1217,20 +1576,21 @@ def _sum_multi_output_chunked(
     chunk_size: int,
 ):
     k_thresh, n = c_stack.shape
+    m_blocks = len(lay.l_ks)
     total_lut_w = k_thresh * lay.lut_words
     n_full = n // chunk_size
     tail = n % chunk_size
     n_main = n_full * chunk_size
     if n_full > 0:
-        lut_blk = blk_share[:n_main, lut_base : lut_base + total_lut_w]
+        lut_blk = blk_share[lut_base : lut_base + total_lut_w, :n_main]
         xs = (
             c_stack[:, :n_main]
             .reshape((k_thresh, n_full, chunk_size))
             .swapaxes(0, 1),
-            s_stack[:, :n_main]
-            .reshape((k_thresh, n_full, chunk_size, -1))
-            .swapaxes(0, 1),
-            lut_blk.reshape((n_full, chunk_size, total_lut_w)),
+            s_stack[:, :, :n_main]
+            .reshape((k_thresh, m_blocks, n_full, chunk_size))
+            .transpose(2, 0, 1, 3),
+            lut_blk.reshape((total_lut_w, n_full, chunk_size)).swapaxes(0, 1),
             None
             if q_share is None
             else q_share[:n_main].reshape((n_full, chunk_size)),
@@ -1238,7 +1598,7 @@ def _sum_multi_output_chunked(
 
         def step(_carry, item):
             cb, sb, lb, qb = item
-            return None, _sum_multi_output_block(
+            return None, _sum_multi_output_core(
                 cb, sb, lb, lay, is_rank0, lut_base=0, q_share=qb
             )
 
@@ -1247,10 +1607,10 @@ def _sum_multi_output_chunked(
     else:
         out = jnp.zeros((k_thresh, 0), dtype=DATATYPE)
     if tail > 0:
-        res = _sum_multi_output_block(
+        res = _sum_multi_output_core(
             c_stack[:, n_main:],
-            s_stack[:, n_main:],
-            blk_share[n_main:, lut_base : lut_base + total_lut_w],
+            s_stack[:, :, n_main:],
+            blk_share[lut_base : lut_base + total_lut_w, n_main:],
             lay,
             is_rank0,
             lut_base=0,
@@ -1265,12 +1625,12 @@ def sum_multi_output_shares(
 ):
     """Local Round-2 `(K, n)` shares for multi-threshold weighted sums."""
     if not c_list:
-        return jnp.zeros((0, blk_share.shape[0]), dtype=DATATYPE)
+        return jnp.zeros((0, blk_share.shape[1]), dtype=DATATYPE)
     n = c_list[0].shape[0]
     if n == 0:
         return jnp.zeros((len(c_list), 0), dtype=DATATYPE)
     c_stack = jnp.stack(c_list, axis=0)
-    q = blk_share[:, lay.cdf_words] if lay.kind == "ltz" else None
+    q = blk_share[lay.cdf_words] if lay.kind == "ltz" else None
     lut_base = lay.cdf_words + (1 if lay.kind == "ltz" else 0)
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or n <= chunk_size:
@@ -1280,6 +1640,136 @@ def sum_multi_output_shares(
     return _sum_multi_output_chunked(
         c_stack, s_stack, blk_share, lay, is_rank0, lut_base, q, chunk_size
     )
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
+def _sum_multi_output_from_offsets_jit(
+    c,
+    offsets_i64,
+    s_stack,
+    blk_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    chunk_size: int,
+):
+    """Fused Round-2 multi-threshold eval computing `c - offsets` in-kernel."""
+    k_thresh = offsets_i64.shape[0]
+    n = c.shape[0]
+    m_blocks = len(lay.l_ks)
+    q = blk_share[lay.cdf_words] if lay.kind == "ltz" else None
+    lut_base = lay.cdf_words + (1 if lay.kind == "ltz" else 0)
+    total_lut_w = k_thresh * lay.lut_words
+    lut_all = blk_share[lut_base : lut_base + total_lut_w]
+    if chunk_size <= 0 or n <= chunk_size:
+        c_stack = c[None, :] - offsets_i64[:, None]
+        return _sum_multi_output_core(
+            c_stack, s_stack, lut_all, lay, is_rank0, lut_base=0, q_share=q
+        )
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        c[:n_main].reshape((n_full, chunk_size)),
+        s_stack[:, :, :n_main]
+        .reshape((k_thresh, m_blocks, n_full, chunk_size))
+        .transpose(2, 0, 1, 3),
+        lut_all[:, :n_main]
+        .reshape((total_lut_w, n_full, chunk_size))
+        .swapaxes(0, 1),
+        None if q is None else q[:n_main].reshape((n_full, chunk_size)),
+    )
+
+    def step(_carry, item):
+        cb, sb, lb, qb = item
+        c_st = cb[None, :] - offsets_i64[:, None]
+        return None, _sum_multi_output_core(
+            c_st, sb, lb, lay, is_rank0, lut_base=0, q_share=qb
+        )
+
+    _, ys = jax.lax.scan(step, None, xs)
+    out = ys.swapaxes(0, 1).reshape((k_thresh, n_main))
+    if tail > 0:
+        c_st_t = c[n_main:][None, :] - offsets_i64[:, None]
+        res = _sum_multi_output_core(
+            c_st_t,
+            s_stack[:, :, n_main:],
+            lut_all[:, n_main:],
+            lay,
+            is_rank0,
+            lut_base=0,
+            q_share=None if q is None else q[n_main:],
+        )
+        out = jnp.concatenate([out, res], axis=1)
+    return out
+
+
+def sum_multi_output_shares_from_offsets(
+    c, offsets_i64, s_stack, blk_share, lay: SumLayout, is_rank0: bool
+):
+    """Evaluate Round-2 `(K, n)` shares without eager Python `c - t` list."""
+    if offsets_i64.shape[0] == 0 or c.shape[0] == 0:
+        return jnp.zeros((offsets_i64.shape[0], c.shape[0]), dtype=DATATYPE)
+    return _sum_multi_output_from_offsets_jit(
+        c, offsets_i64, s_stack, blk_share, lay, is_rank0, _step_eval_chunk()
+    )
+
+
+def _sum_ltz_abs_lt_output_core(
+    c,
+    w_int,
+    s_3,
+    blk_share,
+    r_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    with_neg: bool = False,
+    arith_offset: int | None = None,
+):
+    """Unjitted Round-2 fused `(z0, check[, neg_part])` under `Pi^sum_Gate`."""
+    w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
+    w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
+    off = lay.cdf_words if arith_offset is None else arith_offset
+    q = blk_share[off]
+    tau_base = off + 1
+
+    z1 = _sum_output_share_core(
+        c - w_i64,
+        s_3[1],
+        blk_share,
+        lay,
+        is_rank0,
+        lut_offset=tau_base + lay.lut_words,
+        q_share=q,
+    )
+    z2 = _sum_output_share_core(
+        c + w_m1,
+        s_3[2],
+        blk_share,
+        lay,
+        is_rank0,
+        lut_offset=tau_base + 2 * lay.lut_words,
+        q_share=q,
+    )
+    check = z1 - z2
+
+    z0 = _sum_output_share_core(
+        c, s_3[0], blk_share, lay, is_rank0, lut_offset=tau_base, q_share=q
+    )
+    if not with_neg:
+        return z0, check
+
+    hq_col = tau_base + 3 * lay.lut_words
+    hq = blk_share[hq_col]
+    h_off = hq_col + 1
+    hq_coeff = r_share - 2 * hq
+    rqb0 = hq + _eval_lut_sum(
+        s_3[0], blk_share, lay, h_off, [dk * hq_coeff for dk in lay.d_ks]
+    )
+    c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
+    p = ((c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(DATATYPE)
+    rz0 = p * r_share + (1 - 2 * p) * rqb0
+    neg_part = c * z0 - rz0
+    return z0, check, neg_part
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "with_neg"))
@@ -1294,49 +1784,9 @@ def _sum_ltz_abs_lt_output_block(
     with_neg: bool = False,
 ):
     """Local Round-2 fused `(z0, check[, neg_part])` under `Pi^sum_Gate`."""
-    w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
-    w_m1 = jnp.asarray(w_int - 1, dtype=DATATYPE)
-    q = blk_share[:, lay.cdf_words]
-    tau_base = lay.cdf_words + 1
-
-    z1 = _sum_output_share_block(
-        c - w_i64,
-        s_3[1],
-        blk_share,
-        lay,
-        is_rank0,
-        lut_offset=tau_base + lay.lut_words,
-        q_share=q,
+    return _sum_ltz_abs_lt_output_core(
+        c, w_int, s_3, blk_share, r_share, lay, is_rank0, with_neg=with_neg
     )
-    z2 = _sum_output_share_block(
-        c + w_m1,
-        s_3[2],
-        blk_share,
-        lay,
-        is_rank0,
-        lut_offset=tau_base + 2 * lay.lut_words,
-        q_share=q,
-    )
-    check = z1 - z2
-
-    z0 = _sum_output_share_block(
-        c, s_3[0], blk_share, lay, is_rank0, lut_offset=tau_base, q_share=q
-    )
-    if not with_neg:
-        return z0, check
-
-    hq_col = tau_base + 3 * lay.lut_words
-    hq = blk_share[:, hq_col]
-    h_off = hq_col + 1
-    hq_coeff = r_share - 2 * hq
-    rqb0 = hq + _eval_lut_sum(
-        s_3[0], blk_share, lay, h_off, [dk * hq_coeff for dk in lay.d_ks]
-    )
-    c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
-    p = ((c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(DATATYPE)
-    rz0 = p * r_share + (1 - 2 * p) * rqb0
-    neg_part = c * z0 - rz0
-    return z0, check, neg_part
 
 
 @functools.partial(
@@ -1354,6 +1804,9 @@ def _sum_ltz_abs_lt_output_chunked(
     chunk_size: int,
 ):
     n = c.shape[0]
+    m_blocks = len(lay.l_ks)
+    arith_w = (2 + 4 * lay.lut_words) if with_neg else (1 + 3 * lay.lut_words)
+    arith_blk = blk_share[lay.cdf_words : lay.cdf_words + arith_w]
     n_full = n // chunk_size
     tail = n % chunk_size
     n_main = n_full * chunk_size
@@ -1361,15 +1814,27 @@ def _sum_ltz_abs_lt_output_chunked(
     if n_full > 0:
         xs = (
             c[:n_main].reshape((n_full, chunk_size)),
-            s_3[:, :n_main].reshape((3, n_full, chunk_size, -1)).swapaxes(0, 1),
-            blk_share[:n_main].reshape((n_full, chunk_size, -1)),
+            s_3[:, :, :n_main]
+            .reshape((3, m_blocks, n_full, chunk_size))
+            .transpose(2, 0, 1, 3),
+            arith_blk[:, :n_main]
+            .reshape((arith_w, n_full, chunk_size))
+            .swapaxes(0, 1),
             r_share[:n_main].reshape((n_full, chunk_size)),
         )
 
         def step(_carry, item):
             cb, sb, bb, rb = item
-            return None, _sum_ltz_abs_lt_output_block(
-                cb, w_int, sb, bb, rb, lay, is_rank0, with_neg
+            return None, _sum_ltz_abs_lt_output_core(
+                cb,
+                w_int,
+                sb,
+                bb,
+                rb,
+                lay,
+                is_rank0,
+                with_neg=with_neg,
+                arith_offset=0,
             )
 
         _, ys = jax.lax.scan(step, None, xs)
@@ -1377,15 +1842,16 @@ def _sum_ltz_abs_lt_output_chunked(
     else:
         out = tuple(jnp.zeros((0,), dtype=DATATYPE) for _ in range(n_out))
     if tail > 0:
-        res = _sum_ltz_abs_lt_output_block(
+        res = _sum_ltz_abs_lt_output_core(
             c[n_main:],
             w_int,
-            s_3[:, n_main:],
-            blk_share[n_main:],
+            s_3[:, :, n_main:],
+            arith_blk[:, n_main:],
             r_share[n_main:],
             lay,
             is_rank0,
-            with_neg,
+            with_neg=with_neg,
+            arith_offset=0,
         )
         out = (
             tuple(

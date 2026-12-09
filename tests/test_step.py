@@ -1132,9 +1132,10 @@ class TestStepSum(unittest.TestCase):
             mod = 1 << lmax
             a = rng.integers(0, mod, size=(64, 3), dtype=np.uint64)
             b = rng.integers(0, mod, size=(64, 3), dtype=np.uint64)
-            a_pl = np.stack([(a >> p) & 1 for p in range(lmax)], axis=-1)
+            # SoA `(lmax, n)` plane layout
+            a_pl = np.stack([(a >> p) & 1 for p in range(lmax)], axis=1)
             pa = np.sum(a_pl << shifts, axis=0)
-            b_pl = np.stack([(b >> p) & 1 for p in range(lmax)], axis=-1)
+            b_pl = np.stack([(b >> p) & 1 for p in range(lmax)], axis=1)
             pb = np.sum(b_pl << shifts, axis=0)
             sub_np = sum_kernels.sub_planes_mod2l_np(pa, pb, lmax)
             add_np = sum_kernels.add_planes_mod2l_np(sub_np, pb, lmax)
@@ -1150,7 +1151,7 @@ class TestStepSum(unittest.TestCase):
 
         lay64 = sum_kernels.resolve_sum_layout(64, 0, kind="ltz")
         raw_rho = rng.integers(
-            0, 1 << 63, size=(5, 3, lay64.rho_words), dtype=np.int64
+            0, 1 << 63, size=(3, lay64.rho_words, 5), dtype=np.int64
         )
         slots_np = sum_kernels.unpack_rho_np(raw_rho, lay64)
         slots_j = sum_kernels.unpack_rho_jax(jnp.asarray(raw_rho), lay64)
@@ -1589,13 +1590,14 @@ class TestStepSum(unittest.TestCase):
         )
         for prefix, l_ks, ws in cases:
             mods = np.asarray([1 << lk for lk in l_ks], dtype=np.uint64)
+            # SoA shape: (*batch, len(l_ks), n)
             shares = [
                 np.stack(
                     [
                         rng.integers(0, int(mod), size=prefix, dtype=np.uint64)
                         for mod in mods
                     ],
-                    axis=-1,
+                    axis=-2,
                 ).astype(np.int64)
                 for _ in range(ws)
             ]
@@ -1612,11 +1614,12 @@ class TestStepSum(unittest.TestCase):
             got = comm_bits.unpack_summed_mod_from_packed(
                 packed, 0, prefix, l_ks
             )
+            mask_shape = (1,) * (len(prefix) - 1) + (len(l_ks), 1)
             ref = (
                 sum(sh.astype(np.uint64) for sh in shares)
-                & (mods - np.uint64(1))
+                & (mods.reshape(mask_shape) - np.uint64(1))
             ).astype(np.int64)
-            np.testing.assert_array_equal(np.asarray(got), ref)
+            np.testing.assert_array_equal(np.asarray(got, dtype=np.int64), ref)
 
         # Non-word-aligned bit_offset slice (mixed-batch Step-ARS pattern).
         l_ks_a = (2, 2)
@@ -1628,7 +1631,7 @@ class TestStepSum(unittest.TestCase):
                     rng.integers(0, 1 << lk, size=(na,), dtype=np.uint64)
                     for lk in l_ks_a
                 ],
-                axis=-1,
+                axis=0,
             ).astype(np.int64)
             for _ in range(3)
         ]
@@ -1638,7 +1641,7 @@ class TestStepSum(unittest.TestCase):
                     rng.integers(0, 1 << lk, size=(nb,), dtype=np.uint64)
                     for lk in l_ks_b
                 ],
-                axis=-1,
+                axis=0,
             ).astype(np.int64)
             for _ in range(3)
         ]
@@ -1667,14 +1670,18 @@ class TestStepSum(unittest.TestCase):
         )
         ref_a = (
             sum(sa.astype(np.uint64) for sa in shares_a)
-            & np.asarray([(1 << lk) - 1 for lk in l_ks_a], dtype=np.uint64)
+            & np.asarray([(1 << lk) - 1 for lk in l_ks_a], dtype=np.uint64)[
+                :, None
+            ]
         ).astype(np.int64)
         ref_b = (
             sum(sb.astype(np.uint64) for sb in shares_b)
-            & np.asarray([(1 << lk) - 1 for lk in l_ks_b], dtype=np.uint64)
+            & np.asarray([(1 << lk) - 1 for lk in l_ks_b], dtype=np.uint64)[
+                :, None
+            ]
         ).astype(np.int64)
-        np.testing.assert_array_equal(np.asarray(got_a), ref_a)
-        np.testing.assert_array_equal(np.asarray(got_b), ref_b)
+        np.testing.assert_array_equal(np.asarray(got_a, dtype=np.int64), ref_a)
+        np.testing.assert_array_equal(np.asarray(got_b, dtype=np.int64), ref_b)
 
     def test_sum_kernels_scan_chunked_parity(self):
         rng = np.random.default_rng(77)
@@ -1693,7 +1700,7 @@ class TestStepSum(unittest.TestCase):
                 rng.integers(
                     -(1 << 62),
                     1 << 62,
-                    size=(n, lay.cdf_words),
+                    size=(lay.cdf_words, n),
                     dtype=np.int64,
                 )
             )
@@ -1701,7 +1708,7 @@ class TestStepSum(unittest.TestCase):
                 rng.integers(
                     -(1 << 62),
                     1 << 62,
-                    size=(n, lay.rho_words),
+                    size=(lay.rho_words, n),
                     dtype=np.int64,
                 )
             )
@@ -1718,19 +1725,19 @@ class TestStepSum(unittest.TestCase):
             w_cmp = sum_kernels.block_width(lay, "cmp")
             blk_cmp = jnp.asarray(
                 rng.integers(
-                    -(1 << 62), 1 << 62, size=(n, w_cmp), dtype=np.int64
+                    -(1 << 62), 1 << 62, size=(w_cmp, n), dtype=np.int64
                 )
             )
             s = jnp.asarray(
                 np.stack(
                     [
-                        rng.integers(0, 1 << lk, size=(n,), dtype=np.int64)
+                        rng.integers(0, 1 << lk, size=(n,), dtype=np.uint32)
                         for lk in lay.l_ks
                     ],
-                    axis=1,
+                    axis=0,
                 )
             )
-            q = blk_cmp[:, lay.cdf_words]
+            q = blk_cmp[lay.cdf_words]
             off = lay.cdf_words + 1
             ref_o = sum_kernels._sum_output_share_block(
                 c, s, blk_cmp, lay, True, lut_offset=off, q_share=q
@@ -1744,7 +1751,7 @@ class TestStepSum(unittest.TestCase):
             w_relu = sum_kernels.block_width(lay, "relu")
             blk_relu = jnp.asarray(
                 rng.integers(
-                    -(1 << 62), 1 << 62, size=(n, w_relu), dtype=np.int64
+                    -(1 << 62), 1 << 62, size=(w_relu, n), dtype=np.int64
                 )
             )
             ref_r = sum_kernels._sum_relu_output_block(
@@ -1760,7 +1767,7 @@ class TestStepSum(unittest.TestCase):
             w_gate = sum_kernels.block_width(lay, "ltz_abs_lt_neg")
             blk_gate = jnp.asarray(
                 rng.integers(
-                    -(1 << 62), 1 << 62, size=(n, w_gate), dtype=np.int64
+                    -(1 << 62), 1 << 62, size=(w_gate, n), dtype=np.int64
                 )
             )
             s_3 = jnp.stack([s, s, s], axis=0)
@@ -1836,7 +1843,7 @@ class TestNonFssOptimizations(unittest.TestCase):
                             )
                             for lk in l_ks
                         ],
-                        axis=1,
+                        axis=0,
                     )
                     for _ in range(ws)
                 ]
@@ -1848,12 +1855,14 @@ class TestNonFssOptimizations(unittest.TestCase):
                 )
                 expected = np.stack(
                     [
-                        sum(s[:, k] for s in shares) % (1 << lk)
+                        sum(s[k] for s in shares) % (1 << lk)
                         for k, lk in enumerate(l_ks)
                     ],
-                    axis=1,
+                    axis=0,
                 )
-                np.testing.assert_array_equal(np.asarray(got), expected)
+                np.testing.assert_array_equal(
+                    np.asarray(got, dtype=np.int64), expected
+                )
 
     def test_horner_adjoint_sum_parts_and_c_lut_parity(self):
         import jax
@@ -1901,18 +1910,18 @@ class TestNonFssOptimizations(unittest.TestCase):
                 rng.integers(
                     -(1 << 30),
                     1 << 30,
-                    size=(n, len(lay.monos)),
+                    size=(len(lay.monos), n),
                     dtype=np.int64,
                 )
             )
             alpha = _ref_coeffs(e_bits, lay)
             for zero_col0 in (False, True) if kind == "ltz" else (False,):
                 if kind == "ars":
-                    ref = jnp.sum(alpha[:, 1:] * g, axis=1)
+                    ref = jnp.sum(alpha[:, 1:] * g.T, axis=1)
                 elif zero_col0:
-                    ref = jnp.sum(alpha[:, 1:] * g[:, 1:], axis=1)
+                    ref = jnp.sum(alpha[:, 1:] * g[1:, :].T, axis=1)
                 else:
-                    ref = jnp.sum(alpha * g, axis=1)
+                    ref = jnp.sum(alpha * g.T, axis=1)
                 a0_bits, got_bits = kernels._horner_dot_adjoint(
                     e_bits, g, lay, zero_col0=zero_col0
                 )
@@ -1939,7 +1948,7 @@ class TestNonFssOptimizations(unittest.TestCase):
             if nbits < 12:
                 continue
 
-            # Sum dealer_material_parts + half_add_plane0 parity
+            # Sum dealer_material_parts + half_add_plane0 parity (SoA)
             slay = sum_kernels.resolve_sum_layout(nbits, kind=kind)
             r = jnp.asarray(
                 rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
@@ -1948,7 +1957,7 @@ class TestNonFssOptimizations(unittest.TestCase):
                 rng.integers(
                     -(1 << 62),
                     1 << 62,
-                    size=(n, 1, slay.rho_words),
+                    size=(1, slay.rho_words, n),
                     dtype=np.int64,
                 )
             )
@@ -1956,22 +1965,22 @@ class TestNonFssOptimizations(unittest.TestCase):
             full = sum_kernels.dealer_material(r, rho, slay, mode)
             p0, arith = sum_kernels.dealer_material_parts(r, rho, slay, mode)
             np.testing.assert_array_equal(
-                np.asarray(arith), np.asarray(full[:, slay.cdf_words :])
+                np.asarray(arith), np.asarray(full[slay.cdf_words :, :])
             )
             noise = jax.lax.bitcast_convert_type(
                 jnp.asarray(
                     rng.integers(
                         -(1 << 62),
                         1 << 62,
-                        size=(n, slay.n_blocks, slay.l_max),
+                        size=(slay.n_blocks, slay.l_max, n),
                         dtype=np.int64,
                     )
                 ),
                 jnp.uint64,
             )
             full_cdf = jax.lax.bitcast_convert_type(
-                full[:, : slay.cdf_words], jnp.uint64
-            ).reshape(n, slay.n_blocks, slay.l_max)
+                full[: slay.cdf_words, :], jnp.uint64
+            ).reshape(slay.n_blocks, slay.l_max, n)
             got_add = sum_kernels.half_add_plane0_mod2l_jax(
                 noise, p0, slay.l_max
             )
@@ -2070,6 +2079,127 @@ class TestNonFssOptimizations(unittest.TestCase):
                     np.testing.assert_allclose(res["isq"], ref_isq, atol=tol)
                     np.testing.assert_allclose(res["act"], ref_gelu, atol=tol)
                     np.testing.assert_allclose(res["ltz"], ref_ltz, atol=1e-3)
+
+    def test_accel_lut_dot_bit_exact_and_hlo_gather_free(self):
+        from prix import protocols
+        from prix.communicator import bits
+
+        rng = np.random.default_rng(2027)
+        for size in (32, 64, 48):
+            oh = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(128, size), dtype=np.int64
+                )
+            )
+            sh = jnp.asarray(rng.integers(0, size, size=(128,), dtype=np.int64))
+            # Test signed 32-bit, +/-2^31 boundary, and full 64-bit tables.
+            t_full = rng.integers(
+                -(1 << 62), 1 << 62, size=(2, size), dtype=np.int64
+            )
+            t_full[0, 0] = (1 << 31) - 1
+            t_full[0, 1] = -(1 << 31)
+            t_full[1, 0] = -1
+            t_full[1, 1] = 0
+            tbls = jnp.asarray(t_full)
+
+            got = protocols._lut_dot_block_accel(oh, sh, tbls)
+            ref = protocols._lut_dot_block(oh, sh, tbls)
+            for g, r in zip(got, ref, strict=True):
+                np.testing.assert_array_equal(np.asarray(g), np.asarray(r))
+
+        # Static-period bit unpackers emit zero dynamic gathers in XLA HLO.
+        packed_row = jnp.zeros((128,), dtype=jnp.int64)
+        hlo_row = bits._unpack_row_words_jit.lower(
+            packed_row, 512, 7, 512, True
+        ).as_text("hlo")
+        self.assertNotIn("gather(", hlo_row)
+
+        gathered_mod = (
+            jnp.zeros((128,), dtype=jnp.int64),
+            jnp.zeros((128,), dtype=jnp.int64),
+        )
+        hlo_mod = bits._unpack_summed_mod_jit.lower(
+            gathered_mod, 0, 256, (2, 3, 3, 3, 3), 256, True
+        ).as_text("hlo")
+        self.assertNotIn("gather(", hlo_mod)
+
+        # Dynamic shift in ars_finish compiles once across distinct shifts.
+        n = 64
+        z64 = jnp.zeros((n,), dtype=jnp.int64)
+        step_kernels.ars_finish._clear_cache()
+        for sh in (6, 8, 12, 13, 16, 19, 20, 30):
+            step_kernels.ars_finish(z64, z64, z64, z64, jnp.int64(sh), True)
+        self.assertEqual(step_kernels.ars_finish._cache_size(), 1)
+
+    def test_u32_cdf_carry_shift_and_wire_fusion_parity(self):
+        from prix.communicator import bits
+
+        rng = np.random.default_rng(4242)
+        # Boundary chunk values around 0, 31, 32, 33, 63, 64, 127, 255.
+        edge_vals = [0, 1, 31, 32, 33, 63, 64, 65, 127, 128, 255]
+        c_list = list(edge_vals)
+        for v in edge_vals:
+            c_list.append((v << 6) | v)
+            c_list.append((v << 8) | v)
+            c_list.append((v << 16) | (v << 8) | v)
+            c_list.append((v << 30) | (v << 15) | v)
+        c_arr = jnp.asarray(np.asarray(c_list, dtype=np.uint64).view(np.int64))
+        n = int(c_arr.shape[0])
+
+        for kind, nbits in (
+            ("ltz", 12),
+            ("ltz", 30),
+            ("ltz", 48),
+            ("eqz", 48),
+            ("ars", 16),
+            ("ars", 13),
+        ):
+            lay = step_kernels.resolve_layout(kind, nbits, 0, f2_monos=False)
+            cdf = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(lay.total_words, n),
+                    dtype=np.int64,
+                )
+            )
+            m_sh = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            )
+            packed_u = step_kernels.cdf_masked_bits_packed(
+                c_arr, cdf, m_sh, lay
+            )
+            wire_ref = bits.pack_row_bits_u64(packed_u, lay.nvars)
+            wire_got = step_kernels.cdf_masked_bits_wire(c_arr, cdf, m_sh, lay)
+            np.testing.assert_array_equal(
+                np.asarray(wire_got), np.asarray(wire_ref)
+            )
+
+            slay = sum_kernels.resolve_sum_layout(nbits, 0, kind=kind)
+            scdf = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(slay.cdf_words, n),
+                    dtype=np.int64,
+                )
+            )
+            srho = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(1, slay.rho_words, n),
+                    dtype=np.int64,
+                )
+            )
+            s_got = sum_kernels.sum_masked_sums(c_arr, scdf, srho, slay, True)
+            swire_ref = bits.pack_mod_shares(s_got, slay.l_ks)
+            swire_got = sum_kernels.sum_masked_sums_wire(
+                c_arr, scdf, srho, slay, True
+            )
+            np.testing.assert_array_equal(
+                np.asarray(swire_got), np.asarray(swire_ref)
+            )
 
 
 if __name__ == "__main__":

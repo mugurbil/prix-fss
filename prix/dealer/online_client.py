@@ -256,7 +256,7 @@ class OnlineDealer(Dealer):
             kind, int(nbits), int(chunk_bits), f2_monos=bool(f2_monos)
         )
         k_masks, _ = step_kernels.mode_k_and_neg(mode)
-        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (n, k_masks)
+        m_shape = (n,) if mode in ("cmp", "relu", "ars") else (k_masks, n)
         width = step_kernels.block_width(lay, mode)
         bits = step_kernels.preproc_bits(lay, n, mode)
 
@@ -281,7 +281,7 @@ class OnlineDealer(Dealer):
             )
         else:
             blk = generate_random_ring_element(
-                (n, width), generator=generator, device=device
+                (width, n), generator=generator, device=device
             )
         return (
             Array.from_shares(r, precision=0, device=device),
@@ -316,7 +316,7 @@ class OnlineDealer(Dealer):
             (n,), generator=generator, device=device
         )
         rho = generate_random_ring_element(
-            (n, k_masks, lay.rho_words), generator=generator, device=device
+            (k_masks, lay.rho_words, n), generator=generator, device=device
         )
         if comm.get().get_rank() == 0:
             blk = OnlineDealerClient.get().request(
@@ -330,7 +330,7 @@ class OnlineDealer(Dealer):
             )
         else:
             blk = generate_random_ring_element(
-                (n, width), generator=generator, device=device
+                (width, n), generator=generator, device=device
             )
         return (
             Array.from_shares(r, precision=0, device=device),

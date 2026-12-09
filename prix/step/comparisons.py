@@ -113,7 +113,7 @@ def step_cmp(
         if is_symbolic_mode():
             comm.get().all_reduce(_MetaShare((n,), np.int64))
             reveal_packed_mod(
-                _MetaShare((n, len(lay.l_ks)), np.int64), lay.l_ks
+                _MetaShare((len(lay.l_ks), n), np.int64), lay.l_ks
             )
             return Array.from_shares(
                 _MetaShare(shape, np.int64),
@@ -125,8 +125,12 @@ def step_cmp(
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
         c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
         s = reveal_packed_mod(
-            sum_kernels.sum_masked_sums(c, blk.share, rho.share, lay, is_rank0),
+            sum_kernels.sum_masked_sums_wire(
+                c, blk.share, rho.share, lay, is_rank0
+            ),
             lay.l_ks,
+            already_packed=True,
+            prefix_shape=(n,),
         )
         z = sum_kernels.sum_output_share(c, s, blk.share, lay, is_rank0)
         return Array.from_shares(
@@ -161,8 +165,11 @@ def step_cmp(
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
     e = reveal_packed_row_bits(
-        step_kernels.cdf_masked_bits_packed(c, blk.share, m.share, lay),
+        step_kernels.cdf_masked_bits_wire(c, blk.share, m.share, lay),
         lay.nvars,
+        already_packed=True,
+        out_shape=(n,),
+        out_u32=(lay.nvars <= 32),
     )
     if use_f2:
         z_xor = step_kernels.f2_output_xor_share(
@@ -171,7 +178,7 @@ def step_cmp(
         d_bit = step_kernels.extract_dabit_bit(m.share)
         u = reveal_packed_bits(z_xor ^ d_bit)
         d_off = lay.total_words + step_kernels.mono_words(lay)
-        z = step_kernels.f2_b2a_finish(u, blk.share[:, d_off], is_rank0)
+        z = step_kernels.f2_b2a_finish(u, blk.share[d_off], is_rank0)
     else:
         z = step_kernels.cdf_output_share(
             c, e, blk.share, lay, is_rank0, col_offset=lay.total_words
@@ -220,7 +227,7 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
         if is_symbolic_mode():
             comm.get().all_reduce(_MetaShare((n,), np.int64))
             reveal_packed_mod(
-                _MetaShare((n, len(lay.l_ks)), np.int64), lay.l_ks
+                _MetaShare((len(lay.l_ks), n), np.int64), lay.l_ks
             )
             relu_arr = Array.from_shares(
                 _MetaShare(shape, np.int64),
@@ -241,8 +248,12 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
         c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
         s = reveal_packed_mod(
-            sum_kernels.sum_masked_sums(c, blk.share, rho.share, lay, is_rank0),
+            sum_kernels.sum_masked_sums_wire(
+                c, blk.share, rho.share, lay, is_rank0
+            ),
             lay.l_ks,
+            already_packed=True,
+            prefix_shape=(n,),
         )
         z, relu_sh = sum_kernels.sum_relu_output_shares(
             c, s, blk.share, r.share, lay, is_rank0, x_share=x_flat
@@ -297,8 +308,11 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
     e = reveal_packed_row_bits(
-        step_kernels.cdf_masked_bits_packed(c, blk.share, m.share, lay),
+        step_kernels.cdf_masked_bits_wire(c, blk.share, m.share, lay),
         lay.nvars,
+        already_packed=True,
+        out_shape=(n,),
+        out_u32=(lay.nvars <= 32),
     )
     if use_f2:
         z_xor = step_kernels.f2_output_xor_share(
@@ -311,8 +325,8 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
             c,
             u,
             r.share,
-            blk.share[:, d_off],
-            blk.share[:, d_off + 1],
+            blk.share[d_off],
+            blk.share[d_off + 1],
             x_flat,
             is_rank0,
         )
@@ -398,7 +412,7 @@ def step_ltz_and_abs_lt(
         if is_symbolic_mode():
             comm.get().all_reduce(_MetaShare((n,), np.int64))
             reveal_packed_mod(
-                _MetaShare((3, n, len(lay.l_ks)), np.int64), lay.l_ks
+                _MetaShare((3, len(lay.l_ks), n), np.int64), lay.l_ks
             )
             ltz_arr = Array.from_shares(
                 _MetaShare(shape, np.int64),
@@ -426,10 +440,12 @@ def step_ltz_and_abs_lt(
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
         c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
         s_3 = reveal_packed_mod(
-            sum_kernels.sum_ltz_abs_lt_masked_sums(
+            sum_kernels.sum_ltz_abs_lt_masked_sums_wire(
                 c, w_int, blk.share, rho.share, lay, is_rank0
             ),
             lay.l_ks,
+            already_packed=True,
+            prefix_shape=(3, n),
         )
         out = sum_kernels.sum_ltz_abs_lt_output_shares(
             c,
@@ -520,10 +536,13 @@ def step_ltz_and_abs_lt(
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
     e_3 = reveal_packed_row_bits(
-        step_kernels.cdf_ltz_abs_lt_masked_bits_packed(
+        step_kernels.cdf_ltz_abs_lt_masked_bits_wire(
             c, w_int, blk.share, m.share, lay
         ),
         lay.nvars,
+        already_packed=True,
+        out_shape=(3, n),
+        out_u32=(lay.nvars <= 32),
     )
     if use_f2:
         w_i64 = jnp.asarray(w_int, dtype=DATATYPE)
@@ -536,22 +555,20 @@ def step_ltz_and_abs_lt(
             is_rank0,
             col_offset=lay.total_words,
         )
-        # 1{|x| < w} = 1{x - w < 0} ^ 1{x + (w - 1) < 0} over F_2 (for w >= 1),
-        # so only 2 daBits are needed instead of 3.
         z_xor_2 = jnp.stack([z_xor_3[0], z_xor_3[1] ^ z_xor_3[2]], axis=0)
-        d_bit_2 = step_kernels.extract_dabit_bit(m.share[:, :2]).T
+        d_bit_2 = step_kernels.extract_dabit_bit(m.share[:2])
         u_2 = reveal_packed_bits(z_xor_2 ^ d_bit_2)
         d_off = lay.total_words + 3 * step_kernels.mono_words(lay)
         check_sh = step_kernels.f2_b2a_finish(
-            u_2[1], blk.share[:, d_off + 1], is_rank0
+            u_2[1], blk.share[d_off + 1], is_rank0
         )
         if return_neg_part:
             z0, _, neg_sh = step_kernels.f2_relu_finish(
                 c,
                 u_2[0],
                 r.share,
-                blk.share[:, d_off],
-                blk.share[:, d_off + 2],
+                blk.share[d_off],
+                blk.share[d_off + 2],
                 x_flat,
                 is_rank0,
             )
@@ -575,7 +592,7 @@ def step_ltz_and_abs_lt(
                     ptype=Ptype.arithmetic,
                 ),
             )
-        z0 = step_kernels.f2_b2a_finish(u_2[0], blk.share[:, d_off], is_rank0)
+        z0 = step_kernels.f2_b2a_finish(u_2[0], blk.share[d_off], is_rank0)
         return (
             Array.from_shares(
                 z0.reshape(shape),
@@ -712,7 +729,7 @@ def step_lt_multi_gen(
                 _MetaShare((n,), np.int64), async_op=True
             )
             yield reveal_packed_mod(
-                _MetaShare((k, n, len(lay.l_ks)), np.int64),
+                _MetaShare((k, len(lay.l_ks), n), np.int64),
                 lay.l_ks,
                 async_op=True,
             )
@@ -726,16 +743,18 @@ def step_lt_multi_gen(
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
         c = yield comm.get().all_reduce(x_flat + r.share, async_op=True)
         c = to_jax(c, dtype=DATATYPE)
-        c_list = [c - jnp.asarray(t, dtype=DATATYPE) for t in raw_t]
+        offsets = jnp.asarray(raw_t, dtype=DATATYPE)
         s_k = yield reveal_packed_mod(
-            sum_kernels.sum_multi_masked_sums(
-                c_list, blk.share, rho.share, lay, is_rank0
+            sum_kernels.sum_multi_masked_sums_wire(
+                c, offsets, blk.share, rho.share, lay, is_rank0
             ),
             lay.l_ks,
             async_op=True,
+            already_packed=True,
+            prefix_shape=(k, n),
         )
-        out_shares = sum_kernels.sum_multi_output_shares(
-            c_list, s_k, blk.share, lay, is_rank0
+        out_shares = sum_kernels.sum_multi_output_shares_from_offsets(
+            c, offsets, s_k, blk.share, lay, is_rank0
         )
         return Array.from_shares(
             out_shares.reshape((k,) + shape),
@@ -773,15 +792,19 @@ def step_lt_multi_gen(
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     c = yield comm.get().all_reduce(x_flat + r.share, async_op=True)
     c = to_jax(c, dtype=DATATYPE)
-    c_list = [c - jnp.asarray(t, dtype=DATATYPE) for t in raw_t]
+    offsets = jnp.asarray(raw_t, dtype=DATATYPE)
     e_k = yield reveal_packed_row_bits(
-        step_kernels.cdf_multi_masked_bits_packed(
-            c_list, blk.share, m.share, lay
+        step_kernels.cdf_multi_masked_bits_wire(
+            c, offsets, blk.share, m.share, lay
         ),
         lay.nvars,
         async_op=True,
+        already_packed=True,
+        out_shape=(k, n),
+        out_u32=(lay.nvars <= 32),
     )
     if use_f2:
+        c_list = [c - jnp.asarray(t, dtype=DATATYPE) for t in raw_t]
         z_xor_k = step_kernels.f2_multi_output_xor_shares(
             c_list,
             e_k,
@@ -790,15 +813,16 @@ def step_lt_multi_gen(
             is_rank0,
             col_offset=lay.total_words,
         )
-        d_bit_k = step_kernels.extract_dabit_bit(m.share).T
+        d_bit_k = step_kernels.extract_dabit_bit(m.share)
         u_k = yield reveal_packed_bits(z_xor_k ^ d_bit_k, async_op=True)
         d_off = lay.total_words + k * step_kernels.mono_words(lay)
         out_shares = step_kernels.f2_b2a_finish(
-            u_k, blk.share[:, d_off : d_off + k].T, is_rank0
+            u_k, blk.share[d_off : d_off + k], is_rank0
         )
     else:
-        out_shares = step_kernels.cdf_multi_output_shares(
-            c_list,
+        out_shares = step_kernels.cdf_multi_output_shares_from_offsets(
+            c,
+            offsets,
             e_k,
             blk.share,
             lay,

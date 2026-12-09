@@ -28,32 +28,10 @@ from prix.step import sum_kernels
 _ARS_GAP_BITS = 62
 
 
-def _ars_single_finish(
-    c, b_lo_sh, blk_sh, lay, m_i, is_rank0, sum_mode: bool = False
-):
-    """Extract `(r_hi, r_msb)` columns from `blk_sh` and finish ARS."""
-    if sum_mode:
-        hi_col = lay.cdf_words + lay.lut_words
-        return sum_kernels.ars_finish(
-            c,
-            b_lo_sh,
-            blk_sh[:, hi_col],
-            blk_sh[:, hi_col + 1],
-            m_i,
-            is_rank0,
-        )
-    if lay.f2_monos:
-        hi_col = lay.total_words + step_kernels.mono_words(lay) + 1
-    else:
-        hi_col = lay.total_words + len(lay.monos)
-    return step_kernels.ars_finish(
-        c,
-        b_lo_sh,
-        blk_sh[:, hi_col],
-        blk_sh[:, hi_col + 1],
-        m_i,
-        is_rank0,
-    )
+@jax.jit
+def _ars_r1_mask_jit(x_flat, r_share, offset_i64):
+    """Fused Round-1 masking `(x_flat + offset) + r_share`."""
+    return (x_flat + offset_i64) + r_share
 
 
 def step_ars(
@@ -64,21 +42,7 @@ def step_ars(
     f2_monos: bool = False,
     sum_mode: bool = False,
 ):
-    """Exact $N$-party faithful deterministic ARS via fused Step borrow.
-
-    Computes `floor((x + 2^(m-1)) / 2^m)` (`round_nearest=True`) or exact
-    `floor(x / 2^m)` (`round_nearest=False`) for signed `x` within the 1-bit
-    MSB gap (`|x| < 2^62 - 2^(m-1)` for round-half-up, `|x| < 2^62` for floor).
-
-    Reuses the Round-1 opening `c = (x + 2^62 [+ 2^(m-1)] + r) mod 2^64`
-    directly for the $m$-bit unsigned borrow `1{(c mod 2^m) < (r mod 2^m)}`:
-    - default (`f2_monos=False, sum_mode=False`): 2 rounds, `8 + (2C-1)/8`
-      B/elem online (128 B storage and 8.375 B online at `m=16`).
-    - `sum_mode=True`: 2 rounds, weighted chunk sums (104.5 B storage and
-      8.50 B online at `m=16`).
-    - `f2_monos=True`: 3 rounds (`F_2` + daBit), `8 + 2C/8` B/elem online
-      (72.125 B storage and 8.75 B online at `m=16`).
-    """
+    """Exact $N$-party faithful deterministic ARS via fused Step borrow."""
     return step_ars_batch(
         [(x, shift)],
         round_nearest=round_nearest,
@@ -94,10 +58,7 @@ def step_ars_batch(
     f2_monos: bool = False,
     sum_mode: bool = False,
 ):
-    """Truncate `(x, m)` pairs together in 2 (or 3) rounds via Step-ARS.
-
-    Each pair follows `step_ars`; all pairs share each round's opening.
-    """
+    """Truncate `(x, m)` pairs together in 2 (or 3) rounds via Step-ARS."""
     from prix.communicator.lockstep import drive
 
     return drive(
@@ -253,21 +214,24 @@ def step_ars_batch_gen(
                 f2_monos=use_f2,
                 device=x.device,
             )
-        offset = (1 << _ARS_GAP_BITS) + (
-            (1 << (m_i - 1)) if round_nearest else 0
+        offset = (
+            (1 << _ARS_GAP_BITS) + ((1 << (m_i - 1)) if round_nearest else 0)
+            if is_rank0
+            else 0
         )
-        shifted = x_flat + jnp.int64(offset) if is_rank0 else x_flat
-        msgs_r1.append(shifted + r.share)
+        msgs_r1.append(_ars_r1_mask_jit(x_flat, r.share, jnp.int64(offset)))
         meta.append(("ars", x, (m_i, n_i, lay, mask_sh, blk)))
 
     if not msgs_r1:
         return tuple(x for _, x, _ in meta)
 
-    c_cat = yield comm.get().all_reduce(
-        jnp.concatenate(msgs_r1, axis=0), op="sum", async_op=True
+    r1_msg = (
+        msgs_r1[0] if len(msgs_r1) == 1 else jnp.concatenate(msgs_r1, axis=0)
     )
+    c_cat = yield comm.get().all_reduce(r1_msg, op="sum", async_op=True)
     c_cat = to_jax(c_cat, dtype=DATATYPE)
 
+    n_active = len(msgs_r1)
     c_list = []
     r2_parts = []
     r2_nvars = []
@@ -278,28 +242,45 @@ def step_ars_batch_gen(
             c_list.append(None)
             continue
         _, n_i, lay, m_sh, blk = info
-        c_i = c_cat[r1_off : r1_off + n_i]
+        c_i = c_cat if n_active == 1 else c_cat[r1_off : r1_off + n_i]
         r1_off += n_i
         c_list.append(c_i)
         if use_sum:
-            s_i = sum_kernels.sum_masked_sums(
-                c_i, blk.share, m_sh.share, lay, is_rank0
-            )
-            r2_sum_items.append((s_i, lay.l_ks))
-        else:
-            r2_parts.append(
-                step_kernels.cdf_masked_bits_packed(
-                    c_i, blk.share, m_sh.share, lay
+            if n_active == 1:
+                r2_sum_items.append(
+                    (
+                        sum_kernels.sum_masked_sums_wire(
+                            c_i, blk.share, m_sh.share, lay, is_rank0
+                        ),
+                        lay.l_ks,
+                    )
                 )
-            )
+            else:
+                s_i = sum_kernels.sum_masked_sums(
+                    c_i, blk.share, m_sh.share, lay, is_rank0
+                )
+                r2_sum_items.append((s_i, lay.l_ks))
+        else:
+            if n_active == 1:
+                r2_parts.append(
+                    step_kernels.cdf_masked_bits_wire(
+                        c_i, blk.share, m_sh.share, lay
+                    )
+                )
+            else:
+                r2_parts.append(
+                    step_kernels.cdf_masked_bits_packed(
+                        c_i, blk.share, m_sh.share, lay
+                    )
+                )
             r2_nvars.append(lay.nvars)
 
     if use_sum:
-        if len(r2_sum_items) == 1:
-            packed_r2 = pack_mod_shares(*r2_sum_items[0])
+        if n_active == 1:
+            packed_r2 = r2_sum_items[0][0]
         elif len({l_ks for _, l_ks in r2_sum_items}) == 1:
             packed_r2 = pack_mod_shares(
-                jnp.concatenate([s_i for s_i, _ in r2_sum_items], axis=0),
+                jnp.concatenate([s_i for s_i, _ in r2_sum_items], axis=1),
                 r2_sum_items[0][1],
             )
         else:
@@ -313,7 +294,6 @@ def step_ars_batch_gen(
                 )
             )
         gathered = yield comm.get().all_gather(packed_r2, async_op=True)
-        stacked_packed = jnp.stack(gathered, axis=0)
         outs = []
         r2_off = 0
         for (kind, x, info), c_i in zip(meta, c_list, strict=True):
@@ -323,14 +303,11 @@ def step_ars_batch_gen(
             m_i, n_i, lay, _, blk = info
             nb = n_i * lay.r2_bits
             s_i = unpack_summed_mod_from_packed(
-                stacked_packed, r2_off, (n_i,), lay.l_ks
+                gathered, r2_off, (n_i,), lay.l_ks
             )
             r2_off += nb
-            b_lo = sum_kernels.sum_output_share(
-                c_i, s_i, blk.share, lay, is_rank0
-            )
-            y_flat = _ars_single_finish(
-                c_i, b_lo, blk.share, lay, m_i, is_rank0, sum_mode=True
+            y_flat = sum_kernels.sum_ars_output_share(
+                c_i, s_i, blk.share, lay, jnp.int64(m_i), is_rank0
             )
             outs.append(
                 Array.from_shares(
@@ -343,13 +320,24 @@ def step_ars_batch_gen(
         return tuple(outs)
 
     same_nvars = len(set(r2_nvars)) == 1
-    if same_nvars:
+    if n_active == 1:
+        nv0 = r2_nvars[0]
+        n0 = next(info[1] for kind, _, info in meta if kind != "noop")
         e_packed_cat = yield reveal_packed_row_bits(
-            r2_parts[0]
-            if len(r2_parts) == 1
-            else jnp.concatenate(r2_parts, axis=0),
-            r2_nvars[0],
+            r2_parts[0],
+            nv0,
             async_op=True,
+            already_packed=True,
+            out_shape=(n0,),
+            out_u32=(nv0 <= 32),
+        )
+    elif same_nvars:
+        nv0 = r2_nvars[0]
+        e_packed_cat = yield reveal_packed_row_bits(
+            jnp.concatenate(r2_parts, axis=0),
+            nv0,
+            async_op=True,
+            out_u32=(nv0 <= 32),
         )
     else:
         e_cat = yield reveal_packed_bits(
@@ -371,7 +359,11 @@ def step_ars_batch_gen(
                 continue
             _, n_i, lay, m_sh, blk = info
             if same_nvars:
-                e_i = e_packed_cat[r2_off : r2_off + n_i]
+                e_i = (
+                    e_packed_cat
+                    if n_active == 1
+                    else e_packed_cat[r2_off : r2_off + n_i]
+                )
                 r2_off += n_i
             else:
                 nb = n_i * lay.nvars
@@ -382,9 +374,12 @@ def step_ars_batch_gen(
             )
             d_bit = step_kernels.extract_dabit_bit(m_sh.share)
             r3_parts.append(b_xor ^ d_bit)
-        u_cat = yield reveal_packed_bits(
-            jnp.concatenate(r3_parts, axis=0), async_op=True
+        r3_msg = (
+            r3_parts[0]
+            if len(r3_parts) == 1
+            else jnp.concatenate(r3_parts, axis=0)
         )
+        u_cat = yield reveal_packed_bits(r3_msg, async_op=True)
 
         outs = []
         r3_off = 0
@@ -393,14 +388,17 @@ def step_ars_batch_gen(
                 outs.append(x)
                 continue
             m_i, n_i, lay, _, blk = info
-            u_i = u_cat[r3_off : r3_off + n_i]
+            u_i = u_cat if n_active == 1 else u_cat[r3_off : r3_off + n_i]
             r3_off += n_i
             d_off = lay.total_words + step_kernels.mono_words(lay)
-            b_lo = step_kernels.f2_b2a_finish(
-                u_i, blk.share[:, d_off], is_rank0
-            )
-            y_flat = _ars_single_finish(
-                c_i, b_lo, blk.share, lay, m_i, is_rank0
+            y_flat = step_kernels.f2_b2a_ars_finish(
+                c_i,
+                u_i,
+                blk.share[d_off],
+                blk.share[d_off + 1],
+                blk.share[d_off + 2],
+                jnp.int64(m_i),
+                is_rank0,
             )
             outs.append(
                 Array.from_shares(
@@ -420,16 +418,19 @@ def step_ars_batch_gen(
             continue
         m_i, n_i, lay, _, blk = info
         if same_nvars:
-            e_i = e_packed_cat[r2_off : r2_off + n_i]
+            e_i = (
+                e_packed_cat
+                if n_active == 1
+                else e_packed_cat[r2_off : r2_off + n_i]
+            )
             r2_off += n_i
         else:
             nb = n_i * lay.nvars
             e_i = e_cat[r2_off : r2_off + nb].reshape(n_i, lay.nvars)
             r2_off += nb
-        b_lo = step_kernels.cdf_output_share(
-            c_i, e_i, blk.share, lay, is_rank0, col_offset=lay.total_words
+        y_flat = step_kernels.cdf_ars_output_share(
+            c_i, e_i, blk.share, lay, jnp.int64(m_i), is_rank0
         )
-        y_flat = _ars_single_finish(c_i, b_lo, blk.share, lay, m_i, is_rank0)
         outs.append(
             Array.from_shares(
                 y_flat.reshape(x.size()),

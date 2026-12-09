@@ -974,12 +974,49 @@ def _trunc_pr_batch(items, ring_bits=62):
 
 _LUT_DOT_CHUNK_ELEMS = 1 << 22
 _LUT_DOT_CHUNK_ELEMS_GPU = 1 << 25
+# 256K int64 elems = 2 MiB tile (keeps oh_t + idx + u32 table gathers well
+# inside TPU's 32 MiB VMEM; for S=64, chunk=4096 divides 98304/196608/393216).
+_LUT_DOT_CHUNK_ELEMS_TPU = 1 << 18
 
 
 def _lut_dot_chunk_elems() -> int:
-    if jax.default_backend() == "gpu":
+    backend = jax.default_backend()
+    if backend == "tpu":
+        return int(_LUT_DOT_CHUNK_ELEMS_TPU)
+    if backend == "gpu":
         return int(_LUT_DOT_CHUNK_ELEMS_GPU)
     return int(_LUT_DOT_CHUNK_ELEMS)
+
+
+def _lut_dot_block_accel(oh_block, sh_block, tbls):
+    """Accelerator SoA `(S, chunk)` LUT dot with 32-bit gathers & u32 hi-sum."""
+    size = int(tbls.shape[-1])
+    m_tables = int(tbls.shape[0])
+    oh_t = jax.lax.bitcast_convert_type(oh_block.T, jnp.uint64)
+    oh_lo = oh_t.astype(jnp.uint32)
+    oh_hi = (oh_t >> jnp.uint64(32)).astype(jnp.uint32)
+    oh_lo_u64 = oh_lo.astype(jnp.uint64)
+
+    tbl_u = jax.lax.bitcast_convert_type(tbls, jnp.uint64)
+    t_lo = tbl_u.astype(jnp.uint32)
+    t_hi = (tbl_u >> jnp.uint64(32)).astype(jnp.uint32)
+
+    sh32 = sh_block.astype(jnp.int32)
+    arange = jnp.arange(size, dtype=jnp.int32)
+    if (size & (size - 1)) == 0:
+        idx = (arange[:, None] + sh32[None, :]) & jnp.int32(size - 1)
+    else:
+        idx = (arange[:, None] + sh32[None, :]) % jnp.int32(size)
+
+    outs = []
+    for m in range(m_tables):
+        tl = t_lo[m, idx]
+        th = t_hi[m, idx]
+        lo_sum = jnp.sum(oh_lo_u64 * tl.astype(jnp.uint64), axis=0)
+        hi_sum = jnp.sum(oh_lo * th + oh_hi * tl, axis=0, dtype=jnp.uint32)
+        out_m = lo_sum + (hi_sum.astype(jnp.uint64) << jnp.uint64(32))
+        outs.append(jax.lax.bitcast_convert_type(out_m, DATATYPE))
+    return tuple(outs)
 
 
 def _lut_dot_block(oh_block, sh_block, tbls):
@@ -987,16 +1024,7 @@ def _lut_dot_block(oh_block, sh_block, tbls):
     size = int(tbls.shape[-1])
     m_tables = int(tbls.shape[0])
     if jax.default_backend() != "cpu" and size < (1 << 30):
-        # Gather-free contiguous slice from doubled table (fast on GPU & TPU).
-        t2 = jnp.concatenate([tbls, tbls], axis=-1)
-        sh32 = sh_block.astype(jnp.int32)
-        z0 = jnp.int32(0)
-
-        def row(oh_i, s_i):
-            sl = jax.lax.dynamic_slice(t2, (z0, s_i), (m_tables, size))
-            return tuple((oh_i * sl[m]).sum() for m in range(m_tables))
-
-        return jax.vmap(row)(oh_block, sh32)
+        return _lut_dot_block_accel(oh_block, sh_block, tbls)
 
     idx_dt = jnp.int32 if size < (1 << 30) else DATATYPE
     arange = jnp.arange(size, dtype=idx_dt)
