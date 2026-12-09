@@ -312,6 +312,12 @@ def _split_u16_f64(x):
     )
 
 
+# Threshold (in int64 elements) above which the GPU FP64 limb paths avoid
+# 6x/10x stacked RHS copies and instead issue 3/4 grouped GEMMs (cutting peak
+# FP64 VRAM scratch and weight HBM reads by 2x-2.5x).
+_GPU_FP64_STACK_MAX_ELEMS = 1 << 20
+
+
 @jax.jit
 def _int64_matmul_presplit16(a, b0, b1, b2, b3):
     """Exact mod-2^64 matmul (`K <= 2^21`) with pre-split 16-bit RHS limbs."""
@@ -355,13 +361,59 @@ def _int64_matmul_presplit16(a, b0, b1, b2, b3):
                 a2.reshape(pad + a2.shape),
                 a3.reshape(pad + a3.shape),
             )
-        lhs = jnp.stack([a0, a0, a1, a0, a1, a2, a0, a1, a2, a3], axis=0)
-        rhs = jnp.stack([b0, b1, b0, b2, b1, b0, b3, b2, b1, b0], axis=0)
-        p = jnp.matmul(lhs, rhs).astype(jnp.uint64)
-        c0 = p[0]
-        c1 = p[1] + p[2]
-        c2 = p[3] + p[4] + p[5]
-        c3 = p[6] + p[7] + p[8] + p[9]
+        if max(a0.size, b0.size) > _GPU_FP64_STACK_MAX_ELEMS:
+            a_limbs = (a0, a1, a2, a3)
+            b_limbs = (b0, b1, b2, b3)
+            m_dim = int(a0.shape[-2])
+            n_dim = int(b0.shape[-1])
+            c_acc = [None, None, None, None]
+            if m_dim <= n_dim:
+                for j in range(4):
+                    cnt = 4 - j
+                    lhs_j = (
+                        a_limbs[0]
+                        if cnt == 1
+                        else jnp.concatenate(a_limbs[:cnt], axis=-2)
+                    )
+                    pj = jnp.matmul(lhs_j, b_limbs[j]).astype(jnp.uint64)
+                    if cnt == 1:
+                        c_acc[j] = pj if c_acc[j] is None else c_acc[j] + pj
+                    else:
+                        pj = pj.reshape(pj.shape[:-2] + (cnt, m_dim, n_dim))
+                        for i in range(cnt):
+                            s = i + j
+                            part = pj[..., i, :, :]
+                            c_acc[s] = (
+                                part if c_acc[s] is None else c_acc[s] + part
+                            )
+            else:
+                for i in range(4):
+                    cnt = 4 - i
+                    rhs_i = (
+                        b_limbs[0]
+                        if cnt == 1
+                        else jnp.concatenate(b_limbs[:cnt], axis=-1)
+                    )
+                    pi = jnp.matmul(a_limbs[i], rhs_i).astype(jnp.uint64)
+                    if cnt == 1:
+                        c_acc[i] = pi if c_acc[i] is None else c_acc[i] + pi
+                    else:
+                        pi = pi.reshape(pi.shape[:-1] + (cnt, n_dim))
+                        for j in range(cnt):
+                            s = i + j
+                            part = pi[..., j, :]
+                            c_acc[s] = (
+                                part if c_acc[s] is None else c_acc[s] + part
+                            )
+            c0, c1, c2, c3 = c_acc
+        else:
+            lhs = jnp.stack([a0, a0, a1, a0, a1, a2, a0, a1, a2, a3], axis=0)
+            rhs = jnp.stack([b0, b1, b0, b2, b1, b0, b3, b2, b1, b0], axis=0)
+            p = jnp.matmul(lhs, rhs).astype(jnp.uint64)
+            c0 = p[0]
+            c1 = p[1] + p[2]
+            c2 = p[3] + p[4] + p[5]
+            c3 = p[6] + p[7] + p[8] + p[9]
         res = (
             c0
             + (c1 << jnp.uint64(16))
@@ -520,12 +572,38 @@ def _int64_matmul_exact(a, b):
             return x.astype(jnp.int64).astype(jnp.uint64)
 
         if is_gpu:
-            lhs = jnp.stack([a0, a0, a1, a0, a1, a2], axis=0)
-            rhs = jnp.stack([b0, b1, b0, b2, b1, b0], axis=0)
-            p = u(jnp.matmul(lhs, rhs))
-            c0 = p[0]
-            c1 = p[1] + p[2]
-            c2 = p[3] + p[4] + p[5]
+            if max(a0.size, b0.size) > _GPU_FP64_STACK_MAX_ELEMS:
+                m_dim = int(a0.shape[-2])
+                n_dim = int(b0.shape[-1])
+                if m_dim <= n_dim:
+                    p0 = u(
+                        jnp.matmul(jnp.concatenate([a0, a1, a2], axis=-2), b0)
+                    )
+                    p0 = p0.reshape(p0.shape[:-2] + (3, m_dim, n_dim))
+                    p1 = u(jnp.matmul(jnp.concatenate([a0, a1], axis=-2), b1))
+                    p1 = p1.reshape(p1.shape[:-2] + (2, m_dim, n_dim))
+                    p2 = u(jnp.matmul(a0, b2))
+                    c0 = p0[..., 0, :, :]
+                    c1 = p1[..., 0, :, :] + p0[..., 1, :, :]
+                    c2 = p2 + p1[..., 1, :, :] + p0[..., 2, :, :]
+                else:
+                    p0 = u(
+                        jnp.matmul(a0, jnp.concatenate([b0, b1, b2], axis=-1))
+                    )
+                    p0 = p0.reshape(p0.shape[:-1] + (3, n_dim))
+                    p1 = u(jnp.matmul(a1, jnp.concatenate([b0, b1], axis=-1)))
+                    p1 = p1.reshape(p1.shape[:-1] + (2, n_dim))
+                    p2 = u(jnp.matmul(a2, b0))
+                    c0 = p0[..., 0, :]
+                    c1 = p0[..., 1, :] + p1[..., 0, :]
+                    c2 = p0[..., 2, :] + p1[..., 1, :] + p2
+            else:
+                lhs = jnp.stack([a0, a0, a1, a0, a1, a2], axis=0)
+                rhs = jnp.stack([b0, b1, b0, b2, b1, b0], axis=0)
+                p = u(jnp.matmul(lhs, rhs))
+                c0 = p[0]
+                c1 = p[1] + p[2]
+                c2 = p[3] + p[4] + p[5]
         elif k <= 512:
             c0 = u(a0 @ b0)
             c1 = u(a0 @ b1 + a1 @ b0)
@@ -549,50 +627,85 @@ def _int64_matmul_exact(a, b):
     return _int64_matmul_presplit16(a, b0, b1, b2, b3)
 
 
+@functools.lru_cache(maxsize=32)
+def _gpu_kind_has_fast_fp64(kind: str, cc: str) -> bool:
+    info = f"{kind.upper()} {cc.upper()}"
+    return any(
+        tag in info
+        for tag in (
+            "P100",
+            "V100",
+            "A30",
+            "A100",
+            "A800",
+            "H100",
+            "H800",
+            "H200",
+            "GH200",
+            "B100",
+            "B200",
+            "B300",
+            "GB200",
+            "GB300",
+            "MI50",
+            "MI60",
+            "MI100",
+            "MI2",
+            "MI3",
+            "GFX906",
+            "GFX908",
+            "GFX90A",
+            "GFX940",
+            "GFX941",
+            "GFX942",
+            "GFX950",
+        )
+    )
+
+
 def _gpu_has_fast_fp64() -> bool:
     """Return True if the primary GPU has unthrottled datacenter FP64 cores.
 
     Datacenter GPUs have a 1:2 or 1:1 FP64:FP32 throughput ratio (e.g., NVIDIA
-    V100, A100, H100, H200, B100, B200, GH200; AMD Instinct MI50/MI60, MI100,
-    MI210/MI250, MI300/MI325/MI350). Returns False on inference/consumer GPUs
-    (e.g., Tesla T4, L4, L40, A10, RTX, GTX, Radeon RX) where FP64 is
-    throttled to 1:16–1:64 of FP32 throughput.
+    P100, V100, A30, A100, H100, H200, B100, B200, B300, GH200, GB200, GB300;
+    AMD Instinct MI50/MI60, MI100, MI210/MI250, MI300/MI325/MI350). Returns
+    False on inference/consumer GPUs (e.g., Tesla T4, L4, L40, A10, RTX, GTX,
+    Radeon RX) where FP64 is throttled to 1:16–1:64 of FP32 throughput.
     """
     try:
         devs = jax.devices("gpu")
         if not devs:
             return False
-        kind = str(getattr(devs[0], "device_kind", "")).upper()
-        cc = str(getattr(devs[0], "compute_capability", "")).upper()
-        info = f"{kind} {cc}"
-        return any(
-            tag in info
-            for tag in (
-                "V100",
-                "A100",
-                "A800",
-                "H100",
-                "H800",
-                "H200",
-                "GH200",
-                "B100",
-                "B200",
-                "MI50",
-                "MI60",
-                "MI100",
-                "MI2",
-                "MI3",
-                "GFX906",
-                "GFX908",
-                "GFX90A",
-                "GFX940",
-                "GFX941",
-                "GFX942",
-                "GFX950",
-            )
-        )
+        kind = str(getattr(devs[0], "device_kind", ""))
+        cc = str(getattr(devs[0], "compute_capability", ""))
+        return _gpu_kind_has_fast_fp64(kind, cc)
     except Exception:
         return False
+
+
+@functools.lru_cache(maxsize=32)
+def _gpu_kind_int8_supported(kind: str, cc: str) -> bool:
+    cc_s = cc.strip()
+    if cc_s:
+        if cc_s.lower().startswith("gfx"):
+            return False
+        return int(cc_s.split(".")[0]) >= 8
+    kind_u = kind.upper()
+    return any(
+        tag in kind_u
+        for tag in (
+            "L4",
+            "L40",
+            "A10",
+            "A30",
+            "A40",
+            "RTX 30",
+            "RTX 40",
+            "RTX 50",
+            "RTX A",
+            "RTX PRO",
+        )
+    )
 
 
 def _gpu_int8_gemm_supported() -> bool:
@@ -608,26 +721,9 @@ def _gpu_int8_gemm_supported() -> bool:
     """
     try:
         dev = jax.devices("gpu")[0]
-        cc = str(getattr(dev, "compute_capability", "")).strip()
-        if cc:
-            if cc.lower().startswith("gfx"):
-                return False
-            return int(cc.split(".")[0]) >= 8
-        kind = str(getattr(dev, "device_kind", "")).upper()
-        return any(
-            tag in kind
-            for tag in (
-                "L4",
-                "L40",
-                "A10",
-                "A30",
-                "A40",
-                "RTX 30",
-                "RTX 40",
-                "RTX 50",
-                "RTX A",
-            )
-        )
+        kind = str(getattr(dev, "device_kind", ""))
+        cc = str(getattr(dev, "compute_capability", ""))
+        return _gpu_kind_int8_supported(kind, cc)
     except Exception:
         return False
 
@@ -681,56 +777,122 @@ def _int64_matmul_int8(a, b):
     K <= _MATMUL_MAX_K_INT8.
 
     With a = sum_i A_i 256^i and b = sum_j B_j 256^j, only digit pairs with
-    i + j < 8 survive mod 2^64. Diagonal s is computed as one GEMM by
-    concatenating [A_0 .. A_s] along K against [B_s .. B_0], i.e. 8 GEMMs /
-    36 digit products total.
+    i + j < 8 survive mod 2^64 (36 digit products total across 8 GEMMs). Picks
+    the HBM-optimal grouping:
+      - RHS-stationary (`M <= K` and `M <= N`): reads each `B_j` once (4.5x-9x
+        lower weight HBM traffic and up to 8x better TPU MXU row fill on
+        small-M decode/prefill).
+      - LHS-stationary (`N < M` and `N <= K`): reads each `A_i` once.
+      - Diagonal (`M > K` and `N > K`): concatenates along K to minimize C
+        writes (8 GEMM outputs instead of 36).
     """
+    a_1d = a.ndim == 1
+    b_1d = b.ndim == 1
+    if a_1d:
+        a = a[None, :]
+    if b_1d:
+        b = b[:, None]
+
     # Fold batch dims of `a` into M whenever `b` is 2D (or broadcast batch=1)
     # to avoid per-batch MXU padding on TPU and repeated weight reads on GPU.
     folded_shape = None
-    if a.ndim > 2 and b.ndim >= 2 and all(d == 1 for d in b.shape[:-2]):
+    if (
+        not a_1d
+        and not b_1d
+        and a.ndim > 2
+        and b.ndim >= 2
+        and all(d == 1 for d in b.shape[:-2])
+    ):
         lead = (1,) * max(0, b.ndim - a.ndim)
         folded_shape = lead + a.shape[:-1] + (b.shape[-1],)
         a = a.reshape((-1, a.shape[-1]))
         b = b.reshape((b.shape[-2], b.shape[-1]))
 
-    b_axis = b.ndim - 2 if b.ndim >= 2 else 0
-    k = int(a.shape[-1])
-    pad_k = (-k) % 4
+    m_dim = int(a.shape[-2])
+    k_dim = int(a.shape[-1])
+    n_dim = int(b.shape[-1])
+    out_batch = np.broadcast_shapes(a.shape[:-2], b.shape[:-2])
+    if m_dim == 0 or k_dim == 0 or n_dim == 0 or (0 in out_batch):
+        res = jnp.zeros(out_batch + (m_dim, n_dim), dtype=DATATYPE)
+        if folded_shape is not None:
+            res = res.reshape(folded_shape)
+        if a_1d and b_1d:
+            return res[0, 0]
+        if a_1d:
+            return res[..., 0, :]
+        if b_1d:
+            return res[..., 0]
+        return res
+
+    pad_k = (-k_dim) % 4
     if pad_k:
         a = jnp.pad(a, [(0, 0)] * (a.ndim - 1) + [(0, pad_k)])
         b_pad = [(0, 0)] * b.ndim
-        b_pad[b_axis] = (0, pad_k)
+        b_pad[-2] = (0, pad_k)
         b = jnp.pad(b, b_pad)
 
     orig_n = None
-    if jax.default_backend() == "gpu" and b.ndim >= 2:
-        n_dim = int(b.shape[-1])
+    n_pad = n_dim
+    if jax.default_backend() == "gpu":
         pad_n = (-n_dim) % 4
         if pad_n:
             orig_n = n_dim
+            n_pad = n_dim + pad_n
             b = jnp.pad(b, [(0, 0)] * (b.ndim - 1) + [(0, pad_n)])
 
     da, db = _int8_digits(a), _int8_digits(b)
-    res = None
-    for s in range(8):
-        lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=-1)
-        rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=b_axis)
-        c = jnp.matmul(lhs, rhs, preferred_element_type=jnp.int32).astype(
-            DATATYPE
-        )
-        term = (
-            c
-            if s == 0
-            else jax.lax.shift_left(c, jnp.asarray(8 * s, dtype=DATATYPE))
-        )
-        res = (
-            term if res is None else res + term
-        )  # int64 addition wraps mod 2^64
+    res_u = None
+    if m_dim <= k_dim and m_dim <= n_dim:
+        # RHS-stationary: each B_j is read once with zero RHS concatenation.
+        for j in range(8):
+            cnt = 8 - j
+            lhs = da[0] if cnt == 1 else jnp.concatenate(da[:cnt], axis=-2)
+            c = jnp.matmul(lhs, db[j], preferred_element_type=jnp.int32)
+            c_u = jax.lax.bitcast_convert_type(c.astype(DATATYPE), jnp.uint64)
+            if cnt == 1:
+                term = c_u << jnp.uint64(8 * j)
+            else:
+                c_u = c_u.reshape(c_u.shape[:-2] + (cnt, m_dim, n_pad))
+                shifts = jnp.arange(8 * j, 64, 8, dtype=jnp.uint64)[
+                    :, None, None
+                ]
+                term = jnp.sum(c_u << shifts, axis=-3)
+            res_u = term if res_u is None else res_u + term
+    elif n_dim <= k_dim:
+        # LHS-stationary: each A_i is read once with zero LHS concatenation.
+        for i in range(8):
+            cnt = 8 - i
+            rhs = db[0] if cnt == 1 else jnp.concatenate(db[:cnt], axis=-1)
+            c = jnp.matmul(da[i], rhs, preferred_element_type=jnp.int32)
+            c_u = jax.lax.bitcast_convert_type(c.astype(DATATYPE), jnp.uint64)
+            if cnt == 1:
+                term = c_u << jnp.uint64(8 * i)
+            else:
+                c_u = c_u.reshape(c_u.shape[:-1] + (cnt, n_pad))
+                shifts = jnp.arange(8 * i, 64, 8, dtype=jnp.uint64)[:, None]
+                term = jnp.sum(c_u << shifts, axis=-2)
+            res_u = term if res_u is None else res_u + term
+    else:
+        # Diagonal: minimizes C output writes when M, N > K.
+        for s in range(8):
+            lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=-1)
+            rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=-2)
+            c = jnp.matmul(lhs, rhs, preferred_element_type=jnp.int32)
+            c_u = jax.lax.bitcast_convert_type(c.astype(DATATYPE), jnp.uint64)
+            term = c_u if s == 0 else (c_u << jnp.uint64(8 * s))
+            res_u = term if res_u is None else res_u + term
+
+    res = jax.lax.bitcast_convert_type(res_u, DATATYPE)
     if orig_n is not None:
         res = res[..., :orig_n]
     if folded_shape is not None:
         res = res.reshape(folded_shape)
+    if a_1d and b_1d:
+        res = res[0, 0]
+    elif a_1d:
+        res = res[..., 0, :]
+    elif b_1d:
+        res = res[..., 0]
     return res
 
 
@@ -833,13 +995,222 @@ def _metal_ring_conv(a, b, conv_kwargs):
     return jax.pure_callback(_cb, sh_out, x4, w4, vmap_method="sequential")
 
 
+_GPU_IM2COL_MAX_ELEMS = 1 << 27  # 1 GiB int64 patch buffer cap
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "is_1d",
+        "strides",
+        "pads",
+        "dilations",
+        "groups",
+    ),
+)
+def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
+    """Exact mod-2^64 NCHW/NCH conv on GPU via im2col + FP64-limb matmul."""
+    if is_1d:
+        n_b, c_in, w_in = (int(s) for s in a.shape)
+        c_out, cin_g, kw = (int(s) for s in b.shape)
+        sw, dw = int(strides[0]), int(dilations[0])
+        pw_lo, pw_hi = int(pads[0][0]), int(pads[0][1])
+        eff_kw = (kw - 1) * dw + 1
+        w_out = (w_in + pw_lo + pw_hi - eff_kw) // sw + 1
+        if kw == 1 and sw == 1 and pw_lo == 0 and pw_hi == 0:
+            patches = a.transpose(0, 2, 1)  # (N, W_out, C_in)
+            if groups == 1:
+                lhs = patches.reshape(n_b * w_out, c_in)
+                rhs = b.reshape(c_out, cin_g).T
+                out = _int64_matmul_xla_impl(lhs, rhs, False)
+                return out.reshape(n_b, w_out, c_out).transpose(0, 2, 1)
+            cout_g = c_out // groups
+            lhs = patches.reshape(n_b * w_out, groups, cin_g).transpose(1, 0, 2)
+            rhs = b.reshape(groups, cout_g, cin_g).transpose(0, 2, 1)
+            out = _int64_matmul_xla_impl(lhs, rhs, False)
+            return (
+                out.reshape(groups, n_b, w_out, cout_g)
+                .transpose(1, 0, 3, 2)
+                .reshape(n_b, c_out, w_out)
+            )
+        xp = (
+            jnp.pad(a, [(0, 0), (0, 0), (pw_lo, pw_hi)])
+            if (pw_lo or pw_hi)
+            else a
+        )
+        c_idx = (
+            jnp.arange(w_out, dtype=jnp.int32)[:, None] * sw
+            + jnp.arange(kw, dtype=jnp.int32)[None, :] * dw
+        )
+        cols = xp[:, :, c_idx]  # (N, C_in, W_out, kw)
+        k_g = cin_g * kw
+        if groups == 1:
+            lhs = cols.transpose(0, 2, 1, 3).reshape(n_b * w_out, k_g)
+            rhs = b.reshape(c_out, k_g).T
+            out = _int64_matmul_xla_impl(lhs, rhs, False)
+            return out.reshape(n_b, w_out, c_out).transpose(0, 2, 1)
+        cout_g = c_out // groups
+        lhs = (
+            cols.reshape(n_b, groups, cin_g, w_out, kw)
+            .transpose(1, 0, 3, 2, 4)
+            .reshape(groups, n_b * w_out, k_g)
+        )
+        rhs = b.reshape(groups, cout_g, k_g).transpose(0, 2, 1)
+        out = _int64_matmul_xla_impl(lhs, rhs, False)
+        return (
+            out.reshape(groups, n_b, w_out, cout_g)
+            .transpose(1, 0, 3, 2)
+            .reshape(n_b, c_out, w_out)
+        )
+
+    n_b, c_in, h_in, w_in = (int(s) for s in a.shape)
+    c_out, cin_g, kh, kw = (int(s) for s in b.shape)
+    sh, sw = int(strides[0]), int(strides[1])
+    dh, dw = int(dilations[0]), int(dilations[1])
+    ph_lo, ph_hi = int(pads[0][0]), int(pads[0][1])
+    pw_lo, pw_hi = int(pads[1][0]), int(pads[1][1])
+    eff_kh = (kh - 1) * dh + 1
+    eff_kw = (kw - 1) * dw + 1
+    h_out = (h_in + ph_lo + ph_hi - eff_kh) // sh + 1
+    w_out = (w_in + pw_lo + pw_hi - eff_kw) // sw + 1
+    if (
+        kh == 1
+        and kw == 1
+        and sh == 1
+        and sw == 1
+        and ph_lo == 0
+        and ph_hi == 0
+        and pw_lo == 0
+        and pw_hi == 0
+    ):
+        patches = a.transpose(0, 2, 3, 1)  # (N, H_out, W_out, C_in)
+        if groups == 1:
+            lhs = patches.reshape(n_b * h_out * w_out, c_in)
+            rhs = b.reshape(c_out, cin_g).T
+            out = _int64_matmul_xla_impl(lhs, rhs, False)
+            return out.reshape(n_b, h_out, w_out, c_out).transpose(0, 3, 1, 2)
+        cout_g = c_out // groups
+        lhs = patches.reshape(n_b * h_out * w_out, groups, cin_g).transpose(
+            1, 0, 2
+        )
+        rhs = b.reshape(groups, cout_g, cin_g).transpose(0, 2, 1)
+        out = _int64_matmul_xla_impl(lhs, rhs, False)
+        return (
+            out.reshape(groups, n_b, h_out, w_out, cout_g)
+            .transpose(1, 0, 4, 2, 3)
+            .reshape(n_b, c_out, h_out, w_out)
+        )
+    xp = (
+        jnp.pad(a, [(0, 0), (0, 0), (ph_lo, ph_hi), (pw_lo, pw_hi)])
+        if (ph_lo or ph_hi or pw_lo or pw_hi)
+        else a
+    )
+    r_idx = (
+        jnp.arange(h_out, dtype=jnp.int32)[:, None] * sh
+        + jnp.arange(kh, dtype=jnp.int32)[None, :] * dh
+    )
+    c_idx = (
+        jnp.arange(w_out, dtype=jnp.int32)[:, None] * sw
+        + jnp.arange(kw, dtype=jnp.int32)[None, :] * dw
+    )
+    cols = xp[
+        :, :, r_idx[:, None, :, None], c_idx[None, :, None, :]
+    ]  # (N, C_in, H_out, W_out, kh, kw)
+    k_g = cin_g * kh * kw
+    if groups == 1:
+        lhs = cols.transpose(0, 2, 3, 1, 4, 5).reshape(n_b * h_out * w_out, k_g)
+        rhs = b.reshape(c_out, k_g).T
+        out = _int64_matmul_xla_impl(lhs, rhs, False)
+        return out.reshape(n_b, h_out, w_out, c_out).transpose(0, 3, 1, 2)
+    cout_g = c_out // groups
+    lhs = (
+        cols.reshape(n_b, groups, cin_g, h_out, w_out, kh, kw)
+        .transpose(1, 0, 3, 4, 2, 5, 6)
+        .reshape(groups, n_b * h_out * w_out, k_g)
+    )
+    rhs = b.reshape(groups, cout_g, k_g).transpose(0, 2, 1)
+    out = _int64_matmul_xla_impl(lhs, rhs, False)
+    return (
+        out.reshape(groups, n_b, h_out, w_out, cout_g)
+        .transpose(1, 0, 4, 2, 3)
+        .reshape(n_b, c_out, h_out, w_out)
+    )
+
+
+def _gpu_im2col_ring_conv(a, b, conv_kwargs):
+    """GPU im2col + FP64-limb matmul conv (avoids slow non-cuDNN int64 conv)."""
+    dims = conv_kwargs.get("dimension_numbers")
+    is_1d = dims == ("NCH", "OIH", "NCH")
+    is_2d = dims == ("NCHW", "OIHW", "NCHW")
+    if not (is_1d or is_2d):
+        return None
+    if int(conv_kwargs.get("batch_group_count", 1)) != 1:
+        return None
+    lhs_dil = conv_kwargs.get("lhs_dilation")
+    if lhs_dil is not None and any(int(d) != 1 for d in lhs_dil):
+        return None
+    nsp = 1 if is_1d else 2
+    strides = tuple(
+        int(s) for s in conv_kwargs.get("window_strides", (1,) * nsp)
+    )
+    rhs_dil = conv_kwargs.get("rhs_dilation")
+    dilations = (
+        (1,) * nsp if rhs_dil is None else tuple(int(d) for d in rhs_dil)
+    )
+    groups = int(conv_kwargs.get("feature_group_count", 1))
+    raw_pad = conv_kwargs.get("padding", "VALID")
+    if isinstance(raw_pad, str):
+        eff_k = tuple(
+            (int(b.shape[2 + i]) - 1) * dilations[i] + 1 for i in range(nsp)
+        )
+        pads = tuple(
+            jax.lax.padtype_to_pads(a.shape[2:], eff_k, strides, raw_pad)
+        )
+    else:
+        pads = tuple((int(lo), int(hi)) for lo, hi in raw_pad)
+    if any(lo < 0 or hi < 0 for lo, hi in pads):
+        return None
+    n_b, c_in = int(a.shape[0]), int(a.shape[1])
+    c_out = int(b.shape[0])
+    if (
+        groups <= 0
+        or n_b == 0
+        or c_in == 0
+        or c_out == 0
+        or c_in % groups != 0
+        or c_out % groups != 0
+        or int(b.shape[1]) * groups != c_in
+        or any(s <= 0 for s in strides)
+        or any(d <= 0 for d in dilations)
+        or any(int(k) <= 0 for k in b.shape[2:])
+    ):
+        return None
+    out_sp = []
+    for i in range(nsp):
+        eff_k = (int(b.shape[2 + i]) - 1) * dilations[i] + 1
+        in_d = int(a.shape[2 + i]) + pads[i][0] + pads[i][1]
+        if in_d < eff_k:
+            return None
+        o_d = (in_d - eff_k) // strides[i] + 1
+        if o_d <= 0:
+            return None
+        out_sp.append(o_d)
+    k_sp = int(np.prod(b.shape[2:]))
+    patch_elems = n_b * c_in * k_sp * int(np.prod(out_sp))
+    if patch_elems > _GPU_IM2COL_MAX_ELEMS:
+        return None
+    return _gpu_im2col_ring_conv_jit(
+        a, b, is_1d, strides, pads, dilations, groups
+    )
+
+
 def _ring_conv(a, b, **conv_kwargs):
     """Exact mod-2^64 `jax.lax.conv_general_dilated` on int64 shares.
 
-    Uses Metal im2col + ring matmul when Metal is active, native int64
-    convolution on CPU/GPU, or JIT-compiled int8 digit convolutions (see
-    `_int64_matmul_int8`) when `_use_int8_matmul()` (TPU and throttled-FP64
-    GPUs).
+    Uses Metal im2col + ring matmul when Metal is active, JIT-compiled int8
+    digit convolutions when `_use_int8_matmul()` (TPU and throttled-FP64
+    Ampere+ GPUs), GPU im2col + FP64-limb matmul on other GPUs (avoiding slow
+    non-cuDNN int64 conv), and native int64 convolution on CPU.
     """
     if (
         _matmul_impl() == "metal"
@@ -849,6 +1220,10 @@ def _ring_conv(a, b, **conv_kwargs):
         if metal_res is not None:
             return metal_res
     if not _use_int8_matmul():
+        if jax.default_backend() == "gpu":
+            gpu_res = _gpu_im2col_ring_conv(a, b, conv_kwargs)
+            if gpu_res is not None:
+                return gpu_res
         return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
     window_strides = tuple(conv_kwargs.get("window_strides", ()))
     raw_pad = conv_kwargs.get("padding", "VALID")
@@ -904,79 +1279,56 @@ def _ring_conv_int8_jit(
     batch_groups: int,
     dimension_numbers,
 ):
-    """Compiled int8-digit ring convolution (handles groups and K chunking)."""
-    if groups != 1:
-        cin_g, cout_g = int(b.shape[1]), int(b.shape[0]) // groups
-        return jnp.concatenate(
-            [
-                _ring_conv_int8_ungrouped(
-                    jax.lax.slice_in_dim(a, g * cin_g, (g + 1) * cin_g, axis=1),
-                    jax.lax.slice_in_dim(
-                        b, g * cout_g, (g + 1) * cout_g, axis=0
-                    ),
-                    window_strides,
-                    padding,
-                    lhs_dilation,
-                    rhs_dilation,
-                    batch_groups,
-                    dimension_numbers,
-                )
-                for g in range(groups)
-            ],
-            axis=1,
-        )
-    return _ring_conv_int8_ungrouped(
-        a,
-        b,
-        window_strides,
-        padding,
-        lhs_dilation,
-        rhs_dilation,
-        batch_groups,
-        dimension_numbers,
-    )
-
-
-def _ring_conv_int8_ungrouped(
-    a,
-    b,
-    window_strides,
-    padding,
-    lhs_dilation,
-    rhs_dilation,
-    batch_groups: int,
-    dimension_numbers,
-):
-    """Chunked ungrouped int8-digit ring convolution."""
+    """Compiled int8-digit ring convolution (native grouped & K chunking)."""
+    dn = jax.lax.conv_dimension_numbers(a.shape, b.shape, dimension_numbers)
+    lhs_c = int(dn.lhs_spec[1])
+    rhs_i = int(dn.rhs_spec[1])
+    rhs_sp = dn.rhs_spec[2:]
+    spatial = int(np.prod([int(b.shape[ax]) for ax in rhs_sp])) if rhs_sp else 1
+    cin_g = int(b.shape[rhs_i])
     conv_kwargs = {
         "window_strides": window_strides,
         "padding": padding,
         "lhs_dilation": lhs_dilation,
         "rhs_dilation": rhs_dilation,
-        "feature_group_count": 1,
+        "feature_group_count": groups,
         "batch_group_count": batch_groups,
         "dimension_numbers": dimension_numbers,
     }
-    spatial = int(np.prod(b.shape[2:]))
     max_k = _MATMUL_MAX_K_INT8
-    if int(b.shape[1]) * spatial <= max_k:
-        return _int64_conv_int8(a, b, conv_kwargs)
-    c_chunk = max(1, max_k // spatial)
+    if cin_g * spatial <= max_k:
+        return _int64_conv_int8(a, b, conv_kwargs, dn)
+    c_chunk = max(1, max_k // max(1, spatial))
     res = None
-    for start in range(0, int(b.shape[1]), c_chunk):
-        stop = min(start + c_chunk, int(b.shape[1]))
-        part = _int64_conv_int8(
-            jax.lax.slice_in_dim(a, start, stop, axis=1),
-            jax.lax.slice_in_dim(b, start, stop, axis=1),
-            conv_kwargs,
+    if groups == 1:
+        for start in range(0, cin_g, c_chunk):
+            stop = min(start + c_chunk, cin_g)
+            part = _int64_conv_int8(
+                jax.lax.slice_in_dim(a, start, stop, axis=lhs_c),
+                jax.lax.slice_in_dim(b, start, stop, axis=rhs_i),
+                conv_kwargs,
+                dn,
+            )
+            res = part if res is None else res + part
+        return res
+    a_g_shape = a.shape[:lhs_c] + (groups, cin_g) + a.shape[lhs_c + 1 :]
+    a_g = a.reshape(a_g_shape)
+    for start in range(0, cin_g, c_chunk):
+        stop = min(start + c_chunk, cin_g)
+        a_sl = jax.lax.slice_in_dim(a_g, start, stop, axis=lhs_c + 1)
+        a_sl = a_sl.reshape(
+            a.shape[:lhs_c] + (groups * (stop - start),) + a.shape[lhs_c + 1 :]
         )
+        b_sl = jax.lax.slice_in_dim(b, start, stop, axis=rhs_i)
+        part = _int64_conv_int8(a_sl, b_sl, conv_kwargs, dn)
         res = part if res is None else res + part
     return res
 
 
-def _int64_conv_int8(a, b, conv_kwargs):
-    """Single-chunk ungrouped int8-digit ring convolution (NHWC/NHC native)."""
+def _int64_conv_int8(a, b, conv_kwargs, dn=None):
+    """Single-chunk int8-digit ring convolution (native grouped, NHWC/NHC)."""
     dims = conv_kwargs.get("dimension_numbers")
+    groups = int(conv_kwargs.get("feature_group_count", 1))
     is_nchw = dims == ("NCHW", "OIHW", "NCHW")
     is_nch = dims == ("NCH", "OIH", "NCH")
     if is_nchw or is_nch:
@@ -993,21 +1345,40 @@ def _int64_conv_int8(a, b, conv_kwargs):
             out_perm = (0, 2, 1)
 
         cl_kwargs = dict(conv_kwargs, dimension_numbers=cl_dims)
+        cin_g = int(b_cl.shape[-2])
         orig_cout = int(b_cl.shape[-1])
-        pad_cin = (-int(a_cl.shape[-1])) % 4
-        pad_cout = (-orig_cout) % 4 if jax.default_backend() == "gpu" else 0
+        cout_g = orig_cout // groups
+        pad_cin = (-cin_g) % 4
+        pad_cout_g = (-cout_g) % 4 if jax.default_backend() == "gpu" else 0
+        cin_p = cin_g + pad_cin
+        cout_g_p = cout_g + pad_cout_g
+
+        a_lead = a_cl.shape[:-1]
+        if groups > 1:
+            a_cl = a_cl.reshape(a_lead + (groups, cin_g))
         if pad_cin:
             a_cl = jnp.pad(a_cl, [(0, 0)] * (a_cl.ndim - 1) + [(0, pad_cin)])
             b_pad = [(0, 0)] * b_cl.ndim
             b_pad[-2] = (0, pad_cin)
             b_cl = jnp.pad(b_cl, b_pad)
-        if pad_cout:
-            b_cl = jnp.pad(b_cl, [(0, 0)] * (b_cl.ndim - 1) + [(0, pad_cout)])
+        if pad_cout_g:
+            if groups == 1:
+                b_cl = jnp.pad(
+                    b_cl, [(0, 0)] * (b_cl.ndim - 1) + [(0, pad_cout_g)]
+                )
+            else:
+                b_sp = b_cl.shape[:-1]
+                b_cl = jnp.pad(
+                    b_cl.reshape(b_sp + (groups, cout_g)),
+                    [(0, 0)] * len(b_sp) + [(0, 0), (0, pad_cout_g)],
+                ).reshape(b_sp + (groups * cout_g_p,))
 
         da, db = _int8_digits(a_cl), _int8_digits(b_cl)
         res = None
         for s in range(8):
             lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=-1)
+            if groups > 1:
+                lhs = lhs.reshape(a_lead + (groups * (s + 1) * cin_p,))
             rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=-2)
             c = jax.lax.conv_general_dilated(
                 lhs, rhs, preferred_element_type=jnp.int32, **cl_kwargs
@@ -1018,15 +1389,41 @@ def _int64_conv_int8(a, b, conv_kwargs):
                 else jax.lax.shift_left(c, jnp.asarray(8 * s, dtype=DATATYPE))
             )
             res = term if res is None else res + term
-        if pad_cout:
-            res = res[..., :orig_cout]
+        if pad_cout_g:
+            if groups == 1:
+                res = res[..., :orig_cout]
+            else:
+                out_lead = res.shape[:-1]
+                res = res.reshape(out_lead + (groups, cout_g_p))[
+                    ..., :cout_g
+                ].reshape(out_lead + (orig_cout,))
         return jnp.transpose(res, out_perm)
 
-    da, db = _int8_digits(a), _int8_digits(b)
+    if dn is None:
+        dn = jax.lax.conv_dimension_numbers(a.shape, b.shape, dims)
+    lhs_c = int(dn.lhs_spec[1])
+    rhs_i = int(dn.rhs_spec[1])
+    cin_g = int(b.shape[rhs_i])
+    if groups > 1:
+        a_g = a.reshape(
+            a.shape[:lhs_c] + (groups, cin_g) + a.shape[lhs_c + 1 :]
+        )
+        da, db = _int8_digits(a_g), _int8_digits(b)
+    else:
+        da, db = _int8_digits(a), _int8_digits(b)
     res = None
     for s in range(8):
-        lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=1)
-        rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=1)
+        if groups > 1:
+            lhs = jnp.concatenate(
+                [da[i] for i in range(s + 1)], axis=lhs_c + 1
+            ).reshape(
+                a.shape[:lhs_c]
+                + (groups * (s + 1) * cin_g,)
+                + a.shape[lhs_c + 1 :]
+            )
+        else:
+            lhs = jnp.concatenate([da[i] for i in range(s + 1)], axis=lhs_c)
+        rhs = jnp.concatenate([db[s - i] for i in range(s + 1)], axis=rhs_i)
         c = jax.lax.conv_general_dilated(
             lhs, rhs, preferred_element_type=jnp.int32, **conv_kwargs
         ).astype(DATATYPE)

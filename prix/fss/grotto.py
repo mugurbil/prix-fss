@@ -319,6 +319,9 @@ def grotto_select_jit(
 
     Returns `v` (N,) and `w` (N, p) int64 shares.
     """
+    from prix.encoder import cached_device_tree
+
+    dev_ref = getattr(x_hat, "sharding", None)
     prefix_spec = None
     prefix_vals = None
     if (
@@ -327,20 +330,31 @@ def grotto_select_jit(
         and not isinstance(starts, jax.core.Tracer)
     ):
         starts_np = np.asarray(starts, dtype=np.uint64)
+        starts_bytes = starts_np.tobytes()
         prefix_spec, pv_np = _cached_grotto_prefix_plan(
-            starts_np.tobytes(), int(nbits)
+            starts_bytes, int(nbits)
         )
         if prefix_spec is not None:
             v0_lo, rest_v_lo, q_rem = pv_np
-            prefix_vals = (
-                jnp.asarray(v0_lo, dtype=jnp.uint64),
-                tuple(jnp.asarray(v, dtype=jnp.uint64) for v in rest_v_lo),
-                jnp.asarray(q_rem, dtype=jnp.uint64),
+            prefix_vals = cached_device_tree(
+                "grotto_prefix",
+                (starts_bytes, int(nbits)),
+                (
+                    np.asarray(v0_lo, dtype=np.uint64),
+                    tuple(np.asarray(v, dtype=np.uint64) for v in rest_v_lo),
+                    np.asarray(q_rem, dtype=np.uint64),
+                ),
+                device=dev_ref,
             )
     starts_jax = (
         starts
-        if isinstance(starts, jax.Array)
-        else jnp.asarray(starts, dtype=jnp.uint64)
+        if isinstance(starts, (jax.Array, jax.core.Tracer))
+        else cached_device_tree(
+            "grotto_starts",
+            np.asarray(starts, dtype=np.uint64).tobytes(),
+            np.asarray(starts, dtype=np.uint64),
+            device=dev_ref,
+        )
     )
     return _grotto_select_impl_jit(
         x_hat,
@@ -420,15 +434,36 @@ def grotto_eval(
         n = int(flat.size)
         comm.get().all_reduce(_MetaShare((n, 1 + p), np.int64), op="sum")
         return _MetaShare((n,), np.int64)
+    from prix.encoder import cached_device_tree
+
+    starts_np = np.asarray(starts, dtype=np.uint64)
+    W_np = np.asarray(W)
+    W_lo_np = np.asarray(W_lo)
+    W_hi_np = np.asarray(W_hi)
+    a_last_np = np.asarray(a_last)
+    starts_d, W_d, W_lo_d, W_hi_d, a_last_d = cached_device_tree(
+        "grotto_tables",
+        (
+            tuple(spec),
+            starts_np.tobytes(),
+            W_np.shape,
+            W_np.tobytes(),
+            W_lo_np.tobytes(),
+            W_hi_np.tobytes(),
+            a_last_np.tobytes(),
+        ),
+        (starts_np, W_np, W_lo_np, W_hi_np, a_last_np),
+        device=device,
+    )
     v, w = grotto_select_jit(
         x_hat,
         s_init,
         cw_all,
-        np.asarray(starts, dtype=np.uint64),
-        jnp.asarray(W),
-        jnp.asarray(W_lo),
-        jnp.asarray(W_hi),
-        jnp.asarray(a_last),
+        starts_d,
+        W_d,
+        W_lo_d,
+        W_hi_d,
+        a_last_d,
         party_id,
         nbits,
         index_shift,

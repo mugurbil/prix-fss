@@ -162,9 +162,7 @@ def _num_local_tpu_chips():
     accel = glob.glob("/dev/accel[0-9]*")  # TPU v2-v5e
     if accel:
         return len(accel)
-    return len(
-        [p for p in glob.glob("/dev/vfio/*") if os.path.basename(p).isdigit()]
-    )  # v5p, v6e
+    return prix._vfio_tpu_chip_count()  # v5p, v6e
 
 
 def _tpu_bounds_for_count(n_chips: int) -> str:
@@ -183,7 +181,7 @@ def _tpu_chip_env(chip, port):
         else str(chip)
     )
     n_chips = len([c for c in chip_str.split(",") if c.strip()])
-    return {
+    env = {
         # TPU is the default; the CPU backend stays available.
         "JAX_PLATFORMS": "tpu,cpu",
         "TPU_VISIBLE_CHIPS": chip_str,
@@ -194,6 +192,13 @@ def _tpu_chip_env(chip, port):
         "CLOUD_TPU_TASK_ID": "0",
         "ALLOW_MULTIPLE_LIBTPU_LOAD": "1",
     }
+    if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
+        None,
+        "",
+        "cuda_async",
+    ):
+        env["XLA_PYTHON_CLIENT_ALLOCATOR"] = "default"
+    return env
 
 
 def _visible_cuda_devices():
@@ -202,7 +207,9 @@ def _visible_cuda_devices():
     if override is not None:
         return [g.strip() for g in override.split(",") if g.strip()]
     vis = os.environ.get("CUDA_VISIBLE_DEVICES")
-    if vis is not None:
+    if vis is not None and not (
+        vis == "" and getattr(prix, "_AUTO_HIDDEN_CUDA", False)
+    ):
         items = [g.strip() for g in vis.split(",") if g.strip()]
         return [
             g for g in items if g not in ("-1", "NoDevFiles", "none", "None")
@@ -231,6 +238,12 @@ def _visible_rocm_devices():
     for var in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES"):
         vis = os.environ.get(var)
         if vis is not None:
+            if (
+                var == "ROCR_VISIBLE_DEVICES"
+                and vis == ""
+                and getattr(prix, "_AUTO_HIDDEN_ROCM", False)
+            ):
+                continue
             items = [g.strip() for g in vis.split(",") if g.strip()]
             return [
                 g
@@ -803,8 +816,18 @@ class MultiProcessLauncher:
                     dl = device.lower()
                     if dl == "cuda" or dl.startswith("cuda:"):
                         fallback_env = {"JAX_PLATFORMS": "cuda,cpu"}
+                        if (
+                            getattr(prix, "_AUTO_HIDDEN_CUDA", False)
+                            and os.environ.get("CUDA_VISIBLE_DEVICES") == ""
+                        ):
+                            fallback_env["CUDA_VISIBLE_DEVICES"] = None
                     elif dl == "rocm" or dl.startswith("rocm:"):
                         fallback_env = {"JAX_PLATFORMS": "rocm,cpu"}
+                        if (
+                            getattr(prix, "_AUTO_HIDDEN_ROCM", False)
+                            and os.environ.get("ROCR_VISIBLE_DEVICES") == ""
+                        ):
+                            fallback_env["ROCR_VISIBLE_DEVICES"] = None
                         if os.environ.get("XLA_PYTHON_CLIENT_ALLOCATOR") in (
                             None,
                             "",
@@ -813,7 +836,10 @@ class MultiProcessLauncher:
                             fallback_env["XLA_PYTHON_CLIENT_ALLOCATOR"] = (
                                 "default"
                             )
-                        if os.environ.get("ROCR_VISIBLE_DEVICES") is not None:
+                        if os.environ.get("ROCR_VISIBLE_DEVICES") not in (
+                            None,
+                            "",
+                        ):
                             fallback_env["HIP_VISIBLE_DEVICES"] = None
                 party_plan, helper_env = (
                     [(device, fallback_env)] * world_size,
@@ -951,15 +977,18 @@ class MultiProcessLauncher:
 
         for rank in range(world_size):
             new_args = copy.deepcopy(fn_args) if fn_args is not None else None
-            if new_args is not None and getattr(new_args, "multi_gpu", False):
-                gpu_prefix = (
-                    "rocm"
-                    if isinstance(device, str)
-                    and device.lower().startswith("rocm")
-                    else "cuda"
-                )
-                new_args.device = f"{gpu_prefix}:{rank}"
             planned_device, proc_env = party_plan[rank]
+            if new_args is not None and getattr(new_args, "multi_gpu", False):
+                if planned_device is not None:
+                    new_args.device = planned_device
+                else:
+                    gpu_prefix = (
+                        "rocm"
+                        if isinstance(device, str)
+                        and device.lower().startswith("rocm")
+                        else "cuda"
+                    )
+                    new_args.device = f"{gpu_prefix}:{rank}"
             proc_device = (
                 planned_device
                 if planned_device is not None

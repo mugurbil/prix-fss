@@ -7,10 +7,13 @@
 
 """Host RAM and disk staging for offline preprocessing bundles."""
 
+import contextlib
 import copy
 import functools
+import hashlib
 import os
 import shutil
+import stat
 import tempfile
 
 import jax
@@ -348,32 +351,91 @@ def _unstage_device(v):
 # Fused kernels: store input-independent part, recompute pre-step in replay
 
 
+@contextlib.contextmanager
+def _gpu_restage_lock():
+    """Serialize restaging across local processes sharing the same GPU.
+
+    Uses a per-GPU OS file lock instead of cross-party `comm.barrier()`, so
+    heterogeneous sessions (e.g. `device=["cuda:0", "cpu"]`) never deadlock and
+    dedicated multi-GPU / multi-host parties restage concurrently.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+
+    vis = (
+        os.environ.get("CUDA_VISIBLE_DEVICES")
+        or os.environ.get("ROCR_VISIBLE_DEVICES")
+        or os.environ.get("HIP_VISIBLE_DEVICES")
+        or "default"
+    )
+    try:
+        devs = jax.devices("gpu")
+        dev_key = ",".join(
+            f"{d.id}:{getattr(d, 'device_kind', '')}" for d in devs
+        )
+    except Exception:  # noqa: BLE001
+        dev_key = ""
+    digest = hashlib.sha256(f"{vis}|{dev_key}".encode()).hexdigest()[:16]
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    lock_dir = (
+        os.path.join(runtime_dir, "prix")
+        if runtime_dir
+        else os.path.join(tempfile.gettempdir(), f"prix_lock_{uid}")
+    )
+    lock_path = os.path.join(lock_dir, f"gpu_restage_{digest}.lock")
+    fd = None
+    try:
+        os.makedirs(lock_dir, mode=0o700, exist_ok=True)
+        st = os.lstat(lock_dir)
+        if (
+            stat.S_ISDIR(st.st_mode)
+            and not stat.S_ISLNK(st.st_mode)
+            and st.st_uid == uid
+        ):
+            os.chmod(lock_dir, 0o700)
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0)
+            nofollow = getattr(os, "O_NOFOLLOW", 0)
+            cand = os.open(lock_path, flags | nofollow, 0o600)
+            fst = os.fstat(cand)
+            if stat.S_ISREG(fst.st_mode) and fst.st_uid == uid:
+                fd = cand
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            else:
+                os.close(cand)
+    except OSError:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def _restage_to_device(pre):
     """Move host-staged bundle payloads back onto device after `step()`."""
-    import prix.communicator as comm
     from prix.communicator.communicator import _block_until_ready
 
     if not pre.items:
         return
-    # On shared accelerators (e.g., 2 parties on 1 GPU), serialize restaging
-    # across ranks so the VRAM headroom guard observes peer allocations instead
-    # of both ranks concurrently oversubscribing VRAM and crashing during fn().
-    serialize = (
-        jax.default_backend() == "gpu"
-        and comm.is_initialized()
-        and comm.get().get_world_size() > 1
-    )
-    if serialize:
-        c = comm.get()
-        old_verbose = c.is_verbose()
-        c.set_verbosity(False)
-        try:
-            for r in range(c.get_world_size()):
-                if r == c.get_rank():
-                    _restage_to_device_local(pre, _block_until_ready)
-                c.barrier()
-        finally:
-            c.set_verbosity(old_verbose)
+    if jax.default_backend() == "gpu":
+        with _gpu_restage_lock():
+            _restage_to_device_local(pre, _block_until_ready)
         return
     _restage_to_device_local(pre, _block_until_ready)
 

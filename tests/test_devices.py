@@ -501,6 +501,123 @@ class TestHelperPlacement(unittest.TestCase):
         with self.assertRaises(ValueError):
             launcher._plan_devices(["cuda:0,1", "cuda:1,2"], 2)
 
+    def test_tpu_allocator_vfio_vendor_and_multi_gpu_pinning(self):
+        import tempfile
+        from types import SimpleNamespace
+
+        # `_tpu_chip_env` overrides `cuda_async` to `"default"` while keeping
+        # explicit non-CUDA user choices such as `"platform"`.
+        with mock.patch.dict(
+            os.environ, {"XLA_PYTHON_CLIENT_ALLOCATOR": "cuda_async"}
+        ):
+            tpu_env = launcher._tpu_chip_env(0, 8476)
+            self.assertEqual(
+                tpu_env.get("XLA_PYTHON_CLIENT_ALLOCATOR"), "default"
+            )
+        with mock.patch.dict(
+            os.environ, {"XLA_PYTHON_CLIENT_ALLOCATOR": "platform"}
+        ):
+            tpu_env_plat = launcher._tpu_chip_env(0, 8476)
+            self.assertNotIn("XLA_PYTHON_CLIENT_ALLOCATOR", tpu_env_plat)
+
+        # `_vfio_tpu_chip_count` counts only Google TPU vendor (0x1ae0) IOMMU
+        # groups and ignores non-TPU VFIO devices (e.g. NICs / NVIDIA GPUs).
+        with tempfile.TemporaryDirectory() as tmp:
+            vfio_paths = [os.path.join(tmp, "0"), os.path.join(tmp, "1")]
+            v_g0 = os.path.join(tmp, "v0")
+            v_g1 = os.path.join(tmp, "v1")
+            with open(v_g0, "w") as f:
+                f.write("0x10de\n")  # non-TPU vendor
+            with open(v_g1, "w") as f:
+                f.write("0x1ae0\n")  # Google TPU vendor
+
+            def _fake_glob(pattern):
+                if pattern == "/dev/vfio/*":
+                    return vfio_paths
+                if pattern == "/sys/kernel/iommu_groups/0/devices/*/vendor":
+                    return [v_g0]
+                if pattern == "/sys/kernel/iommu_groups/1/devices/*/vendor":
+                    return [v_g1]
+                return []
+
+            with (
+                mock.patch.object(prix.glob, "glob", side_effect=_fake_glob),
+                mock.patch.object(
+                    prix.os.path,
+                    "isdir",
+                    side_effect=lambda p: p == "/sys/kernel/iommu_groups",
+                ),
+                mock.patch.object(prix.os.path, "exists", return_value=False),
+            ):
+                self.assertEqual(prix._vfio_tpu_chip_count(), 1)
+                with mock.patch.dict(
+                    os.environ,
+                    {"JAX_PLATFORMS": "", "PRIX_TPU_CHIPS": "0"},
+                    clear=False,
+                ):
+                    os.environ.pop("PRIX_CUDA_DEVICES", None)
+                    os.environ.pop("PRIX_ROCM_DEVICES", None)
+                    self.assertEqual(prix._default_xla_allocator(), "default")
+
+        # `multi_gpu=True` with pinned `device="cuda"` sets worker `args.device`
+        # to `"cuda:0"` (matching the single visible GPU inside each process).
+        spawned = []
+        fake_ctx = mock.MagicMock()
+        fake_ctx.Pipe.side_effect = lambda duplex=True: (
+            mock.MagicMock(),
+            mock.MagicMock(),
+        )
+
+        def _record(*args, **kwargs):
+            spawned.append(kwargs)
+            return mock.MagicMock()
+
+        fake_ctx.Process.side_effect = _record
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"PRIX_TPU_CHIPS": "0", "PRIX_CUDA_DEVICES": "0,1"},
+                clear=False,
+            ),
+            mock.patch.object(
+                launcher, "_resolve_start_method", return_value="fork"
+            ),
+            mock.patch.object(
+                launcher.multiprocessing,
+                "get_context",
+                return_value=fake_ctx,
+            ),
+        ):
+            launcher.MultiProcessLauncher(
+                2,
+                lambda _a: None,
+                fn_args=SimpleNamespace(multi_gpu=True, device="cuda"),
+                device="cuda",
+                transport="tcp",
+            )
+        worker_args = [
+            p["args"][5]
+            for p in spawned
+            if str(p.get("name", "")).startswith("process ")
+        ]
+        self.assertEqual([a.device for a in worker_args], ["cuda:0", "cuda:0"])
+
+        # Auto-hidden `CUDA_VISIBLE_DEVICES=""` from `JAX_PLATFORMS=cpu` does
+        # not mask explicit CUDA device launches.
+        with (
+            mock.patch.dict(
+                os.environ,
+                {"PRIX_TPU_CHIPS": "0", "CUDA_VISIBLE_DEVICES": ""},
+                clear=False,
+            ),
+            mock.patch.object(prix, "_AUTO_HIDDEN_CUDA", True),
+        ):
+            os.environ.pop("PRIX_CUDA_DEVICES", None)
+            with mock.patch.object(
+                launcher.glob, "glob", return_value=["/dev/nvidia0"]
+            ):
+                self.assertEqual(launcher._visible_cuda_devices(), ["0"])
+
 
 if __name__ == "__main__":
     unittest.main()

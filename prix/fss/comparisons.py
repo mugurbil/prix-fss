@@ -940,16 +940,26 @@ def fss_msb_eval_multi_const(
             nbits,
             early_term=early_term,
         )
+    from prix.encoder import cached_device_tree
+
+    dev_ref = getattr(x_hat_i64, "sharding", None)
     thr_np = np.asarray(thr_i64, dtype=np.int64).reshape(-1)
     thr_u = thr_np.view(np.uint64)
     starts_np = ((~thr_u) + np.uint64(1)) & _np_u64_mask(nbits)
+    starts_bytes = starts_np.tobytes()
     prefix_spec, prefix_vals = _cached_multi_msb_prefix_plan(
-        starts_np.tobytes(), int(nbits), bool(early_term)
+        starts_bytes, int(nbits), bool(early_term)
     )
     if prefix_spec is None:
+        thr_jax = cached_device_tree(
+            "msb_multi_thr",
+            (thr_np.tobytes(), int(nbits)),
+            thr_np,
+            device=dev_ref,
+        )
         return fss_msb_eval_multi_jit(
             x_hat_i64,
-            jnp.asarray(thr_np, dtype=DATATYPE),
+            thr_jax,
             s_init,
             cw_all,
             msb_r_sh,
@@ -958,15 +968,24 @@ def fss_msb_eval_multi_const(
             early_term=early_term,
         )
     v0_lo, rest_v_lo, q_rem = prefix_vals
-    p_vals_jax = (
-        jnp.asarray(v0_lo, dtype=jnp.uint64),
-        tuple(jnp.asarray(v, dtype=jnp.uint64) for v in rest_v_lo),
-        jnp.asarray(q_rem, dtype=jnp.uint64),
+    thr_jax, starts_jax, p_vals_jax = cached_device_tree(
+        "msb_multi_prefix",
+        (thr_np.tobytes(), int(nbits), bool(early_term)),
+        (
+            thr_np,
+            starts_np,
+            (
+                np.asarray(v0_lo, dtype=np.uint64),
+                tuple(np.asarray(v, dtype=np.uint64) for v in rest_v_lo),
+                np.asarray(q_rem, dtype=np.uint64),
+            ),
+        ),
+        device=dev_ref,
     )
     return _fss_msb_eval_multi_prefix_jit(
         x_hat_i64,
-        jnp.asarray(thr_np, dtype=DATATYPE),
-        jnp.asarray(starts_np, dtype=jnp.uint64),
+        thr_jax,
+        starts_jax,
         s_init,
         cw_all,
         msb_r_sh,

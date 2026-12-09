@@ -2853,6 +2853,110 @@ class TestCpuSimdAndBalancedRingMatmul(unittest.TestCase):
             err = float(np.abs(got - ref).max())
             self.assertLess(err, 1e-2, f"impl={impl}: max_err={err:.3e}")
 
+    def test_tpu_gpu_audit_regressions(self):
+        """Pin TPU/GPU audit fixes: restaging lock, VMEM chunking, Int8Linear,
+        bf16/fp16 encode, device table caching, and HE NTT accel chunking."""
+        from collections import deque
+        from types import SimpleNamespace
+        from unittest import mock
+
+        import jax.numpy as jnp
+
+        from prix import encoder
+        from prix.dealer import kernels as d_kernels
+        from prix.dealer import staging
+        from prix.fss import embedding as fss_emb
+        from prix.fss import primitives as fss_prim
+        from prix.he.ntt import RNSNTT
+        from prix.nn.experimental import quantized
+
+        # 1) `_restage_to_device` on GPU uses a local file lock and never calls
+        #    `comm.barrier()` (preventing deadlocks in heterogeneous GPU+CPU).
+        fake_pre = SimpleNamespace(
+            items=deque(
+                [(("op",), "fp", ("val", staging._StagedArray(np.ones(4))))]
+            )
+        )
+        fake_comm = mock.MagicMock()
+        with (
+            mock.patch("jax.default_backend", return_value="gpu"),
+            mock.patch("prix.communicator.is_initialized", return_value=True),
+            mock.patch("prix.communicator.get", return_value=fake_comm),
+        ):
+            staging._restage_to_device(fake_pre)
+        fake_comm.barrier.assert_not_called()
+
+        # 2) `_prg_raw_chunked` is bit-identical to `_prg_raw` under TPU scan.
+        seed = jnp.asarray([0x123456789ABCDEF0, 0x0FEDCBA987654321], jnp.uint64)
+        ref_prg = np.asarray(d_kernels._prg_raw(seed, jnp.uint64(13), (75,)))
+        with (
+            mock.patch("jax.default_backend", return_value="tpu"),
+            mock.patch.object(d_kernels, "_PRZS_CHUNK_U64_TPU", 16),
+        ):
+            got_prg = np.asarray(
+                d_kernels._prg_raw_chunked(seed, jnp.uint64(13), 75)
+            )
+        np.testing.assert_array_equal(got_prg, ref_prg)
+
+        # 3) `_embed_dpf_chunk` respects TPU VMEM lane budget.
+        with (
+            mock.patch.object(fss_emb, "_use_aes_fss", return_value=False),
+            mock.patch("jax.default_backend", return_value="tpu"),
+        ):
+            for j in (12, 15, 17):
+                c = fss_emb._embed_dpf_chunk(j)
+                self.assertGreaterEqual(c, 1)
+                self.assertLessEqual(c * (1 << j), fss_prim._EVAL_LANES_TPU)
+
+        # 4) `Int8Linear` K-chunking & T4 fallback match exact int64 matmul.
+        rng = np.random.default_rng(99)
+        x_i64 = rng.integers(-(1 << 60), 1 << 60, size=(3, 50), dtype=np.int64)
+        w_i8 = rng.integers(-127, 128, size=(50, 7), dtype=np.int8)
+        ref_q = np.matmul(x_i64, w_i8.astype(np.int64))
+        with mock.patch.object(quantized, "_INT8_X_I64_MAX_K", 16):
+            got_q = np.asarray(
+                quantized._int8_x_int64_matmul_int8_jit(
+                    jnp.asarray(x_i64), jnp.asarray(w_i8)
+                )
+            )
+        np.testing.assert_array_equal(got_q, ref_q)
+        with (
+            mock.patch("jax.default_backend", return_value="gpu"),
+            mock.patch(
+                "prix.ring._gpu_int8_gemm_supported", return_value=False
+            ),
+        ):
+            got_fb = np.asarray(
+                quantized._int8_x_int64_matmul_jit(
+                    jnp.asarray(x_i64), jnp.asarray(w_i8)
+                )
+            )
+        np.testing.assert_array_equal(got_fb, ref_q)
+
+        # 5) `encode()` handles float16/bfloat16 via exact float32 scaling, and
+        #    `cached_device_tree` reuses cached buffers.
+        vals = np.array([-3.25, -0.5, 0.0, 1.75, 12.5], dtype=np.float32)
+        for dt in (jnp.float16, jnp.bfloat16):
+            x_low = jnp.asarray(vals, dtype=dt)
+            got_enc = np.asarray(encoder.encode(x_low, precision=16))
+            ref_enc = np.round(
+                np.asarray(x_low, dtype=np.float64) * (1 << 16)
+            ).astype(np.int64)
+            np.testing.assert_array_equal(got_enc, ref_enc)
+        t1 = encoder.cached_device_tree("test_ns", "k1", (np.arange(4),))
+        t2 = encoder.cached_device_tree("test_ns", "k1", (np.arange(4),))
+        self.assertIs(t1[0], t2[0])
+
+        # 6) `RNSNTT` accel chunk path matches CPU path.
+        ntt = RNSNTT(64, [12289, 40961])
+        poly = rng.integers(0, 12289, size=(20, 2, 64), dtype=np.int64)
+        ref_f = ntt.forward(poly)
+        with mock.patch("jax.default_backend", return_value="gpu"):
+            got_f = ntt.forward(poly)
+            got_i = ntt.inverse(got_f)
+        np.testing.assert_array_equal(got_f, ref_f)
+        np.testing.assert_array_equal(got_i, poly)
+
 
 if __name__ == "__main__":
     unittest.main()

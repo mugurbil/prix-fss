@@ -226,6 +226,7 @@ class RNSNTT:
 
     # -- JAX (XLA) path: jitted once per (L, N) for a fixed polynomial chunk --
     JAX_CHUNK = 16
+    JAX_CHUNK_ACCEL = 256
     JAX_MIN_BATCH = 2
 
     def _jax_fns(self):
@@ -310,16 +311,26 @@ class RNSNTT:
         return fns
 
     def _run_jax(self, fn, a: np.ndarray) -> np.ndarray:
+        import jax
+
         lead = a.shape[:-2]
         L, N = a.shape[-2:]
         flat = np.ascontiguousarray(a, dtype=np.int64).reshape(-1, L, N)
         B = flat.shape[0]
-        C = self.JAX_CHUNK
+        is_accel = jax.default_backend() != "cpu"
+        C = self.JAX_CHUNK_ACCEL if is_accel else self.JAX_CHUNK
         out = np.empty_like(flat)
         for s0 in range(0, B, C):
             blk = flat[s0 : s0 + C]
             nb = blk.shape[0]
-            pad_to = 4 if nb <= 4 else C
+            if nb <= 4:
+                pad_to = 4
+            elif is_accel and nb <= 16:
+                pad_to = 16
+            elif is_accel and nb <= 64:
+                pad_to = 64
+            else:
+                pad_to = C
             if nb < pad_to:
                 blk = np.concatenate(
                     [blk, np.zeros((pad_to - nb, L, N), dtype=np.int64)]

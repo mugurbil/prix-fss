@@ -1168,23 +1168,45 @@ class TCPCommunicator(PeerCommunicator):
                     self._np_reduce([payload, peer_payload], op), devices
                 )
 
-            received = [
-                payload
-                if r == self.rank
-                else _unwrap(r, self._recv_msg(r, self.rank, tag=seq_id))
+            can_dev_reduce = op in ("sum", "xor", "bxor")
+            peer_received = [
+                _unwrap(r, self._recv_msg(r, self.rank, tag=seq_id))
                 for r in range(self.world_size)
+                if r != self.rank
             ]
             if batched:
-                return [
-                    self._device_put(
-                        self._np_reduce(
-                            [received[r][k] for r in range(self.world_size)], op
-                        ),
-                        devices[k],
-                    )
-                    for k in range(len(payload))
-                ]
-            return self._device_put(self._np_reduce(received, op), devices)
+                out = []
+                for k in range(len(payload)):
+                    peers_k = [p[k] for p in peer_received]
+                    if (
+                        can_dev_reduce
+                        and peers_k
+                        and _is_non_cpu_jax_array(raw[k])
+                    ):
+                        peer_red = (
+                            peers_k[0]
+                            if len(peers_k) == 1
+                            else self._np_reduce(peers_k, op)
+                        )
+                        out.append(_reduce_2p_on_device(raw[k], peer_red, op))
+                    else:
+                        out.append(
+                            self._device_put(
+                                self._np_reduce([payload[k], *peers_k], op),
+                                devices[k],
+                            )
+                        )
+                return out
+            if can_dev_reduce and peer_received and _is_non_cpu_jax_array(raw):
+                peer_red = (
+                    peer_received[0]
+                    if len(peer_received) == 1
+                    else self._np_reduce(peer_received, op)
+                )
+                return _reduce_2p_on_device(raw, peer_red, op)
+            return self._device_put(
+                self._np_reduce([payload, *peer_received], op), devices
+            )
 
         def _is_ready():
             with self._io_lock:
@@ -1200,6 +1222,11 @@ class TCPCommunicator(PeerCommunicator):
     @_logging
     def reduce(self, array, dst, op="sum", batched=False, async_op=False):
         """Reduce array data across all parties to `dst`."""
+        raw = (
+            [a.share if hasattr(a, "share") else a for a in array]
+            if batched
+            else (array.share if hasattr(array, "share") else array)
+        )
         payload = self._host_payload(array, batched)
         tracing = trace_comm_enabled()
         cs = capture_callsite() if tracing else None
@@ -1233,23 +1260,45 @@ class TCPCommunicator(PeerCommunicator):
             return unwrap_trace_envelope(op_name, sig, self.rank, r, cs, got)
 
         def _do_wait():
-            received = [
-                payload
-                if r == self.rank
-                else _unwrap(r, self._recv_msg(r, self.rank, tag=seq_id))
+            can_dev_reduce = op in ("sum", "xor", "bxor")
+            peer_received = [
+                _unwrap(r, self._recv_msg(r, self.rank, tag=seq_id))
                 for r in range(self.world_size)
+                if r != self.rank
             ]
             if batched:
-                return [
-                    self._device_put(
-                        self._np_reduce(
-                            [received[r][k] for r in range(self.world_size)], op
-                        ),
-                        devices[k],
-                    )
-                    for k in range(len(payload))
-                ]
-            return self._device_put(self._np_reduce(received, op), devices)
+                out = []
+                for k in range(len(payload)):
+                    peers_k = [p[k] for p in peer_received]
+                    if (
+                        can_dev_reduce
+                        and peers_k
+                        and _is_non_cpu_jax_array(raw[k])
+                    ):
+                        peer_red = (
+                            peers_k[0]
+                            if len(peers_k) == 1
+                            else self._np_reduce(peers_k, op)
+                        )
+                        out.append(_reduce_2p_on_device(raw[k], peer_red, op))
+                    else:
+                        out.append(
+                            self._device_put(
+                                self._np_reduce([payload[k], *peers_k], op),
+                                devices[k],
+                            )
+                        )
+                return out
+            if can_dev_reduce and peer_received and _is_non_cpu_jax_array(raw):
+                peer_red = (
+                    peer_received[0]
+                    if len(peer_received) == 1
+                    else self._np_reduce(peer_received, op)
+                )
+                return _reduce_2p_on_device(raw, peer_red, op)
+            return self._device_put(
+                self._np_reduce([payload, *peer_received], op), devices
+            )
 
         def _is_ready():
             with self._io_lock:

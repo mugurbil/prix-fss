@@ -26,27 +26,21 @@ from prix.nn.base import Module
 from prix.nn.base import _next_init_key
 from prix.nn.linear import Linear
 
+# Max K per int8 x int8 -> int32 chunk: max product is 128 * 127 = 16256, so
+# 2^16 * 16256 = 1.065e9 < 2^31 - 1 (exact in signed int32 with 2x headroom).
+_INT8_X_I64_MAX_K = 1 << 16
 
-@jax.jit
-def _int8_x_int64_matmul_jit(
-    x_i64: jnp.ndarray, w_i8_t: jnp.ndarray
+
+def _int8_x_int64_matmul_chunk(
+    x_2d: jnp.ndarray, w_i8_t: jnp.ndarray, pad_n: int, n_dim: int
 ) -> jnp.ndarray:
-    """Computes exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)`.
-
-    `w_i8_t` is `int8` in `[-127, 127]` and `x_i64` is decomposed into 8 signed
-    radix-256 `int8` digits.
-    """
-    orig_shape = x_i64.shape
-    k_dim = int(orig_shape[-1])
-    n_dim = int(w_i8_t.shape[-1])
-    x_2d = x_i64.reshape(-1, k_dim)
     from prix.ring import _int8_digits
 
-    pad_k = (-k_dim) % 4
+    k_chunk = int(x_2d.shape[-1])
+    pad_k = (-k_chunk) % 4
     if pad_k:
         x_2d = jnp.pad(x_2d, ((0, 0), (0, pad_k)))
         w_i8_t = jnp.pad(w_i8_t, ((0, pad_k), (0, 0)))
-    pad_n = (-n_dim) % 4 if jax.default_backend() == "gpu" else 0
     if pad_n:
         w_i8_t = jnp.pad(w_i8_t, ((0, 0), (0, pad_n)))
 
@@ -66,8 +60,51 @@ def _int8_x_int64_matmul_jit(
     )
     shifts = jnp.arange(0, 64, 8, dtype=jnp.uint64)[:, None, None]
     acc_u64 = jnp.sum(prods_u64 << shifts, axis=0)
-    out_i64 = jax.lax.bitcast_convert_type(acc_u64, DATATYPE)
-    return out_i64.reshape(orig_shape[:-1] + (n_dim,))
+    return jax.lax.bitcast_convert_type(acc_u64, DATATYPE)
+
+
+@jax.jit
+def _int8_x_int64_matmul_int8_jit(
+    x_i64: jnp.ndarray, w_i8_t: jnp.ndarray
+) -> jnp.ndarray:
+    """Exact ring matmul `x_i64 @ w_i8_t (mod 2^64)` via int8 `dot_general`."""
+    orig_shape = x_i64.shape
+    k_dim = int(orig_shape[-1])
+    n_dim = int(w_i8_t.shape[-1])
+    x_2d = x_i64.reshape(-1, k_dim)
+    pad_n = (-n_dim) % 4 if jax.default_backend() == "gpu" else 0
+    max_k = _INT8_X_I64_MAX_K
+    if k_dim <= max_k:
+        out_2d = _int8_x_int64_matmul_chunk(x_2d, w_i8_t, pad_n, n_dim)
+    else:
+        out_2d = None
+        for start in range(0, k_dim, max_k):
+            stop = min(start + max_k, k_dim)
+            part = _int8_x_int64_matmul_chunk(
+                jax.lax.slice_in_dim(x_2d, start, stop, axis=1),
+                jax.lax.slice_in_dim(w_i8_t, start, stop, axis=0),
+                pad_n,
+                n_dim,
+            )
+            out_2d = part if out_2d is None else out_2d + part
+    return out_2d.reshape(orig_shape[:-1] + (n_dim,))
+
+
+def _int8_x_int64_matmul_jit(
+    x_i64: jnp.ndarray, w_i8_t: jnp.ndarray
+) -> jnp.ndarray:
+    """Computes exact ring matrix multiplication `x_i64 @ w_i8_t (mod 2^64)`.
+
+    `w_i8_t` is `int8` in `[-127, 127]` and `x_i64` is decomposed into 8 signed
+    radix-256 `int8` digits. Falls back to `_int64_matmul` on GPUs where XLA
+    cannot lower int8 GEMMs (e.g. Turing / T4 or unsupported ROCm targets).
+    """
+    from prix.ring import _gpu_int8_gemm_supported
+    from prix.ring import _int64_matmul
+
+    if jax.default_backend() == "gpu" and not _gpu_int8_gemm_supported():
+        return _int64_matmul(x_i64, w_i8_t.astype(DATATYPE))
+    return _int8_x_int64_matmul_int8_jit(x_i64, w_i8_t)
 
 
 def quantize_per_channel_int8(weight: jnp.ndarray):

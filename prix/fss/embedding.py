@@ -227,9 +227,16 @@ def _embed_dpf_chunk(J: int) -> int:
     """Bounds per-chunk full-domain DPF working memory (~32-128 MB)."""
     # C AES-NI keeps tree scratch per-thread (16 * 2^J B), so only the `(chunk,
     # V)` int64 output buffer scales with `chunk`; XLA materializes `(2, 2^J,
-    # chunk)` intermediates across all tokens in the chunk (allow larger chunks
-    # on 16-24 GB GPU/TPU to avoid excessive Python chunk dispatches).
-    if _use_aes_fss() or jax.default_backend() != "cpu":
+    # chunk)` intermediates across all tokens in the chunk. On TPU, cap
+    # `2^J * chunk <= _fss_eval_lanes()` so live ChaCha state fits in 32 MiB
+    # VMEM; on GPU allow larger chunks to avoid excessive Python dispatches.
+    if _use_aes_fss():
+        budget = 1 << 23
+    elif jax.default_backend() == "tpu":
+        from prix.fss.primitives import _fss_eval_lanes
+
+        return max(1, _fss_eval_lanes() >> int(J))
+    elif jax.default_backend() != "cpu":
         budget = 1 << 23
     else:
         budget = 1 << 20

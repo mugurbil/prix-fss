@@ -20,6 +20,34 @@ from types import SimpleNamespace
 logging.getLogger("jax._src.xla_bridge").setLevel(logging.CRITICAL)
 
 
+def _vfio_tpu_chip_count():
+    """Return the count of local TPU v5p/v6e chips exposed via `/dev/vfio`."""
+    vfio = [
+        p for p in glob.glob("/dev/vfio/*") if os.path.basename(p).isdigit()
+    ]
+    if not vfio:
+        return 0
+    if os.path.isdir("/sys/kernel/iommu_groups"):
+        count = 0
+        for p in vfio:
+            grp = os.path.basename(p)
+            vendors = glob.glob(
+                f"/sys/kernel/iommu_groups/{grp}/devices/*/vendor"
+            )
+            for vpath in vendors:
+                try:
+                    with open(vpath) as f:
+                        if f.read().strip().lower() == "0x1ae0":
+                            count += 1
+                            break
+                except OSError:
+                    continue
+        return count
+    if glob.glob("/dev/nvidia[0-9]*") or os.path.exists("/dev/kfd"):
+        return 0
+    return len(vfio)
+
+
 def _default_xla_allocator(device=None):
     """Return a backend-safe default for `XLA_PYTHON_CLIENT_ALLOCATOR`.
 
@@ -50,7 +78,11 @@ def _default_xla_allocator(device=None):
     ) and not os.environ.get("PRIX_CUDA_DEVICES"):
         return "default"
     if (
-        (os.path.exists("/dev/kfd") or glob.glob("/dev/accel[0-9]*"))
+        (
+            os.path.exists("/dev/kfd")
+            or glob.glob("/dev/accel[0-9]*")
+            or _vfio_tpu_chip_count() > 0
+        )
         and not glob.glob("/dev/nvidia[0-9]*")
         and not os.environ.get("PRIX_CUDA_DEVICES")
     ):
@@ -62,9 +94,15 @@ def _default_xla_allocator(device=None):
 # 75% of VRAM before spawned MPC parties ever start, leaving parties OOM.
 os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
 os.environ.setdefault("XLA_PYTHON_CLIENT_ALLOCATOR", _default_xla_allocator())
+_AUTO_HIDDEN_CUDA = False
+_AUTO_HIDDEN_ROCM = False
 if os.environ.get("JAX_PLATFORMS") == "cpu":
-    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
-    os.environ.setdefault("ROCR_VISIBLE_DEVICES", "")
+    if "CUDA_VISIBLE_DEVICES" not in os.environ:
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        _AUTO_HIDDEN_CUDA = True
+    if "ROCR_VISIBLE_DEVICES" not in os.environ:
+        os.environ["ROCR_VISIBLE_DEVICES"] = ""
+        _AUTO_HIDDEN_ROCM = True
 
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402

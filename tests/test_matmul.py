@@ -116,13 +116,55 @@ def _run_checks():
             )
         for k in (1, 7, 128, 513):
             check((3, k), (k, 4), "int8")
+        # Exercise all 3 int8 schedules (RHS-stationary, LHS-stationary,
+        # Diagonal) plus 1D operands under both CPU/TPU and GPU N-padding.
         for sa, sb in [
+            ((3, 40), (40, 25)),  # RHS-stationary (M <= K, M <= N)
+            ((25, 40), (40, 3)),  # LHS-stationary (N < M, N <= K)
+            ((25, 11), (11, 21)),  # Diagonal (M > K, N > K)
             ((2, 3, 40), (40, 5)),
             ((2, 3, 40), (2, 40, 5)),
             ((40,), (40, 5)),
             ((3, 40), (40,)),
+            ((40,), (40,)),
         ]:
             check(sa, sb, "int8-shapes")
+        with mock.patch("jax.default_backend", return_value="gpu"):
+            for sa, sb in [
+                ((5, 19), (19,)),  # 1D RHS padded to N=4 on GPU
+                ((19,), (19, 7)),
+                ((19,), (19,)),
+                ((2, 5, 19), (19, 7)),
+                ((19, 7), (7, 13)),  # Diagonal on GPU with pad_k & pad_n
+            ]:
+                check(sa, sb, "int8-gpu-pad")
+
+        # GPU FP64 grouped path (large matrices above _GPU_FP64_STACK_MAX_ELEMS)
+        with (
+            mock.patch("jax.default_backend", return_value="gpu"),
+            mock.patch.object(ring, "_GPU_FP64_STACK_MAX_ELEMS", 1),
+        ):
+            for sa, sb in [
+                ((3, 19), (19, 11)),  # M <= N
+                ((17, 19), (19, 5)),  # M > N
+                ((2, 4, 19), (19, 7)),
+            ]:
+                a_np, b_np = rand(sa), rand(sb)
+                got_e = np.asarray(
+                    ring._int64_matmul_exact(
+                        jnp.asarray(a_np), jnp.asarray(b_np)
+                    )
+                )
+                if not np.array_equal(got_e, _ref_matmul(a_np, b_np)):
+                    failures.append(f"gpu-f64-grouped[{sa}@{sb}]: mismatch")
+                b0, b1, b2, b3 = ring._split_u16_f64(jnp.asarray(b_np))
+                got_p = np.asarray(
+                    ring._int64_matmul_presplit16(
+                        jnp.asarray(a_np), b0, b1, b2, b3
+                    )
+                )
+                if not np.array_equal(got_p, _ref_matmul(a_np, b_np)):
+                    failures.append(f"gpu-p16-grouped[{sa}@{sb}]: mismatch")
 
         # Digit decomposition round-trips, including all-(-128)-digits case.
         edge = np.array(
@@ -329,10 +371,86 @@ def _conv_checks(ring, rand):
             ]
         if not np.array_equal(np.asarray(got), _ref_conv2d(x, w, 2, 1, 1, 2)):
             failures.append("conv2d-grouped-split: mismatch")
-        if calls != [(5, 2, 1), (1, 2, 1)] * 2:
+        if calls != [(10, 4, 2), (2, 4, 2)]:
             failures.append(
-                f"conv2d-grouped-split: unexpected per-group calls {calls}"
+                f"conv2d-grouped-split: unexpected native grouped calls {calls}"
             )
+
+    # Non-NCHW layout (NHWC / HWIO) for int8 conv (ungrouped and grouped), plus
+    # GPU im2col + FP64-limb conv path.
+    with mock.patch.object(ring, "_MATMUL_IMPL", "int8"), jax.disable_jit():
+        x_nhwc = rand((2, 5, 5, 6))
+        for gr, cin_g in ((1, 6), (2, 3)):
+            w_hwio = rand((3, 2, cin_g, 8))
+            ref_nhwc = np.asarray(
+                jax.lax.conv_general_dilated(
+                    jnp.asarray(x_nhwc),
+                    jnp.asarray(w_hwio),
+                    (1, 2),
+                    ((1, 0), (0, 1)),
+                    feature_group_count=gr,
+                    dimension_numbers=("NHWC", "HWIO", "NHWC"),
+                )
+            )
+            got_nhwc = np.asarray(
+                ring._ring_conv_int8_jit(
+                    jnp.asarray(x_nhwc),
+                    jnp.asarray(w_hwio),
+                    (1, 2),
+                    ((1, 0), (0, 1)),
+                    None,
+                    None,
+                    gr,
+                    1,
+                    ("NHWC", "HWIO", "NHWC"),
+                )
+            )
+            if not np.array_equal(got_nhwc, ref_nhwc):
+                failures.append(f"conv2d-nhwc[groups={gr}]: mismatch")
+
+    with (
+        mock.patch("jax.default_backend", return_value="gpu"),
+        mock.patch.object(ring, "_MATMUL_IMPL", "f64"),
+        jax.disable_jit(),
+    ):
+        for xs, ws, st, pd, dl, gr in [
+            ((2, 3, 5, 5), (4, 3, 1, 1), 1, 0, 1, 1),
+            ((2, 6, 5, 6), (8, 3, 3, 2), 2, 1, 1, 2),
+            ((1, 3, 7, 7), (5, 3, 2, 2), 1, 1, 2, 1),
+        ]:
+            x, w = rand(xs), rand(ws)
+            got = ring._eval_ring_op(
+                "conv2d",
+                jnp.asarray(x),
+                jnp.asarray(w),
+                stride=st,
+                padding=pd,
+                dilation=dl,
+                groups=gr,
+            )
+            if not np.array_equal(
+                np.asarray(got), _ref_conv2d(x, w, st, pd, dl, gr)
+            ):
+                failures.append(f"conv2d-gpu-im2col[{xs}*{ws}]: mismatch")
+        x1, w1 = rand((2, 6, 9)), rand((8, 3, 3))
+        got1 = ring._eval_ring_op(
+            "conv1d",
+            jnp.asarray(x1),
+            jnp.asarray(w1),
+            stride=2,
+            padding=1,
+            groups=2,
+        )
+        ref1 = _ref_conv2d(
+            np.pad(x1, ((0, 0), (0, 0), (1, 1)))[:, :, None, :],
+            w1[:, :, None, :],
+            1,
+            0,
+            1,
+            2,
+        )[:, :, 0, ::2]
+        if not np.array_equal(np.asarray(got1), ref1):
+            failures.append("conv1d-gpu-im2col: mismatch")
 
     # Worst-case int32 accumulation for channel-concatenated conv at limit.
     with mock.patch.object(ring, "_MATMUL_IMPL", "int8"), jax.disable_jit():

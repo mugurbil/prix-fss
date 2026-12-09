@@ -282,6 +282,44 @@ def _trig_harmonics_f32(theta_f32, terms: int):
     return jnp.stack(s_list, axis=0), jnp.stack(c_list, axis=0)
 
 
+def _prg_raw_chunked(seed, offset, n: int):
+    """Counter-mode PRG words `[offset, offset + n)` chunked for TPU VMEM."""
+    off0 = _offset_jax(offset)
+    chunk = _przs_chunk_u64()
+    if n <= chunk:
+        return _prg_raw(seed, off0, (n,))
+    n_full = n // chunk
+    rem = n - n_full * chunk
+    if jax.default_backend() == "tpu":
+        offs = jnp.arange(n_full, dtype=jnp.uint64) * jnp.uint64(chunk)
+
+        def step(_carry, off):
+            return None, _prg_raw(seed, off0 + off, (chunk,))
+
+        _, ys = jax.lax.scan(step, None, offs)
+        out = ys.reshape((n_full * chunk,))
+        if rem:
+            off = jnp.uint64(n_full * chunk)
+            out = jnp.concatenate(
+                [out, _prg_raw(seed, off0 + off, (rem,))], axis=0
+            )
+        return out
+
+    def body(i, buf):
+        off = i.astype(jnp.uint64) * jnp.uint64(chunk)
+        return jax.lax.dynamic_update_slice(
+            buf, _prg_raw(seed, off0 + off, (chunk,)), (i * chunk,)
+        )
+
+    buf = jax.lax.fori_loop(0, n_full, body, jnp.zeros((n,), dtype=DATATYPE))
+    if rem:
+        off = jnp.uint64(n_full * chunk)
+        buf = jax.lax.dynamic_update_slice(
+            buf, _prg_raw(seed, off0 + off, (rem,)), (n_full * chunk,)
+        )
+    return buf
+
+
 def _przs_diff_chunked(s0, c0, s1, c1, start, n):
     """Words [start, start + n) of `prg(s0, c0) - prg(s1, c1)`."""
     c0 = _offset_jax(c0) + jnp.uint64(start)
@@ -407,7 +445,7 @@ def _sim_step_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         ).reshape(m_shape)
     val_fn = None
     if is_rank0:
-        rm = _prg_raw(s_loc, c_loc, (prefix_n,))
+        rm = _prg_raw_chunked(s_loc, c_loc, prefix_n)
         r = rm[:n]
         m = rm[n:].reshape(m_shape)
 
@@ -525,11 +563,11 @@ def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         u1_rho = u1_pre[n:].reshape(k_masks, rho_words, n)
     else:
         d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
-        u0_rho = _prg_raw(
-            s0, _offset_jax(c0) + jnp.uint64(n), (n * n_rho,)
+        u0_rho = _prg_raw_chunked(
+            s0, _offset_jax(c0) + jnp.uint64(n), n * n_rho
         ).reshape(k_masks, rho_words, n)
-        u1_rho = _prg_raw(
-            s1, _offset_jax(c1) + jnp.uint64(n), (n * n_rho,)
+        u1_rho = _prg_raw_chunked(
+            s1, _offset_jax(c1) + jnp.uint64(n), n * n_rho
         ).reshape(k_masks, rho_words, n)
 
     slot_masks = jnp.asarray(
@@ -542,7 +580,7 @@ def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
 
     parts_fn = None
     if is_rank0:
-        rm = _prg_raw(s_loc, c_loc, (prefix_n,))
+        rm = _prg_raw_chunked(s_loc, c_loc, prefix_n)
         r = rm[:n]
         rho_loc = rm[n:].reshape(k_masks, rho_words, n)
         rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay)
@@ -590,7 +628,7 @@ def _sim_one_hot_jit(c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0):
         )
     diff_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n_elem).reshape(t_shape)
     if is_rank0:
-        r = _prg_raw(s_loc, c_loc, t_shape)
+        r = _prg_raw_chunked(s_loc, c_loc, n_elem).reshape(t_shape)
         if (lut_size & (lut_size - 1)) == 0:
             r_clear = (
                 (r & jnp.int64(lut_size - 1)).reshape(-1).astype(jnp.int32)

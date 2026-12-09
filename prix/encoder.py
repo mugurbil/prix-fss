@@ -9,6 +9,7 @@
 
 import functools
 import os
+import threading
 
 import jax
 from jax import numpy as jnp
@@ -143,6 +144,53 @@ def adapt_sharding(device, shape):
     return dev
 
 
+_DEV_TREE_LOCK = threading.Lock()
+_DEV_TREE_CACHE = {}
+_DEV_TREE_MAX = 256
+
+
+def cached_device_tree(namespace, key, np_tree, device=None):
+    """Place a pytree of small public NumPy arrays onto `device` once.
+
+    Avoids per-call H2D transfers for repeated FSS/LUT table lookups on GPU
+    and TPU, replicating onto the mesh when `device` is a `NamedSharding`.
+    """
+    dev = replicated_device(device)
+    dev_key = dev
+    if dev_key is not None:
+        try:
+            hash(dev_key)
+        except TypeError:
+            dev = None
+            dev_key = None
+    backend = jax.default_backend()
+    full_key = (namespace, backend, dev_key, key)
+    with _DEV_TREE_LOCK:
+        cached = _DEV_TREE_CACHE.get(full_key)
+        if cached is not None and all(
+            not (isinstance(a, jax.Array) and a.is_deleted())
+            for a in jax.tree.leaves(cached)
+        ):
+            return cached
+
+    def _put(x):
+        if x is None:
+            return None
+        arr_np = np.asarray(x)
+        if dev is not None:
+            return jax.device_put(arr_np, dev)
+        if backend != "cpu":
+            return jax.device_put(arr_np)
+        return jnp.asarray(arr_np)
+
+    placed = jax.tree.map(_put, np_tree)
+    with _DEV_TREE_LOCK:
+        if len(_DEV_TREE_CACHE) >= _DEV_TREE_MAX:
+            _DEV_TREE_CACHE.clear()
+        _DEV_TREE_CACHE[full_key] = placed
+    return placed
+
+
 def to_jax(arr, device=None, dtype=DATATYPE):
     """Convert `arr` to a JAX array on `device` without redundant transfers."""
     if isinstance(arr, jnp.ndarray):
@@ -164,6 +212,8 @@ def to_jax(arr, device=None, dtype=DATATYPE):
         dev = adapt_sharding(device, arr_np.shape)
         if dev is not None and dev != _default_device():
             return jax.device_put(arr_np, dev)
+    if jax.default_backend() != "cpu":
+        return jax.device_put(arr_np)
     return jnp.asarray(arr_np, dtype=dtype)
 
 
@@ -211,9 +261,12 @@ def encode(x, precision=None, device=None):
             arr = x
         elif jnp.issubdtype(x.dtype, jnp.floating):
             # Scaling by a power of 2 is exact in float32 (exponent shift only),
-            # avoiding software-emulated float64 on TPU and 1:64 FP64 on L4.
-            if x.dtype == jnp.float32:
-                arr = jnp.round(x * jnp.float32(scale)).astype(DATATYPE)
+            # avoiding software-emulated float64 on TPU and 1:64 FP64 on L4
+            # for float16 / bfloat16 / float32 tensors.
+            if x.dtype in (jnp.float16, jnp.bfloat16, jnp.float32):
+                arr = jnp.round(
+                    x.astype(jnp.float32) * jnp.float32(scale)
+                ).astype(DATATYPE)
             else:
                 arr = jnp.round(x.astype(jnp.float64) * scale).astype(DATATYPE)
         elif jnp.issubdtype(x.dtype, jnp.integer) or x.dtype == jnp.bool_:

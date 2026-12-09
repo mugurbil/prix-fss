@@ -1781,6 +1781,15 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
         if is_symbolic_mode():
             y = _MetaShare((int(flat.size),), np.int64)
         else:
+            from prix.encoder import cached_device_tree
+
+            tbl_key = (*s_args, float(out_scale))
+            starts_d, W_d, a_last_d, W_lo_d, W_hi_d = cached_device_tree(
+                "spline_tables",
+                tbl_key,
+                (starts, W, a_last, W_lo, W_hi),
+                device=x.device,
+            )
             if _use_aes_fss() or _use_metal_fss():
                 prefix_spec, prefix_vals = None, None
             else:
@@ -1790,7 +1799,12 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
                 prefix_vals = (
                     None
                     if prefix_vals_np is None
-                    else jax.tree.map(jnp.asarray, prefix_vals_np)
+                    else cached_device_tree(
+                        "spline_prefix",
+                        tbl_key,
+                        prefix_vals_np,
+                        device=x.device,
+                    )
                 )
             y = spline_eval_jit(
                 x_hat,
@@ -1799,14 +1813,14 @@ def spline_gate(x, fn_name, params, out_bits=None, out_scale: float = 1.0):
                 cw_all,
                 v_cw_all,
                 g_cw,
-                jnp.asarray(starts),
-                jnp.asarray(W),
-                jnp.asarray(a_last),
+                starts_d,
+                W_d,
+                a_last_d,
                 party_id,
                 nbits,
                 shift,
-                jnp.asarray(W_lo),
-                jnp.asarray(W_hi),
+                W_lo_d,
+                W_hi_d,
                 poly_shift,
                 poly_nbits,
                 prefix_spec,
