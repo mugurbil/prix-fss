@@ -360,6 +360,26 @@ def _przs_diff_chunked(s0, c0, s1, c1, start, n):
     return buf
 
 
+def _prg_soa_tile(seed, base_off, n_rows: int, width: int, row0, rows: int):
+    """Draw SoA `(width, rows)` at `base_off + w * n_rows + row0`.
+
+    Bit-identical to `_prg_raw(seed, base_off, (width * n_rows,)).reshape(
+    width, n_rows)[:, row0 : row0 + rows]` regardless of chunk size, so
+    heterogeneous `[tpu/gpu, cpu]` PRZS parties always cancel identically.
+    """
+    if rows == n_rows:
+        return _prg_raw(seed, base_off, (width * n_rows,)).reshape(width, rows)
+    row0_u64 = jnp.asarray(row0, dtype=jnp.uint64)
+    if width == 1:
+        return _prg_raw(seed, base_off + row0_u64, (rows,)).reshape(1, rows)
+    offs = (
+        base_off
+        + jnp.arange(width, dtype=jnp.uint64) * jnp.uint64(n_rows)
+        + row0_u64
+    )
+    return jax.vmap(lambda off: _prg_raw(seed, off, (rows,)))(offs)
+
+
 def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
     """Words [start, start + n_rows * width) of PRZS as SoA `(width, n_rows)`.
 
@@ -381,9 +401,8 @@ def _przs_block_chunked(s0, c0, s1, c1, start, n_rows, width, n_xor, val_fn):
         return jnp.concatenate([lo, hi], axis=0)
 
     def rows_at(row0, rows):
-        off = jnp.asarray(row0, dtype=jnp.uint64) * jnp.uint64(width)
-        a0 = _prg_raw(s0, c0 + off, (rows * width,)).reshape(width, rows)
-        a1 = _prg_raw(s1, c1 + off, (rows * width,)).reshape(width, rows)
+        a0 = _prg_soa_tile(s0, c0, n_rows, width, row0, rows)
+        a1 = _prg_soa_tile(s1, c1, n_rows, width, row0, rows)
         d = combine(a0, a1, add=False)
         if val_fn is not None:
             d = combine(d, val_fn(row0, rows), add=True)
@@ -485,9 +504,8 @@ def _przs_sum_block_chunked(
     c1 = _offset_jax(c1) + jnp.uint64(start)
 
     def rows_at(row0, rows):
-        off = jnp.asarray(row0, dtype=jnp.uint64) * jnp.uint64(width)
-        a0 = _prg_raw(s0, c0 + off, (rows * width,)).reshape(width, rows)
-        a1 = _prg_raw(s1, c1 + off, (rows * width,)).reshape(width, rows)
+        a0 = _prg_soa_tile(s0, c0, n_rows, width, row0, rows)
+        a1 = _prg_soa_tile(s1, c1, n_rows, width, row0, rows)
         a0_cdf = jax.lax.bitcast_convert_type(
             a0[:cdf_words], jnp.uint64
         ).reshape(n_blocks, l_max, rows)

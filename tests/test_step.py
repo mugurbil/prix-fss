@@ -2081,17 +2081,17 @@ class TestNonFssOptimizations(unittest.TestCase):
                     np.testing.assert_allclose(res["ltz"], ref_ltz, atol=1e-3)
 
     def test_accel_lut_dot_bit_exact_and_hlo_gather_free(self):
+        from unittest import mock
+
         from prix import protocols
         from prix.communicator import bits
 
         rng = np.random.default_rng(2027)
         for size in (32, 64, 48):
-            oh = jnp.asarray(
-                rng.integers(
-                    -(1 << 62), 1 << 62, size=(128, size), dtype=np.int64
-                )
+            oh_np = rng.integers(
+                -(1 << 62), 1 << 62, size=(128, size), dtype=np.int64
             )
-            sh = jnp.asarray(rng.integers(0, size, size=(128,), dtype=np.int64))
+            sh_np = rng.integers(0, size, size=(128,), dtype=np.int64)
             # Test signed 32-bit, +/-2^31 boundary, and full 64-bit tables.
             t_full = rng.integers(
                 -(1 << 62), 1 << 62, size=(2, size), dtype=np.int64
@@ -2100,12 +2100,39 @@ class TestNonFssOptimizations(unittest.TestCase):
             t_full[0, 1] = -(1 << 31)
             t_full[1, 0] = -1
             t_full[1, 1] = 0
+            oh = jnp.asarray(oh_np)
+            sh = jnp.asarray(sh_np)
             tbls = jnp.asarray(t_full)
 
-            got = protocols._lut_dot_block_accel(oh, sh, tbls)
-            ref = protocols._lut_dot_block(oh, sh, tbls)
-            for g, r in zip(got, ref, strict=True):
-                np.testing.assert_array_equal(np.asarray(g), np.asarray(r))
+            # Ground-truth exact mod-2^64 dot in NumPy uint64.
+            idx_np = (np.arange(size)[None, :] + sh_np[:, None]) % size
+            oh_u = oh_np.view(np.uint64)
+            with np.errstate(over="ignore"):
+                ref_np = tuple(
+                    (oh_u * t_full[m, idx_np].view(np.uint64))
+                    .sum(axis=-1)
+                    .view(np.int64)
+                    for m in range(2)
+                )
+
+            got_tpu = protocols._lut_dot_block_accel(oh, sh, tbls)
+            for g, r in zip(got_tpu, ref_np, strict=True):
+                np.testing.assert_array_equal(np.asarray(g), r)
+            for be in ("cpu", "gpu", "tpu"):
+                with mock.patch("jax.default_backend", return_value=be):
+                    got_be = protocols._lut_dot_block(oh, sh, tbls)
+                for g, r in zip(got_be, ref_np, strict=True):
+                    np.testing.assert_array_equal(np.asarray(g), r)
+            # Verify TPU uses `_lut_dot_block_accel` while GPU uses vmap slice.
+            with (
+                mock.patch("jax.default_backend", return_value="gpu"),
+                mock.patch.object(
+                    protocols,
+                    "_lut_dot_block_accel",
+                    side_effect=AssertionError("GPU should not call TPU path"),
+                ),
+            ):
+                protocols._lut_dot_block(oh, sh, tbls)
 
         # Static-period bit unpackers emit zero dynamic gathers in XLA HLO.
         packed_row = jnp.zeros((128,), dtype=jnp.int64)
@@ -2200,6 +2227,92 @@ class TestNonFssOptimizations(unittest.TestCase):
             np.testing.assert_array_equal(
                 np.asarray(swire_got), np.asarray(swire_ref)
             )
+
+    def test_przs_step_hetero_tpu_cpu_chunking_parity(self):
+        """PRZS SoA tiles cancel across mismatched TPU/CPU chunk sizes."""
+        from unittest import mock
+
+        from prix.dealer import kernels as dk
+
+        s0 = jnp.asarray([0x1122334455667788, 0x99AABBCCDDEEFF00], jnp.uint64)
+        s1 = jnp.asarray([0x0123456789ABCDEF, 0xFEDCBA9876543210], jnp.uint64)
+        sloc = jnp.asarray([0xCAFEBABE12345678, 0xDEADBEEF87654321], jnp.uint64)
+        n = 195  # non-power-of-2 with tail across small TPU chunk
+
+        lay = step_kernels.resolve_layout("ltz", 48, 0, f2_monos=False)
+        for mode in ("cmp", "ltz_abs_lt"):
+            with (
+                mock.patch("jax.default_backend", return_value="tpu"),
+                mock.patch.object(dk, "_PRZS_CHUNK_U64_TPU", 256),
+            ):
+                r0, m0, b0 = dk._sim_step_jit.__wrapped__(
+                    0, 0, 0, sloc, s0, s1, n, lay, mode, True
+                )
+            with mock.patch("jax.default_backend", return_value="cpu"):
+                r1, m1, b1 = dk._sim_step_jit.__wrapped__(
+                    0, 0, 0, sloc, s1, s0, n, lay, mode, False
+                )
+            r_rec = np.asarray(r0) + np.asarray(r1)
+            m_rec = np.asarray(m0) ^ np.asarray(m1)
+            exp = np.asarray(
+                step_kernels.dealer_material(
+                    jnp.asarray(r_rec), jnp.asarray(m_rec), lay, mode
+                )
+            )
+            n_xor = step_kernels.block_xor_words(lay, mode)
+            rec = np.empty_like(exp)
+            rec[:n_xor] = np.asarray(b0)[:n_xor] ^ np.asarray(b1)[:n_xor]
+            rec[n_xor:] = np.asarray(b0)[n_xor:] + np.asarray(b1)[n_xor:]
+            np.testing.assert_array_equal(rec, exp)
+
+        slay = sum_kernels.resolve_sum_layout(48, 0, kind="ltz")
+        slot_masks = np.asarray(
+            [(1 << lk) - 1 for lk in slay.l_ks], dtype=np.uint64
+        )[None, :, None]
+        for mode in ("cmp", "ltz_abs_lt"):
+            with (
+                mock.patch("jax.default_backend", return_value="tpu"),
+                mock.patch.object(dk, "_PRZS_CHUNK_U64_TPU", 512),
+            ):
+                r0, rho0, b0 = dk._sim_step_sum_jit.__wrapped__(
+                    0, 0, 0, sloc, s0, s1, n, slay, mode, True
+                )
+            with mock.patch("jax.default_backend", return_value="cpu"):
+                r1, rho1, b1 = dk._sim_step_sum_jit.__wrapped__(
+                    0, 0, 0, sloc, s1, s0, n, slay, mode, False
+                )
+            r_rec = np.asarray(r0) + np.asarray(r1)
+            rho_rec = sum_kernels.pack_rho_jax(
+                jnp.asarray(
+                    (
+                        sum_kernels.unpack_rho_np(np.asarray(rho0), slay)
+                        + sum_kernels.unpack_rho_np(np.asarray(rho1), slay)
+                    )
+                    & slot_masks
+                ),
+                slay,
+            )
+            exp = np.asarray(
+                sum_kernels.dealer_material(
+                    jnp.asarray(r_rec), rho_rec, slay, mode
+                )
+            )
+            cdf_w = slay.cdf_words
+            b0_np, b1_np = np.asarray(b0), np.asarray(b1)
+            np.testing.assert_array_equal(
+                b0_np[cdf_w:] + b1_np[cdf_w:], exp[cdf_w:]
+            )
+            p_shape = (slay.n_blocks, slay.l_max, n)
+            cdf_rec = (
+                sum_kernels.add_planes_mod2l_np(
+                    b0_np[:cdf_w].view(np.uint64).reshape(p_shape),
+                    b1_np[:cdf_w].view(np.uint64).reshape(p_shape),
+                    slay.l_max,
+                )
+                .reshape(cdf_w, n)
+                .view(np.int64)
+            )
+            np.testing.assert_array_equal(cdf_rec, exp[:cdf_w])
 
 
 if __name__ == "__main__":

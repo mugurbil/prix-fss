@@ -1023,8 +1023,20 @@ def _lut_dot_block(oh_block, sh_block, tbls):
     """Evaluate stacked LUT tables `tbls` `(M, S)` against one row block."""
     size = int(tbls.shape[-1])
     m_tables = int(tbls.shape[0])
-    if jax.default_backend() != "cpu" and size < (1 << 30):
+    backend = jax.default_backend()
+    if backend == "tpu" and size < (1 << 30):
         return _lut_dot_block_accel(oh_block, sh_block, tbls)
+    if backend == "gpu" and size < (1 << 30):
+        # Gather-free contiguous slice from doubled table (single-pass on GPU).
+        t2 = jnp.concatenate([tbls, tbls], axis=-1)
+        sh32 = sh_block.astype(jnp.int32)
+        z0 = jnp.int32(0)
+
+        def row(oh_i, s_i):
+            sl = jax.lax.dynamic_slice(t2, (z0, s_i), (m_tables, size))
+            return tuple((oh_i * sl[m]).sum() for m in range(m_tables))
+
+        return jax.vmap(row)(oh_block, sh32)
 
     idx_dt = jnp.int32 if size < (1 << 30) else DATATYPE
     arange = jnp.arange(size, dtype=idx_dt)

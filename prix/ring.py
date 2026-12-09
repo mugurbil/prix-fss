@@ -824,7 +824,10 @@ def _int64_matmul_int8(a, b):
             return res[..., 0]
         return res
 
-    pad_k = (-k_dim) % 4
+    # Align K to 16 on GPU (Blackwell/cuBLASLt batched s8->s32 GEMMs silently
+    # miscompute when B > 1, N >= 32, and K % 16 != 0) and 4 on CPU/TPU.
+    k_align = 16 if jax.default_backend() == "gpu" else 4
+    pad_k = (-k_dim) % k_align
     if pad_k:
         a = jnp.pad(a, [(0, 0)] * (a.ndim - 1) + [(0, pad_k)])
         b_pad = [(0, 0)] * b.ndim
@@ -841,8 +844,12 @@ def _int64_matmul_int8(a, b):
             b = jnp.pad(b, [(0, 0)] * (b.ndim - 1) + [(0, pad_n)])
 
     da, db = _int8_digits(a), _int8_digits(b)
+    # On GPU, stationary schedules write 36x M*N int32 intermediates (vs 8x for
+    # Diagonal), so they only win HBM traffic once M or N is <= K / 4. On TPU,
+    # stacking cnt*M rows also fills the 128-row MXU, so M <= K stays optimal.
+    k_ratio = 4 if jax.default_backend() == "gpu" else 1
     res_u = None
-    if m_dim <= k_dim and m_dim <= n_dim:
+    if k_ratio * m_dim <= k_dim and m_dim <= n_dim:
         # RHS-stationary: each B_j is read once with zero RHS concatenation.
         for j in range(8):
             cnt = 8 - j
@@ -858,7 +865,7 @@ def _int64_matmul_int8(a, b):
                 ]
                 term = jnp.sum(c_u << shifts, axis=-3)
             res_u = term if res_u is None else res_u + term
-    elif n_dim <= k_dim:
+    elif k_ratio * n_dim <= k_dim and n_dim < m_dim:
         # LHS-stationary: each A_i is read once with zero LHS concatenation.
         for i in range(8):
             cnt = 8 - i
@@ -1006,10 +1013,13 @@ _GPU_IM2COL_MAX_ELEMS = 1 << 27  # 1 GiB int64 patch buffer cap
         "pads",
         "dilations",
         "groups",
+        "use_int8",
     ),
 )
-def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
-    """Exact mod-2^64 NCHW/NCH conv on GPU via im2col + FP64-limb matmul."""
+def _gpu_im2col_ring_conv_jit(
+    a, b, is_1d, strides, pads, dilations, groups, use_int8: bool = False
+):
+    """Exact mod-2^64 NCHW/NCH conv on GPU via im2col + ring matmul."""
     if is_1d:
         n_b, c_in, w_in = (int(s) for s in a.shape)
         c_out, cin_g, kw = (int(s) for s in b.shape)
@@ -1022,12 +1032,17 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
             if groups == 1:
                 lhs = patches.reshape(n_b * w_out, c_in)
                 rhs = b.reshape(c_out, cin_g).T
-                out = _int64_matmul_xla_impl(lhs, rhs, False)
+                out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
                 return out.reshape(n_b, w_out, c_out).transpose(0, 2, 1)
             cout_g = c_out // groups
             lhs = patches.reshape(n_b * w_out, groups, cin_g).transpose(1, 0, 2)
-            rhs = b.reshape(groups, cout_g, cin_g).transpose(0, 2, 1)
-            out = _int64_matmul_xla_impl(lhs, rhs, False)
+            if cout_g == 1:
+                out = jnp.sum(
+                    lhs * b.reshape(groups, 1, cin_g), axis=-1, keepdims=True
+                )
+            else:
+                rhs = b.reshape(groups, cout_g, cin_g).transpose(0, 2, 1)
+                out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
             return (
                 out.reshape(groups, n_b, w_out, cout_g)
                 .transpose(1, 0, 3, 2)
@@ -1047,7 +1062,7 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
         if groups == 1:
             lhs = cols.transpose(0, 2, 1, 3).reshape(n_b * w_out, k_g)
             rhs = b.reshape(c_out, k_g).T
-            out = _int64_matmul_xla_impl(lhs, rhs, False)
+            out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
             return out.reshape(n_b, w_out, c_out).transpose(0, 2, 1)
         cout_g = c_out // groups
         lhs = (
@@ -1055,8 +1070,13 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
             .transpose(1, 0, 3, 2, 4)
             .reshape(groups, n_b * w_out, k_g)
         )
-        rhs = b.reshape(groups, cout_g, k_g).transpose(0, 2, 1)
-        out = _int64_matmul_xla_impl(lhs, rhs, False)
+        if cout_g == 1:
+            out = jnp.sum(
+                lhs * b.reshape(groups, 1, k_g), axis=-1, keepdims=True
+            )
+        else:
+            rhs = b.reshape(groups, cout_g, k_g).transpose(0, 2, 1)
+            out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
         return (
             out.reshape(groups, n_b, w_out, cout_g)
             .transpose(1, 0, 3, 2)
@@ -1087,14 +1107,19 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
         if groups == 1:
             lhs = patches.reshape(n_b * h_out * w_out, c_in)
             rhs = b.reshape(c_out, cin_g).T
-            out = _int64_matmul_xla_impl(lhs, rhs, False)
+            out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
             return out.reshape(n_b, h_out, w_out, c_out).transpose(0, 3, 1, 2)
         cout_g = c_out // groups
         lhs = patches.reshape(n_b * h_out * w_out, groups, cin_g).transpose(
             1, 0, 2
         )
-        rhs = b.reshape(groups, cout_g, cin_g).transpose(0, 2, 1)
-        out = _int64_matmul_xla_impl(lhs, rhs, False)
+        if cout_g == 1:
+            out = jnp.sum(
+                lhs * b.reshape(groups, 1, cin_g), axis=-1, keepdims=True
+            )
+        else:
+            rhs = b.reshape(groups, cout_g, cin_g).transpose(0, 2, 1)
+            out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
         return (
             out.reshape(groups, n_b, h_out, w_out, cout_g)
             .transpose(1, 0, 4, 2, 3)
@@ -1120,7 +1145,7 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
     if groups == 1:
         lhs = cols.transpose(0, 2, 3, 1, 4, 5).reshape(n_b * h_out * w_out, k_g)
         rhs = b.reshape(c_out, k_g).T
-        out = _int64_matmul_xla_impl(lhs, rhs, False)
+        out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
         return out.reshape(n_b, h_out, w_out, c_out).transpose(0, 3, 1, 2)
     cout_g = c_out // groups
     lhs = (
@@ -1128,8 +1153,11 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
         .transpose(1, 0, 3, 4, 2, 5, 6)
         .reshape(groups, n_b * h_out * w_out, k_g)
     )
-    rhs = b.reshape(groups, cout_g, k_g).transpose(0, 2, 1)
-    out = _int64_matmul_xla_impl(lhs, rhs, False)
+    if cout_g == 1:
+        out = jnp.sum(lhs * b.reshape(groups, 1, k_g), axis=-1, keepdims=True)
+    else:
+        rhs = b.reshape(groups, cout_g, k_g).transpose(0, 2, 1)
+        out = _int64_matmul_xla_impl(lhs, rhs, use_int8)
     return (
         out.reshape(groups, n_b, h_out, w_out, cout_g)
         .transpose(1, 0, 4, 2, 3)
@@ -1137,8 +1165,8 @@ def _gpu_im2col_ring_conv_jit(a, b, is_1d, strides, pads, dilations, groups):
     )
 
 
-def _gpu_im2col_ring_conv(a, b, conv_kwargs):
-    """GPU im2col + FP64-limb matmul conv (avoids slow non-cuDNN int64 conv)."""
+def _gpu_im2col_ring_conv(a, b, conv_kwargs, use_int8: bool = False):
+    """GPU im2col + ring matmul conv (cuDNN rejects s64 and s8->s32 convs)."""
     dims = conv_kwargs.get("dimension_numbers")
     is_1d = dims == ("NCH", "OIH", "NCH")
     is_2d = dims == ("NCHW", "OIHW", "NCHW")
@@ -1200,17 +1228,16 @@ def _gpu_im2col_ring_conv(a, b, conv_kwargs):
     if patch_elems > _GPU_IM2COL_MAX_ELEMS:
         return None
     return _gpu_im2col_ring_conv_jit(
-        a, b, is_1d, strides, pads, dilations, groups
+        a, b, is_1d, strides, pads, dilations, groups, use_int8
     )
 
 
 def _ring_conv(a, b, **conv_kwargs):
     """Exact mod-2^64 `jax.lax.conv_general_dilated` on int64 shares.
 
-    Uses Metal im2col + ring matmul when Metal is active, JIT-compiled int8
-    digit convolutions when `_use_int8_matmul()` (TPU and throttled-FP64
-    Ampere+ GPUs), GPU im2col + FP64-limb matmul on other GPUs (avoiding slow
-    non-cuDNN int64 conv), and native int64 convolution on CPU.
+    Uses Metal im2col + ring matmul when Metal is active, GPU im2col + ring
+    matmul on GPU (cuDNN rejects both s64 and s8->s32 convolutions), JIT int8
+    digit convolutions on TPU, and native int64 convolution on CPU.
     """
     if (
         _matmul_impl() == "metal"
@@ -1219,11 +1246,12 @@ def _ring_conv(a, b, **conv_kwargs):
         metal_res = _metal_ring_conv(a, b, conv_kwargs)
         if metal_res is not None:
             return metal_res
-    if not _use_int8_matmul():
-        if jax.default_backend() == "gpu":
-            gpu_res = _gpu_im2col_ring_conv(a, b, conv_kwargs)
-            if gpu_res is not None:
-                return gpu_res
+    use_int8 = _use_int8_matmul()
+    if jax.default_backend() == "gpu":
+        gpu_res = _gpu_im2col_ring_conv(a, b, conv_kwargs, use_int8)
+        if gpu_res is not None:
+            return gpu_res
+    if not use_int8:
         return jax.lax.conv_general_dilated(a, b, **conv_kwargs)
     window_strides = tuple(conv_kwargs.get("window_strides", ()))
     raw_pad = conv_kwargs.get("padding", "VALID")

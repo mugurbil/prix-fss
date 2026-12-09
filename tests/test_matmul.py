@@ -135,6 +135,7 @@ def _run_checks():
                 ((19,), (19, 7)),
                 ((19,), (19,)),
                 ((2, 5, 19), (19, 7)),
+                ((8, 12), (12, 20)),  # GPU Diagonal (4*M > K) with pad_n
                 ((19, 7), (7, 13)),  # Diagonal on GPU with pad_k & pad_n
             ]:
                 check(sa, sb, "int8-gpu-pad")
@@ -233,6 +234,18 @@ def _run_checks():
                     f"int8-chunk-split: expected [16,16,16,16,6], got {ks}"
                 )
 
+    # Jitted 3D batched int8 matmul with K % 16 != 0 (pins GPU K-16 alignment
+    # against Blackwell/cuBLASLt batched s8->s32 miscomputes when N >= 32).
+    with mock.patch.object(ring, "_MATMUL_IMPL", "int8"):
+        check((16, 64, 9), (16, 9, 1), "int8-jit-batched-k9")
+        if jax.default_backend() == "gpu":
+            a_lg, b_lg = rand((16, 12544, 9)), rand((16, 9, 1))
+            got_lg = np.asarray(
+                ring._int64_matmul(jnp.asarray(a_lg), jnp.asarray(b_lg))
+            )
+            if not np.array_equal(got_lg, np.matmul(a_lg, b_lg)):
+                failures.append("int8-jit-batched-large-k9: mismatch")
+
     failures += _conv_checks(ring, rand)
     return failures
 
@@ -325,8 +338,13 @@ def _conv_checks(ring, rand):
             if not np.array_equal(np.asarray(got), ref[:, :, 0, ::2]):
                 failures.append(f"conv1d[{impl}]: mismatch")
 
-    # Channel chunking, and grouped convs split into one conv per group.
+    # Channel chunking, native grouped int8 conv, and non-NCHW layouts (the
+    # direct int8 conv_general_dilated path is for TPU/CPU; cuDNN rejects
+    # s8->s32 convs on GPU, so execute these on CPU when a GPU is default).
+    cpu_dev = jax.devices("cpu")[0]
     with (
+        jax.default_device(cpu_dev),
+        mock.patch("jax.default_backend", return_value="cpu"),
         mock.patch.object(ring, "_MATMUL_IMPL", "int8"),
         mock.patch.object(ring, "_MATMUL_MAX_K_INT8", 20),
         jax.disable_jit(),
@@ -377,8 +395,13 @@ def _conv_checks(ring, rand):
             )
 
     # Non-NCHW layout (NHWC / HWIO) for int8 conv (ungrouped and grouped), plus
-    # GPU im2col + FP64-limb conv path.
-    with mock.patch.object(ring, "_MATMUL_IMPL", "int8"), jax.disable_jit():
+    # GPU im2col conv path for both f64 and int8 matmul implementations.
+    with (
+        jax.default_device(cpu_dev),
+        mock.patch("jax.default_backend", return_value="cpu"),
+        mock.patch.object(ring, "_MATMUL_IMPL", "int8"),
+        jax.disable_jit(),
+    ):
         x_nhwc = rand((2, 5, 5, 6))
         for gr, cin_g in ((1, 6), (2, 3)):
             w_hwio = rand((3, 2, cin_g, 8))
@@ -408,49 +431,53 @@ def _conv_checks(ring, rand):
             if not np.array_equal(got_nhwc, ref_nhwc):
                 failures.append(f"conv2d-nhwc[groups={gr}]: mismatch")
 
-    with (
-        mock.patch("jax.default_backend", return_value="gpu"),
-        mock.patch.object(ring, "_MATMUL_IMPL", "f64"),
-        jax.disable_jit(),
-    ):
-        for xs, ws, st, pd, dl, gr in [
-            ((2, 3, 5, 5), (4, 3, 1, 1), 1, 0, 1, 1),
-            ((2, 6, 5, 6), (8, 3, 3, 2), 2, 1, 1, 2),
-            ((1, 3, 7, 7), (5, 3, 2, 2), 1, 1, 2, 1),
-        ]:
-            x, w = rand(xs), rand(ws)
-            got = ring._eval_ring_op(
-                "conv2d",
-                jnp.asarray(x),
-                jnp.asarray(w),
-                stride=st,
-                padding=pd,
-                dilation=dl,
-                groups=gr,
+    for impl in ("f64", "int8"):
+        with (
+            mock.patch("jax.default_backend", return_value="gpu"),
+            mock.patch.object(ring, "_MATMUL_IMPL", impl),
+            jax.disable_jit(),
+        ):
+            for xs, ws, st, pd, dl, gr in [
+                ((2, 3, 5, 5), (4, 3, 1, 1), 1, 0, 1, 1),
+                ((2, 6, 5, 6), (8, 3, 3, 2), 2, 1, 1, 2),
+                ((2, 8, 6, 6), (8, 1, 3, 3), 1, 1, 1, 8),
+                ((1, 3, 7, 7), (5, 3, 2, 2), 1, 1, 2, 1),
+            ]:
+                x, w = rand(xs), rand(ws)
+                got = ring._eval_ring_op(
+                    "conv2d",
+                    jnp.asarray(x),
+                    jnp.asarray(w),
+                    stride=st,
+                    padding=pd,
+                    dilation=dl,
+                    groups=gr,
+                )
+                if not np.array_equal(
+                    np.asarray(got), _ref_conv2d(x, w, st, pd, dl, gr)
+                ):
+                    failures.append(
+                        f"conv2d-gpu-im2col[{impl}][{xs}*{ws}]: mismatch"
+                    )
+            x1, w1 = rand((2, 6, 9)), rand((8, 3, 3))
+            got1 = ring._eval_ring_op(
+                "conv1d",
+                jnp.asarray(x1),
+                jnp.asarray(w1),
+                stride=2,
+                padding=1,
+                groups=2,
             )
-            if not np.array_equal(
-                np.asarray(got), _ref_conv2d(x, w, st, pd, dl, gr)
-            ):
-                failures.append(f"conv2d-gpu-im2col[{xs}*{ws}]: mismatch")
-        x1, w1 = rand((2, 6, 9)), rand((8, 3, 3))
-        got1 = ring._eval_ring_op(
-            "conv1d",
-            jnp.asarray(x1),
-            jnp.asarray(w1),
-            stride=2,
-            padding=1,
-            groups=2,
-        )
-        ref1 = _ref_conv2d(
-            np.pad(x1, ((0, 0), (0, 0), (1, 1)))[:, :, None, :],
-            w1[:, :, None, :],
-            1,
-            0,
-            1,
-            2,
-        )[:, :, 0, ::2]
-        if not np.array_equal(np.asarray(got1), ref1):
-            failures.append("conv1d-gpu-im2col: mismatch")
+            ref1 = _ref_conv2d(
+                np.pad(x1, ((0, 0), (0, 0), (1, 1)))[:, :, None, :],
+                w1[:, :, None, :],
+                1,
+                0,
+                1,
+                2,
+            )[:, :, 0, ::2]
+            if not np.array_equal(np.asarray(got1), ref1):
+                failures.append(f"conv1d-gpu-im2col[{impl}]: mismatch")
 
     # Worst-case int32 accumulation for channel-concatenated conv at limit.
     with mock.patch.object(ring, "_MATMUL_IMPL", "int8"), jax.disable_jit():

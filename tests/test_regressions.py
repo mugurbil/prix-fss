@@ -2957,6 +2957,56 @@ class TestCpuSimdAndBalancedRingMatmul(unittest.TestCase):
         np.testing.assert_array_equal(got_f, ref_f)
         np.testing.assert_array_equal(got_i, poly)
 
+        # 7) `grotto_eval` passes host NumPy `starts` into `grotto_select_jit`
+        #    so prefix-plan caching does not trigger a GPU/TPU D2H sync.
+        from prix.fss import grotto
+
+        seen_starts = []
+
+        def _fake_select(x_hat, s_init, cw_all, starts, *rest):
+            seen_starts.append(starts)
+            n_el = int(x_hat.shape[0])
+            p_dim = int(rest[3].shape[-1])
+            return (
+                jnp.zeros((n_el,), dtype=jnp.int64),
+                jnp.zeros((n_el, p_dim), dtype=jnp.int64),
+            )
+
+        fake_dealer = mock.MagicMock()
+        fake_dealer.generate_grotto_key.return_value = (
+            jnp.zeros((4,), dtype=jnp.int64),
+            jnp.zeros((2, 4), dtype=jnp.uint64),
+            jnp.zeros((8, 2, 4), dtype=jnp.uint64),
+            jnp.zeros((13, 4), dtype=jnp.int64),
+        )
+        fake_comm2 = mock.MagicMock()
+        fake_comm2.get_rank.return_value = 0
+        fake_comm2.all_reduce.side_effect = lambda arr, **kw: arr
+        with (
+            mock.patch("prix.dealer.get_dealer", return_value=fake_dealer),
+            mock.patch("prix.communicator.get", return_value=fake_comm2),
+            mock.patch.object(
+                grotto, "grotto_select_jit", side_effect=_fake_select
+            ),
+        ):
+            grotto.grotto_eval(
+                jnp.zeros((4,), dtype=jnp.int64),
+                (4,),
+                (8, 3),
+                np.array([0, 64, 128], dtype=np.uint64),
+                np.ones((3, 3, 3), dtype=np.int64),
+                np.zeros((3, 3, 3), dtype=np.int64),
+                np.zeros((3, 3, 3), dtype=np.int64),
+                np.ones((3, 3), dtype=np.int64),
+                8,
+                0,
+                0,
+                8,
+                None,
+            )
+        self.assertEqual(len(seen_starts), 1)
+        self.assertIsInstance(seen_starts[0], np.ndarray)
+
 
 if __name__ == "__main__":
     unittest.main()

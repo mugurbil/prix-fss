@@ -37,7 +37,8 @@ def _int8_x_int64_matmul_chunk(
     from prix.ring import _int8_digits
 
     k_chunk = int(x_2d.shape[-1])
-    pad_k = (-k_chunk) % 4
+    k_align = 16 if jax.default_backend() == "gpu" else 4
+    pad_k = (-k_chunk) % k_align
     if pad_k:
         x_2d = jnp.pad(x_2d, ((0, 0), (0, pad_k)))
         w_i8_t = jnp.pad(w_i8_t, ((0, pad_k), (0, 0)))

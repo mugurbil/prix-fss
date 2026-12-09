@@ -324,6 +324,8 @@ def grotto_select_jit(
     dev_ref = getattr(x_hat, "sharding", None)
     prefix_spec = None
     prefix_vals = None
+    starts_np = None
+    starts_bytes = None
     if (
         not _use_aes_fss()
         and not _use_metal_fss()
@@ -346,16 +348,18 @@ def grotto_select_jit(
                 ),
                 device=dev_ref,
             )
-    starts_jax = (
-        starts
-        if isinstance(starts, (jax.Array, jax.core.Tracer))
-        else cached_device_tree(
+    if isinstance(starts, (jax.Array, jax.core.Tracer)):
+        starts_jax = starts
+    else:
+        if starts_np is None:
+            starts_np = np.asarray(starts, dtype=np.uint64)
+            starts_bytes = starts_np.tobytes()
+        starts_jax = cached_device_tree(
             "grotto_starts",
-            np.asarray(starts, dtype=np.uint64).tobytes(),
-            np.asarray(starts, dtype=np.uint64),
+            starts_bytes,
+            starts_np,
             device=dev_ref,
         )
-    )
     return _grotto_select_impl_jit(
         x_hat,
         s_init,
@@ -441,25 +445,26 @@ def grotto_eval(
     W_lo_np = np.asarray(W_lo)
     W_hi_np = np.asarray(W_hi)
     a_last_np = np.asarray(a_last)
-    starts_d, W_d, W_lo_d, W_hi_d, a_last_d = cached_device_tree(
+    W_d, W_lo_d, W_hi_d, a_last_d = cached_device_tree(
         "grotto_tables",
         (
             tuple(spec),
-            starts_np.tobytes(),
             W_np.shape,
             W_np.tobytes(),
             W_lo_np.tobytes(),
             W_hi_np.tobytes(),
             a_last_np.tobytes(),
         ),
-        (starts_np, W_np, W_lo_np, W_hi_np, a_last_np),
+        (W_np, W_lo_np, W_hi_np, a_last_np),
         device=device,
     )
+    # Pass host `starts_np` so `grotto_select_jit` builds the prefix-plan cache
+    # key without a D2H sync (it device-caches `starts_jax` internally).
     v, w = grotto_select_jit(
         x_hat,
         s_init,
         cw_all,
-        starts_d,
+        starts_np,
         W_d,
         W_lo_d,
         W_hi_d,
