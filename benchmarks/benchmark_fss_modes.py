@@ -394,6 +394,8 @@ def summarize(st):
             }
         )
         st["max_err"] = float(np.max(st["max_err_all"]))
+    if st.get("p99_abs_err_all"):
+        st["p99_abs_err"] = float(np.median(st["p99_abs_err_all"]))
     if st.get("nmae_all"):
         nmae = _summary(st["nmae_all"], "nmae")
         st.update(
@@ -482,6 +484,7 @@ def _timed(fn, repeats, c, ref=None):
             "key_bytes_1p_l128_samples",
             "mae_all",
             "nmae_all",
+            "p99_abs_err_all",
             "max_err_all",
         )
     }
@@ -528,6 +531,7 @@ def _timed(fn, repeats, c, ref=None):
             e = _err(out.reconstruct(), ref)
             st["mae_all"].append(e["mae"])
             st["nmae_all"].append(e["nmae"])
+            st["p99_abs_err_all"].append(e["p99_abs_err"])
             st["max_err_all"].append(e["max_err"])
         if idx + 1 < n_rep:
             out = None
@@ -543,6 +547,7 @@ def _err(got, ref):
     return {
         "mae": mae,
         "nmae": mae / ref_mean if ref_mean > 0.0 else mae,
+        "p99_abs_err": float(np.percentile(diff, 99)),
         "max_err": float(np.max(diff)),
     }
 

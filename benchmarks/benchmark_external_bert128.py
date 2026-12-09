@@ -1,0 +1,619 @@
+#!/usr/bin/env python3
+"""Official PyTorch MPC artifacts on 12-layer BERT-base (L=128), CPU & GPU.
+
+Runs unmodified external PyTorch/CrypTen repositories with their own shipped
+configurations (NO PriX config overrides) on the exact same real BERT-base
+checkpoint weights and input tensor from ``benchmarks/model_registry.py``
+(``bert_base_full``: ``textattack/bert-base-uncased-SST-2``, 12 layers, L=128)
+that ``benchmark_fss_modes.py`` and ``baselines/sigma/run_sigma_cpu.py`` use:
+
+  curl      jimouris/curl     configs/default.yaml         (wavelet LUTs)
+  shaft     andeskyl/SHAFT    configs/default.yaml         (Fourier + ODE)
+  crypten   jimouris/curl     configs/approximations.yaml  (CrypTen approx.)
+
+Each system runs in its own two-party spawn pair over localhost TCP (PyTorch
+``gloo``) so an outer ``tc netem`` qdisc on ``lo`` shapes every online round
+identically across PriX, SIGMA, FuseFSS, Curl, SHAFT, and CrypTen.
+
+Usage:
+  python benchmarks/benchmark_external_bert128.py --device cpu --repeats 3
+  python benchmarks/benchmark_external_bert128.py --device cuda --repeats 3
+  python benchmarks/benchmark_external_bert128.py --smoke --out /tmp/ext.json
+"""
+
+import argparse
+import datetime
+import json
+import multiprocessing as mp
+import os
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+import numpy as np
+
+BENCH_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(BENCH_DIR)
+BASELINES_DIR = os.path.join(REPO_ROOT, "baselines")
+TP_DIR = os.path.join(BASELINES_DIR, "third_party")
+
+for _p in (BENCH_DIR, os.path.join(BASELINES_DIR, "common")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import artifact  # noqa: E402
+import model_registry as _reg  # noqa: E402
+import provenance  # noqa: E402
+
+SYSTEMS = {
+    "curl": {
+        "title": "Official Curl (PyTorch, jimouris/curl default.yaml)",
+        "backend": "curl",
+        "config": "default.yaml",
+        "truncation": "prob",
+        "threat_model": (
+            "2PC semi-honest + inline TFP (cutoff-revealing TruncPr)"
+        ),
+    },
+    "shaft": {
+        "title": "Official SHAFT (PyTorch, andeskyl/SHAFT default.yaml)",
+        "backend": "shaft",
+        "config": "default.yaml",
+        "truncation": "local",
+        "threat_model": (
+            "2PC semi-honest + inline TFP (0-round local truncation)"
+        ),
+    },
+    "crypten": {
+        "title": "Official CrypTen (PyTorch, approximations.yaml)",
+        "backend": "curl",
+        "config": "approximations.yaml",
+        "truncation": "local",
+        "threat_model": (
+            "2PC semi-honest + inline TFP (0-round local truncation)"
+        ),
+    },
+}
+
+
+def _detect_gpu_count():
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "-L"], stderr=subprocess.DEVNULL, text=True
+        )
+        return sum(1 for line in out.splitlines() if line.strip())
+    except Exception:
+        return 0
+
+
+def _summary(xs, prefix):
+    arr = np.asarray(xs, dtype=np.float64)
+    if arr.size == 0:
+        return {}
+    p10, p25, p50, p75, p90 = np.percentile(arr, [10, 25, 50, 75, 90])
+    return {
+        prefix: float(p50),
+        f"{prefix}_p25": float(p25),
+        f"{prefix}_p75": float(p75),
+        f"{prefix}_iqr": float(p75 - p25),
+        f"{prefix}_p10": float(p10),
+        f"{prefix}_p90": float(p90),
+        f"{prefix}_min": float(arr.min()),
+        f"{prefix}_max": float(arr.max()),
+    }
+
+
+def _apply_runtime_shims(backend):
+    """Minimal Python 3.12+ / NumPy 2.x / PyTorch 2.x compatibility shims."""
+    import types
+
+    import torch
+
+    if not hasattr(np, "bool"):
+        np.bool = getattr(np, "bool_", bool)
+
+    if "torch.onnx._internal.registration" not in sys.modules:
+        m = types.ModuleType("torch.onnx._internal.registration")
+        m.registry = None
+        sys.modules["torch.onnx._internal.registration"] = m
+    if "torch.onnx.symbolic_registry" not in sys.modules:
+        sys.modules["torch.onnx.symbolic_registry"] = types.ModuleType(
+            "torch.onnx.symbolic_registry"
+        )
+
+    try:
+        import jax._src.xla_bridge as xb
+        import jax.lib
+
+        jax.lib.xla_bridge = xb
+        sys.modules["jax.lib.xla_bridge"] = xb
+    except Exception:
+        pass
+
+    if backend == "shaft":
+        import crypten
+
+        orig_reg = crypten.nn.Module.register_parameter
+
+        def safe_reg(self, name, param, *args, **kwargs):
+            if isinstance(param, torch.Tensor) and not param.is_leaf:
+                param = param.detach()
+            return orig_reg(self, name, param, *args, **kwargs)
+
+        crypten.nn.Module.register_parameter = safe_reg
+        if not hasattr(crypten.mpc.mpc.MPCTensor, "dtype"):
+            crypten.mpc.mpc.MPCTensor.dtype = property(
+                lambda self: self._tensor.dtype
+            )
+
+
+def _deep_merge(base, over):
+    out = dict(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _deep_merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def _prepare_artifact_config(root_dir, cfg_name, tmp_dir):
+    """Load artifact's own default.yaml <- cfg_name with provider=TFP."""
+    import yaml
+
+    cfg_dir = os.path.join(root_dir, "configs")
+    with open(os.path.join(cfg_dir, "default.yaml")) as f:
+        conf = yaml.safe_load(f) or {}
+    if cfg_name != "default.yaml":
+        with open(os.path.join(cfg_dir, cfg_name)) as f:
+            conf = _deep_merge(conf, yaml.safe_load(f) or {})
+    # 2-party spawn uses inline TFP (upstream's default cost model; TTP
+    # requires a 3rd dealer rank and breaks upstream communication counters).
+    conf.setdefault("mpc", {})["provider"] = "TFP"
+    out_path = os.path.join(tmp_dir, f"merged_{cfg_name}")
+    with open(out_path, "w") as f:
+        yaml.safe_dump(conf, f)
+    return out_path
+
+
+def _worker_process(
+    rank,
+    world_size,
+    env,
+    spec,
+    root_dir,
+    extra_path,
+    cfg_path,
+    out_path,
+):
+    os.environ.update(env)
+    os.environ["RANK"] = str(rank)
+    if spec.get("cuda_devices"):
+        devs = spec["cuda_devices"]
+        os.environ["CUDA_VISIBLE_DEVICES"] = str(devs[rank % len(devs)])
+
+    if extra_path and os.path.isdir(extra_path) and extra_path not in sys.path:
+        sys.path.insert(0, extra_path)
+    if root_dir and os.path.isdir(root_dir) and root_dir not in sys.path:
+        sys.path.insert(0, root_dir)
+
+    backend = spec["backend"]
+    _apply_runtime_shims(backend)
+
+    import torch
+
+    if spec.get("threads"):
+        torch.set_num_threads(int(spec["threads"]))
+
+    device = spec["device"]
+    is_cuda = str(device).startswith(("cuda", "rocm"))
+    torch_dev = (
+        ("cuda" + str(device)[4:]) if str(device).startswith("rocm") else device
+    )
+
+    if backend == "shaft":
+        import crypten as fw
+        import crypten.communicator as comm
+        from crypten.config import cfg
+
+        cfg.load_config(cfg_path)
+        fw.init()
+        if is_cuda and hasattr(fw, "generators"):
+            for gen_map in fw.generators.values():
+                gen = gen_map.get(torch.device(torch_dev)) or gen_map.get(
+                    torch.device("cuda", 0)
+                )
+                if gen is not None:
+                    gen_map[torch.device("cuda")] = gen
+                    gen_map[torch.device("cuda", 0)] = gen
+        sys.modules["curl"] = fw
+        sys.modules["curl.nn"] = fw.nn
+    else:
+        import curl as fw
+        import curl.communicator as comm
+        from curl.config import cfg
+
+        cfg.load_config(cfg_path)
+        if not comm.is_initialized():
+            fw.init(
+                config_file=None,
+                party_name=str(rank),
+                device=torch.device(torch_dev),
+            )
+        if is_cuda:
+            for gen_map in fw.generators.values():
+                gen = gen_map.get(torch.device(torch_dev))
+                if gen is not None:
+                    gen_map[torch.device("cuda")] = gen
+                    gen_map[torch.device("cuda", 0)] = gen
+
+    from examples.llms.models.bert import BertModel
+
+    ckpt = _reg.load_benchmark_checkpoint(spec["model_name"])
+    meta = ckpt["meta"]
+    seq_len = int(meta["seq_len"])
+    n_layers = int(meta["layer_end"]) - int(meta["layer_start"])
+    x_np = np.asarray(ckpt["x"], dtype=np.float32)
+    y_ref = np.asarray(ckpt["y_ref"], dtype=np.float64)
+
+    raw_m = BertModel(
+        vocab_size=30522,
+        emb_size=768,
+        seq_len=seq_len,
+        n_heads=12,
+        n_layers=n_layers,
+        full=False,
+    )
+    _reg.apply_checkpoint_weights_pytorch(raw_m, ckpt)
+    raw_m.eval()
+
+    # Encrypt model and input once, then run warmup + timed repeats.
+    model = raw_m.encrypt(src=0).to(torch_dev)
+    model.eval()
+    x_enc = fw.cryptensor(
+        torch.from_numpy(x_np).to(torch_dev), device=torch_dev
+    )
+
+    c = comm.get()
+    type(c).set_verbosity(True)
+
+    def _sync():
+        if is_cuda:
+            torch.cuda.synchronize()
+
+    with fw.no_grad():
+        for _ in range(int(spec["warmup"])):
+            c.barrier()
+            _ = model(x_enc)
+            _sync()
+
+        time_samples = []
+        comm_ms_samples = []
+        rounds_samples = []
+        bytes_samples = []
+        mae_all = []
+        nmae_all = []
+        p99_all = []
+        max_err_all = []
+
+        ref_flat = y_ref.ravel()
+        ref_mean = float(np.mean(np.abs(ref_flat)))
+
+        for _ in range(int(spec["repeats"])):
+            c.barrier()
+            c.reset_communication_stats()
+            t0 = time.perf_counter()
+            y_enc = model(x_enc)
+            _sync()
+            dt = time.perf_counter() - t0
+            comm_ms = float(getattr(c, "comm_time", 0.0)) * 1000.0
+            n_rounds = int(getattr(c, "comm_rounds", 0))
+            n_bytes = float(getattr(c, "comm_bytes", 0.0))
+
+            y_plain = y_enc.get_plain_text().detach().cpu().numpy()
+            if rank == 0:
+                diff = np.abs(y_plain.astype(np.float64).ravel() - ref_flat)
+                finite = bool(np.all(np.isfinite(diff)))
+                mae = float(diff.mean()) if finite else float("nan")
+                nmae = (
+                    (mae / ref_mean if ref_mean > 0.0 else mae)
+                    if finite
+                    else float("nan")
+                )
+                p99 = float(np.percentile(diff, 99)) if finite else float("nan")
+                merr = float(diff.max()) if finite else float("nan")
+                time_samples.append(float(dt))
+                comm_ms_samples.append(comm_ms)
+                rounds_samples.append(n_rounds)
+                bytes_samples.append(n_bytes)
+                mae_all.append(mae)
+                nmae_all.append(nmae)
+                p99_all.append(p99)
+                max_err_all.append(merr)
+
+    if rank == 0:
+        # CrypTen's communicator logs total sent+recv bytes for rank 0 on
+        # symmetric 2PC openings; check whether bytes == 1P or bidir.
+        # In CrypTen/Curl (see benchmark_prix_vs_crypten.py), `stats["bytes"]`
+        # is logged per rank across send+recv calls and treated directly as
+        # the party's logged communication volume.
+        online_bytes_1p = float(np.median(bytes_samples))
+        row = {
+            "model_name": spec["model_name"],
+            "seq_len": seq_len,
+            "d_model": 768,
+            "n_layers": n_layers,
+            "measured": True,
+            "measured_layers": n_layers,
+            "checkpoint": meta["repo"],
+            "checkpoint_layers": [
+                int(meta["layer_start"]),
+                int(meta["layer_end"]),
+            ],
+            "n_samples": len(time_samples),
+            "time_samples": time_samples,
+            "comm_ms": float(np.median(comm_ms_samples)),
+            "rounds": int(np.median(rounds_samples)),
+            "total_rounds": int(np.median(rounds_samples)),
+            "block_rounds": float(np.median(rounds_samples)) / n_layers,
+            "online_bytes_1p": online_bytes_1p,
+            "total_online_gb_1p": online_bytes_1p / 1e9,
+            "key_bytes_1p": None,
+            "total_key_gb_1p": None,
+            "mae_all": mae_all,
+            "nmae_all": nmae_all,
+            "p99_abs_err_all": p99_all,
+            "max_err_all": max_err_all,
+            "p99_abs_err": float(np.nanmedian(p99_all)),
+            "max_err": float(np.nanmax(max_err_all)),
+        }
+        row.update(_summary(time_samples, "time_s"))
+        row["total_time_s"] = row["time_s"]
+        row["block_time_s"] = row["time_s"] / n_layers
+        row.update(_summary(mae_all, "mae"))
+        row.update(_summary(nmae_all, "nmae"))
+        with open(out_path, "w") as f:
+            json.dump(row, f, indent=2)
+
+
+def run_system(sys_name, args, cuda_devices):
+    """Spawn 2-party PyTorch workers for one external system and load JSON."""
+    info = SYSTEMS[sys_name]
+    backend = info["backend"]
+    if backend == "shaft":
+        root_dir = args.shaft_root
+        extra_path = args.curl_root
+    else:
+        root_dir = args.curl_root
+        extra_path = None
+
+    if not os.path.isdir(root_dir):
+        raise RuntimeError(
+            f"{sys_name} requires repository at {root_dir}; run "
+            f"baselines/common/env.sh clone_pytorch_baselines first"
+        )
+    if extra_path and not os.path.isdir(extra_path):
+        raise RuntimeError(
+            f"{sys_name} requires Curl BERT model wrapper at {extra_path}"
+        )
+
+    raw_cfg = os.path.join(root_dir, "configs", info["config"])
+    if not os.path.isfile(raw_cfg):
+        raise RuntimeError(f"config not found: {raw_cfg}")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        cfg_path = _prepare_artifact_config(root_dir, info["config"], tmp)
+        out_path = os.path.join(tmp, f"{sys_name}.json")
+        env = os.environ.copy()
+        env["WORLD_SIZE"] = "2"
+        env["RENDEZVOUS"] = f"file://{tmp}/rendezvous-{uuid.uuid4().hex}"
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        env.setdefault("GLOO_SOCKET_IFNAME", "lo")
+        env.setdefault("TP_SOCKET_IFNAME", "lo")
+
+        spec = {
+            "backend": backend,
+            "device": args.device,
+            "model_name": args.model,
+            "warmup": args.warmup,
+            "repeats": args.repeats,
+            "threads": args.threads,
+            "cuda_devices": cuda_devices,
+        }
+
+        ctx = mp.get_context("spawn")
+        procs = []
+        for rank in range(2):
+            p = ctx.Process(
+                target=_worker_process,
+                args=(
+                    rank,
+                    2,
+                    env,
+                    spec,
+                    root_dir,
+                    extra_path,
+                    cfg_path,
+                    out_path,
+                ),
+            )
+            p.start()
+            procs.append(p)
+        for p in procs:
+            p.join()
+            if p.exitcode != 0:
+                raise RuntimeError(
+                    f"{sys_name} worker pid={p.pid} failed with {p.exitcode}"
+                )
+        with open(out_path) as f:
+            row = json.load(f)
+
+    meta = artifact.artifact_meta(
+        info["title"],
+        root_dir,
+        threat_model=info["threat_model"],
+        ring="Z_2^64",
+        frac_bits=16,
+        provider="TFP (inline, upstream default)",
+        notes=(
+            f"Unmodified {root_dir} with shipped configs/{info['config']}; "
+            f"12L BERT-base weights from model_registry ({args.model})."
+        ),
+    )
+    meta.update(
+        device=args.device,
+        config_file=f"configs/{info['config']}",
+        truncation=info["truncation"],
+        warmup=args.warmup,
+        repeats=args.repeats,
+        cuda_devices=cuda_devices,
+    )
+    return {
+        "title": info["title"],
+        "system": sys_name,
+        "meta": meta,
+        "models": {args.model: row},
+    }
+
+
+def parse_args(argv=None):
+    """Parse CLI arguments."""
+    ap = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ap.add_argument(
+        "--systems",
+        default="curl,shaft,crypten",
+        help=f"comma-separated subset of {list(SYSTEMS)}",
+    )
+    ap.add_argument(
+        "--model",
+        default="bert_base_full",
+        help="model_registry checkpoint key (default: bert_base_full)",
+    )
+    ap.add_argument(
+        "--device",
+        default="cpu",
+        help="PyTorch device: cpu or cuda (default: cpu)",
+    )
+    ap.add_argument(
+        "--gpus",
+        default="",
+        help="comma-separated GPU IDs for P0,P1 (auto-detects 0,1 or 0,0)",
+    )
+    ap.add_argument("--single-gpu", action="store_true")
+    ap.add_argument("--warmup", type=int, default=1)
+    ap.add_argument("--repeats", type=int, default=3)
+    ap.add_argument(
+        "--threads",
+        type=int,
+        default=0,
+        help="torch.set_num_threads per party (0 = leave default)",
+    )
+    ap.add_argument("--max-load", type=float, default=2.0)
+    ap.add_argument("--ignore-load", action="store_true")
+    ap.add_argument(
+        "--curl-root",
+        default=os.path.join(TP_DIR, "curl"),
+        help="path to unmodified jimouris/curl checkout",
+    )
+    ap.add_argument(
+        "--shaft-root",
+        default=os.path.join(TP_DIR, "shaft"),
+        help="path to unmodified andeskyl/SHAFT checkout",
+    )
+    ap.add_argument(
+        "--smoke",
+        action="store_true",
+        help="quick sanity run (bert_base_16, warmup=0, repeats=1)",
+    )
+    ap.add_argument("--out", required=True, help="output JSON path")
+    return ap.parse_args(argv)
+
+
+def main(argv=None):
+    """Run requested official PyTorch baselines and write JSON."""
+    args = parse_args(argv)
+    if args.smoke:
+        args.model = "bert_base_16"
+        args.warmup = 0
+        args.repeats = 1
+        args.ignore_load = True
+
+    if not args.ignore_load and args.max_load > 0:
+        artifact.check_load(args.max_load)
+
+    req = [s.strip() for s in args.systems.split(",") if s.strip()]
+    for s in req:
+        if s not in SYSTEMS:
+            raise SystemExit(
+                f"unknown system {s!r}; expected subset of {list(SYSTEMS)}"
+            )
+
+    cuda_devices = None
+    if str(args.device).startswith("cuda"):
+        if args.single_gpu:
+            cuda_devices = ["0", "0"]
+        elif args.gpus:
+            cuda_devices = [
+                g.strip() for g in args.gpus.split(",") if g.strip()
+            ]
+        else:
+            ngpu = _detect_gpu_count()
+            cuda_devices = ["0", "1"] if ngpu >= 2 else ["0", "0"]
+
+    _reg.ensure_benchmark_checkpoints([args.model])
+
+    variants = {}
+    for sys_name in req:
+        print(
+            f"[external-bert128] running {sys_name} ({args.model}, "
+            f"device={args.device}, repeats={args.repeats})...",
+            flush=True,
+        )
+        res = run_system(sys_name, args, cuda_devices)
+        variants[f"{sys_name}_official_{args.device}"] = res
+        m = res["models"][args.model]
+        print(
+            f"[external-bert128] {sys_name:8s}: {m['rounds']:5d} rds | "
+            f"online {m['total_online_gb_1p']:6.3f} GB | "
+            f"{m['time_s']:7.2f} s | "
+            f"MAE {m['mae']:.2e} | MaxErr {m['max_err']:.2e}",
+            flush=True,
+        )
+
+    out_doc = {
+        "_meta": {
+            "script": "benchmarks/benchmark_external_bert128.py",
+            "timestamp_utc": datetime.datetime.now(
+                datetime.timezone.utc
+            ).isoformat(),
+            "platform": platform.platform(),
+            "python": platform.python_version(),
+            "device": args.device,
+            "cpu": provenance.cpu_model(),
+            "gpu": (
+                provenance.gpu_model(args.device)
+                if str(args.device).startswith(("cuda", "rocm"))
+                else None
+            ),
+            "model": args.model,
+            "cuda_devices": cuda_devices,
+            "prix_git": provenance.git_info(),
+        },
+        "variants": variants,
+    }
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    tmp = f"{args.out}.tmp{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(out_doc, f, indent=2)
+    os.replace(tmp, args.out)
+    print(f"[external-bert128] wrote {args.out}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

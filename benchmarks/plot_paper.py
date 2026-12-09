@@ -1538,6 +1538,507 @@ def plot_fig_tradeoff_prob():
     )
 
 
+_EXT128_STYLES = [
+    # (key, label, color, marker, is_ours, is_standard_trunc)
+    ("spline", "SplineX", "#2a78d6", "o", True, True),
+    ("spline_prob", "SplineX (prob)", "#2a78d6", "o", True, False),
+    ("step", "PriX Step", "#b8860b", "d", True, True),
+    ("step_prob", "PriX Step (prob)", "#b8860b", "d", True, False),
+    ("sigma_official", "SIGMA (off.)", "#1baf7a", "^", False, True),
+    ("fusefss_official", "FuseFSS (off.)", "#eb6834", "s", False, False),
+    ("curl_official", "Curl (off.)*", "#e87ba4", "D", False, False),
+    ("shaft_official", "SHAFT (off.)*", "#008300", "P", False, False),
+    ("crypten_official", "CrypTen (off.)*", "#e34948", "*", False, False),
+]
+
+
+def _load_ext128_glob(results_dir, prefix, prof, dev_tag):
+    """Load newest matching ext128_<prefix>_<prof>_<dev_tag>_*.json."""
+    pat = os.path.join(results_dir, f"ext128_{prefix}_{prof}_{dev_tag}_*.json")
+    matches = sorted(glob.glob(pat))
+    if not matches:
+        exact = os.path.join(
+            results_dir, f"ext128_{prefix}_{prof}_{dev_tag}.json"
+        )
+        if os.path.isfile(exact):
+            matches = [exact]
+    if not matches:
+        return None
+    with open(matches[-1]) as f:
+        return json.load(f)
+
+
+def _extract_ext128_model(entry):
+    """Normalize a 12L BERT-base model dict from PriX/SIGMA/FuseFSS/PyTorch."""
+    if not isinstance(entry, dict):
+        return None
+    mods = entry.get("models") or {}
+    m = (
+        mods.get("bert_base_full")
+        or mods.get("bert_base")
+        or mods.get("bert_base_16")
+    )
+    if not isinstance(m, dict):
+        return None
+    sfx = "" if m.get("measured", True) else "_extrapolated"
+    rounds = m.get("total_rounds" + sfx, m.get("rounds"))
+    online_gb = m.get("total_online_gb_1p" + sfx)
+    if online_gb is None and m.get("online_bytes_1p") is not None:
+        online_gb = float(m["online_bytes_1p"]) / 1e9
+    key_gb = m.get("total_key_gb_1p" + sfx)
+    if key_gb is None:
+        kb = m.get("key_bytes_1p_l128", m.get("key_bytes_1p"))
+        key_gb = float(kb) / 1e9 if kb is not None else None
+    time_s = m.get("total_time_s" + sfx, m.get("time_s"))
+    time_off_s = m.get("total_time_offline_s" + sfx, m.get("time_offline_s"))
+    return {
+        "rounds": float(rounds) if rounds is not None else None,
+        "online_gb_1p": float(online_gb) if online_gb is not None else None,
+        "key_gb_1p": float(key_gb) if key_gb is not None else None,
+        "time_s": float(time_s) if time_s is not None else None,
+        "time_offline_s": (
+            float(time_off_s) if time_off_s is not None else None
+        ),
+        "mae": m.get("mae"),
+        "nmae": m.get("nmae"),
+        "p99_abs_err": m.get("p99_abs_err"),
+        "max_err": m.get("max_err"),
+    }
+
+
+def _load_ext128_backend(results_dir, dev_tag):
+    """Collect measured local/lan/wan records per system for one backend."""
+    by_prof = {}
+    for prof in ("local", "lan", "wan"):
+        rec = {}
+        prix_d = _load_ext128_glob(results_dir, "prix", prof, dev_tag)
+        if prix_d:
+            for k in ("spline", "spline_prob", "step", "step_prob"):
+                m = _extract_ext128_model(prix_d.get(k))
+                if m:
+                    rec[k] = m
+        if dev_tag == "cpu":
+            sig_d = _load_ext128_glob(results_dir, "sigma", prof, "cpu")
+            if sig_d:
+                v = (sig_d.get("variants") or {}).get("sigma_official_cpu")
+                m = _extract_ext128_model(v)
+                if m:
+                    rec["sigma_official"] = m
+        else:
+            fss_d = _load_ext128_glob(results_dir, "fss_gpu", prof, "gpu")
+            if fss_d:
+                vs = fss_d.get("variants") or {}
+                for dst, src in (
+                    ("sigma_official", "sigma_official_gpu"),
+                    ("fusefss_official", "fusefss_official_gpu"),
+                ):
+                    m = _extract_ext128_model(vs.get(src))
+                    if m:
+                        rec[dst] = m
+        pt_d = _load_ext128_glob(results_dir, "pytorch", prof, dev_tag)
+        if pt_d:
+            vs = pt_d.get("variants") or {}
+            for base in ("curl", "shaft", "crypten"):
+                for cand in (
+                    f"{base}_official_{dev_tag}",
+                    f"{base}_official_cuda",
+                    f"{base}_official_cpu",
+                ):
+                    if cand in vs:
+                        m = _extract_ext128_model(vs[cand])
+                        if m:
+                            rec[f"{base}_official"] = m
+                        break
+        if rec:
+            by_prof[prof] = rec
+    return by_prof
+
+
+def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
+    """Draw log-log MAE + Max-Error whisker scatter against rounds or GB."""
+    y_cap = 1e2
+    valid = []
+    for k, lab, col, mk, is_ours, is_std in _EXT128_STYLES:
+        m = records.get(k)
+        if not m:
+            continue
+        xv = m.get(x_key)
+        mae = m.get("mae")
+        if xv is None or xv <= 0 or mae is None:
+            continue
+        mae_f = float(mae)
+        max_e = m.get("max_err")
+        max_f = float(max_e) if max_e is not None else None
+        capped = not math.isfinite(mae_f) or mae_f > y_cap
+        py = y_cap if capped else max(mae_f, 1e-6)
+        valid.append(
+            (
+                k,
+                lab,
+                col,
+                mk,
+                is_ours,
+                is_std,
+                float(xv),
+                mae_f,
+                py,
+                max_f,
+                capped,
+            )
+        )
+    if not valid:
+        ax.text(
+            0.5,
+            0.5,
+            "No accuracy data",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            fontsize=8,
+            color=MUTED,
+        )
+        _style(ax)
+        return
+
+    default_offsets = {
+        "spline": (6, 6),
+        "spline_prob": (-6, -13),
+        "step": (7, -6),
+        "step_prob": (7, 5),
+        "sigma_official": (-36, 7),
+        "fusefss_official": (7, -3),
+        "curl_official": (-44, 2),
+        "shaft_official": (-14, -13),
+        "crypten_official": (-26, 8),
+    }
+
+    y_vals = []
+    for (
+        k,
+        lab,
+        col,
+        mk,
+        is_ours,
+        is_std,
+        rx,
+        raw_mae,
+        py,
+        max_f,
+        capped,
+    ) in valid:
+        y_vals.append(py)
+        # Draw vertical stem from MAE up to Max Error (capped at y_cap).
+        if max_f is not None and math.isfinite(max_f) and max_f > py:
+            top_y = min(max_f, y_cap)
+            y_vals.append(top_y)
+            ax.plot(
+                [rx, rx],
+                [py, top_y],
+                color=col,
+                linewidth=1.0,
+                alpha=0.65,
+                linestyle="-" if is_std else ":",
+                zorder=2,
+            )
+            ax.scatter(
+                rx,
+                top_y,
+                s=18,
+                color=col,
+                marker="_",
+                linewidth=1.3,
+                zorder=3,
+            )
+
+        sz = 64 if mk == "*" else 44
+        face = col if is_std else "white"
+        edge = "white" if is_std else col
+        lw = 0.4 if (is_std and mk == "*") else (0.9 if is_std else 1.4)
+        ax.scatter(
+            rx,
+            py,
+            s=sz,
+            facecolor=face,
+            edgecolor=edge,
+            marker=mk,
+            linewidth=lw,
+            zorder=5 if (is_ours and is_std) else (4 if is_ours else 3),
+        )
+        dx, dy = default_offsets.get(k, (6, 3))
+        ann = f"{lab} ({_fmt_nmae_cap(raw_mae)})" if capped else lab.rstrip("*")
+        ax.annotate(
+            ann,
+            (rx, py),
+            xytext=(dx, dy),
+            textcoords="offset points",
+            fontsize=6.5,
+            fontweight="bold" if is_ours else "normal",
+            color=col,
+        )
+
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    ymin = min(y_vals) * 0.28
+    ymax = max(y_vals) * 2.5
+    ax.set_ylim(ymin, ymax)
+    x_min = min(v[6] for v in valid)
+    x_max = max(v[6] for v in valid)
+    ax.set_xlim(x_min * 0.58, x_max * 1.55)
+    xticks = [t for t in xticks_cand if 0.75 * x_min <= t <= 1.3 * x_max]
+    if len(xticks) >= 2:
+        ax.set_xticks(xticks)
+        ax.set_xticklabels([f"{t:g}" for t in xticks], fontsize=7.4)
+    else:
+        ax.tick_params(axis="x", labelsize=7.4)
+    ax.minorticks_off()
+    ax.tick_params(axis="y", labelsize=7.4)
+    ax.set_xlabel(xlabel, fontsize=8.2)
+    ax.set_ylabel("12L Error: MAE (pt) / Max (cap)", fontsize=8.0)
+    ax.set_title(title, fontsize=8.5, fontweight="bold")
+    _style(ax)
+
+
+def _draw_ext128_bars(ax, rec, title):
+    """Draw sorted 12L BERT-base latency bars (fastest-first)."""
+    items = []
+    for k, lab, col, _mk, is_ours, is_std in _EXT128_STYLES:
+        m = rec.get(k)
+        if m and m.get("time_s") is not None:
+            items.append((float(m["time_s"]), k, lab, col, is_ours, is_std))
+    if not items:
+        ax.text(
+            0.5,
+            0.5,
+            "Pending run",
+            ha="center",
+            va="center",
+            transform=ax.transAxes,
+            fontsize=8,
+            color=MUTED,
+        )
+        ax.set_title(title, fontsize=8.5, fontweight="bold")
+        _style(ax)
+        return
+
+    items.sort(key=lambda it: it[0])
+    y = np.arange(len(items))
+    vals = [it[0] for it in items]
+    outlier_cap = (
+        vals[-2] * 1.45
+        if len(vals) >= 3 and vals[-2] > 0 and vals[-1] > 4.0 * vals[-2]
+        else None
+    )
+    plot_vals = (
+        [min(v, outlier_cap) for v in vals] if outlier_cap is not None else vals
+    )
+    max_v = max(plot_vals)
+
+    for idx, (pv, (val, _k, _lab, col, is_ours, is_std)) in enumerate(
+        zip(plot_vals, items, strict=True)
+    ):
+        bar = ax.barh(
+            idx,
+            pv,
+            height=0.64,
+            color=col if is_std else "white",
+            edgecolor=col,
+            linewidth=0.5 if is_std else 1.3,
+            hatch="" if is_std else "////",
+        )[0]
+        by = bar.get_y()
+        bh = bar.get_height()
+        if outlier_cap is not None and val > outlier_cap:
+            bx = pv * 0.84
+            dx = max_v * 0.032
+            for off in (-dx * 0.65, dx * 0.65):
+                ax.plot(
+                    [bx + off - dx * 0.5, bx + off + dx * 0.5],
+                    [by - bh * 0.08, by + bh * 1.08],
+                    color="white",
+                    linewidth=2.2,
+                    zorder=5,
+                )
+                ax.plot(
+                    [bx + off - dx * 0.5, bx + off + dx * 0.5],
+                    [by - bh * 0.08, by + bh * 1.08],
+                    color=INK,
+                    linewidth=0.8,
+                    zorder=6,
+                )
+        lbl = f"{val:.1f}s" if val >= 100 else f"{val:.2f}s"
+        ax.text(
+            pv + max_v * 0.03,
+            by + bh / 2,
+            lbl,
+            va="center",
+            ha="left",
+            fontsize=6.4,
+            color=INK,
+            fontweight="bold" if is_ours else "normal",
+        )
+
+    ax.set_yticks(y)
+    ax.set_yticklabels([it[2] for it in items], fontsize=6.9)
+    for tick, it in zip(ax.get_yticklabels(), items, strict=True):
+        if it[4]:
+            tick.set_fontweight("bold")
+    ax.invert_yaxis()
+    ax.set_xlim(0, max_v * (1.46 if outlier_cap is not None else 1.38))
+    ax.xaxis.set_major_locator(
+        matplotlib.ticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
+    )
+    ax.tick_params(axis="x", labelsize=7.4)
+    ax.set_xlabel("12L BERT-base time (s)", fontsize=8.2)
+    ax.set_title(title, fontsize=8.2, fontweight="bold")
+    _style(ax)
+    ax.grid(False, axis="y")
+
+
+def plot_fig_external_tradeoff(
+    results_dir=None, filename="fig_external_tradeoff.pdf"
+):
+    """12L BERT-base (L=128): spline/step (+_prob) vs official artifacts."""
+    rdir = results_dir or RESULTS
+    cpu_by_prof = _load_ext128_backend(rdir, "cpu")
+    gpu_by_prof = _load_ext128_backend(rdir, "gpu")
+
+    backends = []
+    for hw_lbl, bp in (("CPU", cpu_by_prof), ("GPU", gpu_by_prof)):
+        if bp.get("lan") or bp.get("wan") or bp.get("local"):
+            backends.append((hw_lbl, bp))
+    if not backends:
+        return False
+
+    # Merge accuracy + rounds + online traffic across available profiles,
+    # preferring CPU (where SIGMA also outputs float64 MAE/max_err).
+    merged = {}
+    for _hw, bp in reversed(backends):
+        for prof in ("wan", "lan", "local"):
+            for k, m in (bp.get(prof) or {}).items():
+                cur = merged.setdefault(k, {})
+                for fld, val in m.items():
+                    if val is not None:
+                        cur[fld] = val
+
+    # Load optional paper-reported reference numbers for online traffic panel
+    # when FuseFSS GPU has not yet been measured on this host.
+    paper_path = os.path.join(HERE, "external_paper_numbers.json")
+    paper_refs = {}
+    if os.path.isfile(paper_path):
+        with open(paper_path) as f:
+            paper_refs = (json.load(f) or {}).get("systems") or {}
+
+    if len(backends) >= 2:
+        (hw0, bp0), (hw1, bp1) = backends[0], backends[1]
+        fig, axes = plt.subplots(
+            2,
+            3,
+            figsize=(7.4, 4.85),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.28, 1.05, 1.05]},
+        )
+        _draw_ext128_err_scatter(
+            axes[0, 0],
+            merged,
+            "rounds",
+            (250, 500, 1000, 2000, 4000, 8000),
+            "Total rounds (12L, log)",
+            "(a) Error vs. rounds",
+        )
+        _draw_ext128_bars(
+            axes[0, 1],
+            bp0.get("lan") or bp0.get("local") or {},
+            f"(b) Online LAN ({hw0})"
+            if bp0.get("lan")
+            else f"(b) Local ({hw0})",
+        )
+        _draw_ext128_bars(
+            axes[0, 2],
+            bp0.get("wan") or {},
+            f"(c) Online WAN ({hw0})",
+        )
+        _draw_ext128_err_scatter(
+            axes[1, 0],
+            merged,
+            "online_gb_1p",
+            (0.25, 0.5, 1, 2, 4, 8, 16),
+            "Online traffic / party (GB, log)",
+            "(d) Error vs. online traffic",
+        )
+        _draw_ext128_bars(
+            axes[1, 1],
+            bp1.get("lan") or bp1.get("local") or {},
+            f"(e) Online LAN ({hw1})"
+            if bp1.get("lan")
+            else f"(e) Local ({hw1})",
+        )
+        _draw_ext128_bars(
+            axes[1, 2],
+            bp1.get("wan") or {},
+            f"(f) Online WAN ({hw1})",
+        )
+        fig.tight_layout(w_pad=0.9, h_pad=1.05, rect=[0.0, 0.04, 0.99, 1.0])
+    else:
+        hw0, bp0 = backends[0]
+        fig, axes = plt.subplots(
+            2,
+            2,
+            figsize=(7.2, 4.65),
+            dpi=300,
+            gridspec_kw={"width_ratios": [1.18, 1.0]},
+        )
+        _draw_ext128_err_scatter(
+            axes[0, 0],
+            merged,
+            "rounds",
+            (250, 500, 1000, 2000, 4000, 8000),
+            "Total rounds (12L, log)",
+            "(a) Error vs. rounds",
+        )
+        _draw_ext128_bars(
+            axes[0, 1],
+            bp0.get("lan") or bp0.get("local") or {},
+            f"(b) Online LAN ({hw0})"
+            if bp0.get("lan")
+            else f"(b) Local ({hw0})",
+        )
+        _draw_ext128_err_scatter(
+            axes[1, 0],
+            merged,
+            "online_gb_1p",
+            (0.25, 0.5, 1, 2, 4, 8, 16),
+            "Online traffic / party (GB, log)",
+            "(c) Error vs. online traffic",
+        )
+        _draw_ext128_bars(
+            axes[1, 1],
+            bp0.get("wan") or {},
+            f"(d) Online WAN ({hw0})",
+        )
+        fig.tight_layout(w_pad=1.1, h_pad=1.05, rect=[0.0, 0.04, 0.99, 1.0])
+
+    # Annotate paper-reported communication reference if FuseFSS wasn't measured
+    fuse_note = ""
+    if "fusefss_official" not in merged and "fusefss_paper" in paper_refs:
+        fp = paper_refs["fusefss_paper"]
+        fuse_note = (
+            f"  Paper ref.: FuseFSS GPU = {fp['online_gb_1p']:.2f} GB online"
+            f" / {fp['key_gb_1p']:.1f} GB key."
+        )
+    fig.text(
+        0.5,
+        0.008,
+        "Filled = standard trunc. (ARS / Step-ARS); open/hatched = TruncPr /"
+        " local.  *PyTorch inline TFP (total time)." + fuse_note,
+        ha="center",
+        va="bottom",
+        fontsize=6.5,
+        color=MUTED,
+    )
+    _save(fig, filename)
+    return True
+
+
 PARETO_FSS = ("spline", "grotto", "fusefss", "sigma", "wave")
 PARETO_NONFSS = ("step", "curl", "shaft", "poly", "crypten")
 PARETO_FIXED = ("shaft", "poly", "crypten")
@@ -3023,6 +3524,7 @@ FIGURES = {
     "fig_tradeoff.pdf": plot_fig_tradeoff,
     "fig_prix_tradeoff.pdf": plot_fig_prix_tradeoff,
     "fig_tradeoff_prob.pdf": plot_fig_tradeoff_prob,
+    "fig_external_tradeoff.pdf": plot_fig_external_tradeoff,
     "fig_pareto.pdf": plot_fig_pareto,
     "fig_trunc_prob.pdf": plot_fig_trunc_prob,
     "fig_prix_trunc_prob.pdf": plot_fig_prix_trunc_prob,

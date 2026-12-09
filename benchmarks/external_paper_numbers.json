@@ -1,0 +1,54 @@
+{
+  "_notes": "Verified paper-reported 12-layer BERT-base (L=128) numbers for 2PC+dealer / FSS systems. Never mix GPU or mismatched-network paper timings unlabelled into measured CPU/GPU bars; hardware-independent metrics (rounds, online_gb_1p, key_gb_1p) can be plotted as clearly marked paper-reported reference points.",
+  "systems": {
+    "sigma_paper": {
+      "label": "SIGMA (paper)",
+      "color": "#1baf7a",
+      "marker": "^",
+      "truncation": "standard",
+      "hardware": "cpu",
+      "citation": "Gupta et al., PETS 2024; CPU LAN row in Kei et al. NDSS 2025 Table VII & Ma et al. ICML 2026 Table 1",
+      "rounds": 804,
+      "online_gb_1p": 1.062,
+      "key_gb_1p": 16.84,
+      "time_lan_s": 38.42,
+      "time_wan_s": null,
+      "net_lan": "1 Gbps, 0.5 ms RTT (differs from PriX 10 Gbps / 0.2 ms)",
+      "net_wan": null,
+      "note": "Batched attention heads (804 rounds vs 7,056 in unbatched sytorch CPU); 50-bit ring, f=12."
+    },
+    "fusefss_paper": {
+      "label": "FuseFSS (paper)",
+      "color": "#eb6834",
+      "marker": "s",
+      "truncation": "prob",
+      "hardware": "gpu",
+      "citation": "Ma et al., FuseFSS, ICML 2026 Table 1 (BERT-base, L=128)",
+      "rounds": null,
+      "online_gb_1p": 0.891,
+      "key_gb_1p": 13.678,
+      "time_local_s": 1.15,
+      "time_lan_s": 3.36,
+      "time_wan_s": 9.94,
+      "net_lan": "8 Gbps (1 GB/s), 0.5 ms RTT on 2x RTX PRO 6000 Blackwell",
+      "net_wan": "3.2 Gbps (400 MB/s), 4 ms RTT on 2x RTX PRO 6000 Blackwell",
+      "note": "GPU-only Transformer bridge (no CPU Transformer artifact); 8-10b dense LUT path, f=12."
+    },
+    "shaft_paper": {
+      "label": "SHAFT (paper)",
+      "color": "#008300",
+      "marker": "P",
+      "truncation": "local",
+      "hardware": "cpu",
+      "citation": "Kei et al., SHAFT, NDSS 2025 Table VII (BERT-base, L=128)",
+      "rounds": null,
+      "online_gb_1p": 10.46,
+      "key_gb_1p": null,
+      "time_lan_s": 28.60,
+      "time_wan_s": 66.46,
+      "net_lan": "1 Gbps, 0.5 ms RTT",
+      "net_wan": "400 Mbps, 4 ms RTT",
+      "note": "Inline TFP, 0-round local truncation; differs from PriX WAN (100 Mbps, 40 ms RTT)."
+    }
+  }
+}

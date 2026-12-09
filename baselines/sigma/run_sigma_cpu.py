@@ -290,8 +290,11 @@ def _run_one_pass(
     layers=None,
     in_arr=None,
     w_arr=None,
+    tmp_dir=None,
 ):
-    with tempfile.TemporaryDirectory() as tmp:
+    if tmp_dir:
+        os.makedirs(tmp_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=tmp_dir) as tmp:
         key_dir = os.path.join(tmp, "keys")
         os.makedirs(key_dir, exist_ok=True)
         in_file = os.path.join(tmp, "in.bin")
@@ -439,6 +442,7 @@ def _benchmark_item(
     layers=None,
     in_arr=None,
     w_arr=None,
+    tmp_dir=None,
 ):
     ref_flat = np.asarray(ref, dtype=np.float64).ravel()
     ref_mean = float(np.mean(np.abs(ref_flat)))
@@ -457,6 +461,7 @@ def _benchmark_item(
             layers=layers,
             in_arr=in_arr,
             w_arr=w_arr,
+            tmp_dir=tmp_dir,
         )
 
     time_samples = []
@@ -469,6 +474,7 @@ def _benchmark_item(
     cli_key_samples = []
     mae_all = []
     nmae_all = []
+    p99_err_all = []
     max_err_all = []
 
     for _ in range(repeats):
@@ -486,6 +492,7 @@ def _benchmark_item(
             layers=layers,
             in_arr=in_arr,
             w_arr=w_arr,
+            tmp_dir=tmp_dir,
         )
         diff = np.abs(r["output"] - ref_flat)
         mae = float(diff.mean())
@@ -499,6 +506,7 @@ def _benchmark_item(
         cli_key_samples.append(r["client_key_bytes"])
         mae_all.append(mae)
         nmae_all.append(mae / ref_mean if ref_mean > 0.0 else mae)
+        p99_err_all.append(float(np.percentile(diff, 99)))
         max_err_all.append(float(diff.max()))
 
     st = {
@@ -513,6 +521,8 @@ def _benchmark_item(
         "client_key_bytes": float(statistics.median(cli_key_samples)),
         "mae_all": mae_all,
         "nmae_all": nmae_all,
+        "p99_abs_err_all": p99_err_all,
+        "p99_abs_err": float(statistics.median(p99_err_all)),
         "max_err_all": max_err_all,
         "max_err": float(max(max_err_all)),
     }
@@ -598,6 +608,11 @@ def parse_args(argv=None):
     ap.add_argument("--port", type=int, default=23100)
     ap.add_argument("--timeout", type=int, default=1800)
     ap.add_argument("--max-load", type=float, default=0.0)
+    ap.add_argument(
+        "--tmp-dir",
+        default=None,
+        help="directory for temporary key files (useful for ~45 GB 12L keys)",
+    )
     ap.add_argument(
         "--out", default=os.path.join(BASELINES, "results", "sigma_cpu.json")
     )
@@ -715,6 +730,7 @@ def main(argv=None):
             ref_fn(x_in),
             n=n_arg,
             in_arr=x_in,
+            tmp_dir=args.tmp_dir,
         )
         n_elem = 128 * 128 if p == "matmul" else args.n_prim
         st["time_ms"] = st["time_s"] * 1000.0
@@ -747,6 +763,7 @@ def main(argv=None):
             args.repeats,
             _gelu(g_np.astype(np.float64)),
             in_arr=g_np,
+            tmp_dir=args.tmp_dir,
         )
         res["sublayers"]["gelu_128x3072"]["checkpoint"] = sub_meta["repo"]
         res["sublayers"]["gelu_128x3072"]["checkpoint_layer"] = int(
@@ -773,6 +790,7 @@ def main(argv=None):
             args.repeats,
             _softmax(s_np),
             in_arr=s_np,
+            tmp_dir=args.tmp_dir,
         )
         res["sublayers"]["softmax_12x128x128"]["checkpoint"] = sub_meta["repo"]
         res["sublayers"]["softmax_12x128x128"]["checkpoint_layer"] = int(
@@ -806,6 +824,7 @@ def main(argv=None):
             ),
             in_arr=l_np,
             w_arr=ln_wb,
+            tmp_dir=args.tmp_dir,
         )
         res["sublayers"]["layernorm_128x768"]["checkpoint"] = sub_meta["repo"]
         res["sublayers"]["layernorm_128x768"]["checkpoint_layer"] = int(
@@ -870,6 +889,7 @@ def main(argv=None):
             layers=run_layers,
             in_arr=x_np,
             w_arr=w_flat,
+            tmp_dir=args.tmp_dir,
         )
         st.update(
             {
