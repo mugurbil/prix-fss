@@ -134,7 +134,7 @@ By wrapping additive and binary secret shares in a PyTorch-like tensor abstracti
 Five years later, however, private machine learning (and private Transformer training, fine-tuning, and inference in particular) has run into three structural walls:
 \begin{enumerate}[leftmargin=1.6em]
     \item \textbf{Eager Python overhead vs.\ bespoke C++/CUDA silos.} Eager PyTorch MPC launches dozens of small elementwise kernels between network rounds, leaving memory bandwidth and Python dispatch on the critical path. High-performance protocols such as SIGMA~\cite{gupta2024sigma}, Grotto~\cite{storrier2023grotto}, Wave~\cite{reis2025wave}, and FuseFSS~\cite{fusefss2026} instead ship as standalone C++ or CUDA binaries bound to one ring width, one hardware vendor, and inference-only model code.
-    \item \textbf{No apples-to-apples workbench.} Because each protocol ships in its own runtime with its own fixed-point precision, truncation rule, dealer assumption, and communication layer, comparing papers fairly, or prototyping a new nonlinearity inside a real Transformer, requires re-implementing a full MPC stack~\cite{sok2026transformer}.
+    \item \textbf{No apples-to-apples workbench.} Because each protocol ships in its own runtime with its own fixed-point precision, truncation rule, dealer assumption, and communication layer, comparing papers fairly---or prototyping a new nonlinearity inside a real Transformer---requires re-implementing a full MPC stack~\cite{sok2026private,sok2026transformer}. A recent graph-based audit of 62 private Transformer inference papers~\cite{sok2026transformer} finds that only 1 of 1{,}891 published system pairs satisfies a shared evaluation contract and 0 of 62 isolate \emph{pure protocol progress} free of entangled workload, fidelity, hardware, or accounting changes.
     \item \textbf{Unsafe defaults and missing modern-ML primitives.} CrypTen's default trusted-first-party (\texttt{TFP}) provider gives Party~0 all correlated randomness, and its default local share truncation leaks secret-share wraps upon reconstruction~\cite{mohassel2017secureml,gupta2024sigma}. Meanwhile, modern models demand KV-cached autoregressive decoding, sparse mixture-of-experts (MoE) routing, LoRA fine-tuning, and multi-accelerator sharding across GPUs, Cloud TPUs, and Apple Silicon.
 \end{enumerate}
 
@@ -485,6 +485,36 @@ Because all nine protocol families lower onto composable \texttt{prix.Array} ope
 Unless stated otherwise, experiments run two party processes pinned to disjoint cores (32 cores per party on a 64-vCPU AMD EPYC 7B13 host) over loopback TCP with AES-128 MMO enabled, adding emulated LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s) links where noted; cross-hardware experiments also evaluate Apple M2 Pro (Accelerate and Metal) and Google TPU~v6e.
 Each measurement executes one untimed XLA warmup run followed by 10 timed iterations with fresh single-use randomness, reporting median latency and mean absolute error (MAE) against fp32 plaintext.
 Every table, figure, and macro is generated programmatically from provenance-checked JSON logs verifying code version, resolved preset configuration, and cryptographic PRG tags.
+To make cross-paper comparability explicit, Table~\ref{tab:pic_card} summarizes PriX's evaluation contract in the Private Inference Contract (PIC) Card format of Das et al.~\cite{sok2026transformer} (gates $G_1$--$G_8$), and our external-artifact tables separate \emph{implementation} gains from \emph{protocol} gains at matched contracts (\S\ref{sec:eval_decomp}).
+
+\begin{table}[t]
+\centering
+\caption{Private Inference Contract (PIC) Card for this evaluation, following the five-category schema and comparability gates ($G_1$--$G_8$) of Das et al.~\cite{sok2026transformer}. Every PriX preset shares the same substrate so all eight gates align across presets by construction.}
+\label{tab:pic_card}
+\resizebox{\textwidth}{!}{%
+\small
+\begin{tabular}{@{}lp{0.76\textwidth}@{}}
+\toprule
+\textbf{PIC Category (Gates)} & \textbf{PriX Evaluation Contract} \\
+\midrule
+\textbf{Scale \& workload} ($G_3$) &
+Encoders (BERT-base 110M, ModernBERT, ViT-B/16), decoders (GPT-2, Llama-768, SmolLM2-135M prefill + KV-cached decode, Qwen3-0.6B / Gemma~3-270M / Gemma~2-2B Layer-6 checks), and 4-layer Transformer LoRA/full fine-tuning. Scoped to \emph{cost-scaling}, \emph{framework comparability}, and \emph{real-checkpoint fidelity} (\S 8.3 of~\cite{sok2026transformer}), not advancing the 13B dense-model parameter frontier. \\
+\addlinespace[2pt]
+\textbf{Privacy \& threat} ($G_1, G_2$) &
+Mutual privacy (client inputs + server weights via masked-weight linear layers; model architecture, sequence length, and 1 public integer calibration prescale per layer where calibrated are public). Static semi-honest adversary corrupting $1$ of $2$ parties (FSS presets) or $N-1$ of $N$ parties (non-FSS presets) with a separate non-colluding dealer $\mathcal{F}_{\text{dealer}}$ and 128-bit cryptographic PRGs. Local truncation unconditionally rejected; standard ($\Pi^{\text{ARS}}/\Pi_{\mathsf{Trunc}}$) vs.\ cutoff-revealing ($\mathsf{TruncPr}$, \texttt{\_prob}) functionalities are reported separately. \\
+\addlinespace[2pt]
+\textbf{Mechanism \& fidelity} ($G_4$) &
+Nine MPC protocol families (four 2PC FSS, five $N$-party non-FSS) on a unified $\Zring, f=16$ ring (plus optional RNS-BFV \texttt{mpc.he\_linear} for inference linear layers). Approximate nonlinearities evaluated on \emph{unmodified} released fp32 checkpoints (no retraining, pruning, or architecture changes), reporting MAE, real-checkpoint NMAE, and fine-tuning accuracy against fp32 plaintext. \\
+\addlinespace[2pt]
+\textbf{Cost, amort.\ \& network} ($G_5$--$G_7$) &
+Explicitly separated across three scopes: (i)~pre-recorded online replay (Table~\ref{tab:cost}, Fig.~\ref{fig:tradeoff}), (ii)~full end-to-end non-colluding dealer generation + TCP bundle transfer + online (Fig.~\ref{fig:systems}(a), Table~\ref{tab:dealer}), and (iii)~inline dealer generation (Table~\ref{tab:decomp}, Fig.~\ref{fig:throughput}, Table~\ref{tab:training_finetune}). Single-query unamortized by default; batched throughput sweeps ($B > 1$, micro-batch depth $M$) explicitly labeled. Loopback TCP plus emulated LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s) on 64-vCPU AMD EPYC 7B13, Apple M2 Pro (Metal/Accelerate), and Google TPU~v6e. \\
+\addlinespace[2pt]
+\textbf{Baseline \& reporting} ($G_8$) &
+Reports end-to-end rounds, per-party online bytes, offline per-party key/dealer-transfer bytes, wall-clock latency, and fp32 error across all nine presets and four unmodified upstream artifacts (SIGMA, FuseFSS, Curl, SHAFT), factoring $\text{Impl.\ }\Delta$ separately from protocol changes; all numbers auto-generated from provenance-checked JSON logs. \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
 \subsection{Compiler Speedup: PriX vs.\ PyTorch CrypTen, Curl, and SHAFT}
 \label{sec:eval_crypten}
@@ -497,7 +527,7 @@ To measure the end-to-end gain of XLA span fusion, pruned ring GEMMs, and 2-roun
 \label{fig:crypten}
 \end{figure}
 
-PriX outperforms PyTorch CrypTen/Curl/SHAFT on \res{cpuNumFaster} of \res{cpuNumConfigs} benchmarked CPU configurations:
+PriX outperforms PyTorch CrypTen/Curl/SHAFT on \res{cpuNumFaster} of \res{cpuNumConfigs} benchmarked CPU configurations (note that Figure~\ref{fig:crypten} pairs PyTorch's inline \texttt{TFP} runtime against PriX's pre-recorded \texttt{\_prob} online replay; the third bullet below holds cost scope and rounds strictly equal by comparing inline-to-inline \texttt{curl\_gmw} against upstream Curl):
 \begin{itemize}[leftmargin=1.6em]
     \item \textbf{Transformer blocks:} \textbf{\res{cpuLlmSpeedupGeomean}$\times$} geometric-mean speedup across all 20 model--protocol pairs (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$), reaching \textbf{\res{cpuSpCurlGPT}$\times$} on GPT-2 Curl ($\res{cpuCryptenCurlGPT}\,\text{ms} \to \res{cpuPrixCurlGPT}\,\text{ms}$), \textbf{\res{cpuSpCurlBertBase}$\times$} on BERT-base Curl ($\res{cpuCryptenCurlBertBase}\,\text{ms} \to \res{cpuPrixCurlBertBase}\,\text{ms}$), and \textbf{\res{cpuSpCurlLlama}$\times$} on Llama-768 Curl.
     \item \textbf{Elementary operators:} \textbf{\res{cpuOpsSpeedupGeomean}$\times$} geometric-mean speedup overall (up to \res{cpuOpsSpeedupMax}$\times$), including \res{cpuSpCurlMatMul}$\times$ on $128\times 128$ private MatMul (6 balanced limbs / SIMD vs.\ 16 eager PyTorch GEMMs), \res{cpuSpCurlGeLU}$\times$ on GeLU, \res{cpuSpCurlInvSqrt}$\times$ on $x^{-1/2}$, and \res{cpuSpCurlSoftmax}$\times$ on Softmax. Under matched interactive $\mathsf{TruncPr}$ (\texttt{curl} and \texttt{poly}), PriX is faster on all 20/20 operators (\res{cpuSpPolyLayerNorm}$\times$--\res{cpuSpCurlInvSqrt}$\times$), including the identical Newton--Raphson \texttt{Reciprocal} (\res{cpuSpPolyReciprocal}$\times$), \texttt{InvSqrt} (\res{cpuSpPolyInvSqrt}$\times$), and \texttt{LayerNorm} (\res{cpuSpPolyLayerNorm}$\times$) algorithms under \texttt{poly} as well as \texttt{Mul} (\res{cpuSpCurlMul}$\times$/\res{cpuSpPolyMul}$\times$). Every $<1\times$ point in Figure~\ref{fig:crypten}(b) (shaded) occurs exclusively under \texttt{shaft} and \texttt{crypten}, where upgrading every secret and scalar rescaling from 0-round local truncation to 1-round interactive $\mathsf{TruncPr}$ adds $2.0\times$--$2.4\times$ more sequential rounds on small isolated $32\times 64$ tensors (e.g.\ \texttt{Exp}: $8 \to 17$ rounds; \texttt{InvSqrt}: $17 \to 41$ rounds), whereas on full Transformer blocks (Figure~\ref{fig:crypten}(a)), XLA fusion and pruned ring GEMMs overcome that extra round on every benchmarked model--protocol pair (\res{cpuLlmSpeedupMin}$\times$--\res{cpuLlmSpeedupMax}$\times$).
@@ -612,10 +642,10 @@ To prevent silent security regressions in research prototypes and benchmarks, \t
 \paragraph{Limitations.}
 \begin{itemize}[leftmargin=1.6em]
     \item \textbf{Semi-honest security with a non-colluding dealer.} PriX is a research prototype and does not protect against malicious deviations or dealer collusion (its optional transcript/Beaver consistency checks are debugging aids, not active security~\cite{shark2025,lightshark2026} or authenticated two-server DPF verification~\cite{mouris2026paras}).
-    \item \textbf{Per-query preprocessing bandwidth.} Single-use Beaver triples and FSS keys require streaming gigabytes of correlated randomness per Transformer inference (Figure~\ref{fig:systems}(a), Table~\ref{tab:dealer}); dealer-free HE--MPC stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} trade higher online compute to eliminate the dealer (PriX's \texttt{mpc.he\_linear} covers inference linear layers only).
+    \item \textbf{Per-query preprocessing bandwidth.} Single-use Beaver triples and FSS keys require streaming gigabytes of correlated randomness per Transformer inference (Figure~\ref{fig:systems}(a), Table~\ref{tab:dealer})---the \emph{preprocessing wall} that dominates FSS latency at 70B+ scale~\cite{sok2026transformer}; dealer-free HE--MPC stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} trade higher online compute to eliminate the dealer, while PriX's \texttt{mpc.he\_linear} (for inference linear layers) and compact-key 3-round $\Pi^{(3)}_{\mathsf{Cmp}}$ / $N$-party \texttt{step} presets reduce dealer transfer within the dealer model.
     \item \textbf{Unchecked runtime input domains and static XLA shapes.} Bounded LUTs and piecewise gates degrade silently outside their documented domains, requiring offline calibration (\texttt{calibrate\_norm\_prescale}, \texttt{calibrate\_activation\_range}), which reveals one public integer bound per layer. XLA compiles per static tensor shape, so variable sequence lengths benefit from power-of-two padding buckets.
     \item \textbf{Native fast paths for novel FSS tree walks.} While 1-file Python plugins inherit PriX's accelerated ring GEMMs, LUT contractions, Step kernels, and generic DPF/DCF/vDCF primitives automatically, built-in FSS presets additionally include protocol-specific fused AES-NI/Metal tree walks; benchmarking a novel pure-JAX tree traversal on CPU against built-in FSS wall-clock times therefore requires either comparing under matched \texttt{mpc.fss\_prg="chacha12"} (or GPU/TPU XLA) or adding a native kernel once the protocol design settles.
-    \item \textbf{Evaluation scope.} The uniform multi-preset benchmark suite reported in this paper targets CPU and emulated LAN/WAN links; multi-chip GPU/TPU GSPMD sharding is implemented, verified by unit/parity tests, and documented in the repository, while multi-host accelerator cluster sweeps remain future work.
+    \item \textbf{Evaluation and scaling scope.} Following the progress taxonomy of Das et al.~\cite{sok2026transformer}, this paper targets \emph{cost-scaling}, \emph{real-checkpoint fidelity}, and \emph{cross-protocol comparability} on a unified substrate rather than advancing the 13B dense-model parameter frontier. The uniform multi-preset benchmark suite targets CPU and emulated LAN/WAN links (plus Apple M2 Pro Metal and single-chip TPU~v6e); multi-chip GPU/TPU GSPMD sharding is implemented, verified by unit/parity tests, and documented in the repository, while multi-host accelerator cluster sweeps remain future work.
 \end{itemize}
 
 %======================================================================

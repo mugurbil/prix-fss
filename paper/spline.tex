@@ -148,7 +148,7 @@ The cost and most of the error sit in the nonlinear layers: GeLU and SiLU, softm
 A line of protocols has made these cheaper: function secret sharing (FSS) lookup tables in Pika~\cite{wagh2022pika}, SIGMA~\cite{gupta2024sigma} and Wave~\cite{reis2025wave}, FSS spline gates in LLAMA~\cite{gupta2022llama}, Grotto~\cite{storrier2023grotto} and FuseFSS~\cite{fusefss2026}, wavelet tables in Curl~\cite{santos2024curl}, Fourier series in SHAFT~\cite{kei2025shaft}, and piecewise polynomials in PUMA~\cite{dong2023puma}, BumbleBee~\cite{lu2025bumblebee} and Nimbus~\cite{li2024nimbus}.
 
 Each of these approximations is accurate on some interval of inputs, chosen when the protocol was designed.
-The papers validate them on single operators, on random inputs, or on shallow models, and each ships in its own C++, CUDA, or PyTorch codebase with its own ring, precision, and communication stack, so they are rarely compared on equal terms~\cite{sok2026transformer}.
+The papers validate them on single operators, on random inputs, or on shallow models, and each ships in its own C++, CUDA, or PyTorch codebase with its own ring, precision, and communication stack, so they are rarely compared on equal terms~\cite{sok2026private,sok2026transformer}: across 62 audited private Transformer inference papers, only 1 of 1{,}891 system pairs is directly comparable under a shared evaluation contract and 0 of 62 isolate \emph{pure protocol progress} free of entangled implementation, fidelity, hardware, or accounting changes~\cite{sok2026transformer}.
 Two questions are therefore open: do the approximations stay accurate inside whole models with released weights, and when one system beats another, how much comes from the cryptographic protocol and how much from runtime engineering?
 
 \paragraph{What we find on accuracy.}
@@ -426,6 +426,36 @@ Errors are against fp32 plaintext.
 Probabilistic truncation makes every MPC run a random variable; accuracy tables give the mean over three runs with independent correlated randomness where stated.
 Network links are emulated on one host, so they model latency and bandwidth but not a second machine's memory or CPU contention.
 Every number is generated from a results file that records the code version, the resolved configuration and the PRG that ran (\texttt{docs/provenance.md}).
+Table~\ref{tab:pic_card} records our evaluation contract in the Private Inference Contract (PIC) Card format of Das et al.~\cite{sok2026transformer} (gates $G_1$--$G_8$), so every preset comparison on the PriX substrate satisfies all eight gates by construction and external comparisons isolate $\text{Impl.\ }\Delta$ from $\text{Prot.\ }\Delta$ (\S\ref{sec:eval_decomp}).
+
+\begin{table}[t]
+\centering
+\caption{Private Inference Contract (PIC) Card for this evaluation, following the five-category schema and comparability gates ($G_1$--$G_8$) of Das et al.~\cite{sok2026transformer}.}
+\label{tab:pic_card}
+\resizebox{\textwidth}{!}{%
+\small
+\begin{tabular}{@{}lp{0.76\textwidth}@{}}
+\toprule
+\textbf{PIC Category (Gates)} & \textbf{SplineX Evaluation Contract} \\
+\midrule
+\textbf{Scale \& workload} ($G_3$) &
+Encoders (12-layer BERT-base 110M on full GLUE validation sets and single-block cost/ablations, ViT-B/16 Layer-6), decoders (whole-model SmolLM2-135M and Qwen3-0.6B on WikiText-2, plus Layer-6 Gemma~3-270M and Gemma~2-2B), and 4-layer Transformer LoRA/full fine-tuning. Scoped to \emph{protocol/cost-scaling}, \emph{fidelity-at-depth}, and \emph{pure protocol attribution} (\S 8.3 of~\cite{sok2026transformer}), not advancing the 13B dense parameter frontier. \\
+\addlinespace[2pt]
+\textbf{Privacy \& threat} ($G_1, G_2$) &
+Mutual privacy (client inputs + server weights via masked-weight linear layers; architecture, sequence length, and 1 calibrated public integer prescale per norm layer are public). Static semi-honest (2+1)-PC adversary corrupting 1 computing party with a separate non-colluding dealer $\mathcal{F}_{\text{dealer}}$ and 128-bit cryptographic PRGs (non-FSS presets generalize to $N-1$ of $N$). Local truncation rejected; standard ($\Pi^{\text{ARS}}/\Pi_{\mathsf{Trunc}}$) vs.\ cutoff-revealing ($\mathsf{TruncPr}$, \texttt{\_prob}) functionalities are evaluated separately. \\
+\addlinespace[2pt]
+\textbf{Mechanism \& fidelity} ($G_4$) &
+2PC FSS vector-DCF spline and exact-grid power gates (\texttt{spline}) evaluated against nine built-in MPC presets on a common $\Zring, f=16$ ring. Evaluated on \emph{unmodified} released fp32 checkpoints (no retraining, pruning, or architecture changes), reporting MAE, per-layer NMAE, top-1 agreement, KL divergence, perplexity, and GLUE accuracy with McNemar tests against fp32 plaintext. \\
+\addlinespace[2pt]
+\textbf{Cost, amort.\ \& network} ($G_5$--$G_7$) &
+Explicitly separates offline dealer generation/staging (\texttt{dealer.record}), per-party key shipment over LAN/WAN, pre-recorded online replay (Table~\ref{tab:cost}, Fig.~\ref{fig:tradeoff}), and end-to-end/inline totals against external artifacts (Table~\ref{tab:decomp}, Table~\ref{tab:baselines_fss}). Unamortized single-query throughout (single-mask batch amortization in upstream FuseFSS is explicitly isolated and unamortized in Table~\ref{tab:decomp} and Appendix~\ref{app:fss_artifacts}). Loopback TCP plus emulated LAN ($0.2$~ms RTT, $10$~Gbit/s) and WAN ($40$~ms RTT, $100$~Mbit/s) on 64-vCPU AMD EPYC 7B13, GPU (Table~\ref{tab:decomp}), and Apple M2 Pro Metal. \\
+\addlinespace[2pt]
+\textbf{Baseline \& reporting} ($G_8$) &
+Reports end-to-end rounds, per-party online bytes, per-party key bytes, offline generation and online latencies, and plaintext fidelity across all ten presets and five official artifacts (SIGMA, FuseFSS, Curl, SHAFT, and 3PC PUMA on GLUE), factoring $\text{Impl.\ }\Delta \times \text{Prot.\ }\Delta$ from provenance-checked JSON logs. \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
 \subsection{Are the Reimplementations Faithful?}
 \label{sec:eval_fidelity}
@@ -600,7 +630,7 @@ Reproducers and patches for both issues are included in \texttt{baselines/\{fuse
     \item \textbf{Semi-honest (2+1)-PC.} Protocols require a non-colluding dealer and semi-honest parties; active security~\cite{shark2025,lightshark2026} and dealer-free HE linear/nonlinear stacks~\cite{pang2024bolt,lu2025bumblebee,li2024nimbus} are left outside SplineX (\texttt{mpc.he\_linear} covers linear layers only).
     \item \textbf{Calibrated input bounds.} Activation gates fail above $2^{12}$ ($14\times$ above Qwen3's $\res{RangeActQwenMax}$, checked on calibration data by \texttt{calibrate\_activation\_range}) and power gates saturate above $2^{16}$; outlier inputs outside the calibrated prescale bound degrade accuracy without leaking private inputs, and each prescale reveals one integer bound per layer.
     \item \textbf{Cutoff-revealing shifts.} The \texttt{\_prob} variants use $\mathsf{TruncPr}$ (and local $\hat{x}$ shifts in \texttt{spline\_prob}\slash\texttt{fusefss\_prob}), revealing a random carry cutoff~\cite{santos2024curl,li2023efficient}; every preset avoids all local shifts via $\Pi^{\text{ARS}}$ (FSS) or $\Pi_{\mathsf{Trunc}}$ (non-FSS).
-    \item \textbf{Evaluation scope.} End-to-end decoder runs stop at 0.6B parameters with teacher-forced next-token metrics; multi-preset ablations and LAN/WAN links use single-host loopback emulation, and 3PC PUMA is evaluated on GLUE fidelity only.
+    \item \textbf{Per-query key bandwidth and evaluation scope.} Although SplineX cuts FSS key sizes substantially relative to SIGMA and \texttt{sigma\_big}, single-use dealer key shipment remains the dominant physical bottleneck at 70B+ scale---the \emph{preprocessing wall} quantified by Das et al.~\cite{sok2026transformer} and measured end-to-end in \S\ref{sec:eval_cost}. Following the scaling-progress taxonomy of~\cite{sok2026transformer}, our evaluation targets \emph{fidelity-at-depth}, \emph{cost-scaling}, and \emph{pure protocol attribution} ($\text{Impl.\ }\Delta \times \text{Prot.\ }\Delta$) rather than advancing the 13B dense parameter frontier: end-to-end decoder runs stop at 0.6B parameters (2B at Layer~6) with teacher-forced next-token metrics, multi-preset ablations and LAN/WAN links use single-host loopback emulation, and 3PC PUMA is evaluated on GLUE fidelity only.
 \end{itemize}
 
 %======================================================================
@@ -617,7 +647,7 @@ FSS-based protocols~\cite{wagh2022pika,gupta2022llama,gupta2024sigma,reis2025wav
 Pika~\cite{wagh2022pika} evaluates lookup tables by full-domain DPF evaluation, Boyle et al.~\cite{boyle2021fss} evaluate splines with one DCF whose payload holds every piece's mask-re-centred coefficients, on which LLAMA~\cite{gupta2022llama} builds, and Grotto~\cite{storrier2023grotto} selects spline pieces over the full 64-bit domain with one DPF through prefix parities, which Wave~\cite{reis2025wave} combines with wavelet-compressed tables; hybrid HE--MPC protocols evaluate linear layers homomorphically~\cite{huang2022cheetah,hao2022iron,pang2024bolt,lu2025bumblebee,li2024nimbus}; Curl~\cite{santos2024curl} and SHAFT~\cite{kei2025shaft} replace tables by wavelets and Fourier series.
 Third-party evaluation that reveals permuted activations~\cite{ugurbil2025fission} is outside our threat model.
 Active security~\cite{shark2025,lightshark2026,mosformer2025}, FHE-only inference and wavelet-compressed programmable bootstrapping~\cite{gouert2024ripple,thor2025,euston2026,rosetta2026}, and model-level optimizations~\cite{mpcache2025,comet2025,cipherprune2025} are orthogonal.
-Systematizations note how hard these systems are to compare~\cite{sok2026private,sok2026transformer}; our evaluation is one step toward comparisons on equal terms.
+Systematizations highlight how fragmented the literature is: Chen et al.~\cite{sok2026private} re-benchmark representative frameworks under unified settings, while Das et al.~\cite{sok2026transformer} audit 62 published systems under a formal Private Inference Contract (PIC) Card and eight comparability gates, finding only 1 of 1{,}891 pairs directly comparable and 0 of 62 isolating pure protocol progress. Our PIC-aligned single-substrate evaluation (Table~\ref{tab:pic_card}) and $\text{Impl.\ }\Delta \times \text{Prot.\ }\Delta$ decomposition (Table~\ref{tab:decomp}) directly close that attribution gap.
 
 %======================================================================
 \section{Conclusion}
