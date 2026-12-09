@@ -94,7 +94,7 @@ N_LAYERS = {
 # TruncPr (site trunc_prob) in the non-FSS <preset>_prob variants (the
 # presets themselves use Step-ARS, also logged as trunc_sigma). All four
 # non-FSS _prob variants run, so the trunc_prob count (TruncCalls in
-# paper/prix.tex) covers TruncPr in each non-FSS protocol family.
+# paper/system.tex) covers TruncPr in each non-FSS protocol family.
 DEFAULT_PRESETS = (
     "spline",
     "fusefss",

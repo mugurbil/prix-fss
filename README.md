@@ -135,7 +135,7 @@ Every approximation, truncation and bit-width is tunable through `prix.cfg`; see
 
 | | |
 |---|---|
-| [Framework Paper (PDF)](paper/prix.pdf) · [LaTeX](paper/prix.tex) | *PriX: Secure Multi-Party Computation for Modern Machine Learning in JAX/XLA* |
+| [Framework Paper (PDF)](paper/system.pdf) · [LaTeX](paper/system.tex) | *PriX: Secure Multi-Party Computation for Modern Machine Learning in JAX/XLA* |
 | [Spline Protocol Paper (PDF)](paper/spline.pdf) · [LaTeX](paper/spline.tex) | *PriX: Accurate Private Transformers with Piece-Independent Spline Gates* |
 | [Comparison Paper (PDF)](paper/comparison.pdf) · [LaTeX](paper/comparison.tex) | *Two-Round Secure Comparison over $\mathbb{Z}_{2^\ell}$ from Correlated Randomness* |
 | [Quickstart](docs/quickstart.md) | First private computation, secret sharing, choosing a mode, dealers, `prix.nn`, training. |
@@ -166,7 +166,7 @@ Tests & lint: `make test`, `make lint` / `make format`; see [CONTRIBUTING.md](CO
 }
 ```
 
-PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), Grotto (Storrier et al., CCS 2023), SIGMA (Gupta et al., PoPETs 2024), Curl (Santos et al., CAMLIS 2024), Wave (Reis et al., PoPETs 2025), SHAFT (Kei & Chow, NDSS 2025), FuseFSS (Ma et al., ICML 2026), PUMA (Dong et al., 2023) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [framework paper](paper/prix.pdf) and the [spline protocol paper](paper/spline.pdf).
+PriX implements protocols from CrypTen (Knott et al., NeurIPS 2021), Grotto (Storrier et al., CCS 2023), SIGMA (Gupta et al., PoPETs 2024), Curl (Santos et al., CAMLIS 2024), Wave (Reis et al., PoPETs 2025), SHAFT (Kei & Chow, NDSS 2025), FuseFSS (Ma et al., ICML 2026), PUMA (Dong et al., 2023) and TruncPr (Escudero et al., CRYPTO 2020); full citations are in the [framework paper](paper/system.pdf) and the [spline protocol paper](paper/spline.pdf).
 
 Research prototype; not production-ready. Use at your own risk.
 

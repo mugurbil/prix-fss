@@ -808,7 +808,9 @@ def test_study_scripts_have_no_machine_specific_paths(script):
         assert "/usr/local/google/" not in f.read()
 
 
-@pytest.mark.parametrize("paper", ["prix.tex", "spline.tex", "comparison.tex"])
+@pytest.mark.parametrize(
+    "paper", ["prix.tex", "system.tex", "spline.tex", "comparison.tex"]
+)
 def test_paper_result_macros_are_letters_only(paper):
     """make_tables.macro drops non-letters: such a \\res name never resolves."""
     import re
@@ -1492,7 +1494,7 @@ def _trunc_study():
 
 
 def test_trunc_failure_default_presets_cover_every_truncpr_user(_trunc_study):
-    """TruncCalls (prix.tex) counts TruncPr in every non-FSS family.
+    """TruncCalls (system.tex) counts TruncPr in every non-FSS family.
 
     No preset uses TruncPr; the study runs each non-FSS family's TruncPr
     variant (`<preset>_prob`, TruncPr products and LUT indices).
@@ -4424,7 +4426,7 @@ def test_paper_api_listings_run(tmp_path):
     import textwrap
 
     pytest.importorskip("torch")
-    tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    tex = open(os.path.join(ROOT, "paper", "system.tex")).read()
     left, right = re.findall(
         r"\\begin\{lstlisting\}\[style=pythonstyle\]\n(.*?)\\end\{lstlisting\}",
         tex,
@@ -5782,16 +5784,16 @@ def test_plot_tradeoff_aliases_extrapolated_and_tput_macros(
     assert (fig_dir / "fig_tradeoff.pdf").stat().st_size > 0
     assert "skipping wave" in capsys.readouterr().out
 
-    # 2. prix.tex throughput decode macros match tables_throughput.macros()
-    prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    # 2. system.tex throughput decode macros match tables_throughput.macros()
+    system_tex = open(os.path.join(ROOT, "paper", "system.tex")).read()
     for key in (
         "TputDecSmollmTwoBlockStepLanPeakTokMin",
         "TputDecSmollmTwoBlockStepWanPeakTokMin",
         "TputDecSmollmTwoBlockStepWanBatchX",
     ):
-        assert f"\\res{{{key}}}" in prix_tex
+        assert f"\\res{{{key}}}" in system_tex
     assert ttp._camel("smollm2_block") == "SmollmTwoBlock"
-    # The registered name (after make_tables.macro) is the one prix.tex uses.
+    # The registered name (after make_tables.macro) is the one system.tex uses.
     monkeypatch.setattr(mt, "MACROS", {})
     mt.macro(f"TputDec{ttp._camel('smollm2_block')}StepLanPeakTokMin", "1")
     assert "TputDecSmollmTwoBlockStepLanPeakTokMin" in mt.MACROS
@@ -6830,10 +6832,10 @@ def test_plot_fig_trunc_prob_renders_and_skips(monkeypatch):
 
 def test_paper_manuscript_untangling():
     """PriX and SplineX form a strict DAG without spline/citation leakage."""
-    prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    system_tex = open(os.path.join(ROOT, "paper", "system.tex")).read()
     spline_tex = open(os.path.join(ROOT, "paper", "spline.tex")).read()
-    assert "spline" not in prix_tex.lower()
-    assert "ugurbil2026spline" not in prix_tex
+    assert "spline" not in system_tex.lower()
+    assert "ugurbil2026spline" not in system_tex
     assert "ugurbil2026prix" in spline_tex
     assert "SplineX" in spline_tex
 

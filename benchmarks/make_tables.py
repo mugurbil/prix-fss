@@ -23,7 +23,7 @@ shows as placeholders, and marks its docs blocks as pending):
     results/accuracy_sweep.json         -> accuracy table, docs ranges
     results/fss_modes_cpu.json          -> FSS primitives / key-size tables
 Outputs:
-    paper/tables/*.tex                tabular bodies, \input{} by paper/prix.tex
+    paper/tables/*.tex                tabular bodies (\input{} by system.tex)
     paper/tables/numbers.tex          \newcommand macros for prose numbers
     README.md, docs/benchmarks.md     <!-- generated:NAME:begin/end --> blocks
     docs/provenance.md                table -> script -> file -> commit map
@@ -526,7 +526,7 @@ def tabular(colspec, body):
 def body(lines):
     r"""Join rows for `\input{}` inside a tabular.
 
-    The last row's `\\` is supplied by prix.tex (TeX's end-of-file token would
+    The last row's `\\` is supplied by system.tex (TeX's end-of-file token would
     otherwise sit between `\\` and `\bottomrule` and trigger
     'Misplaced \noalign').
     """
