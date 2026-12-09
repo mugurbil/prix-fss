@@ -348,6 +348,8 @@ class TestPresetConfigs(unittest.TestCase):
             "fusefss_prob",
             "grotto_prob",
             "step_3r",
+            "step_sum",
+            "step_sum_prob",
             "step_prob",
             "curl_gmw",
             "curl_3r",

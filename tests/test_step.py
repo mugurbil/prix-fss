@@ -1263,6 +1263,7 @@ class TestStepSum(unittest.TestCase):
             {"encoder.truncation": "step_ars_sum"},
             {"encoder.truncation": "step_ars_sum_floor"},
             {"mpc.cmp": "gmw", "encoder.truncation": "step_ars_sum_floor"},
+            {"mpc.cmp": "step_sum", "encoder.truncation": "prob"},
         ):
             q, rem, rounds = _run_crypten(
                 _party_exact_truncmod, world_size=2, overrides=ov
@@ -1469,6 +1470,28 @@ class TestStepSum(unittest.TestCase):
         self.assertEqual(rep_ars.rounds, 2)
         self.assertAlmostEqual(rep_ars.online_bytes / 64, 8.5)
         self.assertAlmostEqual(rep_ars.preproc_bytes / 64, 104.5)
+
+        # Under truncation="prob" with exact LUT indexing, mpc.cmp="step_sum"
+        # routes exact LUT index Step-ARS to Pi_Trunc^sum (step_sum_prob),
+        # while default step_auto keeps ring-monomial step_ars (step_prob).
+        from prix.approximations.dispatch import _exact_truncmod
+
+        rep_lut_sum = cost_model.estimate_cost(
+            lambda: _exact_truncmod(cost_model.meta_array((64,)), 16),
+            mode="step",
+            overrides={"mpc.cmp": "step_sum", "encoder.truncation": "prob"},
+        )
+        rep_lut_prob = cost_model.estimate_cost(
+            lambda: _exact_truncmod(cost_model.meta_array((64,)), 16),
+            mode="step",
+            overrides={"encoder.truncation": "prob"},
+        )
+        self.assertEqual(rep_lut_sum.rounds, 2)
+        self.assertAlmostEqual(rep_lut_sum.online_bytes / 64, 8.5)
+        self.assertAlmostEqual(rep_lut_sum.preproc_bytes / 64, 104.5)
+        self.assertEqual(rep_lut_prob.rounds, 2)
+        self.assertAlmostEqual(rep_lut_prob.online_bytes / 64, 8.375)
+        self.assertAlmostEqual(rep_lut_prob.preproc_bytes / 64, 128.0)
 
     def test_step_auto_width_routing(self):
         # Default step_auto routes >=32-bit comparisons to step_sum and narrowed

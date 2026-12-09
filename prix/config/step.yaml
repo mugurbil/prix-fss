@@ -9,9 +9,10 @@
 # evaluated as one-hot LUTs on PriX's masked-weight linear layers. GeLU, SiLU,
 # erf and sigmoid/tanh carry exact tails, gated by one batched comparison
 # narrowed to |x| < 2^12 (mpc.gate_input_bits); inv_sqrt uses four
-# range-extended windows. Variant
-# step_prob swaps in probabilistic TruncPr for products (Curl's cutoff-revealing
-# functionality) and keeps exact indexing.
+# range-extended windows. Variant step_prob swaps in probabilistic TruncPr for
+# products (Curl's cutoff-revealing functionality) and keeps exact indexing;
+# step_sum uses weighted-sum Pi^sum / Pi_Trunc^sum everywhere, and
+# step_sum_prob combines step_sum with TruncPr products.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16

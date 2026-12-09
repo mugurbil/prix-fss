@@ -107,6 +107,22 @@ _STEP_ARS_FLOOR_MODES = tuple(
 )
 
 
+def _exact_step_ars_flags():
+    r"""Return `(use_f2, use_sum)` for exact LUT index Step-ARS.
+
+    Follows `encoder.truncation` whenever it selects a Step-ARS mode, and
+    otherwise (e.g., `truncation="prob"` with `lut_indexing="exact"`) follows
+    `mpc.cmp == "step_sum"` so `step_sum_prob` uses $\Pi^{\mathsf{sum}}$ for
+    both comparisons and exact LUT indices.
+    """
+    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
+    if ars_mode is not None:
+        return bool(ars_mode["f2_monos"]), bool(ars_mode["sum_mode"])
+    from prix import comparisons
+
+    return False, comparisons.cmp_method() == "step_sum"
+
+
 def _exact_truncmod(x, m):
     """Returns `(floor(x / 2^m), x mod 2^m)` without FSS (`lut_indexing=exact`).
 
@@ -138,8 +154,7 @@ def _exact_truncmod(x, m):
     ):
         from prix import step
 
-        use_f2 = ars_mode is not None and ars_mode["f2_monos"]
-        use_sum = ars_mode is not None and ars_mode["sum_mode"]
+        use_f2, use_sum = _exact_step_ars_flags()
         q = step.step_ars(
             x, m_i, round_nearest=False, f2_monos=use_f2, sum_mode=use_sum
         )
@@ -171,9 +186,7 @@ def _exact_truncmod_gen(x, m):
         return _exact_truncmod(x, m_i)
     from prix.step import truncation as step_truncation
 
-    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
-    use_f2 = ars_mode is not None and ars_mode["f2_monos"]
-    use_sum = ars_mode is not None and ars_mode["sum_mode"]
+    use_f2, use_sum = _exact_step_ars_flags()
     (q,) = yield from step_truncation.step_ars_batch_gen(
         [(x, m_i)], round_nearest=False, f2_monos=use_f2, sum_mode=use_sum
     )
@@ -225,9 +238,7 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
     from prix.protocols import _bior_lut_scaled_tables
     from prix.step import truncation as step_truncation
 
-    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
-    use_f2 = ars_mode is not None and ars_mode["f2_monos"]
-    use_sum = ars_mode is not None and ars_mode["sum_mode"]
+    use_f2, use_sum = _exact_step_ars_flags()
     j_depths = [int(truncation) - int(e) for e in scales]
     active = [
         (k, j_k, int(e_k))
