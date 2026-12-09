@@ -7,7 +7,7 @@
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
-  truncation: "step_ars"
+  truncation: "step_ars_sum"
   lut_indexing: "exact"
   haar_sampling: "mean"   # Curl: pywt.wavedec(..., 'haar')
 functions:

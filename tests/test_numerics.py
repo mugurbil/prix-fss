@@ -277,13 +277,13 @@ class TestPresetConfigs(unittest.TestCase):
             (6, 2, 7, 4, 6, 2, 6, 4, 3),
         )
         # Every preset truncates under the standard functionality; the
-        # non-FSS ones with Step-ARS, exact LUT indexing, and 2-round Step
-        # comparisons (TruncPr is the <preset>_prob variant).
+        # non-FSS ones with Step-ARS (step_ars_sum), exact LUT indexing, and
+        # 2-round Step comparisons (TruncPr is the <preset>_prob variants).
         for mode in ("step", "curl", "poly", "crypten", "shaft"):
             _, cfg = _load(mode)
-            self.assertEqual(cfg.encoder.truncation, "step_ars", mode)
+            self.assertEqual(cfg.encoder.truncation, "step_ars_sum", mode)
             self.assertEqual(cfg.encoder.lut_indexing, "exact", mode)
-            self.assertEqual(cfg.mpc.cmp, "step_auto", mode)
+            self.assertEqual(cfg.mpc.cmp, "step_sum", mode)
         _, cfg = _load("crypten")
         self.assertFalse(cfg.functions.reciprocal.all_pos)
         self.assertEqual(cfg.functions.softmax.method, "composite")
@@ -348,8 +348,7 @@ class TestPresetConfigs(unittest.TestCase):
             "fusefss_prob",
             "grotto_prob",
             "step_3r",
-            "step_sum",
-            "step_sum_prob",
+            "step_2r",
             "step_prob",
             "curl_gmw",
             "curl_3r",

@@ -440,7 +440,7 @@ class TestPRGs(unittest.TestCase):
                 # FSS, Step-ARS with exact LUT indexing without); TruncPr is
                 # only the <preset>_prob variants.
                 fss = prix.cfg.mpc.protocol == "fss"
-                expected_trunc = "sigma_ars" if fss else "step_ars"
+                expected_trunc = "sigma_ars" if fss else "step_ars_sum"
                 self.assertEqual(
                     prix.cfg.encoder.truncation, expected_trunc, mode
                 )

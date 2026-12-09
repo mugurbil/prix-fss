@@ -5888,7 +5888,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         text=True,
     )
     variants = out.strip().splitlines()[-1].split(",")
-    assert len(variants) == 38
+    assert len(variants) == 37
 
     monkeypatch.setattr(mt, "TABLES", str(tmp_path))
     monkeypatch.setattr(mt, "MACROS", {})
@@ -5923,7 +5923,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         if ln.endswith(r"\\")
         and not ln.startswith((r"\multicolumn", r"\textbf"))
     ]
-    assert len(data_rows) == 38
+    assert len(data_rows) == 37
 
 
 def _timed_skew_party():

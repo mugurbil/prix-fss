@@ -112,8 +112,8 @@ def _exact_step_ars_flags():
 
     Follows `encoder.truncation` whenever it selects a Step-ARS mode, and
     otherwise (e.g., `truncation="prob"` with `lut_indexing="exact"`) follows
-    `mpc.cmp == "step_sum"` so `step_sum_prob` uses $\Pi^{\mathsf{sum}}$ for
-    both comparisons and exact LUT indices.
+    `mpc.cmp == "step_sum"` so `step_prob` (and `curl_prob`, etc.) use
+    $\Pi^{\mathsf{sum}}$ for both comparisons and exact LUT indices.
     """
     ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
     if ars_mode is not None:
@@ -369,7 +369,7 @@ def multi_window_bior_lut_and_lt_multi(
     backend = comparisons.active_backend()
     if (
         cfg.encoder.lut_indexing == "exact"
-        and backend in ("step_auto", "step_3r", "step_2r", "step_sum")
+        and backend in ("step_sum", "step_2r", "step_3r")
         and get_comparison(backend) is None
         and _step_exact_index_active()
         and all(int(truncation) >= int(e) for e in scales)
@@ -386,11 +386,7 @@ def multi_window_bior_lut_and_lt_multi(
                     thresholds,
                     nbits=nbits,
                     f2_monos=(backend == "step_3r"),
-                    sum_mode=(
-                        None
-                        if backend == "step_auto"
-                        else (backend == "step_sum")
-                    ),
+                    sum_mode=(backend == "step_sum"),
                 ),
             )
             return _multi_window_bior_finish(state, x, scales, truncation), lt
@@ -413,7 +409,7 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
     backend = comparisons.active_backend()
     if (
         cfg.encoder.lut_indexing == "exact"
-        and backend in ("step_auto", "step_3r", "step_2r", "step_sum")
+        and backend in ("step_sum", "step_2r", "step_3r")
         and get_comparison(backend) is None
         and _step_exact_index_active()
     ):
@@ -429,11 +425,7 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
                     thresholds,
                     nbits=nbits,
                     f2_monos=(backend == "step_3r"),
-                    sum_mode=(
-                        None
-                        if backend == "step_auto"
-                        else (backend == "step_sum")
-                    ),
+                    sum_mode=(backend == "step_sum"),
                 ),
             )
             return _bior_lut_finish_state(state, truncation), lt

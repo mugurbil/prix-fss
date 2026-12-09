@@ -11,6 +11,7 @@ import math
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import jax.numpy as jnp
 import numpy as np
@@ -1035,7 +1036,7 @@ def _party_step_sum_offline(kind):
     )
 
 
-def _step_auto_workload(x):
+def _step_default_workload(x):
     ltz = x < 0
     eqz = x == 0
     relu = x.relu()
@@ -1048,15 +1049,15 @@ def _step_auto_workload(x):
     return ltz, eqz, relu, scalar_ltz, scalar_relu, g_ltz, g_abs, g_neg, gelu
 
 
-def _party_step_auto_ops():
+def _party_step_default_ops():
     x = prix.array(_gate_values(), src=0)
     comm.get().reset_communication_stats()
-    live = _step_auto_workload(x)
+    live = _step_default_workload(x)
     live_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
-    pre = bundle_replay.record(_step_auto_workload, x)
+    pre = bundle_replay.record(_step_default_workload, x)
     comm.get().reset_communication_stats()
     with bundle_replay.replay(pre):
-        rep = _step_auto_workload(x)
+        rep = _step_default_workload(x)
     rep_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
     return {
         "live": [np.asarray(t.reconstruct()) for t in live],
@@ -1471,92 +1472,98 @@ class TestStepSum(unittest.TestCase):
         self.assertAlmostEqual(rep_ars.online_bytes / 64, 8.5)
         self.assertAlmostEqual(rep_ars.preproc_bytes / 64, 104.5)
 
-        # Under truncation="prob" with exact LUT indexing, mpc.cmp="step_sum"
-        # routes exact LUT index Step-ARS to Pi_Trunc^sum (step_sum_prob),
-        # while default step_auto keeps ring-monomial step_ars (step_prob).
+        # Under truncation="prob" with exact LUT indexing, default mpc.cmp=
+        # "step_sum" (step_prob) routes exact LUT index Step-ARS to
+        # Pi_Trunc^sum, while mpc.cmp="step_2r" keeps ring-monomial Pi_Trunc.
         from prix.approximations.dispatch import _exact_truncmod
 
         rep_lut_sum = cost_model.estimate_cost(
             lambda: _exact_truncmod(cost_model.meta_array((64,)), 16),
             mode="step",
-            overrides={"mpc.cmp": "step_sum", "encoder.truncation": "prob"},
+            overrides={"encoder.truncation": "prob"},
         )
-        rep_lut_prob = cost_model.estimate_cost(
+        rep_lut_2r = cost_model.estimate_cost(
             lambda: _exact_truncmod(cost_model.meta_array((64,)), 16),
             mode="step",
-            overrides={"encoder.truncation": "prob"},
+            overrides={"mpc.cmp": "step_2r", "encoder.truncation": "prob"},
         )
         self.assertEqual(rep_lut_sum.rounds, 2)
         self.assertAlmostEqual(rep_lut_sum.online_bytes / 64, 8.5)
         self.assertAlmostEqual(rep_lut_sum.preproc_bytes / 64, 104.5)
-        self.assertEqual(rep_lut_prob.rounds, 2)
-        self.assertAlmostEqual(rep_lut_prob.online_bytes / 64, 8.375)
-        self.assertAlmostEqual(rep_lut_prob.preproc_bytes / 64, 128.0)
+        self.assertEqual(rep_lut_2r.rounds, 2)
+        self.assertAlmostEqual(rep_lut_2r.online_bytes / 64, 8.375)
+        self.assertAlmostEqual(rep_lut_2r.preproc_bytes / 64, 128.0)
 
-    def test_step_auto_width_routing(self):
-        # Default step_auto routes >=32-bit comparisons to step_sum and narrowed
-        # <32-bit gates to step_2r, while keeping step_ars for m=16 truncation.
-        auto_ltz = cost_model.estimate_cost(
+    def test_step_default_sum_routing(self):
+        # Default mode="step" uses Pi^sum / Pi_Trunc^sum everywhere.
+        def_ltz = cost_model.estimate_cost(
             lambda: cost_model.meta_array((64,)) < 0, mode="step"
         )
-        auto_eqz = cost_model.estimate_cost(
+        def_eqz = cost_model.estimate_cost(
             lambda: cost_model.meta_array((64,)) == 0, mode="step"
         )
-        auto_relu = cost_model.estimate_cost(
+        def_relu = cost_model.estimate_cost(
             lambda: cost_model.meta_array((64,)).relu(), mode="step"
         )
-        auto_gate_narrow = cost_model.estimate_cost(
+        def_gate_narrow = cost_model.estimate_cost(
             lambda: comparisons.ltz_and_abs_lt(
                 cost_model.meta_array((64,)), 4.0, return_neg_part=True
             ),
             mode="step",
         )
-        auto_gate_wide = cost_model.estimate_cost(
+        def_gate_wide = cost_model.estimate_cost(
             lambda: comparisons.ltz_and_abs_lt(
                 cost_model.meta_array((64,)), 4.0, return_neg_part=True
             ),
             mode="step",
             overrides={"mpc.gate_input_bits": None},
         )
-        auto_ars = cost_model.estimate_cost(
+        def_ars = cost_model.estimate_cost(
             lambda: cost_model.meta_array((64,)).trunc_pr(62, 16), mode="step"
         )
-        self.assertAlmostEqual(auto_ltz.preproc_bytes / 64, 553.75)
-        self.assertAlmostEqual(auto_eqz.preproc_bytes / 64, 224.5)
-        self.assertAlmostEqual(auto_relu.preproc_bytes / 64, 809.75)
-        self.assertAlmostEqual(auto_gate_narrow.preproc_bytes / 64, 848.0)
-        self.assertAlmostEqual(auto_gate_wide.preproc_bytes / 64, 1309.25)
-        self.assertAlmostEqual(auto_ars.preproc_bytes / 64, 128.0)
+        self.assertAlmostEqual(def_ltz.preproc_bytes / 64, 553.75)
+        self.assertAlmostEqual(def_eqz.preproc_bytes / 64, 224.5)
+        self.assertAlmostEqual(def_relu.preproc_bytes / 64, 809.75)
+        self.assertAlmostEqual(def_gate_narrow.preproc_bytes / 64, 691.0)
+        self.assertAlmostEqual(def_gate_wide.preproc_bytes / 64, 1309.25)
+        self.assertAlmostEqual(def_ars.preproc_bytes / 64, 104.5)
 
-        # Explicit modes remain unaffected.
+        # Explicit step_2r and step_ars still work; removed step_auto raises.
         explicit_2r = cost_model.estimate_cost(
             lambda: cost_model.meta_array((64,)) < 0,
             mode="step",
             overrides={"mpc.cmp": "step_2r"},
         )
-        explicit_sum_gate = cost_model.estimate_cost(
-            lambda: comparisons.ltz_and_abs_lt(
-                cost_model.meta_array((64,)), 4.0, return_neg_part=True
-            ),
+        explicit_ars = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((64,)).trunc_pr(62, 16),
             mode="step",
-            overrides={"mpc.cmp": "step_sum"},
+            overrides={"encoder.truncation": "step_ars"},
         )
         self.assertAlmostEqual(explicit_2r.preproc_bytes / 64, 840.0)
-        self.assertAlmostEqual(explicit_sum_gate.preproc_bytes / 64, 691.0)
-
-        # 2PC and 3PC runtime + bundle_replay parity against explicit step_2r.
-        for ws in (2, 3):
-            res_auto = _run_step(_party_step_auto_ops, world_size=ws)
-            res_2r = _run_step(
-                _party_step_auto_ops,
-                world_size=ws,
-                overrides={"mpc.cmp": "step_2r"},
+        self.assertAlmostEqual(explicit_ars.preproc_bytes / 64, 128.0)
+        with self.assertRaises(ValueError):
+            cost_model.estimate_cost(
+                lambda: cost_model.meta_array((64,)) < 0,
+                mode="step",
+                overrides={"mpc.cmp": "step_auto"},
             )
-            self.assertEqual(res_auto["live_stats"], res_auto["rep_stats"])
+
+        # 2PC and 3PC runtime + bundle_replay parity against step_2r + step_ars.
+        for ws in (2, 3):
+            res_def = _run_step(_party_step_default_ops, world_size=ws)
+            res_2r = _run_step(
+                _party_step_default_ops,
+                world_size=ws,
+                overrides={
+                    "mpc.cmp": "step_2r",
+                    "encoder.truncation": "step_ars",
+                },
+            )
+            self.assertEqual(res_def["live_stats"], res_def["rep_stats"])
             self.assertEqual(res_2r["live_stats"], res_2r["rep_stats"])
             for a_live, a_rep, b_live in zip(
-                res_auto["live"],
-                res_auto["rep"],
+                res_def["live"],
+                res_def["rep"],
                 res_2r["live"],
                 strict=True,
             ):
@@ -1566,9 +1573,9 @@ class TestStepSum(unittest.TestCase):
     def test_step_explicit_f2_monos_and_sum_mode_precedence(self):
         from prix import step
 
-        # Explicit f2_monos=True overrides default step_auto / step_sum,
+        # Explicit f2_monos=True overrides step_sum / step_2r,
         # explicit sum_mode=True overrides step_3r, and both True raises.
-        for cmp_mode in ("step_auto", "step_sum"):
+        for cmp_mode in ("step_sum", "step_2r"):
             rep_3r = cost_model.estimate_cost(
                 lambda: step.step_cmp(
                     cost_model.meta_array((64,)), "ltz", f2_monos=True
@@ -1600,6 +1607,38 @@ class TestStepSum(unittest.TestCase):
                 mode="step",
             )
 
+    @staticmethod
+    def _check_mod_pack_unpack(rng, prefix, l_ks, ws):
+        from prix.communicator import bits as comm_bits
+
+        mods = np.asarray([1 << lk for lk in l_ks], dtype=np.uint64)
+        shares = [
+            np.stack(
+                [
+                    rng.integers(0, int(mod), size=prefix, dtype=np.uint64)
+                    for mod in mods
+                ],
+                axis=-2,
+            ).astype(np.int64)
+            for _ in range(ws)
+        ]
+        packed = [
+            comm_bits.pack_mod_shares(jnp.asarray(sh), l_ks) for sh in shares
+        ]
+        for sh, p in zip(shares, packed, strict=True):
+            ref_p = comm_bits.pack_bits(
+                comm_bits.mod_shares_to_bits(jnp.asarray(sh), l_ks)
+            )
+            np.testing.assert_array_equal(np.asarray(p), np.asarray(ref_p))
+
+        got = comm_bits.unpack_summed_mod_from_packed(packed, 0, prefix, l_ks)
+        mask_shape = (1,) * (len(prefix) - 1) + (len(l_ks), 1)
+        ref = (
+            sum(sh.astype(np.uint64) for sh in shares)
+            & (mods.reshape(mask_shape) - np.uint64(1))
+        ).astype(np.int64)
+        np.testing.assert_array_equal(np.asarray(got, dtype=np.int64), ref)
+
     def test_pack_and_unpack_summed_mod_fused(self):
         from prix.communicator import bits as comm_bits
 
@@ -1608,41 +1647,25 @@ class TestStepSum(unittest.TestCase):
             ((1,), (1,), 2),
             ((7,), (3, 3, 3, 3, 2), 3),
             ((3, 64), (3, 3, 3, 3, 2), 3),
-            ((comm_bits._MOD_CHUNK_ROWS + 37,), (3, 3, 3, 3, 2), 3),
             ((19,), (1, 17, 63), 3),
+            # Byte-width (b=8) CPU fast path across 1D/2D shapes, tails, ws>8.
+            ((1,), (2, 3, 3), 2),
+            ((7,), (2, 3, 3), 3),
+            ((65,), (8,), 10),
+            ((2, 13), (2, 3, 3), 10),
+            ((3, 64), (2, 3, 3), 2),
+            # Minimal-period powers of two and general widths.
+            ((65,), (2,), 2),
+            ((65,), (2, 2), 3),
+            ((33,), (8, 8), 2),
+            ((17,), (16, 16), 2),
+            ((65,), (2, 3, 3, 3, 3), 2),
         )
         for prefix, l_ks, ws in cases:
-            mods = np.asarray([1 << lk for lk in l_ks], dtype=np.uint64)
-            # SoA shape: (*batch, len(l_ks), n)
-            shares = [
-                np.stack(
-                    [
-                        rng.integers(0, int(mod), size=prefix, dtype=np.uint64)
-                        for mod in mods
-                    ],
-                    axis=-2,
-                ).astype(np.int64)
-                for _ in range(ws)
-            ]
-            packed = [
-                comm_bits.pack_mod_shares(jnp.asarray(sh), l_ks)
-                for sh in shares
-            ]
-            for sh, p in zip(shares, packed, strict=True):
-                ref_p = comm_bits.pack_bits(
-                    comm_bits.mod_shares_to_bits(jnp.asarray(sh), l_ks)
-                )
-                np.testing.assert_array_equal(np.asarray(p), np.asarray(ref_p))
+            self._check_mod_pack_unpack(rng, prefix, l_ks, ws)
 
-            got = comm_bits.unpack_summed_mod_from_packed(
-                packed, 0, prefix, l_ks
-            )
-            mask_shape = (1,) * (len(prefix) - 1) + (len(l_ks), 1)
-            ref = (
-                sum(sh.astype(np.uint64) for sh in shares)
-                & (mods.reshape(mask_shape) - np.uint64(1))
-            ).astype(np.int64)
-            np.testing.assert_array_equal(np.asarray(got, dtype=np.int64), ref)
+        with mock.patch.object(comm_bits, "_MOD_CHUNK_ROWS", 256):
+            self._check_mod_pack_unpack(rng, (256 + 37,), (3, 3, 3, 3, 2), 3)
 
         # Non-word-aligned bit_offset slice (mixed-batch Step-ARS pattern).
         l_ks_a = (2, 2)
@@ -2169,7 +2192,7 @@ class TestNonFssOptimizations(unittest.TestCase):
             jnp.zeros((128,), dtype=jnp.int64),
         )
         hlo_mod = bits._unpack_summed_mod_jit.lower(
-            gathered_mod, 0, 256, (2, 3, 3, 3, 3), 256, True
+            gathered_mod, 0, (256,), (2, 3, 3, 3, 3), 256, True
         ).as_text("hlo")
         self.assertNotIn("gather(", hlo_mod)
 
@@ -2336,6 +2359,224 @@ class TestNonFssOptimizations(unittest.TestCase):
                 .view(np.int64)
             )
             np.testing.assert_array_equal(cdf_rec, exp[:cdf_w])
+
+    def test_sum_r1_u64_matches_u32(self):
+        from prix.step import sum_kernels
+
+        rng = np.random.default_rng(77)
+        n = 67
+        c = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+        )
+        for kind in ("ltz", "eqz", "ars"):
+            widths = (8, 16, 20, 24, 28, 32, 48, 64)
+            for nb in widths:
+                if kind == "eqz" and nb in (48, 64):
+                    continue
+                for cb in (0, 1, 6, 10):
+                    if cb > (nb - 1 if kind == "ltz" else nb):
+                        continue
+                    lay = sum_kernels.resolve_sum_layout(nb, cb, kind=kind)
+                    planes_u64 = jnp.asarray(
+                        rng.integers(
+                            0,
+                            1 << 63,
+                            size=(lay.n_blocks, lay.l_max, n),
+                            dtype=np.uint64,
+                        )
+                    )
+                    planes_u32 = sum_kernels._cdf_planes_to_u32(planes_u64, lay)
+                    rho_2d = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62),
+                            1 << 62,
+                            size=(lay.rho_words, n),
+                            dtype=np.int64,
+                        )
+                    )
+                    for is_r0 in (True, False):
+                        got_u64 = sum_kernels._sum_masked_sums_from_planes_u64(
+                            c, planes_u64, rho_2d, lay, is_r0
+                        )
+                        ref_u32 = sum_kernels._sum_masked_sums_from_planes_u32(
+                            c, planes_u32, rho_2d, lay, is_r0
+                        )
+                        np.testing.assert_array_equal(
+                            np.asarray(got_u64),
+                            np.asarray(ref_u32),
+                            err_msg=f"kind={kind} nb={nb} cb={cb} r0={is_r0}",
+                        )
+
+    def test_sum_r2_mux_matches_gather(self):
+        from prix.step import sum_kernels
+
+        rng = np.random.default_rng(88)
+        for lk in (1, 2, 3, 4):
+            mk = 1 << lk
+            width_k = mk - 1
+            n = 32
+            sk = jnp.asarray(np.arange(n, dtype=np.int32) % mk)
+            tbl = jnp.asarray(
+                rng.integers(
+                    -(1 << 60), 1 << 60, size=(width_k, n), dtype=np.int64
+                )
+            )
+            z_term = jnp.asarray(
+                rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+            )
+            lay = sum_kernels.resolve_sum_layout(16, 0, kind="ltz")
+            # Build minimal SumLayout-like object matching l_ks=(lk,)
+            single_lay = type("_SingleLay", (), {"l_ks": (lk,)})()
+            got = sum_kernels._eval_lut_sum(
+                sk[None, :], tbl, single_lay, 0, [z_term]
+            )
+            val_0 = z_term - jnp.sum(tbl, axis=0)
+            idx = jnp.maximum(sk - jnp.int32(1), jnp.int32(0))[None, :]
+            val_nz = jnp.take_along_axis(tbl, idx, axis=0)[0]
+            ref = jnp.where(sk == jnp.int32(0), val_0, val_nz)
+            np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+            del lay
+
+    def test_step_eval_chunked_matches_unchunked(self):
+        from prix.step import kernels as step_kernels
+        from prix.step import sum_kernels
+
+        rng = np.random.default_rng(99)
+        n = 300
+        c = jnp.asarray(
+            rng.integers(-(1 << 46), 1 << 46, size=(n,), dtype=np.int64)
+        )
+        r = jnp.asarray(
+            rng.integers(-(1 << 46), 1 << 46, size=(n,), dtype=np.int64)
+        )
+
+        # 2-round Step (ltz, gate, ars)
+        l2 = step_kernels.resolve_layout("ltz", 48, 0, f2_monos=False)
+        blk2 = jnp.asarray(
+            rng.integers(
+                -(1 << 60),
+                1 << 60,
+                size=(l2.total_words + 4 * len(l2.monos) + 1, n),
+                dtype=np.int64,
+            )
+        )
+        m2 = jnp.asarray(
+            rng.integers(-(1 << 60), 1 << 60, size=(3, n), dtype=np.int64)
+        )
+        w2_u = step_kernels.cdf_ltz_abs_lt_masked_bits_wire(c, 16, blk2, m2, l2)
+        with mock.patch.object(step_kernels, "_STEP_EVAL_CHUNK", 128):
+            w2_c = step_kernels.cdf_ltz_abs_lt_masked_bits_wire(
+                c, 16, blk2, m2, l2
+            )
+        np.testing.assert_array_equal(np.asarray(w2_u), np.asarray(w2_c))
+
+        # Sum-mode Step (ltz, ars)
+        ls = sum_kernels.resolve_sum_layout(48, 0, kind="ltz")
+        blks = jnp.asarray(
+            rng.integers(
+                -(1 << 60),
+                1 << 60,
+                size=(sum_kernels.block_width(ls, "cmp"), n),
+                dtype=np.int64,
+            )
+        )
+        rhos = jnp.asarray(
+            rng.integers(
+                -(1 << 60), 1 << 60, size=(1, ls.rho_words, n), dtype=np.int64
+            )
+        )
+        ws_u = sum_kernels.sum_masked_sums_wire(c, blks, rhos, ls, True)
+        with mock.patch(
+            "prix.step.sum_kernels._step_eval_chunk", return_value=128
+        ):
+            ws_c = sum_kernels.sum_masked_sums_wire(c, blks, rhos, ls, True)
+        np.testing.assert_array_equal(np.asarray(ws_u), np.asarray(ws_c))
+
+        s_in = jnp.stack(
+            [
+                jnp.asarray(rng.integers(0, 1 << lk, size=(n,), dtype=np.int32))
+                for lk in ls.l_ks
+            ],
+            axis=0,
+        )
+        out_u = sum_kernels.sum_output_share(c, s_in, blks, ls, True)
+        with mock.patch(
+            "prix.step.sum_kernels._step_eval_chunk", return_value=128
+        ):
+            out_c = sum_kernels.sum_output_share(c, s_in, blks, ls, True)
+        np.testing.assert_array_equal(np.asarray(out_u), np.asarray(out_c))
+
+        # Keep r live as unused check on signed output sanity
+        assert r.shape == (n,)
+
+        # Multi-threshold wire chunked vs unchunked (k=1 @ 48b, k=2 @ 28b, k=3).
+        for nb_m, offs_m in (
+            (48, jnp.asarray([0], dtype=jnp.int64)),
+            (28, jnp.asarray([0, 16], dtype=jnp.int64)),
+            (28, jnp.asarray([0, 16, -15], dtype=jnp.int64)),
+        ):
+            lm = sum_kernels.resolve_sum_layout(nb_m, 0, kind="ltz")
+            w_m = sum_kernels.block_width(lm, f"multi_{len(offs_m)}")
+            blkm = jnp.asarray(
+                rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(w_m, n),
+                    dtype=np.int64,
+                )
+            )
+            rhom = jnp.asarray(
+                rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(len(offs_m), lm.rho_words, n),
+                    dtype=np.int64,
+                )
+            )
+            wm_u = sum_kernels.sum_multi_masked_sums_wire(
+                c, offs_m, blkm, rhom, lm, True
+            )
+            with mock.patch(
+                "prix.step.sum_kernels._step_eval_chunk", return_value=128
+            ):
+                wm_c = sum_kernels.sum_multi_masked_sums_wire(
+                    c, offs_m, blkm, rhom, lm, True
+                )
+            np.testing.assert_array_equal(np.asarray(wm_u), np.asarray(wm_c))
+        # Special cases: eqz, w==1 (chunk_bits=1), n_span > 8 (chunk_bits=10).
+        from prix.communicator import bits as comm_bits
+
+        for kind_sp, nb_sp, cb_sp in (
+            ("eqz", 48, 0),
+            ("ltz", 16, 1),
+            ("ltz", 32, 10),
+            ("eqz", 32, 10),
+        ):
+            lsp = sum_kernels.resolve_sum_layout(nb_sp, cb_sp, kind=kind_sp)
+            blk_sp = jnp.asarray(
+                rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(lsp.cdf_words, n),
+                    dtype=np.int64,
+                )
+            )
+            rho_sp = jnp.asarray(
+                rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(1, lsp.rho_words, n),
+                    dtype=np.int64,
+                )
+            )
+            w_got = sum_kernels.sum_masked_sums_wire(
+                c, blk_sp, rho_sp, lsp, True
+            )
+            w_ref = comm_bits.pack_mod_shares(
+                sum_kernels.sum_masked_sums(c, blk_sp, rho_sp, lsp, True),
+                lsp.l_ks,
+            )
+            np.testing.assert_array_equal(np.asarray(w_got), np.asarray(w_ref))
 
 
 if __name__ == "__main__":

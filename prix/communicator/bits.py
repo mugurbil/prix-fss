@@ -8,6 +8,8 @@
 """64-to-1 bit-packing and gather-free static-period binary/mod reveal."""
 
 import functools
+import math
+import sys
 
 import jax
 import jax.numpy as jnp
@@ -84,7 +86,8 @@ def reveal_packed_bits(bit_share, async_op: bool = False):
     return unpack_bits(revealed_packed, shape)
 
 
-_MOD_CHUNK_ROWS = 8192  # Exact multiple of 64 for word-aligned mod packing.
+# Exact multiple of 64; 2M covers 3x FFN gates on CPU without lax.scan.
+_MOD_CHUNK_ROWS = 1 << 21
 # Divides 98304, 196608, 393216, 131072, 524288 (tail == 0 on BERT/GPT/LLaMA).
 _MOD_CHUNK_ROWS_TPU = 32768
 _MOD_CHUNK_ROWS_GPU = 524288  # Avoids splitting 393K BERT-base rows on GPU.
@@ -118,9 +121,9 @@ def _i64_to_u32_flat(words_i64):
 def _pack_row_words_u32_block(row_words_u32, bits_per_row: int):
     """Pack `(m,)` `bits_per_row`-bit uint32 words (`b <= 32`) into int64s.
 
-    Uses 32-row static periods (`32 rows == b uint32 words`) in pure 32-bit
-    arithmetic with zero dynamic shifts or gathers. Element `i`, bit `v` lands
-    at global bit `i * b + v`, bit-identical to `pack_bits`.
+    Uses minimal static period `period = 32 // gcd(b, 32)` (`wpp = b // gcd`)
+    in pure 32-bit arithmetic with zero dynamic shifts or gathers. Element `i`,
+    bit `v` lands at global bit `i * b + v`, bit-identical to `pack_bits`.
     """
     m = row_words_u32.shape[0]
     b = int(bits_per_row)
@@ -131,33 +134,55 @@ def _pack_row_words_u32_block(row_words_u32, bits_per_row: int):
         blocks = (padded & jnp.uint32(1)).reshape(-1, 32)
         packed_u32 = jnp.sum(blocks << _BIT_SHIFTS_U32[None, :], axis=1)
         return _u32_pairs_to_i64(packed_u32[: 2 * n_out])
+    if b == 8 and jax.default_backend() == "cpu" and sys.byteorder == "little":
+        u8 = (row_words_u32 & jnp.uint32(0xFF)).astype(jnp.uint8)
+        rem = m % 8
+        if rem:
+            u8 = jnp.pad(u8, (0, 8 - rem))
+        return jax.lax.bitcast_convert_type(u8.reshape(-1, 8), DATATYPE)
 
     mask = jnp.uint32((1 << b) - 1) if b < 32 else jnp.uint32(0xFFFFFFFF)
     masked = row_words_u32 & mask
-    rem = m % 64
+    if b == 32:
+        if m % 2:
+            masked = jnp.pad(masked, (0, 1))
+        return _u32_pairs_to_i64(masked[: 2 * n_out])
+
+    g = math.gcd(b, 32)
+    period = 32 // g
+    wpp = b // g
+    rem = m % period
     if rem:
-        masked = jnp.pad(masked, (0, 64 - rem))
-    # Transpose to (32, n_groups) so n_groups is the minor axis (TPU/GPU).
-    rows_t = masked.reshape(-1, 32).T
-    out_words = []
-    for w in range(b):
-        bit_lo = 32 * w
-        bit_hi = bit_lo + 32
-        r_start = bit_lo // b
-        r_end = min(31, (bit_hi - 1) // b)
-        acc = None
-        for r in range(r_start, r_end + 1):
-            delta = r * b - bit_lo
-            if delta == 0:
-                term = rows_t[r]
-            elif delta > 0:
-                term = rows_t[r] << jnp.uint32(delta)
-            else:
-                term = rows_t[r] >> jnp.uint32(-delta)
-            acc = term if acc is None else (acc | term)
-        out_words.append(acc)
-    packed_u32 = jnp.stack(out_words, axis=1).reshape(-1)[: 2 * n_out]
-    return _u32_pairs_to_i64(packed_u32)
+        masked = jnp.pad(masked, (0, period - rem))
+    # Transpose to (period, n_groups) so n_groups is minor (TPU/GPU/CPU).
+    rows_t = masked.reshape(-1, period).T
+    if wpp == 1:
+        packed_u32 = rows_t[0]
+        for r in range(1, period):
+            packed_u32 = packed_u32 | (rows_t[r] << jnp.uint32(r * b))
+    else:
+        out_words = []
+        for w in range(wpp):
+            bit_lo = 32 * w
+            bit_hi = bit_lo + 32
+            r_start = bit_lo // b
+            r_end = min(period - 1, (bit_hi - 1) // b)
+            acc = None
+            for r in range(r_start, r_end + 1):
+                delta = r * b - bit_lo
+                if delta == 0:
+                    term = rows_t[r]
+                elif delta > 0:
+                    term = rows_t[r] << jnp.uint32(delta)
+                else:
+                    term = rows_t[r] >> jnp.uint32(-delta)
+                acc = term if acc is None else (acc | term)
+            out_words.append(acc)
+        packed_u32 = jnp.stack(out_words, axis=1).reshape(-1)
+    need_u32 = 2 * n_out
+    if packed_u32.shape[0] < need_u32:
+        packed_u32 = jnp.pad(packed_u32, (0, need_u32 - packed_u32.shape[0]))
+    return _u32_pairs_to_i64(packed_u32[:need_u32])
 
 
 def _pack_row_words_u64_block(row_words_u64, bits_per_row: int):
@@ -229,14 +254,26 @@ def _unpack_row_words_u32_static_block(
     """Gather-free static-period unpack into `(n_rows,)` uint32 (`b <= 32`)."""
     b = int(bits_per_row)
     mask = jnp.uint32((1 << b) - 1) if b < 32 else jnp.uint32(0xFFFFFFFF)
-    n_groups = (n_rows + 31) // 32
-    need_u32 = n_groups * b
+    g = math.gcd(b, 32)
+    period = 32 // g
+    wpp = b // g
+    n_groups = (n_rows + period - 1) // period
+    need_u32 = n_groups * wpp
     if words_u32.shape[0] < need_u32:
         words_u32 = jnp.pad(words_u32, (0, need_u32 - words_u32.shape[0]))
-    # Transpose to (b, n_groups) so n_groups is minor (coalesced & zero-pad).
-    w = words_u32[:need_u32].reshape(n_groups, b).T
+    if wpp == 1:
+        if period == 1:
+            return words_u32[:n_rows]
+        w0 = words_u32[:need_u32]
+        cols = [
+            ((w0 >> jnp.uint32(r * b)) if r else w0) & mask
+            for r in range(period)
+        ]
+        return jnp.stack(cols, axis=1).reshape(-1)[:n_rows]
+    # Transpose to (wpp, n_groups) so n_groups is minor (coalesced & zero-pad).
+    w = words_u32[:need_u32].reshape(n_groups, wpp).T
     cols = []
-    for r in range(32):
+    for r in range(period):
         bit_lo = r * b
         wi = bit_lo // 32
         bo = bit_lo % 32
@@ -696,24 +733,82 @@ def _unpack_summed_mod_dynamic_block(
     return jnp.stack(cols, axis=0)
 
 
+def _unpack_summed_mod_b8_cpu(
+    stacked_packed, prefix_t: tuple[int, ...], l_ks: tuple[int, ...]
+):
+    """Byte-direct CPU unpack & mod-sum when `sum(l_ks) == 8` and `off == 0`."""
+    ws = int(stacked_packed.shape[0])
+    m = int(np.prod(prefix_t)) if prefix_t else 1
+    bytes_ws = jax.lax.bitcast_convert_type(stacked_packed, jnp.uint8).reshape(
+        ws, -1
+    )[:, :m]
+    if prefix_t:
+        bytes_ws = bytes_ws.reshape((ws,) + prefix_t)
+    else:
+        bytes_ws = bytes_ws.reshape((ws,))
+    cols = []
+    slot_off = 0
+    for lk in l_ks:
+        mask8 = jnp.uint8((1 << lk) - 1) if lk < 8 else jnp.uint8(0xFF)
+        if ws <= 8:
+            acc = (
+                (bytes_ws[0] >> jnp.uint8(slot_off))
+                if slot_off
+                else bytes_ws[0]
+            )
+            for p in range(1, ws):
+                term = (
+                    (bytes_ws[p] >> jnp.uint8(slot_off))
+                    if slot_off
+                    else bytes_ws[p]
+                )
+                acc = acc + term
+            cols.append((acc & mask8).astype(jnp.uint32))
+        else:
+            vals = (
+                (bytes_ws >> jnp.uint8(slot_off)) if slot_off else bytes_ws
+            ) & mask8
+            cols.append(
+                jnp.sum(vals, axis=0, dtype=jnp.uint32)
+                & jnp.uint32((1 << lk) - 1)
+            )
+        slot_off += lk
+    stack_axis = -2 if prefix_t else 0
+    return jnp.stack(cols, axis=stack_axis)
+
+
 @functools.partial(
-    jax.jit, static_argnames=("m", "l_ks", "chunk_rows", "zero_offset")
+    jax.jit, static_argnames=("prefix_t", "l_ks", "chunk_rows", "zero_offset")
 )
 def _unpack_summed_mod_jit(
     gathered_or_stacked,
     bit_offset,
-    m: int,
+    prefix_t: tuple[int, ...],
     l_ks: tuple[int, ...],
     chunk_rows: int = _MOD_CHUNK_ROWS,
     zero_offset: bool = False,
 ):
-    """Unpacks & sums `(ws, n_words)` packed shares into `(len(l_ks), m)`."""
+    """Unpacks & sums `(ws, n_words)` packed shares into `out_shape`."""
     stacked_packed = (
         jnp.stack(gathered_or_stacked, axis=0)
         if isinstance(gathered_or_stacked, (tuple, list))
         else gathered_or_stacked
     )
     total_bits = sum(l_ks)
+    out_shape = (
+        (len(l_ks),)
+        if not prefix_t
+        else prefix_t[:-1] + (len(l_ks), prefix_t[-1])
+    )
+    if (
+        zero_offset
+        and total_bits == 8
+        and jax.default_backend() == "cpu"
+        and sys.byteorder == "little"
+    ):
+        return _unpack_summed_mod_b8_cpu(stacked_packed, prefix_t, l_ks)
+
+    m = int(np.prod(prefix_t)) if prefix_t else 1
     if zero_offset and total_bits <= 64:
         ws = int(stacked_packed.shape[0])
         if total_bits <= 32:
@@ -726,52 +821,58 @@ def _unpack_summed_mod_jit(
             unpack_blk = _unpack_summed_mod_static_u64_block
 
         if m <= chunk_rows:
-            return unpack_blk(words, m, l_ks)
-        n_full = m // chunk_rows
-        tail = m % chunk_rows
-        n_main = n_full * chunk_rows
-        w_main = n_full * words_per_chunk
-        xs = (
-            words[:, :w_main]
-            .reshape((ws, n_full, words_per_chunk))
-            .swapaxes(0, 1)
-        )
+            res_2d = unpack_blk(words, m, l_ks)
+        else:
+            n_full = m // chunk_rows
+            tail = m % chunk_rows
+            n_main = n_full * chunk_rows
+            w_main = n_full * words_per_chunk
+            xs = (
+                words[:, :w_main]
+                .reshape((ws, n_full, words_per_chunk))
+                .swapaxes(0, 1)
+            )
 
-        def step_static(_carry, w_blk):
-            return None, unpack_blk(w_blk, chunk_rows, l_ks)
+            def step_static(_carry, w_blk):
+                return None, unpack_blk(w_blk, chunk_rows, l_ks)
 
-        _, ys = jax.lax.scan(step_static, None, xs)
-        out = ys.swapaxes(0, 1).reshape((len(l_ks), n_main))
-        if tail > 0:
-            blk = unpack_blk(words[:, w_main:], tail, l_ks)
-            out = jnp.concatenate([out, blk], axis=1)
-        return out
+            _, ys = jax.lax.scan(step_static, None, xs)
+            res_2d = ys.swapaxes(0, 1).reshape((len(l_ks), n_main))
+            if tail > 0:
+                blk = unpack_blk(words[:, w_main:], tail, l_ks)
+                res_2d = jnp.concatenate([res_2d, blk], axis=1)
+    else:
+        packed_u = jax.lax.bitcast_convert_type(stacked_packed, jnp.uint64)
+        packed_pad = jnp.pad(packed_u, ((0, 0), (0, 1)))
+        bit_off_u64 = jnp.asarray(bit_offset, dtype=jnp.uint64)
+        if m <= chunk_rows:
+            res_2d = _unpack_summed_mod_dynamic_block(
+                packed_pad, bit_off_u64, jnp.uint64(0), m, l_ks
+            )
+        else:
+            n_full = m // chunk_rows
+            tail = m % chunk_rows
+            n_main = n_full * chunk_rows
+            starts = jnp.arange(n_full, dtype=jnp.uint64) * jnp.uint64(
+                chunk_rows
+            )
 
-    packed_u = jax.lax.bitcast_convert_type(stacked_packed, jnp.uint64)
-    packed_pad = jnp.pad(packed_u, ((0, 0), (0, 1)))
-    bit_off_u64 = jnp.asarray(bit_offset, dtype=jnp.uint64)
-    if m <= chunk_rows:
-        return _unpack_summed_mod_dynamic_block(
-            packed_pad, bit_off_u64, jnp.uint64(0), m, l_ks
-        )
-    n_full = m // chunk_rows
-    tail = m % chunk_rows
-    n_main = n_full * chunk_rows
-    starts = jnp.arange(n_full, dtype=jnp.uint64) * jnp.uint64(chunk_rows)
+            def step(_carry, row_start):
+                return None, _unpack_summed_mod_dynamic_block(
+                    packed_pad, bit_off_u64, row_start, chunk_rows, l_ks
+                )
 
-    def step(_carry, row_start):
-        return None, _unpack_summed_mod_dynamic_block(
-            packed_pad, bit_off_u64, row_start, chunk_rows, l_ks
-        )
+            _, ys = jax.lax.scan(step, None, starts)
+            res_2d = ys.swapaxes(0, 1).reshape((len(l_ks), n_main))
+            if tail > 0:
+                blk = _unpack_summed_mod_dynamic_block(
+                    packed_pad, bit_off_u64, jnp.uint64(n_main), tail, l_ks
+                )
+                res_2d = jnp.concatenate([res_2d, blk], axis=1)
 
-    _, ys = jax.lax.scan(step, None, starts)
-    out = ys.swapaxes(0, 1).reshape((len(l_ks), n_main))
-    if tail > 0:
-        blk = _unpack_summed_mod_dynamic_block(
-            packed_pad, bit_off_u64, jnp.uint64(n_main), tail, l_ks
-        )
-        out = jnp.concatenate([out, blk], axis=1)
-    return out
+    if len(prefix_t) <= 1:
+        return res_2d.reshape(out_shape)
+    return jnp.moveaxis(res_2d.reshape((len(l_ks),) + prefix_t), 0, -2)
 
 
 def unpack_summed_mod_from_packed(
@@ -789,7 +890,7 @@ def unpack_summed_mod_from_packed(
     from prix.diagnostics.cost_model import _MetaShare
 
     l_ks_t = tuple(int(v) for v in l_ks)
-    prefix_t = tuple(prefix_shape)
+    prefix_t = tuple(int(v) for v in prefix_shape)
     if len(prefix_t) == 0:
         out_shape = (len(l_ks_t),)
     else:
@@ -810,18 +911,14 @@ def unpack_summed_mod_from_packed(
     zero_off = (
         isinstance(bit_offset, (int, np.integer)) and int(bit_offset) == 0
     )
-    res_2d = _unpack_summed_mod_jit(
+    return _unpack_summed_mod_jit(
         inp,
         0 if zero_off else bit_offset,
-        m,
+        prefix_t,
         l_ks_t,
         _mod_chunk_rows(),
         zero_offset=zero_off,
     )
-    if len(prefix_t) <= 1:
-        return res_2d.reshape(out_shape)
-    # res_2d is (M, *batch, n) -> move axis 0 to -2 -> (*batch, M, n).
-    return jnp.moveaxis(res_2d.reshape((len(l_ks_t),) + prefix_t), 0, -2)
 
 
 @functools.partial(jax.jit, static_argnames=("l_ks",))

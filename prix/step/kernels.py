@@ -7,9 +7,8 @@
 
 """Dealer-assisted 2- and 3-round N-party Step kernels over Z_{2^64}.
 
-Implements Pi_Cmp (2-round Z_{2^64} monomials: `mpc.cmp: "step_2r"`, and
-narrow <32-bit gates under `mpc.cmp: "step_auto"`) and Pi_Cmp^(3) (compact-key
-3-round F_2+daBit: `mpc.cmp: "step_3r"`) from
+Implements Pi_Cmp (2-round Z_{2^64} monomials: `mpc.cmp: "step_2r"`) and
+Pi_Cmp^(3) (compact-key 3-round F_2+daBit: `mpc.cmp: "step_3r"`) from
 "Two-Round Dishonest-Majority Comparisons over Z_{2^l} in the Preprocessing
 Model" (Ugurbil, 2026), together with Beaver-free fused ReLU, shared-r
 multi-threshold gating, and fused faithful deterministic truncation
@@ -42,7 +41,9 @@ import numpy as np
 from prix.communicator.bits import _pack_row_words_u64_block
 
 DATATYPE = jnp.int64
-_STEP_EVAL_CHUNK = 1 << 15
+# Avoid jax.lax.scan + swapaxes on CPU up to 1M elements (XLA:CPU serializes
+# scan loop bodies across cores), while preserving GPU/TPU chunk caps.
+_STEP_EVAL_CHUNK = 1 << 20
 _STEP_EVAL_CHUNK_GPU = 1 << 19
 # 32K divides 98304, 196608, 393216, 131072, 524288 (tail == 0 on transformers)
 # and keeps VMEM working sets compact inside TPU 32 MiB VMEM.

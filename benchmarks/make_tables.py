@@ -1815,14 +1815,9 @@ def fss_ablation_table(d):
         ("sigma_paper", r"SIGMA paper settings ($f{=}12$, 50b)"),
         ("step", r'PriX Step (\texttt{mode="step"})'),
         (
-            "step_sum",
-            r"\texttt{step} with $\Pi^{\mathsf{sum}}$ everywhere "
-            r"(\texttt{step\_sum})",
-        ),
-        (
-            "step_sum_prob",
-            r"\texttt{step\_sum} with $\mathsf{TruncPr}$ "
-            r"(\texttt{step\_sum\_prob})",
+            "step_2r",
+            r"\texttt{step} with ring-monomial $\Pi_{\mathsf{Cmp}}$ "
+            r"(\texttt{step\_2r})",
         ),
         (
             "step_3r",
@@ -2013,8 +2008,7 @@ def fss_ablation_table(d):
             r"vs.\ $\Pi_{\mathsf{Trunc}}$",
             [
                 "step",
-                "step_sum",
-                "step_sum_prob",
+                "step_2r",
                 "step_3r",
                 "step_prob",
                 "curl_gmw",
@@ -4509,6 +4503,12 @@ def finalize_placeholders(docs=True):
         for path in sorted(glob.glob(os.path.join(ROOT, pattern))):
             if os.path.basename(path) == "provenance.md":
                 continue
+            text = read_output(path) or ""
+            for name in _BLOCK_RE.findall(text):
+                if (path, name) not in REPLACED:
+                    replace_block(path, name, PLACEHOLDER_MD)
+
+
 def _ext128_net_profile(d):
     """Return stamped `net_profile` dict from an ext128 result file."""
     if not isinstance(d, dict):
@@ -4638,12 +4638,6 @@ def ext128_provenance_check():
                     fallback_file=rel,
                 )
     return any_found
-
-
-            text = read_output(path) or ""
-            for name in _BLOCK_RE.findall(text):
-                if (path, name) not in REPLACED:
-                    replace_block(path, name, PLACEHOLDER_MD)
 
 
 def main(argv=None):
@@ -4895,13 +4889,13 @@ def main(argv=None):
     multidevice_tables()
     hardware_tables()
     compile_tables()
-    ext128_provenance_check()
     glue_tables()
     range_study_tables()
     llm_fidelity_tables()
     baseline_tables()
     fss_baseline_tables()
     decomp_external_table()
+    ext128_provenance_check()
     pareto_d = load("fss_pareto_cpu.json")
     if pareto_d and guard("fig:pareto", variant_entries(pareto_d)):
         prov_row(

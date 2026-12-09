@@ -22,8 +22,6 @@ from prix.encoder import to_jax
 from prix.step import kernels as step_kernels
 from prix.step import sum_kernels
 
-_STEP_AUTO_SUM_MIN_BITS = 32
-
 
 def _resolve_f2_monos(f2_monos):
     if f2_monos is not None:
@@ -33,17 +31,12 @@ def _resolve_f2_monos(f2_monos):
     return cmp_method() == "step_3r"
 
 
-def _resolve_sum_mode(sum_mode, eff_bits: int):
+def _resolve_sum_mode(sum_mode):
     if sum_mode is not None:
         return bool(sum_mode)
     from prix.comparisons import cmp_method
 
-    method = cmp_method()
-    if method == "step_sum":
-        return True
-    if method == "step_auto":
-        return eff_bits >= _STEP_AUTO_SUM_MIN_BITS
-    return False
+    return cmp_method() == "step_sum"
 
 
 def _step_setup(
@@ -52,7 +45,7 @@ def _step_setup(
     """Resolve layout, chunk_bits, backend variant, shape, and element count."""
     if comm.get().get_world_size() < 2:
         raise ValueError(
-            "mpc.cmp: step_auto / step_3r / step_2r / step_sum needs at least "
+            "mpc.cmp: step_sum / step_2r / step_3r needs at least "
             "2 computing parties"
         )
     cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
@@ -66,7 +59,7 @@ def _step_setup(
     use_sum = (
         False
         if (sum_mode is None and f2_monos)
-        else _resolve_sum_mode(sum_mode, eff_bits)
+        else _resolve_sum_mode(sum_mode)
     )
     use_f2 = (
         False if (f2_monos is None and use_sum) else _resolve_f2_monos(f2_monos)

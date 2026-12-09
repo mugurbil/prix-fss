@@ -246,13 +246,17 @@ def _sim_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     return diff_a, diff_b
 
 
-_PRZS_CHUNK_U64 = 1 << 22  # 32 MiB of int64 words per PRG chunk (CPU/GPU)
+_PRZS_CHUNK_U64 = 1 << 26  # 512 MiB per PRG chunk on CPU (avoids vmap fan-out)
+_PRZS_CHUNK_U64_GPU = 1 << 22  # 32 MiB per PRG stream on GPU
 _PRZS_CHUNK_U64_TPU = 1 << 19  # 4 MiB per PRG stream (fits in 32 MiB TPU VMEM)
 
 
 def _przs_chunk_u64() -> int:
-    if jax.default_backend() == "tpu":
+    backend = jax.default_backend()
+    if backend == "tpu":
         return min(int(_PRZS_CHUNK_U64), int(_PRZS_CHUNK_U64_TPU))
+    if backend != "cpu":
+        return min(int(_PRZS_CHUNK_U64), int(_PRZS_CHUNK_U64_GPU))
     return int(_PRZS_CHUNK_U64)
 
 

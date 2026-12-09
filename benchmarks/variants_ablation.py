@@ -44,14 +44,11 @@ Groups:
         their LUTs with TruncPr, as Curl, PUMA, SHAFT and CrypTen do (the
         configurations the upstream baselines are compared against);
         step_prob keeps exact LUT indexing;
-  * comparison axis (non-FSS): `step_sum` selects weighted chunk-sum
-    Pi^sum comparisons and Pi_Trunc^sum truncations everywhere (smaller
-    2-round keys and faster on GPU, slower on CPU), and `step_sum_prob`
-    combines `step_sum` (Pi^sum comparisons and Pi_Trunc^sum exact LUT
-    indexing) with probabilistic TruncPr for products; `step_3r` and
-    `curl_3r` select compact-key 3-round F_2+daBit Pi_Cmp^(3) comparisons
-    in place of the 2-round Step default (`step_auto`: Pi^sum on >=32-bit
-    widths, Pi_Cmp on narrow gates);
+  * comparison axis (non-FSS): `step_2r` selects 2-round ring-monomial
+    Pi_Cmp comparisons and Pi_Trunc truncations everywhere in place of the
+    2-round Step default (`step_sum` + `step_ars_sum`, weighted chunk-sum
+    Pi^sum and Pi_Trunc^sum); `step_3r` and
+    `curl_3r` select compact-key 3-round F_2+daBit Pi_Cmp^(3) comparisons;
     `curl_gmw` is curl_prob with 8-round GMW carry-lookahead comparisons in
     place of 2-round Step (matching upstream jimouris/curl for pure
     compiler-isolation decomposition: curl_gmw -> curl_prob -> curl -> curl_3r
@@ -386,19 +383,11 @@ ABLATION_VARIANTS = {
         for _p in ("curl", "poly", "shaft", "crypten")
     },
     # ---------------- non-FSS comparison axis ----------------
-    "step_sum": (
+    "step_2r": (
         "step",
-        {"mpc.cmp": "step_sum", "encoder.truncation": "step_ars_sum"},
-        "step with weighted chunk-sum Pi^sum comparisons and Pi_Trunc^sum "
-        "truncations everywhere instead of step_auto + step_ars (smaller "
-        "2-round keys and faster on GPU, slower on CPU)",
-    ),
-    "step_sum_prob": (
-        "step",
-        {"mpc.cmp": "step_sum", "encoder.truncation": "prob"},
-        "step_sum with probabilistic TruncPr for products in place of "
-        "Step-ARS (Curl's cutoff-revealing functionality); comparisons and "
-        "exact LUT indices stay weighted chunk-sum Pi^sum / Pi_Trunc^sum",
+        {"mpc.cmp": "step_2r", "encoder.truncation": "step_ars"},
+        "step with 2-round ring-monomial Pi_Cmp comparisons and Pi_Trunc "
+        "truncations instead of weighted chunk-sum Pi^sum / Pi_Trunc^sum",
     ),
     "step_3r": (
         "step",
