@@ -1560,18 +1560,13 @@ _EXT128_STYLES = [
 
 
 def _load_ext128_glob(results_dir, prefix, prof, dev_tag):
-    """Load newest matching ext128_<prefix>_<prof>_<dev_tag>_*.json."""
-    pat = os.path.join(results_dir, f"ext128_{prefix}_{prof}_{dev_tag}_*.json")
-    matches = sorted(glob.glob(pat))
-    if not matches:
-        exact = os.path.join(
-            results_dir, f"ext128_{prefix}_{prof}_{dev_tag}.json"
-        )
-        if os.path.isfile(exact):
-            matches = [exact]
-    if not matches:
+    """Load highest-ranked ext128_<prefix>_<prof>_<dev_tag>[_*.json]."""
+    import make_tables
+
+    path = make_tables._ext128_find(results_dir, prefix, prof, dev_tag)
+    if not path:
         return None
-    with open(matches[-1]) as f:
+    with open(path) as f:
         return json.load(f)
 
 
@@ -1662,22 +1657,49 @@ def _load_ext128_backend(results_dir, dev_tag):
 
 
 def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
-    """Draw log-log MAE + Max-Error whisker scatter against rounds or GB."""
-    y_cap = 1e2
+    """Draw log-log NMAE (or MAE fallback) + Max-Error whisker scatter."""
+    cands = []
+    for k, *_ in _EXT128_STYLES:
+        m = records.get(k)
+        if not m:
+            continue
+        xv = m.get(x_key)
+        if (
+            xv is not None
+            and xv > 0
+            and (m.get("nmae") is not None or m.get("mae") is not None)
+        ):
+            cands.append(m)
+    use_nmae = bool(cands) and all(m.get("nmae") is not None for m in cands)
+    y_cap = 5.0 if use_nmae else 1e2
+
     valid = []
     for k, lab, col, mk, is_ours, is_std in _EXT128_STYLES:
         m = records.get(k)
         if not m:
             continue
         xv = m.get(x_key)
-        mae = m.get("mae")
-        if xv is None or xv <= 0 or mae is None:
+        raw_ev = m.get("nmae") if use_nmae else m.get("mae")
+        if xv is None or xv <= 0 or raw_ev is None:
             continue
-        mae_f = float(mae)
+        ev_f = float(raw_ev)
         max_e = m.get("max_err")
-        max_f = float(max_e) if max_e is not None else None
-        capped = not math.isfinite(mae_f) or mae_f > y_cap
-        py = y_cap if capped else max(mae_f, 1e-6)
+        if use_nmae:
+            mae_v = m.get("mae")
+            if (
+                max_e is not None
+                and mae_v is not None
+                and float(mae_v) > 0
+                and math.isfinite(ev_f)
+                and math.isfinite(float(mae_v))
+            ):
+                max_f = float(max_e) * (ev_f / float(mae_v))
+            else:
+                max_f = None
+        else:
+            max_f = float(max_e) if max_e is not None else None
+        capped = not math.isfinite(ev_f) or ev_f > y_cap
+        py = y_cap if capped else max(ev_f, 1e-6)
         valid.append(
             (
                 k,
@@ -1687,7 +1709,7 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
                 is_ours,
                 is_std,
                 float(xv),
-                mae_f,
+                ev_f,
                 py,
                 max_f,
                 capped,
@@ -1704,19 +1726,52 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
             fontsize=8,
             color=MUTED,
         )
+        ax.set_title(title, fontsize=8.5, fontweight="bold")
         _style(ax)
         return
 
-    default_offsets = {
-        "spline": (6, 6),
-        "spline_prob": (-6, -13),
-        "step": (7, -6),
-        "step_prob": (7, 5),
-        "sigma_official": (-36, 7),
-        "fusefss_official": (7, -3),
-        "curl_official": (-44, 2),
-        "shaft_official": (-14, -13),
-        "crypten_official": (-26, 8),
+    rounds_offsets = {
+        "spline": (6, -3),
+        "spline_prob": (-4, -12),
+        "step": (6, -6),
+        "step_prob": (6, 4),
+        "sigma_official": (-7, 2),
+        "fusefss_official": (6, -3),
+        "curl_official": (-7, 2),
+        "shaft_official": (-7, -3),
+        "crypten_official": (-7, -11),
+    }
+    online_offsets = {
+        "spline": (6, 2),
+        "spline_prob": (-4, -12),
+        "step": (6, -6),
+        "step_prob": (6, 5),
+        "sigma_official": (6, 3),
+        "fusefss_official": (6, -3),
+        "curl_official": (-7, 2),
+        "shaft_official": (-7, -3),
+        "crypten_official": (-7, 6),
+    }
+    offsets = rounds_offsets if x_key == "rounds" else online_offsets
+
+    x_min = min(v[6] for v in valid)
+    x_max = max(v[6] for v in valid)
+    log_span = math.log10(x_max) - math.log10(x_min) if x_max > x_min else 0.0
+    x_right_thresh = (
+        10 ** (math.log10(x_min) + 0.72 * log_span)
+        if log_span > 0
+        else math.sqrt(x_min * x_max)
+    )
+
+    capped_items = sorted((v for v in valid if v[10]), key=lambda v: v[6])
+    cap_tier_l = [(6, -12), (6, 6), (6, -21), (6, -30)]
+    cap_tier_r = [(-6, -12), (-6, 6), (-6, -21), (-6, -30)]
+    cap_offsets = {
+        v[0]: (
+            (cap_tier_r if v[6] > x_right_thresh else cap_tier_l)[i % 4],
+            "right" if v[6] > x_right_thresh else "left",
+        )
+        for i, v in enumerate(capped_items)
     }
 
     y_vals = []
@@ -1728,13 +1783,13 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
         is_ours,
         is_std,
         rx,
-        raw_mae,
+        raw_err,
         py,
         max_f,
         capped,
     ) in valid:
         y_vals.append(py)
-        # Draw vertical stem from MAE up to Max Error (capped at y_cap).
+        # Draw vertical stem from point error up to max error (capped at y_cap).
         if max_f is not None and math.isfinite(max_f) and max_f > py:
             top_y = min(max_f, y_cap)
             y_vals.append(top_y)
@@ -1771,13 +1826,26 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
             linewidth=lw,
             zorder=5 if (is_ours and is_std) else (4 if is_ours else 3),
         )
-        dx, dy = default_offsets.get(k, (6, 3))
-        ann = f"{lab} ({_fmt_nmae_cap(raw_mae)})" if capped else lab.rstrip("*")
+        if capped:
+            (dx, dy), ha = cap_offsets[k]
+            ann = f"{lab.rstrip('*')} ({_fmt_nmae_cap(raw_err)})"
+        else:
+            dx, dy = offsets.get(k, (6, 3))
+            if (
+                log_span > 0
+                and math.log10(rx) > math.log10(x_min) + 0.62 * log_span
+                and dx > 0
+            ):
+                dx, ha = -abs(dx), "right"
+            else:
+                ha = "right" if dx < 0 else "left"
+            ann = lab.rstrip("*")
         ax.annotate(
             ann,
             (rx, py),
             xytext=(dx, dy),
             textcoords="offset points",
+            ha=ha,
             fontsize=6.5,
             fontweight="bold" if is_ours else "normal",
             color=col,
@@ -1786,11 +1854,26 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
     ax.set_xscale("log")
     ax.set_yscale("log")
     ymin = min(y_vals) * 0.28
-    ymax = max(y_vals) * 2.5
+    ymax = max(y_vals) * (3.6 if capped_items else 2.5)
+    if use_nmae:
+        ymin = min(ymin, 1.5e-4)
+        ymax = max(ymax, 0.15)
+        ax.axhspan(0.05, ymax, color="#fdf0f0", zorder=0)
+        ax.axhline(
+            0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
+        )
+        ax.text(
+            0.98,
+            0.056,
+            "0.05 (fail)",
+            transform=ax.get_yaxis_transform(),
+            ha="right",
+            va="bottom",
+            fontsize=6.3,
+            color="#c0392b",
+        )
     ax.set_ylim(ymin, ymax)
-    x_min = min(v[6] for v in valid)
-    x_max = max(v[6] for v in valid)
-    ax.set_xlim(x_min * 0.58, x_max * 1.55)
+    ax.set_xlim(x_min * 0.28, x_max * (1.65 if capped_items else 1.55))
     xticks = [t for t in xticks_cand if 0.75 * x_min <= t <= 1.3 * x_max]
     if len(xticks) >= 2:
         ax.set_xticks(xticks)
@@ -1800,7 +1883,10 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
     ax.minorticks_off()
     ax.tick_params(axis="y", labelsize=7.4)
     ax.set_xlabel(xlabel, fontsize=8.2)
-    ax.set_ylabel("12L Error: MAE (pt) / Max (cap)", fontsize=8.0)
+    ax.set_ylabel(
+        "12L NMAE (pt) / norm. max" if use_nmae else "12L MAE (pt) / Max (cap)",
+        fontsize=8.0,
+    )
     ax.set_title(title, fontsize=8.5, fontweight="bold")
     _style(ax)
 
@@ -1916,16 +2002,26 @@ def plot_fig_external_tradeoff(
     if not backends:
         return False
 
-    # Merge accuracy + rounds + online traffic across available profiles,
-    # preferring CPU (where SIGMA also outputs float64 MAE/max_err).
+    # Merge accuracy + rounds + online traffic across available profiles.
+    # Prefer CPU accuracy (where SIGMA outputs float64 MAE/NMAE) and keep GPU
+    # SIGMA rounds (if reported) instead of overwriting with CPU unbatched.
     merged = {}
-    for _hw, bp in reversed(backends):
+    sigma_has_gpu_rounds = False
+    for hw_lbl, bp in backends:
         for prof in ("wan", "lan", "local"):
             for k, m in (bp.get(prof) or {}).items():
                 cur = merged.setdefault(k, {})
                 for fld, val in m.items():
-                    if val is not None:
+                    if val is None:
+                        continue
+                    if hw_lbl == "CPU":
                         cur[fld] = val
+                    elif cur.get(fld) is None or (
+                        k == "sigma_official" and fld == "rounds"
+                    ):
+                        cur[fld] = val
+                        if k == "sigma_official" and fld == "rounds":
+                            sigma_has_gpu_rounds = True
 
     # Load optional paper-reported reference numbers for online traffic panel
     # when FuseFSS GPU has not yet been measured on this host.
@@ -1968,7 +2064,7 @@ def plot_fig_external_tradeoff(
             axes[1, 0],
             merged,
             "online_gb_1p",
-            (0.25, 0.5, 1, 2, 4, 8, 16),
+            (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
             "Online traffic / party (GB, log)",
             "(d) Error vs. online traffic",
         )
@@ -1984,13 +2080,13 @@ def plot_fig_external_tradeoff(
             bp1.get("wan") or {},
             f"(f) Online WAN ({hw1})",
         )
-        fig.tight_layout(w_pad=0.9, h_pad=1.05, rect=[0.0, 0.04, 0.99, 1.0])
+        fig.tight_layout(w_pad=0.9, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0])
     else:
         hw0, bp0 = backends[0]
         fig, axes = plt.subplots(
             2,
             2,
-            figsize=(7.2, 4.65),
+            figsize=(7.2, 4.75),
             dpi=300,
             gridspec_kw={"width_ratios": [1.18, 1.0]},
         )
@@ -2013,7 +2109,7 @@ def plot_fig_external_tradeoff(
             axes[1, 0],
             merged,
             "online_gb_1p",
-            (0.25, 0.5, 1, 2, 4, 8, 16),
+            (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
             "Online traffic / party (GB, log)",
             "(c) Error vs. online traffic",
         )
@@ -2022,25 +2118,42 @@ def plot_fig_external_tradeoff(
             bp0.get("wan") or {},
             f"(d) Online WAN ({hw0})",
         )
-        fig.tight_layout(w_pad=1.1, h_pad=1.05, rect=[0.0, 0.04, 0.99, 1.0])
+        fig.tight_layout(w_pad=1.1, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0])
 
-    # Annotate paper-reported communication reference if FuseFSS wasn't measured
-    fuse_note = ""
-    if "fusefss_official" not in merged and "fusefss_paper" in paper_refs:
+    # Annotate FuseFSS accuracy/paper reference and SIGMA CPU batching note.
+    extra_notes = []
+    fuse_rec = merged.get("fusefss_official")
+    if (
+        fuse_rec
+        and fuse_rec.get("nmae") is None
+        and fuse_rec.get("mae") is None
+    ):
+        extra_notes.append(
+            "FuseFSS GPU: latency/traffic only (dummy-weight binary)."
+        )
+    elif "fusefss_official" not in merged and "fusefss_paper" in paper_refs:
         fp = paper_refs["fusefss_paper"]
-        fuse_note = (
-            f"  Paper ref.: FuseFSS GPU = {fp['online_gb_1p']:.2f} GB online"
+        extra_notes.append(
+            f"Paper ref.: FuseFSS GPU = {fp['online_gb_1p']:.2f} GB online"
             f" / {fp['key_gb_1p']:.1f} GB key."
         )
+    if "sigma_official" in merged and not sigma_has_gpu_rounds:
+        extra_notes.append("SIGMA CPU rounds unbatched.")
+    footer = (
+        "Filled = standard trunc. (ARS / Step-ARS); open/hatched = TruncPr /"
+        " local.  *PyTorch inline TFP (total time)."
+    )
+    if extra_notes:
+        footer = footer + "\n" + "  ".join(extra_notes)
     fig.text(
         0.5,
         0.008,
-        "Filled = standard trunc. (ARS / Step-ARS); open/hatched = TruncPr /"
-        " local.  *PyTorch inline TFP (total time)." + fuse_note,
+        footer,
         ha="center",
         va="bottom",
-        fontsize=6.5,
+        fontsize=6.4,
         color=MUTED,
+        linespacing=1.25,
     )
     _save(fig, filename)
     return True

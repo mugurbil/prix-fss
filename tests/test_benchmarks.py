@@ -7802,3 +7802,316 @@ def test_tables_and_pareto_nmae_divergence_formatting(tmp_path, monkeypatch):
     assert pp.plot_fig_pareto() is True
     assert (figs_dir / "fig_tradeoff.pdf").exists()
     assert (figs_dir / "fig_pareto.pdf").exists()
+
+
+def test_artifact_check_load_wait_and_plan_cpu_sets(monkeypatch):
+    common_dir = os.path.join(ROOT, "baselines", "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    import artifact
+
+    calls = iter([(5.0, 0.0, 0.0), (1.0, 0.0, 0.0)])
+    slept = []
+    monkeypatch.setattr(os, "getloadavg", lambda: next(calls))
+    monkeypatch.setattr("time.sleep", lambda s: slept.append(s))
+    la = artifact.check_load(2.0, wait_s=30)
+    assert la == 1.0 and slept == [15]
+
+    monkeypatch.setattr(os, "getloadavg", lambda: (5.0, 0.0, 0.0))
+    with pytest.raises(SystemExit):
+        artifact.check_load(2.0, wait_s=0)
+
+    assert artifact.plan_cpu_sets(2, pin_cores=True, available=range(8)) == [
+        [0, 1, 2, 3],
+        [4, 5, 6, 7],
+    ]
+    assert (
+        artifact.plan_cpu_sets(2, pin_cores=False, available=range(8)) is None
+    )
+    assert artifact.plan_cpu_sets(
+        2, pin_cores=True, cores_per_process=2, available=range(8)
+    ) == [[0, 1], [2, 3]]
+
+
+def test_external_bert128_comm_and_extrapolation():
+    import benchmark_external_bert128 as eb
+
+    c_shaft = eb._normalize_comm_bytes("shaft", 2000)
+    assert c_shaft["online_bytes_1p"] == 1000.0
+    assert c_shaft["online_bytes_bidir"] == 2000.0
+
+    c_curl = eb._normalize_comm_bytes("curl", 2000)
+    assert c_curl["online_bytes_1p"] == 2000.0
+    assert c_curl["online_bytes_bidir"] == 4000.0
+
+    meta_1l = {
+        "repo": "test/bert",
+        "layer_start": 6,
+        "layer_end": 7,
+    }
+    row_1l = eb._build_model_row(
+        "bert_base_16",
+        16,
+        meta_1l,
+        "shaft",
+        [1.5],
+        [200.0],
+        [40],
+        [2_000_000.0],
+        [0.01],
+        [0.02],
+        [0.05],
+        [0.1],
+    )
+    assert row_1l["measured"] is False
+    assert row_1l["n_layers"] == 12
+    assert row_1l["measured_layers"] == 1
+    assert row_1l["total_rounds_extrapolated"] == 480
+    assert row_1l["total_online_gb_1p_extrapolated"] == pytest.approx(0.012)
+    assert row_1l["total_time_s_extrapolated"] == pytest.approx(18.0)
+    assert "total_rounds" not in row_1l
+
+    meta_12l = {
+        "repo": "test/bert",
+        "layer_start": 0,
+        "layer_end": 12,
+    }
+    row_12l = eb._build_model_row(
+        "bert_base_full",
+        128,
+        meta_12l,
+        "curl",
+        [10.0],
+        [1000.0],
+        [500],
+        [5_000_000_000.0],
+        [0.004],
+        [0.01],
+        [0.02],
+        [0.05],
+    )
+    assert row_12l["measured"] is True
+    assert row_12l["n_layers"] == 12
+    assert row_12l["total_rounds"] == 500
+    assert row_12l["total_online_gb_1p"] == pytest.approx(5.0)
+
+
+def test_ext128_provenance_check_and_plot(tmp_path, monkeypatch):
+    import json
+
+    import make_tables as mt
+    import plot_paper as pp
+
+    rdir = tmp_path / "res"
+    fdir = tmp_path / "figs"
+    rdir.mkdir()
+    fdir.mkdir()
+
+    net_lan = {
+        "name": "lan",
+        "latency_ms": 0.1,
+        "bandwidth_mbps": 10000.0,
+        "rtt_ms": 0.2,
+        "method": "Linux tc netem on lo",
+    }
+    prix_env = {
+        "git": {"commit": "abc1234", "diff_sha256": None},
+        "cfg_hash": "0123456789abcdef",
+        "prg": {
+            "fss_prg_effective": "aes128-ni",
+            "prng_effective": "aes128-ni",
+            "secure": True,
+        },
+        "timestamp": "2026-12-09T10:00:00Z",
+        "cpu": "TestCPU",
+        "net_profile": net_lan,
+    }
+
+    def _prix_entry(rds, gb, ts, mae, nmae, merr):
+        return {
+            "_env": dict(prix_env),
+            "models": {
+                "bert_base_full": {
+                    "measured": True,
+                    "total_rounds": rds,
+                    "total_online_gb_1p": gb,
+                    "total_key_gb_1p": gb * 2,
+                    "total_time_s": ts,
+                    "mae": mae,
+                    "nmae": nmae,
+                    "max_err": merr,
+                }
+            },
+        }
+
+    prix_doc = {
+        "_env": dict(prix_env),
+        "spline": _prix_entry(504, 1.1, 4.0, 0.001, 0.002, 0.01),
+        "spline_prob": _prix_entry(480, 0.9, 3.6, 0.0015, 0.003, 0.015),
+        "step": _prix_entry(660, 0.6, 3.2, 0.0012, 0.0024, 0.012),
+        "step_prob": _prix_entry(612, 0.5, 2.9, 0.0018, 0.0035, 0.018),
+    }
+
+    def _ext_meta(sys_name, clean=True, overrides=None):
+        return {
+            "system": sys_name,
+            "commit": "deadbeef",
+            "tree_clean": clean,
+            "lock_sha256": "lockhash",
+            "threat_model": "2PC semi-honest",
+            "ring": "Z_2^64",
+            "frac_bits": 12,
+            "provider": "TFP",
+            "overrides": overrides or {},
+            "host_cpu": "TestCPU",
+            "timestamp_utc": "2026-12-09T10:01:00Z",
+            "net_profile": net_lan,
+        }
+
+    sigma_doc = {
+        "meta": _ext_meta("SIGMA CPU"),
+        "variants": {
+            "sigma_official_cpu": {
+                "meta": _ext_meta("SIGMA CPU"),
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 7056,
+                        "total_online_gb_1p": 2.4,
+                        "total_key_gb_1p": 45.0,
+                        "total_time_s": 18.0,
+                        "mae": 0.002,
+                        "nmae": 0.004,
+                        "max_err": 0.02,
+                    }
+                },
+            }
+        },
+    }
+    pytorch_doc = {
+        "_meta": {"net_profile": net_lan},
+        "variants": {
+            "curl_official_cpu": {
+                "meta": _ext_meta("Curl", overrides={"mpc.provider": "TFP"}),
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 1500,
+                        "total_online_gb_1p": 4.2,
+                        "total_time_s": 22.0,
+                        "mae": 10.0,
+                        "nmae": 20.0,
+                        "max_err": 200.0,
+                    }
+                },
+            }
+        },
+    }
+    fss_gpu_doc = {
+        "meta": _ext_meta("FuseFSS GPU"),
+        "variants": {
+            "sigma_official_gpu": {
+                "meta": _ext_meta("SIGMA GPU"),
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 600,
+                        "total_online_gb_1p": 2.4,
+                        "total_time_s": 1.2,
+                    }
+                },
+            },
+            "fusefss_official_gpu": {
+                "meta": _ext_meta("FuseFSS GPU"),
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_online_gb_1p": 1.8,
+                        "total_time_s": 0.9,
+                    }
+                },
+            },
+        },
+    }
+
+    (rdir / "ext128_prix_lan_cpu_test.json").write_text(json.dumps(prix_doc))
+    (rdir / "ext128_sigma_lan_cpu_test.json").write_text(json.dumps(sigma_doc))
+    (rdir / "ext128_pytorch_lan_cpu_test.json").write_text(
+        json.dumps(pytorch_doc)
+    )
+    (rdir / "ext128_fss_gpu_lan_gpu_test.json").write_text(
+        json.dumps(fss_gpu_doc)
+    )
+    (rdir / "ext128_prix_lan_gpu_test.json").write_text(json.dumps(prix_doc))
+
+    # Timestamp-based ranking prefers newer timestamp over alphabetical stem.
+    older = rdir / "ext128_sigma_lan_cpu_z_old.json"
+    older.write_text(
+        json.dumps(
+            {
+                "meta": {
+                    **_ext_meta("SIGMA CPU"),
+                    "timestamp_utc": "2026-12-08T00:00:00Z",
+                }
+            }
+        )
+    )
+    os.utime(older, (1000, 1000))
+    chosen = pp._load_ext128_glob(str(rdir), "sigma", "lan", "cpu")
+    assert chosen["meta"]["timestamp_utc"] == "2026-12-09T10:01:00Z"
+
+    monkeypatch.setattr(mt, "RES", str(rdir))
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    assert mt.ext128_provenance_check() is True
+    assert mt.REFUSED == []
+    assert len(mt.PROVENANCE) == 2
+
+    # Dirty upstream tree triggers refusal.
+    dirty_sigma = json.loads(json.dumps(sigma_doc))
+    dirty_sigma["variants"]["sigma_official_cpu"]["meta"]["tree_clean"] = False
+    (rdir / "ext128_sigma_lan_cpu_test.json").write_text(
+        json.dumps(dirty_sigma)
+    )
+    monkeypatch.setattr(mt, "REFUSED", [])
+    mt.ext128_provenance_check()
+    assert any("tree was modified" in r for _, r in mt.REFUSED)
+
+    # Unshaped LAN run triggers refusal.
+    unshaped_sigma = json.loads(json.dumps(sigma_doc))
+    unshaped_np = {**net_lan, "method": "loopback (no shaping)"}
+    unshaped_sigma["meta"]["net_profile"] = unshaped_np
+    unshaped_sigma["variants"]["sigma_official_cpu"]["meta"]["net_profile"] = (
+        unshaped_np
+    )
+    (rdir / "ext128_sigma_lan_cpu_test.json").write_text(
+        json.dumps(unshaped_sigma)
+    )
+    monkeypatch.setattr(mt, "REFUSED", [])
+    mt.ext128_provenance_check()
+    assert any("without tc netem shaping" in r for _, r in mt.REFUSED)
+
+    # Mismatched net_profile across files triggers refusal.
+    mismatch_sigma = json.loads(json.dumps(sigma_doc))
+    mismatch_np = {**net_lan, "bandwidth_mbps": 100.0}
+    mismatch_sigma["meta"]["net_profile"] = mismatch_np
+    mismatch_sigma["variants"]["sigma_official_cpu"]["meta"]["net_profile"] = (
+        mismatch_np
+    )
+    (rdir / "ext128_sigma_lan_cpu_test.json").write_text(
+        json.dumps(mismatch_sigma)
+    )
+    monkeypatch.setattr(mt, "REFUSED", [])
+    mt.ext128_provenance_check()
+    assert any("mismatched net_profile" in r for _, r in mt.REFUSED)
+
+    # Restore clean SIGMA doc and render external tradeoff plot.
+    (rdir / "ext128_sigma_lan_cpu_test.json").write_text(json.dumps(sigma_doc))
+    monkeypatch.setattr(pp, "FIGS", str(fdir))
+    assert (
+        pp.plot_fig_external_tradeoff(
+            results_dir=str(rdir), filename="fig_external_tradeoff_test.pdf"
+        )
+        is True
+    )
+    assert (fdir / "fig_external_tradeoff_test.pdf").exists()

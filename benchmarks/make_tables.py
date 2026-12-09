@@ -279,6 +279,58 @@ def _cand_rank(path):
     return ('"cfg_hash"' in text, ts, os.path.getmtime(path))
 
 
+def _ext128_cand_rank(path):
+    """Rank ext128 result candidates by provenance, timestamp, and mtime."""
+    try:
+        with open(path) as f:
+            text = f.read()
+        d = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return (False, "", os.path.getmtime(path))
+    ts = ""
+    if isinstance(d, dict):
+        for blk in (d.get("_env"), d.get("_meta"), d.get("meta")):
+            if isinstance(blk, dict):
+                ts = str(blk.get("timestamp") or blk.get("timestamp_utc") or "")
+                if ts:
+                    break
+        if not ts and isinstance(d.get("variants"), dict):
+            for vm in d["variants"].values():
+                if isinstance(vm, dict) and isinstance(vm.get("meta"), dict):
+                    ts = str(vm["meta"].get("timestamp_utc") or "")
+                    if ts:
+                        break
+        if not ts:
+            for k, v in d.items():
+                if (
+                    not k.startswith("_")
+                    and isinstance(v, dict)
+                    and isinstance(v.get("_env"), dict)
+                ):
+                    ts = str(v["_env"].get("timestamp") or "")
+                    if ts:
+                        break
+    has_prov = ('"cfg_hash"' in text) or ('"tree_clean"' in text)
+    return (has_prov, ts, os.path.getmtime(path))
+
+
+def _ext128_find(results_dir, prefix, prof, dev_tag):
+    """Return newest matching ext128 JSON path for `(prefix, prof, dev_tag)`."""
+    pat = os.path.join(results_dir, f"ext128_{prefix}_{prof}_{dev_tag}_*.json")
+    matches = glob.glob(pat)
+    if not matches:
+        exact = os.path.join(
+            results_dir, f"ext128_{prefix}_{prof}_{dev_tag}.json"
+        )
+        if os.path.isfile(exact):
+            matches = [exact]
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+    return max(matches, key=_ext128_cand_rank)
+
+
 def resolve(name):
     """Return newest/provenance-bearing `<stem>[_<cpu>].json` if present."""
     p = os.path.join(RES, name)
@@ -4457,6 +4509,137 @@ def finalize_placeholders(docs=True):
         for path in sorted(glob.glob(os.path.join(ROOT, pattern))):
             if os.path.basename(path) == "provenance.md":
                 continue
+def _ext128_net_profile(d):
+    """Return stamped `net_profile` dict from an ext128 result file."""
+    if not isinstance(d, dict):
+        return None
+    for blk in (d.get("_env"), d.get("_meta"), d.get("meta")):
+        if isinstance(blk, dict) and isinstance(blk.get("net_profile"), dict):
+            return blk["net_profile"]
+    if isinstance(d.get("variants"), dict):
+        for vm in d["variants"].values():
+            if not isinstance(vm, dict):
+                continue
+            for blk in (vm.get("meta"), vm.get("_env")):
+                if isinstance(blk, dict) and isinstance(
+                    blk.get("net_profile"), dict
+                ):
+                    return blk["net_profile"]
+    for k, v in d.items():
+        if (
+            not k.startswith("_")
+            and isinstance(v, dict)
+            and isinstance(v.get("_env"), dict)
+            and isinstance(v["_env"].get("net_profile"), dict)
+        ):
+            return v["_env"]["net_profile"]
+    return None
+
+
+def ext128_provenance_check():
+    """Validate provenance and net_profile consistency for ext128 results."""
+    common_dir = os.path.join(ROOT, "baselines", "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    import artifact as _artifact
+
+    any_found = False
+    for dev_tag in ("cpu", "gpu"):
+        for prof in ("local", "lan", "wan"):
+            docs = {}
+            paths = {}
+            ext_pfx = "sigma" if dev_tag == "cpu" else "fss_gpu"
+            for pfx in ("prix", "prix_inline", ext_pfx, "pytorch"):
+                path = _ext128_find(RES, pfx, prof, dev_tag)
+                if path:
+                    with open(path) as f:
+                        docs[pfx] = json.load(f)
+                    paths[pfx] = path
+            if not docs:
+                continue
+            any_found = True
+            tag = f"fig:external_tradeoff ({dev_tag.upper()} {prof})"
+            ok = True
+            for pfx in ("prix", "prix_inline"):
+                if pfx in docs and not guard(tag, variant_entries(docs[pfx])):
+                    ok = False
+            for pfx in (ext_pfx, "pytorch"):
+                if pfx not in docs:
+                    continue
+                d = docs[pfx]
+                vs = d.get("variants") if isinstance(d, dict) else None
+                checks = []
+                if isinstance(vs, dict) and vs:
+                    for vk, vm in vs.items():
+                        if isinstance(vm, dict):
+                            checks.append(
+                                (f"{pfx}:{vk}", vm.get("meta") or d.get("meta"))
+                            )
+                else:
+                    checks.append(
+                        (pfx, d.get("meta") if isinstance(d, dict) else None)
+                    )
+                for lbl, meta_d in checks:
+                    if not isinstance(meta_d, dict):
+                        _refuse(tag, f"{lbl}: missing meta")
+                        ok = False
+                        continue
+                    probs = _artifact.official_problems(meta_d)
+                    if probs:
+                        _refuse(tag, f"{lbl}: {'; '.join(probs)}")
+                        ok = False
+
+            net_specs = {}
+            for pfx, d in docs.items():
+                np_d = _ext128_net_profile(d)
+                if not isinstance(np_d, dict):
+                    continue
+                if np_d.get("name") != prof:
+                    _refuse(
+                        tag,
+                        f"{pfx}: net_profile.name={np_d.get('name')!r} "
+                        f"!= {prof!r}",
+                    )
+                    ok = False
+                if (
+                    prof in ("lan", "wan")
+                    and "no shaping" in str(np_d.get("method", "")).lower()
+                ):
+                    _refuse(
+                        tag,
+                        f"{pfx}: {prof} result ran without tc netem shaping",
+                    )
+                    ok = False
+                net_specs[pfx] = (
+                    np_d.get("name"),
+                    np_d.get("latency_ms"),
+                    np_d.get("bandwidth_mbps"),
+                    np_d.get("method"),
+                )
+            if len(set(net_specs.values())) > 1:
+                _refuse(
+                    tag, f"mismatched net_profile across systems: {net_specs}"
+                )
+                ok = False
+
+            prix_key = (
+                "prix"
+                if "prix" in docs
+                else ("prix_inline" if "prix_inline" in docs else None)
+            )
+            if ok and prix_key is not None:
+                prix_d = docs[prix_key]
+                rel = os.path.relpath(paths[prix_key], HERE)
+                _LOADED_FROM[id(prix_d)] = rel
+                prov_row(
+                    tag,
+                    "run_external_bert128.sh",
+                    prix_d,
+                    fallback_file=rel,
+                )
+    return any_found
+
+
             text = read_output(path) or ""
             for name in _BLOCK_RE.findall(text):
                 if (path, name) not in REPLACED:
@@ -4712,6 +4895,7 @@ def main(argv=None):
     multidevice_tables()
     hardware_tables()
     compile_tables()
+    ext128_provenance_check()
     glue_tables()
     range_study_tables()
     llm_fidelity_tables()

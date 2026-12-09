@@ -106,48 +106,114 @@ def _summary(xs, prefix):
     }
 
 
-def _apply_runtime_shims(backend):
-    """Minimal Python 3.12+ / NumPy 2.x / PyTorch 2.x compatibility shims."""
-    import types
+_FULL_LAYERS = {
+    "bert_base": 12,
+    "bert_base_16": 12,
+    "bert_base_full": 12,
+    "bert_tiny": 2,
+    "bert_tiny_16": 2,
+    "bert_large": 24,
+}
 
-    import torch
 
-    if not hasattr(np, "bool"):
-        np.bool = getattr(np, "bool_", bool)
-
-    if "torch.onnx._internal.registration" not in sys.modules:
-        m = types.ModuleType("torch.onnx._internal.registration")
-        m.registry = None
-        sys.modules["torch.onnx._internal.registration"] = m
-    if "torch.onnx.symbolic_registry" not in sys.modules:
-        sys.modules["torch.onnx.symbolic_registry"] = types.ModuleType(
-            "torch.onnx.symbolic_registry"
-        )
-
-    try:
-        import jax._src.xla_bridge as xb
-        import jax.lib
-
-        jax.lib.xla_bridge = xb
-        sys.modules["jax.lib.xla_bridge"] = xb
-    except Exception:
-        pass
-
+def _normalize_comm_bytes(backend, raw_bytes):
+    """Normalize logged PyTorch/CrypTen comm bytes to 1P sent and bidir."""
+    raw = float(raw_bytes)
     if backend == "shaft":
-        import crypten
+        # SHAFT logs 2 * nelement on all_reduce/all_gather (send + recv).
+        return {
+            "online_bytes_1p": raw / 2.0,
+            "online_bytes_bidir": raw,
+            "online_bytes_raw_logged": raw,
+            "comm_accounting": "shaft_bidir_halved_to_1p",
+        }
+    # Curl/CrypTen logs 1 * nelement on all_reduce (one-party sent volume).
+    return {
+        "online_bytes_1p": raw,
+        "online_bytes_bidir": raw * 2.0,
+        "online_bytes_raw_logged": raw,
+        "comm_accounting": "curl_1p_sent",
+    }
 
-        orig_reg = crypten.nn.Module.register_parameter
 
-        def safe_reg(self, name, param, *args, **kwargs):
-            if isinstance(param, torch.Tensor) and not param.is_leaf:
-                param = param.detach()
-            return orig_reg(self, name, param, *args, **kwargs)
-
-        crypten.nn.Module.register_parameter = safe_reg
-        if not hasattr(crypten.mpc.mpc.MPCTensor, "dtype"):
-            crypten.mpc.mpc.MPCTensor.dtype = property(
-                lambda self: self._tensor.dtype
-            )
+def _build_model_row(
+    model_name,
+    seq_len,
+    meta,
+    backend,
+    time_samples,
+    comm_ms_samples,
+    rounds_samples,
+    bytes_samples,
+    mae_all,
+    nmae_all,
+    p99_all,
+    max_err_all,
+):
+    """Build normalized model metrics row with 12L extrapolation if needed."""
+    n_blocks = int(meta["layer_end"]) - int(meta["layer_start"])
+    n_layers_full = _FULL_LAYERS.get(model_name, n_blocks)
+    measured = n_blocks >= n_layers_full
+    rounds_med = int(round(float(np.median(rounds_samples))))
+    comm_ms_med = float(np.median(comm_ms_samples))
+    bytes_med = float(np.median(bytes_samples))
+    comm_d = _normalize_comm_bytes(backend, bytes_med)
+    row = {
+        "model_name": model_name,
+        "seq_len": seq_len,
+        "d_model": 768,
+        "n_layers": n_layers_full,
+        "measured": bool(measured),
+        "measured_layers": n_blocks,
+        "checkpoint": meta["repo"],
+        "checkpoint_layers": [
+            int(meta["layer_start"]),
+            int(meta["layer_end"]),
+        ],
+        "n_samples": len(time_samples),
+        "time_samples": time_samples,
+        "comm_ms": comm_ms_med,
+        "rounds": rounds_med,
+        "block_rounds": float(rounds_med) / n_blocks,
+        **comm_d,
+        "key_bytes_1p": None,
+        "mae_all": mae_all,
+        "nmae_all": nmae_all,
+        "p99_abs_err_all": p99_all,
+        "max_err_all": max_err_all,
+        "p99_abs_err": float(np.nanmedian(p99_all)),
+        "max_err": float(np.nanmax(max_err_all)),
+    }
+    row.update(_summary(time_samples, "time_s"))
+    row["block_time_s"] = row["time_s"] / n_blocks
+    row.update(_summary(mae_all, "mae"))
+    row.update(_summary(nmae_all, "nmae"))
+    if measured:
+        row.update(
+            {
+                "total_rounds": rounds_med,
+                "total_online_gb_1p": comm_d["online_bytes_1p"] / 1e9,
+                "total_online_gb_2p": comm_d["online_bytes_bidir"] / 1e9,
+                "total_key_gb_1p": None,
+                "total_time_s": row["time_s"],
+            }
+        )
+    else:
+        scale = float(n_layers_full) / float(n_blocks)
+        row.update(
+            {
+                "total_rounds_extrapolated": int(round(rounds_med * scale)),
+                "total_online_gb_1p_extrapolated": (
+                    comm_d["online_bytes_1p"] * scale / 1e9
+                ),
+                "total_online_gb_2p_extrapolated": (
+                    comm_d["online_bytes_bidir"] * scale / 1e9
+                ),
+                "total_key_gb_1p_extrapolated": None,
+                "total_time_s_extrapolated": row["time_s"] * scale,
+            }
+        )
+    return row
 
 
 def _deep_merge(base, over):
@@ -172,11 +238,14 @@ def _prepare_artifact_config(root_dir, cfg_name, tmp_dir):
             conf = _deep_merge(conf, yaml.safe_load(f) or {})
     # 2-party spawn uses inline TFP (upstream's default cost model; TTP
     # requires a 3rd dealer rank and breaks upstream communication counters).
-    conf.setdefault("mpc", {})["provider"] = "TFP"
+    mpc_cfg = conf.setdefault("mpc", {})
+    orig_provider = mpc_cfg.get("provider")
+    mpc_cfg["provider"] = "TFP"
+    overrides = {"mpc.provider": "TFP"} if orig_provider != "TFP" else {}
     out_path = os.path.join(tmp_dir, f"merged_{cfg_name}")
     with open(out_path, "w") as f:
         yaml.safe_dump(conf, f)
-    return out_path
+    return out_path, overrides
 
 
 def _worker_process(
@@ -195,18 +264,45 @@ def _worker_process(
         devs = spec["cuda_devices"]
         os.environ["CUDA_VISIBLE_DEVICES"] = str(devs[rank % len(devs)])
 
+    my_cpus = None
+    cpu_sets = spec.get("cpu_sets")
+    if cpu_sets and hasattr(os, "sched_setaffinity"):
+        my_cpus = cpu_sets[rank]
+        os.sched_setaffinity(0, set(my_cpus))
+
+    n_threads = (
+        int(spec["threads"])
+        if spec.get("threads")
+        else (len(my_cpus) if my_cpus else 0)
+    )
+    if n_threads > 0:
+        for var in (
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "OPENBLAS_NUM_THREADS",
+        ):
+            os.environ[var] = str(n_threads)
+
     if extra_path and os.path.isdir(extra_path) and extra_path not in sys.path:
         sys.path.insert(0, extra_path)
     if root_dir and os.path.isdir(root_dir) and root_dir not in sys.path:
         sys.path.insert(0, root_dir)
+    if BENCH_DIR not in sys.path:
+        sys.path.insert(0, BENCH_DIR)
+
+    import benchmark_prix_vs_crypten as _pvc
 
     backend = spec["backend"]
-    _apply_runtime_shims(backend)
+    _pvc._apply_baseline_runtime_shims(backend)
 
     import torch
 
-    if spec.get("threads"):
-        torch.set_num_threads(int(spec["threads"]))
+    if n_threads > 0:
+        torch.set_num_threads(n_threads)
+        try:
+            torch.set_num_interop_threads(1)
+        except RuntimeError:
+            pass
 
     device = spec["device"]
     is_cuda = str(device).startswith(("cuda", "rocm"))
@@ -335,46 +431,20 @@ def _worker_process(
                 max_err_all.append(merr)
 
     if rank == 0:
-        # CrypTen's communicator logs total sent+recv bytes for rank 0 on
-        # symmetric 2PC openings; check whether bytes == 1P or bidir.
-        # In CrypTen/Curl (see benchmark_prix_vs_crypten.py), `stats["bytes"]`
-        # is logged per rank across send+recv calls and treated directly as
-        # the party's logged communication volume.
-        online_bytes_1p = float(np.median(bytes_samples))
-        row = {
-            "model_name": spec["model_name"],
-            "seq_len": seq_len,
-            "d_model": 768,
-            "n_layers": n_layers,
-            "measured": True,
-            "measured_layers": n_layers,
-            "checkpoint": meta["repo"],
-            "checkpoint_layers": [
-                int(meta["layer_start"]),
-                int(meta["layer_end"]),
-            ],
-            "n_samples": len(time_samples),
-            "time_samples": time_samples,
-            "comm_ms": float(np.median(comm_ms_samples)),
-            "rounds": int(np.median(rounds_samples)),
-            "total_rounds": int(np.median(rounds_samples)),
-            "block_rounds": float(np.median(rounds_samples)) / n_layers,
-            "online_bytes_1p": online_bytes_1p,
-            "total_online_gb_1p": online_bytes_1p / 1e9,
-            "key_bytes_1p": None,
-            "total_key_gb_1p": None,
-            "mae_all": mae_all,
-            "nmae_all": nmae_all,
-            "p99_abs_err_all": p99_all,
-            "max_err_all": max_err_all,
-            "p99_abs_err": float(np.nanmedian(p99_all)),
-            "max_err": float(np.nanmax(max_err_all)),
-        }
-        row.update(_summary(time_samples, "time_s"))
-        row["total_time_s"] = row["time_s"]
-        row["block_time_s"] = row["time_s"] / n_layers
-        row.update(_summary(mae_all, "mae"))
-        row.update(_summary(nmae_all, "nmae"))
+        row = _build_model_row(
+            spec["model_name"],
+            seq_len,
+            meta,
+            backend,
+            time_samples,
+            comm_ms_samples,
+            rounds_samples,
+            bytes_samples,
+            mae_all,
+            nmae_all,
+            p99_all,
+            max_err_all,
+        )
         with open(out_path, "w") as f:
             json.dump(row, f, indent=2)
 
@@ -404,8 +474,17 @@ def run_system(sys_name, args, cuda_devices):
     if not os.path.isfile(raw_cfg):
         raise RuntimeError(f"config not found: {raw_cfg}")
 
+    cpu_sets = artifact.plan_cpu_sets(2) if str(args.device) == "cpu" else None
+    eff_threads = (
+        int(args.threads)
+        if args.threads
+        else (len(cpu_sets[0]) if cpu_sets else 0)
+    )
+
     with tempfile.TemporaryDirectory() as tmp:
-        cfg_path = _prepare_artifact_config(root_dir, info["config"], tmp)
+        cfg_path, overrides = _prepare_artifact_config(
+            root_dir, info["config"], tmp
+        )
         out_path = os.path.join(tmp, f"{sys_name}.json")
         env = os.environ.copy()
         env["WORLD_SIZE"] = "2"
@@ -420,7 +499,8 @@ def run_system(sys_name, args, cuda_devices):
             "model_name": args.model,
             "warmup": args.warmup,
             "repeats": args.repeats,
-            "threads": args.threads,
+            "threads": eff_threads,
+            "cpu_sets": cpu_sets,
             "cuda_devices": cuda_devices,
         }
 
@@ -458,6 +538,7 @@ def run_system(sys_name, args, cuda_devices):
         ring="Z_2^64",
         frac_bits=16,
         provider="TFP (inline, upstream default)",
+        overrides=overrides,
         notes=(
             f"Unmodified {root_dir} with shipped configs/{info['config']}; "
             f"12L BERT-base weights from model_registry ({args.model})."
@@ -469,6 +550,8 @@ def run_system(sys_name, args, cuda_devices):
         truncation=info["truncation"],
         warmup=args.warmup,
         repeats=args.repeats,
+        threads=eff_threads,
+        pinned_cpu_sets=cpu_sets,
         cuda_devices=cuda_devices,
     )
     return {
@@ -578,10 +661,12 @@ def main(argv=None):
         res = run_system(sys_name, args, cuda_devices)
         variants[f"{sys_name}_official_{args.device}"] = res
         m = res["models"][args.model]
+        sfx = "" if m.get("measured", True) else "_extrapolated"
         print(
-            f"[external-bert128] {sys_name:8s}: {m['rounds']:5d} rds | "
-            f"online {m['total_online_gb_1p']:6.3f} GB | "
-            f"{m['time_s']:7.2f} s | "
+            f"[external-bert128] {sys_name:8s}: "
+            f"{m['total_rounds' + sfx]:5d} rds | "
+            f"online {m['total_online_gb_1p' + sfx]:6.3f} GB | "
+            f"{m['total_time_s' + sfx]:7.2f} s | "
             f"MAE {m['mae']:.2e} | MaxErr {m['max_err']:.2e}",
             flush=True,
         )
@@ -602,6 +687,7 @@ def main(argv=None):
                 else None
             ),
             "model": args.model,
+            "PRIX_PIN_CORES": os.environ.get("PRIX_PIN_CORES"),
             "cuda_devices": cuda_devices,
             "prix_git": provenance.git_info(),
         },

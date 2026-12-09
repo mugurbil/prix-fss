@@ -3,10 +3,12 @@
 # step_prob) alongside official unmodified external 2PC+dealer artifacts under
 # identical Linux `tc netem` network profiles on CPU or CUDA GPU.
 #
-# Profiles (applied to `lo` via `sudo tc netem`, matching PriX paper links):
+# Profiles (applied to `lo` via `sudo tc netem`, matching PriX paper links;
+# `lo` egress is shared symmetrically by both directions, so aggregate qdisc
+# rates are 2x per-direction limits):
 #   local   no tc netem (loopback)
-#   lan     delay 0.1ms rate 10gbit   (0.2 ms RTT, 10 Gbit/s)
-#   wan     delay 20ms  rate 100mbit  (40 ms RTT, 100 Mbit/s)
+#   lan     delay 0.1ms rate 20gbit  (0.2 ms RTT, 10 Gbit/s per direction)
+#   wan     delay 20ms  rate 200mbit (40 ms RTT, 100 Mbit/s per direction)
 #
 # Usage:
 #   bash benchmarks/run_external_bert128.sh                     # CPU: local/lan/wan
@@ -17,9 +19,10 @@
 #
 # Outputs into $OUT (default: benchmarks/results):
 #   ext128_prix_<profile>_<dev>_<hw>.json
-#   ext128_sigma_<profile>_cpu_<hw>.json       (DEVICE=cpu)
-#   ext128_fss_gpu_<profile>_gpu_<hw>.json     (DEVICE=cuda: SIGMA + FuseFSS)
-#   ext128_pytorch_<profile>_<dev>_<hw>.json   (Curl, SHAFT, CrypTen)
+#   ext128_prix_inline_<profile>_<dev>_<hw>.json  (when INCLUDE_PRIX_INLINE=1)
+#   ext128_sigma_<profile>_cpu_<hw>.json          (DEVICE=cpu)
+#   ext128_fss_gpu_<profile>_gpu_<hw>.json        (DEVICE=cuda: SIGMA + FuseFSS)
+#   ext128_pytorch_<profile>_<dev>_<hw>.json      (Curl, SHAFT, CrypTen)
 set -euo pipefail
 ulimit -n 8192 2>/dev/null || true
 cd "$(dirname "$0")/.."
@@ -30,36 +33,64 @@ DEVICE="${DEVICE:-cpu}"
 if [[ "${GPU:-0}" == "1" ]]; then
   DEVICE="cuda"
 fi
+OUT_WAS_SET=0
+[[ -n "${OUT:-}" ]] && OUT_WAS_SET=1
 OUT="${OUT:-benchmarks/results}"
 IFACE="${IFACE:-lo}"
 NO_NETEM="${NO_NETEM:-0}"
+NETEM_LIMIT="${NETEM_LIMIT:-100000}"
 PRIX_VARIANTS="${PRIX_VARIANTS:-spline,spline_prob,step,step_prob}"
 PYTORCH_SYSTEMS="${PYTORCH_SYSTEMS:-curl,shaft,crypten}"
 PROFILES="${PROFILES:-local lan wan}"
 REPEATS="${REPEATS:-3}"
 WARMUP="${WARMUP:-1}"
-SIGMA_THREADS="${SIGMA_THREADS:-4}"
 SIGMA_TMP_DIR="${SIGMA_TMP_DIR:-}"
-PYTORCH_THREADS="${PYTORCH_THREADS:-0}"
 PRG="${PRG:---fss-prg auto --prng auto}"
 PRIX_MODEL="${PRIX_MODEL:-bert_base_full}"
 GPU_SEQ_LEN="${GPU_SEQ_LEN:-128}"
 GPU_MODEL="${GPU_MODEL:-bert-base}"
 SINGLE_GPU="${SINGLE_GPU:-0}"
+INCLUDE_PRIX_INLINE="${INCLUDE_PRIX_INLINE:-0}"
 SKIP_PRIX="${SKIP_PRIX:-0}"
 SKIP_FSS="${SKIP_FSS:-0}"
 SKIP_PYTORCH="${SKIP_PYTORCH:-0}"
+IGNORE_LOAD="${IGNORE_LOAD:-}"
 EXTRA="${EXTRA:-}"
 
 if [[ "${SMOKE:-0}" == "1" ]]; then
-  OUT="${SMOKE_OUT:-/tmp/prix_ext128_smoke}"
+  if [[ "$OUT_WAS_SET" == "0" ]]; then
+    OUT="${SMOKE_OUT:-/tmp/prix_ext128_smoke}"
+  fi
   PROFILES="${SMOKE_PROFILES:-local}"
   NO_NETEM=1
   REPEATS=1
   WARMUP=0
   PRIX_MODEL="bert_base_16"
   GPU_SEQ_LEN="16"
-  EXTRA="$EXTRA --ignore-load"
+  IGNORE_LOAD="${IGNORE_LOAD:-1}"
+  SIGMA_THREADS="${SIGMA_THREADS:-2}"
+  PYTORCH_THREADS="${PYTORCH_THREADS:-2}"
+else
+  IGNORE_LOAD="${IGNORE_LOAD:-0}"
+  export PRIX_LOAD_WAIT_S="${PRIX_LOAD_WAIT_S:-900}"
+  if [[ "$DEVICE" == "cpu" && "$(uname -s)" == "Linux" ]]; then
+    export PRIX_PIN_CORES="${PRIX_PIN_CORES:-1}"
+    _nproc=$(nproc 2>/dev/null || echo 4)
+    HALF_CORES=$(( _nproc / 2 ))
+    (( HALF_CORES < 1 )) && HALF_CORES=1
+    SIGMA_THREADS="${SIGMA_THREADS:-$HALF_CORES}"
+    PYTORCH_THREADS="${PYTORCH_THREADS:-$HALF_CORES}"
+  else
+    SIGMA_THREADS="${SIGMA_THREADS:-4}"
+    PYTORCH_THREADS="${PYTORCH_THREADS:-0}"
+  fi
+fi
+
+MAX_LOAD="${PRIX_MAX_LOAD:-2.0}"
+if [[ "$IGNORE_LOAD" == "1" ]]; then
+  PRIX_LOAD_ARGS=(--ignore-load)
+else
+  PRIX_LOAD_ARGS=(--max-load "$MAX_LOAD")
 fi
 
 mkdir -p "$OUT"
@@ -99,12 +130,12 @@ apply_netem() {
   fi
   case "$prof" in
     lan)
-      echo "[ext128] applying tc netem on $IFACE: delay 0.1ms rate 10gbit (0.2 ms RTT)"
-      sudo tc qdisc replace dev "$IFACE" root netem delay 0.1ms rate 10gbit
+      echo "[ext128] applying tc netem on $IFACE: delay 0.1ms rate 20gbit limit $NETEM_LIMIT (0.2 ms RTT, 10 Gbit/s/dir)"
+      sudo tc qdisc replace dev "$IFACE" root netem delay 0.1ms rate 20gbit limit "$NETEM_LIMIT"
       ;;
     wan)
-      echo "[ext128] applying tc netem on $IFACE: delay 20ms rate 100mbit (40 ms RTT)"
-      sudo tc qdisc replace dev "$IFACE" root netem delay 20ms rate 100mbit
+      echo "[ext128] applying tc netem on $IFACE: delay 20ms rate 200mbit limit $NETEM_LIMIT (40 ms RTT, 100 Mbit/s/dir)"
+      sudo tc qdisc replace dev "$IFACE" root netem delay 20ms rate 200mbit limit "$NETEM_LIMIT"
       ;;
     *)
       echo "[ext128] unknown profile: $prof" >&2
@@ -125,25 +156,27 @@ measure_rtt_ms() {
 stamp_net_profile() {
   local path="$1" prof="$2" rtt_measured="$3"
   [[ -f "$path" ]] || return 0
-  "$PY" - "$path" "$prof" "$rtt_measured" "$NO_NETEM" <<'EOF'
+  "$PY" - "$path" "$prof" "$rtt_measured" "$NO_NETEM" "$NETEM_LIMIT" <<'EOF'
 import json, sys
-path, prof, rtt_m, no_netem = sys.argv[1:]
+path, prof, rtt_m, no_netem, limit_s = sys.argv[1:]
 spec = {
-    "local": (0.0, None, 0.0),
-    "lan": (0.1, 10000.0, 0.2),
-    "wan": (20.0, 100.0, 40.0),
+    "local": (0.0, None, 0.0, None),
+    "lan": (0.1, 10000.0, 0.2, "20gbit"),
+    "wan": (20.0, 100.0, 40.0, "200mbit"),
 }[prof]
-lat, bw, rtt = spec
+lat, bw, rtt, lo_rate = spec
+shaped = prof != "local" and no_netem != "1"
 prof_d = {
     "name": prof,
     "latency_ms": lat,
     "bandwidth_mbps": bw,
+    "bandwidth_mbps_per_dir": bw,
+    "lo_aggregate_rate": lo_rate if shaped else None,
+    "netem_limit": int(limit_s) if shaped else None,
     "rtt_ms": rtt,
     "measured_rtt_ms": float(rtt_m) if rtt_m else None,
     "method": (
-        "loopback (no shaping)"
-        if (prof == "local" or no_netem == "1")
-        else "Linux tc netem on lo"
+        "Linux tc netem on lo" if shaped else "loopback (no shaping)"
     ),
 }
 with open(path) as f:
@@ -204,10 +237,24 @@ for prof in $PROFILES; do
         --skip-primitives --skip-sublayers \
         --repeats "$REPEATS" \
         --online-only \
-        ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} \
+        "${PRIX_LOAD_ARGS[@]}" \
         $PRG $EXTRA \
         --out "$PRIX_OUT"
     stamp_net_profile "$PRIX_OUT" "$prof" "$RTT_MS"
+    if [[ "$INCLUDE_PRIX_INLINE" == "1" ]]; then
+      PRIX_IN_OUT="$OUT/ext128_prix_inline_${prof}_${DEV_TAG}_${HW_SLUG}.json"
+      PRIX_NET_LATENCY_MS="" PRIX_NET_BANDWIDTH_MBPS="" PYTHONPATH=. \
+        "$PY" benchmarks/benchmark_fss_modes.py \
+          --device "$DEVICE" \
+          --modes "$PRIX_VARIANTS" \
+          --models "$PRIX_MODEL" \
+          --skip-primitives --skip-sublayers \
+          --repeats "$REPEATS" \
+          "${PRIX_LOAD_ARGS[@]}" \
+          $PRG $EXTRA \
+          --out "$PRIX_IN_OUT"
+      stamp_net_profile "$PRIX_IN_OUT" "$prof" "$RTT_MS"
+    fi
   fi
 
   # 2. Official FSS C++/CUDA artifacts (SIGMA CPU, or SIGMA + FuseFSS CUDA)
@@ -225,8 +272,10 @@ for prof in $PROFILES; do
       if [[ -n "$SIGMA_TMP_DIR" ]]; then
         SIGMA_ARGS+=(--tmp-dir "$SIGMA_TMP_DIR")
       fi
-      if [[ "${SMOKE:-0}" != "1" && -n "${PRIX_MAX_LOAD:-}" ]]; then
-        SIGMA_ARGS+=(--max-load "$PRIX_MAX_LOAD")
+      if [[ "$IGNORE_LOAD" == "1" ]]; then
+        SIGMA_ARGS+=(--max-load 0)
+      else
+        SIGMA_ARGS+=(--max-load "$MAX_LOAD")
       fi
       PYTHONPATH=. "$PY" baselines/sigma/run_sigma_cpu.py "${SIGMA_ARGS[@]}"
       stamp_net_profile "$SIGMA_OUT" "$prof" "$RTT_MS"
@@ -267,8 +316,10 @@ for prof in $PROFILES; do
     if [[ "${SMOKE:-0}" == "1" ]]; then
       PT_ARGS+=(--smoke)
     fi
-    if [[ -n "${PRIX_MAX_LOAD:-}" ]]; then
-      PT_ARGS+=(--max-load "$PRIX_MAX_LOAD")
+    if [[ "$IGNORE_LOAD" == "1" ]]; then
+      PT_ARGS+=(--ignore-load)
+    else
+      PT_ARGS+=(--max-load "$MAX_LOAD")
     fi
     PYTHONPATH=. "$PY" benchmarks/benchmark_external_bert128.py "${PT_ARGS[@]}"
     stamp_net_profile "$PT_OUT" "$prof" "$RTT_MS"

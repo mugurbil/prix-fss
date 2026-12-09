@@ -54,7 +54,7 @@
 #                    --online-only pre-recorded replay                                         (~1 h)
 #   multidevice      multi-TPU / multi-GPU tensor-parallel inference + data-parallel training   (~30 min)
 #   tables           make_tables.py over $OUT (strict provenance guard), tables into $OUT/tables (~10 s)
-#   Optional manual stages outside `all`: glue_subset1000, modern, multihost, moe,
+#   Optional manual stages outside `all`: ext128, glue_subset1000, modern, multihost, moe,
 #                    inkling, training_mnist, accuracy, ring_sweep, embedding, hardware, compile.
 #
 # Environment:
@@ -736,6 +736,12 @@ stage_fss_baselines() {  # official SIGMA, FuseFSS, Curl & SHAFT baselines vs Pr
     --crypten-root "$ROOT/baselines/third_party/curl" \
     --shaft-root "$ROOT/baselines/third_party/shaft" \
     --out "$OUT/pytorch_baselines_cpu_${CPU}.json" --overwrite
+}
+
+stage_ext128() {  # 12L BERT-base (L=128) PriX vs official external artifacts under tc netem
+  SMOKE="$SMOKE" OUT="$OUT" DEVICE="$DEVICE" PY="$PY" \
+    IGNORE_LOAD="$IGNORE_LOAD" \
+    bash "$ROOT/benchmarks/run_external_bert128.sh"
 }
 
 stage_tables() {  # every table from the stage outputs in $OUT, with the provenance guard (strict)

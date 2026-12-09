@@ -12,6 +12,7 @@ Usage:
 """
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -291,6 +292,7 @@ def _run_one_pass(
     in_arr=None,
     w_arr=None,
     tmp_dir=None,
+    cpu_sets=None,
 ):
     if tmp_dir:
         os.makedirs(tmp_dir, exist_ok=True)
@@ -354,9 +356,25 @@ def _run_one_pass(
         if in_arr is not None:
             cli_cmd.extend(["--in-file", in_file])
 
+        child_env = os.environ.copy()
+        child_env["OMP_NUM_THREADS"] = str(threads)
+        child_env["OMP_PROC_BIND"] = "false"
+        pre2 = (
+            functools.partial(os.sched_setaffinity, 0, set(cpu_sets[0]))
+            if cpu_sets and hasattr(os, "sched_setaffinity")
+            else None
+        )
+        pre3 = (
+            functools.partial(os.sched_setaffinity, 0, set(cpu_sets[1]))
+            if cpu_sets and hasattr(os, "sched_setaffinity")
+            else None
+        )
+
         p2 = subprocess.Popen(
             srv_cmd,
             cwd=tmp,
+            env=child_env,
+            preexec_fn=pre2,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -365,6 +383,8 @@ def _run_one_pass(
         p3 = subprocess.Popen(
             cli_cmd,
             cwd=tmp,
+            env=child_env,
+            preexec_fn=pre3,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
@@ -443,6 +463,7 @@ def _benchmark_item(
     in_arr=None,
     w_arr=None,
     tmp_dir=None,
+    cpu_sets=None,
 ):
     ref_flat = np.asarray(ref, dtype=np.float64).ravel()
     ref_mean = float(np.mean(np.abs(ref_flat)))
@@ -462,6 +483,7 @@ def _benchmark_item(
             in_arr=in_arr,
             w_arr=w_arr,
             tmp_dir=tmp_dir,
+            cpu_sets=cpu_sets,
         )
 
     time_samples = []
@@ -493,6 +515,7 @@ def _benchmark_item(
             in_arr=in_arr,
             w_arr=w_arr,
             tmp_dir=tmp_dir,
+            cpu_sets=cpu_sets,
         )
         diff = np.abs(r["output"] - ref_flat)
         mae = float(diff.mean())
@@ -647,6 +670,7 @@ def main(argv=None):
     if not args.skip_sublayers and "bert_base" not in ckpt_models:
         ckpt_models.append("bert_base")
     _reg.ensure_benchmark_checkpoints(ckpt_models)
+    cpu_sets = artifact.plan_cpu_sets(2)
 
     port_box = [args.port]
     res = {
@@ -731,6 +755,7 @@ def main(argv=None):
             n=n_arg,
             in_arr=x_in,
             tmp_dir=args.tmp_dir,
+            cpu_sets=cpu_sets,
         )
         n_elem = 128 * 128 if p == "matmul" else args.n_prim
         st["time_ms"] = st["time_s"] * 1000.0
@@ -764,6 +789,7 @@ def main(argv=None):
             _gelu(g_np.astype(np.float64)),
             in_arr=g_np,
             tmp_dir=args.tmp_dir,
+            cpu_sets=cpu_sets,
         )
         res["sublayers"]["gelu_128x3072"]["checkpoint"] = sub_meta["repo"]
         res["sublayers"]["gelu_128x3072"]["checkpoint_layer"] = int(
@@ -791,6 +817,7 @@ def main(argv=None):
             _softmax(s_np),
             in_arr=s_np,
             tmp_dir=args.tmp_dir,
+            cpu_sets=cpu_sets,
         )
         res["sublayers"]["softmax_12x128x128"]["checkpoint"] = sub_meta["repo"]
         res["sublayers"]["softmax_12x128x128"]["checkpoint_layer"] = int(
@@ -825,6 +852,7 @@ def main(argv=None):
             in_arr=l_np,
             w_arr=ln_wb,
             tmp_dir=args.tmp_dir,
+            cpu_sets=cpu_sets,
         )
         res["sublayers"]["layernorm_128x768"]["checkpoint"] = sub_meta["repo"]
         res["sublayers"]["layernorm_128x768"]["checkpoint_layer"] = int(
@@ -890,6 +918,7 @@ def main(argv=None):
             in_arr=x_np,
             w_arr=w_flat,
             tmp_dir=args.tmp_dir,
+            cpu_sets=cpu_sets,
         )
         st.update(
             {
@@ -938,7 +967,12 @@ def main(argv=None):
             "during forward pass."
         ),
     )
-    meta.update(threads=args.threads, n_prim=args.n_prim, repeats=args.repeats)
+    meta.update(
+        threads=args.threads,
+        pinned_cpu_sets=cpu_sets,
+        n_prim=args.n_prim,
+        repeats=args.repeats,
+    )
     out_doc = {
         "meta": meta,
         "variants": {"sigma_official_cpu": {**res, "meta": meta}},
