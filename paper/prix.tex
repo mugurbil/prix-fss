@@ -293,10 +293,10 @@ The goal is to compute additive shares $\share{\ind{x < 0}} \in \Zring$ in $2$ o
 Our protocol $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp}) follows a three-step structure.
 
 \paragraph{1. Sign-to-borrow reduction.}
-In Round~1, the parties open a single masked ring element $c = \fn{Open}(\share{x} + \share{r})$ using a dealer-supplied mask $r \leftarrow \Zring$.
-Split the low $n$ bits of $c$ and $r$ into their top bits and $(n-1)$-bit remainders:
+In Round~1, the parties open the low $n$ bits of the masked input $c = \fn{Open}_{2^n}(\share{x} + \share{r}) = (x + r) \bmod 2^n$ ($n$ bits/peer) using a dealer-supplied mask $r \leftarrow \Zring$ (whose low $n$ bits are uniform in $\mathbb{Z}_{2^n}$).
+Split $c$ and $r \bmod 2^n$ into their top bits and $(n-1)$-bit remainders:
 \[
-  c \bmod 2^n = 2^{n-1}p + \bar{c}, \qquad
+  c = 2^{n-1}p + \bar{c}, \qquad
   r \bmod 2^n = 2^{n-1}q + \bar{r}, \qquad
   p, q \in \{0, 1\},\; \bar{c}, \bar{r} \in [0, 2^{n-1}).
 \]
@@ -343,8 +343,8 @@ In Round~2, parties open the additively masked sums $s_k = (W_k + \rho_k) \bmod 
 Because exactly $d_k := 2^{L_k} - \theta_k$ entries of $\tilde{\tau}_k$ are nonzero, every table sums to $d_k(1 - 2q)$, allowing $\Fdealer$ to omit the $z = 0$ entry and letting parties recover $\share{\tilde{\tau}_k[0]}$ locally when $s_k = 0$.
 
 \paragraph{Shared-mask multi-threshold comparison.}
-The same Round-1 opening $c = (x + r) \bmod 2^\ell$ directly supports comparing one secret $x$ against $K$ public thresholds $\tau_0, \dots, \tau_{K-1}$ ($\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$): each shifted public word $c^{(t)} := (c - \tau_t) \bmod 2^\ell = ((x - \tau_t) + r) \bmod 2^\ell$ is a valid Round-1 opening for $x - \tau_t$ under the \emph{same} mask $r$ and step tables.
-Parties therefore pay only one Round-1 opening ($\ell$ bits/peer) and one set of step tables, reading per-threshold chunk bits locally and opening $K$ independent Round-2 mask vectors $\rho^{(t)}$ in parallel (independent Round-2 masks are essential because the shifted words $c^{(t)}$ are correlated).
+The same Round-1 opening $c = (x + r) \bmod 2^n$ directly supports comparing one secret $x$ against $K$ public thresholds $\tau_0, \dots, \tau_{K-1}$ ($\Pi^{\mathsf{multi}}_{\mathsf{Cmp}}$): each shifted public word $c^{(t)} := (c - \tau_t) \bmod 2^n = ((x - \tau_t) + r) \bmod 2^n$ is a valid Round-1 opening for $x - \tau_t$ under the \emph{same} mask $r$ and step tables (whenever $x - \tau_t \in [-2^{n-1}, 2^{n-1})$).
+Parties therefore pay only one Round-1 opening ($n$ bits/peer) and one set of step tables, reading per-threshold chunk bits locally and opening $K$ independent Round-2 mask vectors $\rho^{(t)}$ in parallel (independent Round-2 masks are essential because the shifted words $c^{(t)}$ are correlated).
 
 \protocolbox[htbp]{$\Pi_{\mathsf{Cmp}}$: Two-Round Weighted Chunk-Sum Comparison over $\Zring$}{prot:sum_cmp}{
 {\centering $\share{\ind{x < 0}} \leftarrow \Pi_{\mathsf{Cmp}}(\share{x})$\par\vspace{3pt}}%
@@ -363,7 +363,7 @@ Parties therefore pay only one Round-1 opening ($\ell$ bits/peer) and one set of
 
 \protstage{Round 1 (Open Masked Input and Form Masked Block Sums)}
 \pcode{
-\pl{$c = \fn{Open}(\share{x} + \share{r}) \bmod 2^\ell$\cmt{$\ell$ bits/peer}}
+\pl{$c = \fn{Open}_{2^n}(\share{x} + \share{r}) \bmod 2^n$\cmt{$n$ bits/peer}}
 \pl{$p = \MSB_n(c);\quad (c_0, \dots, c_{C-1}) = \fn{SplitChunks}(c, w)$}
 \pl{\kw{for} $h = 0, \dots, C{-}1$:\cmt{2-read extraction over $\mathbb{Z}_{2^{L_{\max}}}$}}
 \pli{$\share{\mathrm{lt}[h]} = \share{\fn{cdf}[h][c_h]}$}
@@ -380,7 +380,7 @@ Parties therefore pay only one Round-1 opening ($\ell$ bits/peer) and one set of
 \pli{\kw{if} $s[k] == 0$: $\share{\tilde{\tau}[k][0]} = d_k((1)_{P_0} - 2\share{q}) - \sum_{z=1}^{2^{L_k}-1}\share{\tilde{\tau}[k][z]} \pmod{2^\ell}$}
 \pl{\kw{return} $(p)_{P_0} + (1 - 2p)\bigl(\share{q} + \sum_{k=0}^{M-1}\share{\tilde{\tau}[k][s[k]]}\bigr) \pmod{2^\ell}$}
 }
-\protcost{\textbf{Cost:} $2$ rounds; at $\ell = 64$, $n = 48$ ($C = 7$, widths $(6, 6, 7, 7, 7, 7, 7)$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$): $9.75\text{ B}$/peer online, $553.8\text{ B}$ storage/party.}
+\protcost{\textbf{Cost:} $2$ rounds; at $\ell = 64$, $n = 48$ ($C = 7$, widths $(6, 6, 7, 7, 7, 7, 7)$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$): $7.75\text{ B}$/peer online, $553.8\text{ B}$ storage/party.}
 }
 
 \FloatBarrier
@@ -391,7 +391,7 @@ Parties therefore pay only one Round-1 opening ($\ell$ bits/peer) and one set of
 %----------------------------------------------------------------------
 
 With a black-box comparison, computing $\operatorname{ReLU}(x) = x(1 - \ind{x < 0}) = x - x \cdot \ind{x < 0}$ multiplies two secret-shared values $\share{x}$ and $\share{\ind{x < 0}}$, costing a Beaver triple: a third online round and $2\ell$ bits/peer of extra communication ($16\text{ B}$ at $\ell = 64$).
-Because $\Pi_{\mathsf{Cmp}}$ already opens $c = (x + r) \bmod 2^\ell$ in Round~1, we eliminate that multiplication completely.
+By widening $\Pi_{\mathsf{Cmp}}$'s Round-1 opening from $n$ to the full $\ell$ bits, $c = (x + r) \bmod 2^\ell$, we eliminate that multiplication completely.
 
 \paragraph{Splitting $x \cdot z$ via the Round-1 mask.}
 Write $z := \ind{x < 0}$ and substitute $x \equiv c - r \pmod{2^\ell}$:
@@ -408,7 +408,7 @@ Multiplying both sides by the dealer-known mask $r$ gives
 \end{equation}
 where $h_q := r \cdot q \bmod 2^\ell$ and $\tilde{\eta}_k[z] := r \cdot \tilde{\tau}_k[z] \bmod 2^\ell$ ($z = 1, \dots, 2^{L_k} - 1$) are preshared offline by $\Fdealer$.
 Crucially, the omitted $z = 0$ entry keeps its constant-row-sum compression: since $\sum_{z=0}^{2^{L_k}-1} \tilde{\tau}_k[z] = d_k(1 - 2q)$, multiplying by $r$ gives $\sum_{z=0}^{2^{L_k}-1} \tilde{\eta}_k[z] = d_k(r - 2 h_q)$, so parties recover $\share{\tilde{\eta}_k[0]}$ locally whenever $s_k = 0$.
-Protocol~\ref{prot:relu} therefore evaluates $(\share{z}, \share{\operatorname{ReLU}(x)})$ in $2$ rounds with the exact same online communication as $\Pi_{\mathsf{Cmp}}$ and zero Beaver triples (at $\ell = 64, n = 48$: $9.75\text{ B}$/peer online and $809.8\text{ B}$ storage/party, $+256\text{ B}$ over $\Pi_{\mathsf{Cmp}}$).
+Protocol~\ref{prot:relu} therefore evaluates $(\share{z}, \share{\operatorname{ReLU}(x)})$ in $2$ rounds and zero Beaver triples, paying only the $(\ell - n)$-bit widening of Round~1 over $\Pi_{\mathsf{Cmp}}$ (at $\ell = 64, n = 48$: $9.75\text{ B}$/peer online, $+2\text{ B}$ over $\Pi_{\mathsf{Cmp}}$ vs.\ $+16\text{ B}$ for a Beaver triple, and $809.8\text{ B}$ storage/party, $+256\text{ B}$ over $\Pi_{\mathsf{Cmp}}$).
 
 \paragraph{Local corollaries and oblivious selection.}
 Because Protocol~\ref{prot:relu} returns both $\share{z}$ and $\share{\operatorname{ReLU}(x)} = \share{x} - \share{x z}$, two key operations follow locally:
@@ -428,7 +428,7 @@ Finally, the same mask splitting evaluates $w \cdot z$ (and hence oblivious sele
 \pl{$\fn{Share}(r,\, q,\, h_q,\, \tilde{\tau},\, \tilde{\eta})$ over $\Zring$;\quad $\fn{Share}_{2^{L_{\max}}}(\fn{cdf})$;\quad $\fn{Share}_{2^{L_k}}(\rho[k])$}
 }
 
-\protstage{Round 1 (Identical to Protocol~\ref{prot:sum_cmp})}
+\protstage{Round 1 (Full-Ring Masked Input and Masked Block Sums)}
 \pcode{
 \pl{$c = \fn{Open}(\share{x} + \share{r}) \bmod 2^\ell;\quad p = \MSB_n(c)$\cmt{$\ell$ bits/peer}}
 \pl{Extract $\share{\mathrm{lt}[h]}, \share{\mathrm{eq}[h]}$ from $\share{\fn{cdf}}$ and form $\share{s[k]} = (\share{W[k]} + \share{\rho[k]}) \bmod 2^{L_k}$}
@@ -800,7 +800,7 @@ Table~\ref{tab:step_summary} summarizes the exact parameters, comparison widths,
 
 \paragraph{Security.}
 Every protocol in Sections~\ref{sec:primitives}--\ref{sec:step} is secure in the semi-honest $\Fdealer$-hybrid model against a static adversary corrupting up to $N - 1$ parties.
-Every value opened during execution is blinded by a fresh uniform pad from $\Fdealer$: the Round-1 masked input $c = (x + r) \bmod 2^\ell$, each Round-2 masked block sum $s^{(t)}_k = (W^{(t)}_k + \rho^{(t)}_k) \bmod 2^{L_k}$ (masked by fresh independent $\rho^{(t)}_k$ per threshold $t$ even when shifted openings $c - \tau_t$ are correlated, and independent across lockstep-overlapped threads), the one-hot rotation $z = (q - r_{\mathrm{oh}}) \bmod S$, and all Beaver and masked-weight openings. Consequently, the adversary's view is identically distributed to uniform random elements independent of all secret inputs and weights.
+Every value opened during execution is blinded by a fresh uniform pad from $\Fdealer$: the Round-1 masked input $c = (x + r) \bmod 2^n$ (or $\bmod\, 2^\ell$ in $\Pi_{\mathsf{ReLU}}$ and $\Pi_{\mathsf{Trunc}}$, where $r \bmod 2^n$ is uniform in $\mathbb{Z}_{2^n}$ for $r \leftarrow \Zring$), each Round-2 masked block sum $s^{(t)}_k = (W^{(t)}_k + \rho^{(t)}_k) \bmod 2^{L_k}$ (masked by fresh independent $\rho^{(t)}_k$ per threshold $t$ even when shifted openings $c - \tau_t$ are correlated, and independent across lockstep-overlapped threads), the one-hot rotation $z = (q - r_{\mathrm{oh}}) \bmod S$, and all Beaver and masked-weight openings. Consequently, the adversary's view is identically distributed to uniform random elements independent of all secret inputs and weights.
 Under the documented input promises (half-range for truncation and $|x| < 2^{12}$ for narrowed tail gates), every output is exact and deterministic, avoiding the mask-dependent rounding error of $\TruncPr$ (while PriX-Prob explicitly targets Curl's weaker cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}); end-to-end security across full transformer blocks follows by standard semi-honest composition~\cite{canetti2000security}, and masked-weight setup ensures $\Fdealer$ never sees model weights.
 
 %======================================================================
