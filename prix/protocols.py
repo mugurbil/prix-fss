@@ -7,6 +7,8 @@
 
 """Arithmetic MPC ring protocols: Beaver, truncation, LUTs, and shuffling."""
 
+import functools
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -1298,18 +1300,14 @@ def _evaluate_lut(x, lut):
     return result.reshape(shape)
 
 
-def _bior_lut_scaled_tables(x, luts, bias):
-    """Return `(luts_scaled, defer, s_out)` for `_evaluate_bior_lut`."""
-    luts = to_jax(luts, device=replicated_device(x.device), dtype=DATATYPE)
-    _check_stacked_tables(x, luts, 2)
-    bias = int(bias)
-    defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
-    l0, l1 = luts[..., 0, :], luts[..., 1, :]
-    s_out = 0
-    if defer:
-        from prix.fss.wave import _lut_scale_bits
+_BIOR_SCALED_CACHE: dict = {}
 
-        s_out = _lut_scale_bits(bias) if bias > 0 else 0
+
+@functools.partial(jax.jit, static_argnames=("bias", "defer", "s_out"))
+def _bior_scale_tables_jit(luts, bias: int, defer: bool, s_out: int):
+    """Fused scaling of public bior LUT rows `(..., 2, S)` -> `(..., 2, S)`."""
+    l0, l1 = luts[..., 0, :], luts[..., 1, :]
+    if defer:
         if bias == s_out:
             c0s = l0
         elif bias > s_out:
@@ -1333,7 +1331,35 @@ def _bior_lut_scaled_tables(x, luts, bias):
         ds = (l1 - l0 + half) >> jnp.int64(bias)
     else:
         c0s, ds = l0, l1 - l0
-    return jnp.stack([c0s, ds], axis=-2), defer, s_out
+    return jnp.stack([c0s, ds], axis=-2)
+
+
+def _bior_lut_scaled_tables(x, luts, bias):
+    """Return `(luts_scaled, defer, s_out)` for `_evaluate_bior_lut`."""
+    dev = replicated_device(x.device)
+    bias = int(bias)
+    defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
+    s_out = 0
+    if defer:
+        from prix.fss.wave import _lut_scale_bits
+
+        s_out = _lut_scale_bits(bias) if bias > 0 else 0
+    use_cache = isinstance(luts, jax.Array)
+    cache_key = (id(luts), bias, defer, s_out, dev)
+    if use_cache:
+        cached = _BIOR_SCALED_CACHE.get(cache_key)
+        if cached is not None and cached[0] is luts:
+            _check_stacked_tables(x, cached[1], 2)
+            return cached[1], defer, s_out
+
+    luts_j = to_jax(luts, device=dev, dtype=DATATYPE)
+    _check_stacked_tables(x, luts_j, 2)
+    scaled = _bior_scale_tables_jit(luts_j, bias, defer, s_out)
+    if use_cache:
+        if len(_BIOR_SCALED_CACHE) >= 64:
+            _BIOR_SCALED_CACHE.clear()
+        _BIOR_SCALED_CACHE[cache_key] = (luts, scaled)
+    return scaled, defer, s_out
 
 
 def _bior_lut_open_gen(x, luts_scaled):

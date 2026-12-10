@@ -8,8 +8,10 @@
 """Elementary and transcendental MPC function approximations."""
 
 import builtins
+import functools
 import math
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -443,6 +445,35 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
         )
 
 
+@functools.partial(jax.jit, static_argnames=("is_rank0", "saturate"))
+def _range_ext_inv_sqrt_prep_jit(
+    lt_sh, ys_sh, x_hi_enc, x_lo_enc, is_rank0: bool, saturate: bool
+):
+    """Fused `(sel, vals)` assembly for range-extended `inv_sqrt`."""
+    k_wins = ys_sh.shape[0]
+    sel_parts = [lt_sh[: k_wins - 1]]
+    val_parts = [ys_sh[1:] - ys_sh[:-1]]
+    if saturate:
+        one = jnp.int64(1) if is_rank0 else jnp.int64(0)
+        sel_parts.append(
+            jnp.stack([one - lt_sh[k_wins - 1], lt_sh[k_wins]], axis=0)
+        )
+        hi_c = x_hi_enc if is_rank0 else jnp.int64(0)
+        lo_c = x_lo_enc if is_rank0 else jnp.int64(0)
+        val_parts.append(
+            jnp.stack([hi_c - ys_sh[0], lo_c - ys_sh[k_wins - 1]], axis=0)
+        )
+    return jnp.concatenate(sel_parts, axis=0), jnp.concatenate(
+        val_parts, axis=0
+    )
+
+
+@jax.jit
+def _range_ext_inv_sqrt_finish_jit(y0_sh, prod_sh):
+    """Fused `ys[0] + sum(sel * vals, axis=0)` for range-extended `inv_sqrt`."""
+    return y0_sh + jnp.sum(prod_sh, axis=0)
+
+
 def _range_ext_inv_sqrt(self, kind):
     """Compute range-extended 1/sqrt(x) from scaled window tables."""
     icfg = cfg.functions.inv_sqrt
@@ -476,8 +507,8 @@ def _range_ext_inv_sqrt(self, kind):
         )
     # One batched LUT call with one table per window, under FSS and one-hot
     # LUTs alike.
-    tables = jnp.stack(
-        [luts.get_lut(f"{prefix}{e}", self.device) for e in scales]
+    tables = luts.get_stacked_luts(
+        [f"{prefix}{e}" for e in scales], device=self.device
     )
 
     K = len(scales)
@@ -520,6 +551,35 @@ def _range_ext_inv_sqrt(self, kind):
         xs = prix.stack([_shl(self, e) for e in scales])
         ys = evaluate(xs, tables, truncation)
         lt = comparisons.lt_multi(self, cmp_thresholds)
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if (
+        not isinstance(lt.share, _MetaShare)
+        and not isinstance(ys.share, _MetaShare)
+        and lt.precision == 0
+        and not (
+            prix.is_grad_enabled() and (lt.requires_grad or ys.requires_grad)
+        )
+    ):
+        out_prec = int(ys.precision)
+        is_rank0 = comm.get().get_rank() == 0
+        x_hi_enc = jnp.int64(int(np.rint((x_hi**-0.5) * (1 << out_prec))))
+        x_lo_enc = jnp.int64(int(np.rint((2.0 ** (f / 2.0)) * (1 << out_prec))))
+        sel_sh, val_sh = _range_ext_inv_sqrt_prep_jit(
+            lt.share, ys.share, x_hi_enc, x_lo_enc, is_rank0, saturate
+        )
+        sel_arr = Array.from_shares(sel_sh, precision=0, device=self.device)
+        val_arr = Array.from_shares(
+            val_sh, precision=out_prec, device=self.device
+        )
+        prod = sel_arr * val_arr
+        return Array.from_shares(
+            _range_ext_inv_sqrt_finish_jit(ys.share[0], prod.share),
+            precision=int(prod.precision),
+            device=self.device,
+        )
+
     sel = [lt[k] for k in range(K - 1)]
     vals = [ys[k + 1] - ys[k] for k in range(K - 1)]
     if saturate:

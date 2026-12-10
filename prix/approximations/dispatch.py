@@ -224,6 +224,63 @@ def _bior_lut_finish_state(state, truncation):
     return result
 
 
+@functools.partial(jax.jit, static_argnames=("j_depths", "scales", "act_ks"))
+def _multi_window_assemble_jit(
+    x_sh,
+    q_shares,
+    j_depths: tuple[int, ...],
+    scales: tuple[int, ...],
+    act_ks: tuple[int, ...],
+):
+    """Fused assembly of `(msbs_sh, lsb_act_sh)` for multi-window bior LUT."""
+    q_by_k = {k: q_shares[i] for i, k in enumerate(act_ks)}
+    msb_list = []
+    lsb_act_list = []
+    for k, (j_k, e_k) in enumerate(zip(j_depths, scales, strict=True)):
+        if j_k == 0:
+            msb_list.append(x_sh)
+        else:
+            q_k = q_by_k[k]
+            msb_list.append(q_k)
+            rem = x_sh - q_k * jnp.int64(1 << j_k)
+            if e_k > 0:
+                rem = rem * jnp.int64(1 << e_k)
+            lsb_act_list.append(rem)
+    msbs_sh = jnp.stack(msb_list, axis=0)
+    lsb_act_sh = jnp.stack(lsb_act_list, axis=0) if lsb_act_list else None
+    return msbs_sh, lsb_act_sh
+
+
+@functools.partial(jax.jit, static_argnames=("k_wins", "act_ks"))
+def _multi_window_gather_active_jit(
+    msbs_sh, lut0_sh, dlut_sh, k_wins: int, act_ks: tuple[int, ...]
+):
+    """Gather active window slices for `_bior_lut_finish` in one fused op."""
+    idx = jnp.asarray(act_ks, dtype=jnp.int32)
+    msbs_act = msbs_sh[idx]
+    l0_2d = lut0_sh.reshape((k_wins, -1))
+    dl_2d = dlut_sh.reshape((k_wins, -1))
+    return msbs_act, l0_2d[idx].reshape((-1,)), dl_2d[idx].reshape((-1,))
+
+
+@functools.partial(jax.jit, static_argnames=("k_wins", "win_shape", "act_ks"))
+def _multi_window_scatter_out_jit(
+    lut0_sh,
+    act_out_sh,
+    k_wins: int,
+    win_shape: tuple[int, ...],
+    act_ks: tuple[int, ...],
+):
+    """Reassemble `j == 0` passthrough and active interpolated windows."""
+    l0_r = lut0_sh.reshape((k_wins,) + win_shape)
+    act_pos = {k: i for i, k in enumerate(act_ks)}
+    wins = [
+        act_out_sh[act_pos[k]] if k in act_pos else l0_r[k]
+        for k in range(k_wins)
+    ]
+    return jnp.stack(wins, axis=0)
+
+
 def _multi_window_bior_lut_gen(x, scales, tables, truncation):
     """Round generator: unshifted Step-ARS per window + one-hot opening.
 
@@ -256,6 +313,33 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
         qs = ()
 
     q_by_k = {k: q for (k, _, _), q in zip(active, qs, strict=True)}
+    if not isinstance(x.share, _MetaShare) and not (
+        prix.is_grad_enabled() and x.requires_grad
+    ):
+        from prix.array import Array
+
+        act_ks = tuple(k for k, _, _ in active)
+        j_t = tuple(int(j) for j in j_depths)
+        s_t = tuple(int(e) for e in scales)
+        msbs_sh, lsb_act_sh = _multi_window_assemble_jit(
+            x.share, tuple(q.share for q in qs), j_t, s_t, act_ks
+        )
+        msbs = Array.from_shares(
+            msbs_sh, precision=x.precision, device=x.device
+        )
+        lsb_act = (
+            Array.from_shares(
+                lsb_act_sh, precision=x.precision, device=x.device
+            )
+            if lsb_act_sh is not None
+            else None
+        )
+        luts_scaled, defer, s_out = _bior_lut_scaled_tables(
+            msbs, tables, truncation
+        )
+        lut0, dlut = yield from _bior_lut_open_gen(msbs, luts_scaled)
+        return msbs, lsb_act, lut0, dlut, defer, s_out, active, True
+
     msb_list = []
     lsb_list = []
     for k, (j_k, e_k) in enumerate(zip(j_depths, scales, strict=True)):
@@ -280,7 +364,7 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
         msbs, tables, truncation
     )
     lut0, dlut = yield from _bior_lut_open_gen(msbs, luts_scaled)
-    return msbs, lsb_list, lut0, dlut, defer, s_out, active
+    return msbs, lsb_list, lut0, dlut, defer, s_out, active, False
 
 
 def _multi_window_bior_finish(state, x, scales, truncation):
@@ -289,12 +373,53 @@ def _multi_window_bior_finish(state, x, scales, truncation):
     from prix.diagnostics.cost_model import _MetaShare
     from prix.protocols import _bior_lut_finish
 
-    msbs, lsb_list, lut0, dlut, defer, s_out, active = state
+    msbs, lsb_data, lut0, dlut, defer, s_out, active, fused = state
     k_wins = len(scales)
     win_shape = x.size()
     n_win = int(x.nelement())
     out_prec = int(cfg.encoder.precision_bits) + s_out if defer else x.precision
 
+    if fused:
+        if len(active) == k_wins:
+            out = _bior_lut_finish(
+                msbs, lut0, dlut, lsb_data, truncation, defer, s_out
+            )
+            return Array.from_shares(
+                out.share,
+                precision=out.precision if out.precision > 0 else out_prec,
+                device=x.device,
+            )
+        if not active:
+            return Array.from_shares(
+                lut0.share.reshape((k_wins,) + win_shape),
+                precision=out_prec,
+                device=x.device,
+            )
+        act_ks = tuple(k for k, _, _ in active)
+        msbs_act_sh, l0_act_sh, dl_act_sh = _multi_window_gather_active_jit(
+            msbs.share, lut0.share, dlut.share, k_wins, act_ks
+        )
+        msbs_act = Array.from_shares(
+            msbs_act_sh, precision=msbs.precision, device=x.device
+        )
+        l0_act = Array.from_shares(
+            l0_act_sh, precision=lut0.precision, device=x.device
+        )
+        dl_act = Array.from_shares(
+            dl_act_sh, precision=dlut.precision, device=x.device
+        )
+        act_out = _bior_lut_finish(
+            msbs_act, l0_act, dl_act, lsb_data, truncation, defer, s_out
+        )
+        return Array.from_shares(
+            _multi_window_scatter_out_jit(
+                lut0.share, act_out.share, k_wins, win_shape, act_ks
+            ),
+            precision=out_prec,
+            device=x.device,
+        )
+
+    lsb_list = lsb_data
     if len(active) == k_wins:
         lsb_all = prix.stack(lsb_list)
         out = _bior_lut_finish(

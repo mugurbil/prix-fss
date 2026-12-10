@@ -74,6 +74,7 @@ class LookupTables:
     """Singleton manager for wavelet-transformed Lookup Tables."""
 
     LUTs = _LazyLUTDict()
+    _stacked_luts = {}
     _mem_cache = {}
     # Cap on log2(#samples) used to build a bior table (see `generate_bior`).
     _MAX_BIOR_SAMPLE_BITS = 24
@@ -688,10 +689,32 @@ class LookupTables:
         """Return the cached or newly built LUT tensor for `name`."""
         if cls._initialized_precision != cfg.encoder.precision_bits:
             cls.LUTs.clear()
+            cls._stacked_luts.clear()
             cls._initialized_precision = cfg.encoder.precision_bits
         if cls._is_builtin(name) or not dict.__contains__(cls.LUTs, name):
             cls._build_lut_by_name(name, device=device or cls._default_device)
         return dict.__getitem__(cls.LUTs, name)
+
+    @classmethod
+    def get_stacked_luts(cls, names, device=None):
+        """Return cached `jnp.stack([get_lut(n) for n in names])`."""
+        names_t = tuple(names)
+        if cls._initialized_precision != cfg.encoder.precision_bits:
+            cls.LUTs.clear()
+            cls._stacked_luts.clear()
+            cls._initialized_precision = cfg.encoder.precision_bits
+        parts = [cls.get_lut(n, device=device) for n in names_t]
+        key = (names_t, tuple(id(p) for p in parts))
+        cached = cls._stacked_luts.get(key)
+        if cached is not None and all(
+            a is b for a, b in zip(cached[0], parts, strict=True)
+        ):
+            return cached[1]
+        stacked = jnp.stack(parts)
+        if len(cls._stacked_luts) >= 32:
+            cls._stacked_luts.clear()
+        cls._stacked_luts[key] = (tuple(parts), stacked)
+        return stacked
 
     @classmethod
     def _build_lut_by_name(cls, name, device=None):
@@ -1373,6 +1396,7 @@ class LookupTables:
         cls._default_device = device
         if cls._initialized_precision != cfg.encoder.precision_bits:
             cls.LUTs.clear()
+            cls._stacked_luts.clear()
             cls._initialized_precision = cfg.encoder.precision_bits
         if not eager:
             return

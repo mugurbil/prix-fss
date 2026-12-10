@@ -77,9 +77,12 @@ class BertSelfAttention(nn.Module):
     def forward(self, emb, attention_mask=None):
         """Compute multi-head self-attention over ``emb``."""
         B, T, C = emb.shape
-        q = self._split_heads(self.query(emb), B, T)
-        k = self._split_heads(self.key(emb), B, T)
-        v = self._split_heads(self.value(emb), B, T)
+        q_lin, k_lin, v_lin = nn.coalesced_linear(
+            emb, (self.query, self.key, self.value)
+        )
+        q = self._split_heads(q_lin, B, T)
+        k = self._split_heads(k_lin, B, T)
+        v = self._split_heads(v_lin, B, T)
         scale = self.head_size**-0.5
         keep = _keep_mask(attention_mask)
 

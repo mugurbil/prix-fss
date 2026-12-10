@@ -7,6 +7,7 @@
 
 """Neural network activation and normalization approximations for PriX."""
 
+import functools
 import math
 
 import jax
@@ -98,6 +99,23 @@ def _ltz_and_abs_lt(self, width, return_neg_part=False):
     )
 
 
+@functools.partial(jax.jit, static_argnames=("is_rank0",))
+def _two_sided_gate_prep_jit(x_sh, lut_sh, lt_sh, is_rank0: bool):
+    """Fused `([x, lut], [1 - inside, inside - below])` for GeLU/SiLU."""
+    one = jnp.int64(1) if is_rank0 else jnp.int64(0)
+    below = lt_sh[0]
+    inside = lt_sh[1]
+    vals = jnp.stack([x_sh, lut_sh], axis=0)
+    sels = jnp.stack([one - inside, inside - below], axis=0)
+    return vals, sels
+
+
+@jax.jit
+def _two_sided_gate_finish_jit(both_sh):
+    """Fused `both[0] + both[1]` after `_two_sided_gate` Beaver multiply."""
+    return both_sh[0] + both_sh[1]
+
+
 def _two_sided_gate(x, width, table, truncation, eval_fn):
     """`x * [x >= w] + T(x) * [-w <= x < w]` from one 2-threshold comparison.
 
@@ -116,6 +134,35 @@ def _two_sided_gate(x, width, table, truncation, eval_fn):
     else:
         lut = eval_fn(x + width, table, truncation)
         lt = comparisons.lt_multi(x, thresholds, nbits=nbits)
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if (
+        not isinstance(x.share, _MetaShare)
+        and not isinstance(lut.share, _MetaShare)
+        and not isinstance(lt.share, _MetaShare)
+        and lt.precision == 0
+        and x.precision == lut.precision
+        and not (
+            prix.is_grad_enabled()
+            and (x.requires_grad or lut.requires_grad or lt.requires_grad)
+        )
+    ):
+        is_rank0 = comm.get().get_rank() == 0
+        vals_sh, sels_sh = _two_sided_gate_prep_jit(
+            x.share, lut.share, lt.share, is_rank0
+        )
+        vals_arr = Array.from_shares(
+            vals_sh, precision=x.precision, device=x.device
+        )
+        sels_arr = Array.from_shares(sels_sh, precision=0, device=x.device)
+        both = vals_arr * sels_arr
+        return Array.from_shares(
+            _two_sided_gate_finish_jit(both.share),
+            precision=both.precision,
+            device=x.device,
+        )
+
     below, inside = lt[0], lt[1]
     both = prix.stack([x, lut]) * prix.stack([1 - inside, inside - below])
     return both[0] + both[1]
