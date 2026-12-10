@@ -24,6 +24,46 @@ _AES_ERROR = None
 _AES_INFO = {}
 _AES_LOCK = threading.Lock()
 _FFI_REGISTERED = False
+_AES_CTR_FFI_REGISTERED = False
+_CPU_MALLOC_CONFIGURED = False
+
+
+def configure_cpu_malloc():
+    """Raise glibc mmap/trim thresholds on Linux CPU vs 32 MiB fault churn.
+
+    Keeps large intermediate/output buffers on the heap up to 512 MiB (override
+    with `PRIX_MALLOC_THRESHOLD_MB`, clamped to 1024 MiB, or `0` to disable)
+    while respecting user-provided `MALLOC_MMAP_THRESHOLD_` /
+    `MALLOC_TRIM_THRESHOLD_`.
+    """
+    global _CPU_MALLOC_CONFIGURED
+    if _CPU_MALLOC_CONFIGURED or sys.platform != "linux":
+        _CPU_MALLOC_CONFIGURED = True
+        return
+    if (
+        "MALLOC_MMAP_THRESHOLD_" in os.environ
+        or "MALLOC_TRIM_THRESHOLD_" in os.environ
+    ):
+        _CPU_MALLOC_CONFIGURED = True
+        return
+    raw_mb = os.environ.get("PRIX_MALLOC_THRESHOLD_MB", "512").strip()
+    try:
+        mb = int(raw_mb)
+    except ValueError:
+        mb = 512
+    if mb <= 0:
+        _CPU_MALLOC_CONFIGURED = True
+        return
+    thresh = max(32, min(1024, mb)) << 20
+    try:
+        libc = ctypes.CDLL("libc.so.6")
+        libc.mallopt.argtypes = [ctypes.c_int, ctypes.c_int]
+        libc.mallopt.restype = ctypes.c_int
+        libc.mallopt(-3, thresh)  # M_MMAP_THRESHOLD
+        libc.mallopt(-1, thresh)  # M_TRIM_THRESHOLD
+    except (OSError, AttributeError):
+        pass
+    _CPU_MALLOC_CONFIGURED = True
 
 
 def _xla_ffi_include_dir():
@@ -132,6 +172,20 @@ def _bind_aes(lib):
             [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz],
             None,
         ),
+        "prix_aes128_ctr_soa_u64": (
+            [
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                u64_p,
+                sz,
+                sz,
+            ],
+            None,
+        ),
+        "prix_aes_has_ffi": ([], ci),
         "prix_aes128_prg2": ([u64_p, u64_p, u64_p, u64_p, u64_p, sz], None),
         "prix_aes128_prg4": (
             [u64_p, u64_p, u64_p, i64_p, u64_p, u64_p, i64_p, sz],
@@ -380,6 +434,8 @@ def _get_aes_lib():
             else 1
         )
         _AES_INFO["matmul_ffi"] = bool(lib.prix_cpu_matmul_has_ffi())
+        _AES_INFO["aes_ffi"] = bool(lib.prix_aes_has_ffi())
+        configure_cpu_malloc()
         _AES_LIB = lib
         return _AES_LIB
 
@@ -444,6 +500,34 @@ def ensure_cpu_matmul_ffi() -> bool:
                     platform="cpu",
                 )
             _FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def ensure_aes_ctr_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for `prix_aes128_ctr_*`."""
+    global _AES_CTR_FFI_REGISTERED
+    if _AES_CTR_FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("aes_ffi"):
+        return False
+    with _AES_LOCK:
+        if _AES_CTR_FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            for name in ("prix_aes128_ctr_u64", "prix_aes128_ctr_soa_u64"):
+                sym = getattr(lib, f"{name}_ffi")
+                addr = ctypes.cast(sym, ctypes.c_void_p).value
+                jax.ffi.register_ffi_target(
+                    name,
+                    jax.ffi.pycapsule(addr),
+                    platform="cpu",
+                )
+            _AES_CTR_FFI_REGISTERED = True
             return True
         except Exception:  # noqa: BLE001
             return False

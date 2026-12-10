@@ -27,13 +27,26 @@ _SHM_DATA = 0
 _SHM_ACK = 1
 
 
+_SHM_DTYPES = frozenset(
+    (
+        np.dtype(np.int64),
+        np.dtype(np.uint64),
+        np.dtype(np.int32),
+        np.dtype(np.uint32),
+        np.dtype(np.int16),
+        np.dtype(np.uint16),
+        np.dtype(np.uint8),
+    )
+)
+
+
 class _ShmChannel:
     """Two-party shared-memory channel used by the "shm" transport.
 
     Each party owns NUM_SLOTS slots in its own buffer and writes outgoing data
-    there; a small notification (seq_id, slot, n) goes over a pipe. A reader
-    thread on the receiving side copies the data out of the peer's slot as
-    soon as the notification arrives and sends an ACK; a sender never
+    there; a small notification (seq_id, slot, n_bytes) goes over a pipe. A
+    reader thread on the receiving side copies the data out of the peer's slot
+    as soon as the notification arrives and sends an ACK; a sender never
     overwrites a slot before the ACK for that slot's previous use has
     arrived. Because the copy happens on the reader thread, a slot is
     released even if the receiving party's main thread is busy (computing, or
@@ -62,9 +75,11 @@ class _ShmChannel:
     def _reader(self):
         try:
             while True:
-                kind, seq_id, slot, n = _SHM_MSG.unpack(self.conn.recv_bytes())
+                kind, seq_id, slot, n_bytes = _SHM_MSG.unpack(
+                    self.conn.recv_bytes()
+                )
                 if kind == _SHM_DATA:
-                    data = np.array(self.peer_shm[slot, :n], copy=True)
+                    data = np.array(self.peer_shm[slot, :n_bytes], copy=True)
                     with self.send_lock:
                         self.conn.send_bytes(
                             _SHM_MSG.pack(_SHM_ACK, seq_id, slot, 0)
@@ -92,8 +107,8 @@ class _ShmChannel:
                 f"PriX shm: timed out after {self.timeout}s waiting for {what}"
             )
 
-    def send(self, seq_id, flat_parts, total_n):
-        """Write `flat_parts` (1-D int64) into the next free slot."""
+    def send(self, seq_id, flat_parts, total_bytes):
+        """Write 8-byte-aligned `flat_parts` (uint8 views) into a free slot."""
         with self.cv:
             slot = self.next_slot
             ok = self.cv.wait_for(
@@ -105,12 +120,14 @@ class _ShmChannel:
             self.next_slot = (slot + 1) % self.NUM_SLOTS
         offset = 0
         for part in flat_parts:
-            sz = part.size
-            self.my_shm[slot, offset : offset + sz] = part
-            offset += sz
+            raw_u8 = np.ascontiguousarray(part).view(np.uint8).reshape(-1)
+            nb = int(raw_u8.size)
+            if nb:
+                self.my_shm[slot, offset : offset + nb] = raw_u8
+            offset += (nb + 7) & ~7
         with self.send_lock:
             self.conn.send_bytes(
-                _SHM_MSG.pack(_SHM_DATA, seq_id, slot, total_n)
+                _SHM_MSG.pack(_SHM_DATA, seq_id, slot, int(total_bytes))
             )
 
     def has(self, seq_id):
@@ -119,7 +136,7 @@ class _ShmChannel:
             return seq_id in self.received
 
     def recv(self, seq_id):
-        """Block until message `seq_id` arrives and return its array."""
+        """Block until message `seq_id` arrives and return its uint8 array."""
         with self.cv:
             ok = self.cv.wait_for(
                 lambda: seq_id in self.received or self.error is not None,
@@ -135,6 +152,7 @@ class InProcessCommunicator(Communicator):
 
     BYTES_PER_ELEMENT = 8
     SHM_SLOT_ELEMS = 2 * 1024 * 1024
+    SHM_SLOT_BYTES = SHM_SLOT_ELEMS * 8
     tls = PartyLocal()
     mailbox = None
     barrier_obj = None
@@ -190,11 +208,11 @@ class InProcessCommunicator(Communicator):
         if ch is None or ch.conn is not conn or ch.error is not None:
             nslots = _ShmChannel.NUM_SLOTS
             my_shm = np.frombuffer(
-                cls.shm_buffers[rank], dtype=np.int64
-            ).reshape(nslots, cls.SHM_SLOT_ELEMS)
+                cls.shm_buffers[rank], dtype=np.uint8
+            ).reshape(nslots, cls.SHM_SLOT_BYTES)
             peer_shm = np.frombuffer(
-                cls.shm_buffers[1 - rank], dtype=np.int64
-            ).reshape(nslots, cls.SHM_SLOT_ELEMS)
+                cls.shm_buffers[1 - rank], dtype=np.uint8
+            ).reshape(nslots, cls.SHM_SLOT_BYTES)
             ch = cls._shm_channel = _ShmChannel(conn, my_shm, peer_shm)
         return ch
 
@@ -203,10 +221,11 @@ class InProcessCommunicator(Communicator):
         """Return True if payload can use shared memory (dtype and size)."""
         parts = payload if batched else [payload]
         if not all(
-            isinstance(p, np.ndarray) and p.dtype == np.int64 for p in parts
+            isinstance(p, np.ndarray) and p.dtype in _SHM_DTYPES for p in parts
         ):
             return False
-        return sum(int(p.size) for p in parts) <= cls.SHM_SLOT_ELEMS
+        total_bytes = sum(((int(p.nbytes) + 7) & ~7) for p in parts)
+        return total_bytes <= cls.SHM_SLOT_BYTES
 
     @classmethod
     def get(cls):
@@ -341,20 +360,21 @@ class InProcessCommunicator(Communicator):
             return self._from_transport(payload)
 
     def _reduce_arrays(self, arrays, op="sum", device=None):
-        if len(arrays) == 2:
+        with np.errstate(over="ignore"):
+            if len(arrays) == 2:
+                if op == "sum":
+                    res = arrays[0] + arrays[1]
+                elif op in ("xor", "bxor"):
+                    res = arrays[0] ^ arrays[1]
+                else:
+                    raise NotImplementedError(f"Unsupported reduction op: {op}")
+                return self._from_transport(res, device=device)
             if op == "sum":
-                res = arrays[0] + arrays[1]
+                res = np.add.reduce(arrays, dtype=arrays[0].dtype)
             elif op in ("xor", "bxor"):
-                res = arrays[0] ^ arrays[1]
+                res = np.bitwise_xor.reduce(arrays)
             else:
                 raise NotImplementedError(f"Unsupported reduction op: {op}")
-            return self._from_transport(res, device=device)
-        if op == "sum":
-            res = np.add.reduce(arrays)
-        elif op in ("xor", "bxor"):
-            res = np.bitwise_xor.reduce(arrays)
-        else:
-            raise NotImplementedError(f"Unsupported reduction op: {op}")
         return self._from_transport(res, device=device)
 
     @_logging
@@ -430,10 +450,11 @@ class InProcessCommunicator(Communicator):
             peer = 1 - self.rank
             parts = payload if batched else [payload]
             raw_parts = raw if batched else [raw]
-            total_n = sum(int(p.size) for p in parts)
+            total_bytes = sum(((int(p.nbytes) + 7) & ~7) for p in parts)
+            wire_nbytes = sum(int(p.nbytes) for p in parts)
             seq_id = self._next_seq_id()
-            self._shm.send(seq_id, [p.reshape(-1) for p in parts], total_n)
-            self._account_send(peer, nbytes=total_n * 8)
+            self._shm.send(seq_id, [p.reshape(-1) for p in parts], total_bytes)
+            self._account_send(peer, nbytes=wire_nbytes)
             devices = (
                 [self._get_device(a) for a in array]
                 if batched
@@ -446,14 +467,19 @@ class InProcessCommunicator(Communicator):
                 out = []
                 offset = 0
                 for k, p in enumerate(parts):
-                    sz = int(p.size)
-                    o = other[offset : offset + sz].reshape(p.shape)
-                    offset += sz
+                    nb = int(p.nbytes)
+                    o = (
+                        other[offset : offset + nb]
+                        .view(p.dtype)
+                        .reshape(p.shape)
+                    )
+                    offset += (nb + 7) & ~7
                     rk = raw_parts[k]
                     if _is_non_cpu_jax_array(rk):
                         out.append(_reduce_2p_on_device(rk, o, op))
                     else:
-                        res = p + o if op == "sum" else p ^ o
+                        with np.errstate(over="ignore"):
+                            res = p + o if op == "sum" else p ^ o
                         out.append(
                             self._from_transport(
                                 res, device=devices[k] if batched else devices
@@ -513,12 +539,16 @@ class InProcessCommunicator(Communicator):
         if self._shm is not None and self._shm_eligible(payload, batched=False):
             peer = 1 - self.rank
             seq_id = self._next_seq_id()
-            n = int(payload.size)
+            nb = int(payload.nbytes)
             if self.rank != dst:
-                self._shm.send(seq_id, [payload.reshape(-1)], n)
-                self._account_send(peer, nbytes=n * 8)
+                self._shm.send(seq_id, [payload.reshape(-1)], nb)
+                self._account_send(peer, nbytes=nb)
                 return None
-            other = self._shm.recv(seq_id).reshape(payload.shape)
+            other = (
+                self._shm.recv(seq_id)[:nb]
+                .view(payload.dtype)
+                .reshape(payload.shape)
+            )
             self._account_wait(peer)
             my_arr = (
                 array
@@ -554,6 +584,38 @@ class InProcessCommunicator(Communicator):
         raw = array.share if hasattr(array, "share") else array
         dev = self._get_device(array)
         payload = self._to_transport(array)
+        if self._shm is not None and self._shm_eligible(payload, batched=False):
+            peer = 1 - self.rank
+            seq_id = self._next_seq_id()
+            nb = int(payload.nbytes)
+            self._shm.send(seq_id, [payload.reshape(-1)], nb)
+            self._account_send(peer, nbytes=nb)
+
+            def _do_wait_shm():
+                other = (
+                    self._shm.recv(seq_id)[:nb]
+                    .view(payload.dtype)
+                    .reshape(payload.shape)
+                )
+                self._account_wait(peer)
+                my_arr = (
+                    raw
+                    if isinstance(raw, jax.Array)
+                    else self._from_transport(payload, device=dev)
+                )
+                other_arr = self._from_transport(other, device=dev)
+                return (
+                    [my_arr, other_arr]
+                    if self.rank == 0
+                    else [other_arr, my_arr]
+                )
+
+            if async_op:
+                return AsyncCommHandle(
+                    _do_wait_shm, lambda: self._shm.has(seq_id)
+                )
+            return _do_wait_shm()
+
         seq_id = self._next_seq_id()
         for i in range(self.world_size):
             if i != self.rank:

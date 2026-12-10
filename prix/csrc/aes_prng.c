@@ -515,6 +515,38 @@ void prix_aes128_ctr_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t start_offs
     prix_secure_zero(rk, sizeof(rk));
 }
 
+void prix_aes128_ctr_soa_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t base_offset_u64, uint64_t n_rows,
+                             uint64_t row0, uint64_t* out, size_t width, size_t rows) {
+    if (!out || width == 0 || rows == 0) return;
+    __m128i rk[11];
+    aes128_expand_key(_mm_set_epi64x((long long)seed_hi, (long long)seed_lo), rk);
+    const int use_vaes = prix_aes_vaes();
+    const size_t tile = (size_t)1 << 16;  // words per parallel task (even: block-aligned)
+    const size_t chunks_per_row = (rows + tile - 1) / tile;
+    const ptrdiff_t total_tasks = (ptrdiff_t)(width * chunks_per_row);
+    const __m128i* rk_p = rk;
+    PRIX_PARALLEL_RANGE_BEGIN(_t_beg, _t_end, total_tasks, total_tasks > 1) {
+    for (ptrdiff_t t = _t_beg; t < _t_end; ++t) {
+        size_t w = (size_t)t / chunks_per_row;
+        size_t c = (size_t)t % chunks_per_row;
+        size_t begin = c * tile;
+        size_t len = (begin + tile <= rows) ? tile : (rows - begin);
+        uint64_t off = base_offset_u64 + (uint64_t)w * n_rows + row0 + (uint64_t)begin;
+        uint64_t* dst = out + w * rows + begin;
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+        if (use_vaes) {
+            aes128_ctr_range_vaes(rk_p, off, dst, len);
+            continue;
+        }
+#else
+        (void)use_vaes;
+#endif
+        aes128_ctr_range(rk_p, off, dst, len);
+    }
+    } PRIX_PARALLEL_RANGE_END;
+    prix_secure_zero(rk, sizeof(rk));
+}
+
 // ------------------------------------------------------------------------------------------
 // Fixed-key AES-128 MMO tree PRG (lambda = 128): MMO_K(x) = AES_K(x) ^ x
 // ------------------------------------------------------------------------------------------
@@ -5106,6 +5138,92 @@ XLA_FFI_Error* prix_cpu_int64_matmul_ffi_avx512(XLA_FFI_CallFrame* cf) {
 }
 
 int prix_cpu_matmul_has_ffi(void) { return 1; }
+
+#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
+static inline int prix_ffi_handle_metadata(XLA_FFI_CallFrame* cf) {
+    for (XLA_FFI_InternalExtension* ext = cf->extension_start; ext != NULL; ext = ext->next) {
+        if (ext->type == XLA_FFI_Extension_Metadata) {
+            XLA_FFI_Metadata_Extension* mext = (XLA_FFI_Metadata_Extension*)ext;
+            mext->metadata->api_version.major_version = XLA_FFI_API_MAJOR;
+            mext->metadata->api_version.minor_version = XLA_FFI_API_MINOR;
+            mext->metadata->traits = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+XLA_FFI_Error* prix_aes128_ctr_u64_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 2 || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_ctr_u64 expects 2 args (key, offset) and 1 ret");
+    }
+    const XLA_FFI_Buffer* key = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* off = (const XLA_FFI_Buffer*)cf->args.args[1];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!key || !off || !out || key->rank != 1 || key->dims[0] != 2 || off->rank != 0 ||
+        out->rank != 1 || !prix_ffi_is_i64(key->dtype) || !prix_ffi_is_i64(off->dtype) ||
+        !prix_ffi_is_i64(out->dtype)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_ctr_u64 invalid buffer ranks/dtypes");
+    }
+    if (out->dims[0] == 0) return NULL;
+    if (!key->data || !off->data || !out->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_ctr_u64 null buffer data");
+    }
+    const uint64_t* k = (const uint64_t*)key->data;
+    const uint64_t offset = *(const uint64_t*)off->data;
+    prix_aes128_ctr_u64(k[0], k[1], offset, (uint64_t*)out->data, (size_t)out->dims[0]);
+    return NULL;
+}
+
+XLA_FFI_Error* prix_aes128_ctr_soa_u64_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 4 || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_ctr_soa_u64 expects 4 args (key, base, row0, n_rows) and 1 ret");
+    }
+    const XLA_FFI_Buffer* key = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* base = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* row0 = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* n_rows = (const XLA_FFI_Buffer*)cf->args.args[3];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!key || !base || !row0 || !n_rows || !out || key->rank != 1 || key->dims[0] != 2 ||
+        base->rank != 0 || row0->rank != 0 || n_rows->rank != 0 || out->rank != 2 ||
+        !prix_ffi_is_i64(key->dtype) || !prix_ffi_is_i64(base->dtype) ||
+        !prix_ffi_is_i64(row0->dtype) || !prix_ffi_is_i64(n_rows->dtype) ||
+        !prix_ffi_is_i64(out->dtype)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_ctr_soa_u64 invalid buffer ranks/dtypes");
+    }
+    if (out->dims[0] == 0 || out->dims[1] == 0) return NULL;
+    if (!key->data || !base->data || !row0->data || !n_rows->data || !out->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_ctr_soa_u64 null buffer data");
+    }
+    const uint64_t* k = (const uint64_t*)key->data;
+    prix_aes128_ctr_soa_u64(
+        k[0], k[1], *(const uint64_t*)base->data, *(const uint64_t*)n_rows->data,
+        *(const uint64_t*)row0->data, (uint64_t*)out->data, (size_t)out->dims[0],
+        (size_t)out->dims[1]);
+    return NULL;
+}
+
+int prix_aes_has_ffi(void) { return 1; }
+#else
+int prix_aes_has_ffi(void) { return 0; }
+#endif
 #else
 int prix_cpu_matmul_has_ffi(void) { return 0; }
+int prix_aes_has_ffi(void) { return 0; }
 #endif

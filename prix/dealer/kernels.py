@@ -12,10 +12,16 @@ import jax.numpy as jnp
 import numpy as np
 
 from prix.encoder import DATATYPE
+from prix.random import _aes128_ctr_soa_raw
+from prix.random import _host_aes_preferred
 from prix.random import _offset_jax
 from prix.random import _prg_raw
+from prix.random import prng_tag
 from prix.ring import _int64_matmul
+from prix.runtime.csrc_loader import ensure_aes_ctr_ffi
 from prix.runtime.jit import prng_jit
+
+_ORIG_PRG_RAW = _prg_raw
 
 
 @prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
@@ -246,7 +252,8 @@ def _sim_b2a_rng_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
     return diff_a, diff_b
 
 
-_PRZS_CHUNK_U64 = 1 << 26  # 512 MiB per PRG chunk on CPU (avoids vmap fan-out)
+# Unchunked on CPU: XLA:CPU runs while bodies single-threaded.
+_PRZS_CHUNK_U64 = 1 << 26
 _PRZS_CHUNK_U64_GPU = 1 << 22  # 32 MiB per PRG stream on GPU
 _PRZS_CHUNK_U64_TPU = 1 << 19  # 4 MiB per PRG stream (fits in 32 MiB TPU VMEM)
 
@@ -376,6 +383,15 @@ def _prg_soa_tile(seed, base_off, n_rows: int, width: int, row0, rows: int):
     row0_u64 = jnp.asarray(row0, dtype=jnp.uint64)
     if width == 1:
         return _prg_raw(seed, base_off + row0_u64, (rows,)).reshape(1, rows)
+    if (
+        _prg_raw is _ORIG_PRG_RAW
+        and prng_tag() == "aes128-ni"
+        and _host_aes_preferred()
+        and ensure_aes_ctr_ffi()
+    ):
+        return _aes128_ctr_soa_raw(
+            seed, base_off, n_rows, row0_u64, width, rows
+        )
     offs = (
         base_off
         + jnp.arange(width, dtype=jnp.uint64) * jnp.uint64(n_rows)
@@ -494,37 +510,32 @@ def _przs_sum_block_chunked(
     start,
     n_rows,
     width,
-    cdf_words,
-    n_blocks,
-    l_max,
+    lay,
     parts_fn,
 ):
-    """PRZS SoA ``(width, n_rows)`` with ``cdf_words`` mod ``2^{l_max}``."""
+    """PRZS SoA ``(width, n_rows)`` with per-block ``cdf_words`` moduli."""
     from prix.step import sum_kernels
 
     if n_rows == 0:
         return jnp.zeros((width, 0), dtype=DATATYPE)
     c0 = _offset_jax(c0) + jnp.uint64(start)
     c1 = _offset_jax(c1) + jnp.uint64(start)
+    cdf_words = lay.cdf_words
 
     def rows_at(row0, rows):
         a0 = _prg_soa_tile(s0, c0, n_rows, width, row0, rows)
         a1 = _prg_soa_tile(s1, c1, n_rows, width, row0, rows)
-        a0_cdf = jax.lax.bitcast_convert_type(
-            a0[:cdf_words], jnp.uint64
-        ).reshape(n_blocks, l_max, rows)
-        a1_cdf = jax.lax.bitcast_convert_type(
-            a1[:cdf_words], jnp.uint64
-        ).reshape(n_blocks, l_max, rows)
-        d_cdf = sum_kernels.sub_planes_mod2l_jax(a0_cdf, a1_cdf, l_max)
+        a0_cdf = jax.lax.bitcast_convert_type(a0[:cdf_words], jnp.uint64)
+        a1_cdf = jax.lax.bitcast_convert_type(a1[:cdf_words], jnp.uint64)
+        d_cdf = sum_kernels.sub_blocks_mod2l_jax(a0_cdf, a1_cdf, lay)
         d_arith = a0[cdf_words:] - a1[cdf_words:]
         if parts_fn is not None:
             plane0, arith_val = parts_fn(row0, rows)
-            d_cdf = sum_kernels.half_add_plane0_mod2l_jax(d_cdf, plane0, l_max)
+            d_cdf = sum_kernels.half_add_plane0_blocks_mod2l_jax(
+                d_cdf, plane0, lay
+            )
             d_arith = d_arith + arith_val
-        lo_res = jax.lax.bitcast_convert_type(
-            d_cdf.reshape(cdf_words, rows), DATATYPE
-        )
+        lo_res = jax.lax.bitcast_convert_type(d_cdf, DATATYPE)
         return jnp.concatenate([lo_res, d_arith], axis=0)
 
     chunk = _przs_row_chunk(n_rows, width)
@@ -567,7 +578,8 @@ def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
 
     k_masks, _ = sum_kernels.mode_k_and_neg(mode)
     rho_words = lay.rho_words
-    n_rho = k_masks * rho_words
+    packed_n = sum_kernels.rho_packed_len(lay, n)
+    n_rho = k_masks * rho_words * packed_n
     width = sum_kernels.block_width(lay, mode)
     if n == 0:
         return (
@@ -576,44 +588,46 @@ def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
             jnp.zeros((width, 0), dtype=DATATYPE),
         )
 
-    prefix_n = n * (1 + n_rho)
+    prefix_n = n + n_rho
     if prefix_n <= _przs_chunk_u64():
         u0_pre = _prg_raw(s0, _offset_jax(c0), (prefix_n,))
         u1_pre = _prg_raw(s1, _offset_jax(c1), (prefix_n,))
         d_r = u0_pre[:n] - u1_pre[:n]
-        u0_rho = u0_pre[n:].reshape(k_masks, rho_words, n)
-        u1_rho = u1_pre[n:].reshape(k_masks, rho_words, n)
+        u0_rho = u0_pre[n:].reshape(k_masks, rho_words, packed_n)
+        u1_rho = u1_pre[n:].reshape(k_masks, rho_words, packed_n)
     else:
         d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
         u0_rho = _prg_raw_chunked(
-            s0, _offset_jax(c0) + jnp.uint64(n), n * n_rho
-        ).reshape(k_masks, rho_words, n)
+            s0, _offset_jax(c0) + jnp.uint64(n), n_rho
+        ).reshape(k_masks, rho_words, packed_n)
         u1_rho = _prg_raw_chunked(
-            s1, _offset_jax(c1) + jnp.uint64(n), n * n_rho
-        ).reshape(k_masks, rho_words, n)
+            s1, _offset_jax(c1) + jnp.uint64(n), n_rho
+        ).reshape(k_masks, rho_words, packed_n)
 
     slot_masks = jnp.asarray(
         [(1 << lk) - 1 for lk in lay.l_ks], dtype=jnp.uint64
     )[None, :, None]
     rho_slots_diff = (
-        sum_kernels.unpack_rho_jax(u0_rho, lay)
-        - sum_kernels.unpack_rho_jax(u1_rho, lay)
+        sum_kernels.unpack_rho_jax(u0_rho, lay, n=n)
+        - sum_kernels.unpack_rho_jax(u1_rho, lay, n=n)
     ) & slot_masks
 
     parts_fn = None
     if is_rank0:
         rm = _prg_raw_chunked(s_loc, c_loc, prefix_n)
         r = rm[:n]
-        rho_loc = rm[n:].reshape(k_masks, rho_words, n)
-        rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay)
+        rho_loc = rm[n:].reshape(k_masks, rho_words, packed_n)
+        rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay, n=n)
         d_rho = sum_kernels.pack_rho_jax(
             (rho_slots_diff + rho_slots_loc) & slot_masks, lay
         )
 
         def parts_fn(row0, rows):
-            return sum_kernels.dealer_material_parts(
+            return sum_kernels.dealer_material_parts_from_slots(
                 jax.lax.dynamic_slice_in_dim(r, row0, rows),
-                jax.lax.dynamic_slice_in_dim(rho_loc, row0, rows, axis=-1),
+                jax.lax.dynamic_slice_in_dim(
+                    rho_slots_loc, row0, rows, axis=-1
+                ),
                 lay,
                 mode,
             )
@@ -629,9 +643,7 @@ def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
         prefix_n,
         n,
         width,
-        lay.cdf_words,
-        lay.n_blocks,
-        lay.l_max,
+        lay,
         parts_fn,
     )
     if is_rank0:

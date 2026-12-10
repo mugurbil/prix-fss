@@ -306,7 +306,7 @@ class OnlineDealer(Dealer):
             device = self.device
         n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
         lay = sum_kernels.resolve_sum_layout(
-            int(nbits), int(chunk_bits), kind=kind
+            int(nbits), int(chunk_bits), kind=kind, mode=str(mode)
         )
         k_masks, _ = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
@@ -315,8 +315,11 @@ class OnlineDealer(Dealer):
         r = generate_random_ring_element(
             (n,), generator=generator, device=device
         )
+        packed_n = sum_kernels.rho_packed_len(lay, n)
         rho = generate_random_ring_element(
-            (k_masks, lay.rho_words, n), generator=generator, device=device
+            (k_masks, lay.rho_words, packed_n),
+            generator=generator,
+            device=device,
         )
         if comm.get().get_rank() == 0:
             blk = OnlineDealerClient.get().request(

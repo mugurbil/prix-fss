@@ -211,7 +211,7 @@ mpc:
   fss_prg: "auto"          # PRG for DPF/DCF trees (128-bit seeds): auto (aes128-ni on CPU with AES-NI, else chacha<fss_prg_rounds>) | aes128-ni (fixed-key AES MMO) | chacha | chacha12 | chacha20
   fss_prg_rounds: 12       # ChaCha rounds when fss_prg resolves to chacha (12 | 20)
   protocol: "beaver"
-  cmp: "step_sum"          # non-FSS comparison protocol (>= 2 parties): step_sum (default: 2-round weighted chunk-sum Pi^sum, 553.75 B ltz / 809.75 B relu / 224.5 B eqz at 48b) | step_2r (2-round ring-monomial Pi_Cmp, 840 B key at 48b) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
+  cmp: "step_sum"          # non-FSS comparison protocol (>= 2 parties): step_sum (default: 2-round weighted chunk-sum Pi^sum, 537.875 B ltz / 809.75 B relu / 224.5 B eqz at 48b) | step_2r (2-round ring-monomial Pi_Cmp, 840 B key at 48b) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
   cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_sum / step_2r / step_3r (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
   cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_sum / step_2r / step_3r (0 = DP-balanced optimum; 1..16 = fixed width)
   gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w) under mpc.cmp: step_sum / step_2r / step_3r: comparisons exact only for |x| < 2^gate_input_bits (width gate_input_bits + precision + 2, capped at cmp_bits); null = cmp_bits

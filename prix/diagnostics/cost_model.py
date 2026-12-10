@@ -895,17 +895,20 @@ class _SymbolicDealer(Dealer):
 
         n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
         lay = sum_kernels.resolve_sum_layout(
-            int(nbits), int(chunk_bits), kind=kind
+            int(nbits), int(chunk_bits), kind=kind, mode=str(mode)
         )
         k_masks, _ = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
         bits = sum_kernels.preproc_bits(lay, n, mode)
         _acct_compute(elem_ops=2 * n * width)
         _acct_preproc(bits)
+        packed_n = sum_kernels.rho_packed_len(lay, n)
         return (
             meta_array((n,), precision=0, ptype="arithmetic"),
             meta_array(
-                (k_masks, lay.rho_words, n), precision=0, ptype="arithmetic"
+                (k_masks, lay.rho_words, packed_n),
+                precision=0,
+                ptype="arithmetic",
             ),
             meta_array((width, n), precision=0, ptype="arithmetic"),
         )

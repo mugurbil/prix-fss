@@ -144,7 +144,7 @@ class PeerCommunicator(Communicator):
     def _reduce_arrays(self, arrays, op="sum"):
         stacked = jnp.stack(arrays, axis=0)
         if op == "sum":
-            return jnp.sum(stacked, axis=0)
+            return jnp.sum(stacked, axis=0, dtype=stacked.dtype)
         elif op in ("xor", "bxor"):
             return functools.reduce(jnp.bitwise_xor, arrays)
         else:

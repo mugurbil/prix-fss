@@ -17,6 +17,7 @@ for TPU 128-lane tiling, GPU coalescing, and XLA:CPU SIMD.
 from dataclasses import dataclass
 import functools
 import math
+import sys
 
 import jax
 import jax.numpy as jnp
@@ -33,6 +34,8 @@ from prix.step.kernels import mode_k_and_neg
 
 __all__ = [
     "SumLayout",
+    "add_blocks_mod2l_jax",
+    "add_blocks_mod2l_np",
     "add_planes_mod2l_jax",
     "add_planes_mod2l_np",
     "arith_words",
@@ -41,11 +44,16 @@ __all__ = [
     "block_width",
     "dealer_material",
     "dealer_material_parts",
+    "dealer_material_parts_from_slots",
     "fixed_sum_layout",
+    "half_add_plane0_blocks_mod2l_jax",
     "half_add_plane0_mod2l_jax",
     "pack_rho_jax",
     "preproc_bits",
     "resolve_sum_layout",
+    "rho_packed_len",
+    "sub_blocks_mod2l_jax",
+    "sub_blocks_mod2l_np",
     "sub_planes_mod2l_jax",
     "sub_planes_mod2l_np",
     "sum_ars_output_share",
@@ -84,8 +92,14 @@ class SumLayout:
     r2_bits: int
     rho_words: int
     rho_slots: tuple[tuple[int, int, int], ...]
+    rho_lane_bits: int
+    rho_lanes: int
     chunk_shifts: tuple[int, ...]
     chunk_offsets: tuple[int, ...]
+    chunk_ls: tuple[int, ...]
+    block_ls: tuple[int, ...]
+    block_plane_offsets: tuple[int, ...]
+    width_groups: tuple[tuple[int, int, int, int], ...]
     total_entries: int
     n_blocks: int
     cdf_words: int
@@ -132,6 +146,76 @@ def _pack_rho_slots(
     return rho_words, tuple(slots)
 
 
+def _chunk_bitwidths(blocks: tuple[int, ...], kind: str) -> tuple[int, ...]:
+    """Return exact minimal CDF modulus bitwidth ``L_h`` for each chunk."""
+    c_chunks = sum(blocks)
+    bparams = _sum_block_params(blocks, kind)
+    if kind == "eqz":
+        return (bparams[0][4],) * c_chunks
+    cls = [0] * c_chunks
+    for _u_k, a_k, b_k, _theta_k, lk, _dk in bparams:
+        tk = b_k - a_k + 1
+        ext_l = lk - (tk - 1)
+        for m in range(tk):
+            h = a_k + m
+            cls[h] = max(cls[h], lk - m)
+            if m >= 1:
+                cls[h] = max(cls[h], lk - (m - 1))
+        for h in range(b_k + 1, c_chunks):
+            cls[h] = max(cls[h], ext_l)
+    return tuple(cls)
+
+
+def _pack_chunks_by_width(
+    chunks: tuple[int, ...], chunk_ls: tuple[int, ...]
+) -> tuple[
+    tuple[int, ...],
+    int,
+    int,
+    tuple[int, ...],
+    tuple[int, ...],
+    tuple[tuple[int, int, int, int], ...],
+    int,
+]:
+    """Pack chunks grouped by ascending ``L_h`` into 64-entry blocks."""
+    by_l: dict[int, list[int]] = {}
+    for h, lh in enumerate(chunk_ls):
+        by_l.setdefault(lh, []).append(h)
+
+    chunk_offsets = [0] * len(chunks)
+    block_ls: list[int] = []
+    block_plane_offsets: list[int] = []
+    width_groups: list[tuple[int, int, int, int]] = []
+    blk_cursor = 0
+    plane_cursor = 0
+
+    for lh in sorted(by_l):
+        blk_start = blk_cursor
+        plane_start = plane_cursor
+        local_off = 0
+        for h in by_l[lh]:
+            chunk_offsets[h] = blk_start * 64 + local_off
+            w = chunks[h]
+            local_off += 1 if w == 1 else (1 << w)
+        blk_count = (local_off + 63) // 64
+        for j in range(blk_count):
+            block_ls.append(lh)
+            block_plane_offsets.append(plane_cursor + j * lh)
+        width_groups.append((lh, blk_start, blk_count, plane_start))
+        blk_cursor += blk_count
+        plane_cursor += blk_count * lh
+
+    return (
+        tuple(chunk_offsets),
+        blk_cursor * 64,
+        blk_cursor,
+        tuple(block_ls),
+        tuple(block_plane_offsets),
+        tuple(width_groups),
+        plane_cursor,
+    )
+
+
 def _make_sum_layout(
     kind: str, nbits: int, chunks: tuple[int, ...], blocks: tuple[int, ...]
 ) -> SumLayout:
@@ -159,20 +243,35 @@ def _make_sum_layout(
     l_max = max(l_ks)
     r2_bits = sum(l_ks)
     rho_words, rho_slots = _pack_rho_slots(l_ks)
+    if rho_words == 1:
+        if r2_bits <= 8:
+            rho_lane_bits = 8
+        elif r2_bits <= 16:
+            rho_lane_bits = 16
+        elif r2_bits <= 32:
+            rho_lane_bits = 32
+        else:
+            rho_lane_bits = 64
+    else:
+        rho_lane_bits = 64
+    rho_lanes = 64 // rho_lane_bits
 
     shifts = []
-    offsets = []
     bit_pos = 0
-    off = 0
     for w in chunks:
         shifts.append(bit_pos)
-        offsets.append(off)
-        off += 1 if w == 1 else (1 << w)
         bit_pos += w
 
-    total_entries = off
-    n_blocks = (total_entries + 63) // 64
-    cdf_words = n_blocks * l_max
+    chunk_ls = _chunk_bitwidths(blocks, kind)
+    (
+        offsets,
+        total_entries,
+        n_blocks,
+        block_ls,
+        block_plane_offsets,
+        width_groups,
+        cdf_words,
+    ) = _pack_chunks_by_width(tuple(chunks), chunk_ls)
     lut_words = sum((1 << lk) - 1 for lk in l_ks)
 
     return SumLayout(
@@ -191,8 +290,14 @@ def _make_sum_layout(
         r2_bits=r2_bits,
         rho_words=rho_words,
         rho_slots=rho_slots,
+        rho_lane_bits=rho_lane_bits,
+        rho_lanes=rho_lanes,
         chunk_shifts=tuple(shifts),
-        chunk_offsets=tuple(offsets),
+        chunk_offsets=offsets,
+        chunk_ls=chunk_ls,
+        block_ls=block_ls,
+        block_plane_offsets=block_plane_offsets,
+        width_groups=width_groups,
         total_entries=total_entries,
         n_blocks=n_blocks,
         cdf_words=cdf_words,
@@ -200,22 +305,77 @@ def _make_sum_layout(
     )
 
 
+def _mode_layout_weights(kind: str, mode: str | None) -> tuple[int, int, int]:
+    """Return ``(k_masks, k_lut, base_words)`` for storage-optimal layout."""
+    eff_mode = (
+        ("ars" if kind == "ars" else "cmp") if mode is None else str(mode)
+    )
+    if kind == "ars":
+        return 1, 1, 3
+    k_masks, with_neg = mode_k_and_neg(eff_mode)
+    if kind == "eqz":
+        return k_masks, k_masks, 1
+    k_lut = k_masks + (1 if with_neg else 0)
+    base_words = 2 + (1 if with_neg else 0)
+    return k_masks, k_lut, base_words
+
+
 def _best_blocks_for_chunks(
-    chunks: tuple[int, ...], kind: str
+    chunks: tuple[int, ...],
+    kind: str,
+    k_masks: int = 1,
+    k_lut: int = 1,
+    base_words: int = 2,
 ) -> tuple[tuple[int, ...], int, int, int, int]:
     """Find minimum-storage block partition for fixed chunk widths."""
     c_chunks = len(chunks)
-    total_entries = sum(1 if w == 1 else (1 << w) for w in chunks)
-    n_blocks = (total_entries + 63) // 64
     if kind == "eqz":
         l0 = math.ceil(math.log2(c_chunks + 1))
+        total_entries = sum(1 if w == 1 else (1 << w) for w in chunks)
+        n_blocks = (total_entries + 63) // 64
         cdf_w = n_blocks * l0
         lut_w = (1 << l0) - 1
-        stor_bits = (1 + cdf_w + lut_w) * 64 + l0
+        stor_bits = (1 + k_lut * lut_w + cdf_w) * 64 + k_masks * l0
         return (c_chunks,), l0, cdf_w, lut_w, stor_bits
 
     best = None
     best_key = None
+
+    def _consider(blocks: tuple[int, ...]):
+        nonlocal best, best_key
+        bparams = _sum_block_params(blocks, kind)
+        l_ks = [bp[4] for bp in bparams]
+        l_max = max(l_ks)
+        cls = _chunk_bitwidths(blocks, kind)
+        cdf_w = _pack_chunks_by_width(chunks, cls)[-1]
+        lut_w = sum((1 << lk) - 1 for lk in l_ks)
+        r2_bits = sum(l_ks)
+        stor_bits = (
+            base_words + cdf_w + k_lut * lut_w
+        ) * 64 + k_masks * r2_bits
+        key = (stor_bits, k_masks * r2_bits, c_chunks, len(blocks))
+        if best_key is None or key < best_key:
+            best_key = key
+            best = (blocks, l_max, cdf_w, lut_w, stor_bits)
+
+    if c_chunks <= 12:
+        cur: list[int] = []
+
+        def _dfs(u: int):
+            if u == c_chunks:
+                _consider(tuple(cur))
+                return
+            base_l = math.ceil(math.log2(u + 2))
+            max_tk = min(c_chunks - u, max(1, 5 - base_l + 1))
+            for tk in range(1, max_tk + 1):
+                cur.append(tk)
+                _dfs(u + tk)
+                cur.pop()
+
+        _dfs(0)
+    if best is not None:
+        return best
+
     for l_cap in range(1, c_chunks + 2):
         dp: dict[int, tuple[int, tuple[int, ...]]] = {0: (0, ())}
         for u in range(c_chunks):
@@ -227,55 +387,41 @@ def _best_blocks_for_chunks(
                 lk = tk - 1 + base_l
                 if lk > l_cap:
                     continue
-                c_step = lk + ((1 << lk) - 1) * 64
+                c_step = k_masks * lk + k_lut * ((1 << lk) - 1) * 64
                 nu = u + tk
                 cand = (cost_u + c_step, tu + (tk,))
                 if nu not in dp or cand < dp[nu]:
                     dp[nu] = cand
         if c_chunks not in dp:
             continue
-        _, blocks = dp[c_chunks]
-        bparams = _sum_block_params(blocks, kind)
-        l_ks = [bp[4] for bp in bparams]
-        l_max = max(l_ks)
-        cdf_w = n_blocks * l_max
-        lut_w = sum((1 << lk) - 1 for lk in l_ks)
-        r2_bits = sum(l_ks)
-        base_words = 2 if kind == "ltz" else 3
-        stor_bits = (base_words + cdf_w + lut_w) * 64 + r2_bits
-        key = (stor_bits, r2_bits, c_chunks, len(blocks))
-        if best_key is None or key < best_key:
-            best_key = key
-            best = (blocks, l_max, cdf_w, lut_w, stor_bits)
+        _consider(dp[c_chunks][1])
     assert best is not None
     return best
 
 
 @functools.cache
-def balanced_sum_layout(nbits: int, kind: str = "ltz") -> SumLayout:
-    """Return DP-optimal balanced chunk/block layout for `(nbits, kind)`."""
-    if kind not in ("ltz", "eqz", "ars"):
-        raise ValueError(f"Unsupported sum step kind: {kind!r}")
-    span = nbits - 1 if kind == "ltz" else nbits
-    if span < 1 or nbits > 64:
-        raise ValueError(f"Unsupported bitwidth nbits={nbits} for {kind!r}")
-
+def _balanced_sum_layout_cached(
+    nbits: int, kind: str, k_masks: int, k_lut: int, base_words: int
+) -> SumLayout:
     best_chunks = None
     best_blocks = None
     best_key = None
+    span = nbits - 1 if kind == "ltz" else nbits
     max_c = min(span, 24)
     for c_chunks in range(1, max_c + 1):
         w_lo, rem = divmod(span, c_chunks)
         chunks = (w_lo,) * (c_chunks - rem) + (w_lo + 1,) * rem
+        if max(chunks) > 24:
+            continue
         blocks, l_max, _cdf_w, _lut_w, stor_bits = _best_blocks_for_chunks(
-            chunks, kind
+            chunks, kind, k_masks=k_masks, k_lut=k_lut, base_words=base_words
         )
         r2_bits = (
             l_max
             if kind == "eqz"
             else sum(bp[4] for bp in _sum_block_params(blocks, kind))
         )
-        key = (stor_bits, r2_bits, c_chunks, len(blocks))
+        key = (stor_bits, k_masks * r2_bits, c_chunks, len(blocks))
         if best_key is None or key < best_key:
             best_key = key
             best_chunks = chunks
@@ -284,11 +430,44 @@ def balanced_sum_layout(nbits: int, kind: str = "ltz") -> SumLayout:
     return _make_sum_layout(kind, nbits, best_chunks, best_blocks)
 
 
-@functools.cache
-def fixed_sum_layout(
-    nbits: int, chunk_bits: int, kind: str = "ltz"
+def balanced_sum_layout(
+    nbits: int, kind: str = "ltz", mode: str | None = None
 ) -> SumLayout:
-    """Return fixed-chunk layout for ``(nbits, chunk_bits, kind)``."""
+    """Return balanced chunk/block layout for ``(nbits, kind, mode)``."""
+    if kind not in ("ltz", "eqz", "ars"):
+        raise ValueError(f"Unsupported sum step kind: {kind!r}")
+    span = nbits - 1 if kind == "ltz" else nbits
+    if span < 1 or nbits > 64:
+        raise ValueError(f"Unsupported bitwidth nbits={nbits} for {kind!r}")
+    k_masks, k_lut, base_words = _mode_layout_weights(kind, mode)
+    return _balanced_sum_layout_cached(nbits, kind, k_masks, k_lut, base_words)
+
+
+@functools.cache
+def _fixed_sum_layout_cached(
+    nbits: int,
+    chunk_bits: int,
+    kind: str,
+    k_masks: int,
+    k_lut: int,
+    base_words: int,
+) -> SumLayout:
+    span = nbits - 1 if kind == "ltz" else nbits
+    n_full, rem = divmod(span, chunk_bits)
+    chunks = (chunk_bits,) * n_full + ((rem,) if rem else ())
+    blocks, _, _, _, _ = _best_blocks_for_chunks(
+        chunks, kind, k_masks=k_masks, k_lut=k_lut, base_words=base_words
+    )
+    return _make_sum_layout(kind, nbits, chunks, blocks)
+
+
+def fixed_sum_layout(
+    nbits: int,
+    chunk_bits: int,
+    kind: str = "ltz",
+    mode: str | None = None,
+) -> SumLayout:
+    """Return fixed-chunk layout for ``(nbits, chunk_bits, kind, mode)``."""
     if kind not in ("ltz", "eqz", "ars"):
         raise ValueError(f"Unsupported sum step kind: {kind!r}")
     span = nbits - 1 if kind == "ltz" else nbits
@@ -296,20 +475,22 @@ def fixed_sum_layout(
         raise ValueError(f"Unsupported bitwidth nbits={nbits} for {kind!r}")
     if chunk_bits < 1 or chunk_bits > 24:
         raise ValueError(f"chunk_bits must be in [1, 24], got {chunk_bits}")
-    n_full, rem = divmod(span, chunk_bits)
-    chunks = (chunk_bits,) * n_full + ((rem,) if rem else ())
-    blocks, _, _, _, _ = _best_blocks_for_chunks(chunks, kind)
-    return _make_sum_layout(kind, nbits, chunks, blocks)
+    k_masks, k_lut, base_words = _mode_layout_weights(kind, mode)
+    return _fixed_sum_layout_cached(
+        nbits, chunk_bits, kind, k_masks, k_lut, base_words
+    )
 
 
-@functools.cache
 def resolve_sum_layout(
-    nbits: int, chunk_bits: int = 0, kind: str = "ltz"
+    nbits: int,
+    chunk_bits: int = 0,
+    kind: str = "ltz",
+    mode: str | None = None,
 ) -> SumLayout:
     """Resolve optimal balanced or fixed-width `SumLayout`."""
     if chunk_bits == 0:
-        return balanced_sum_layout(nbits, kind=kind)
-    return fixed_sum_layout(nbits, chunk_bits, kind=kind)
+        return balanced_sum_layout(nbits, kind=kind, mode=mode)
+    return fixed_sum_layout(nbits, chunk_bits, kind=kind, mode=mode)
 
 
 def arith_words(lay: SumLayout, mode: str) -> int:
@@ -338,6 +519,14 @@ def preproc_bits(lay: SumLayout, n: int, mode: str) -> int:
     """Dealer/storage preprocessing bits per party for `n` elements."""
     k_masks, _ = mode_k_and_neg(mode)
     return int(n) * (64 * (1 + block_width(lay, mode)) + k_masks * lay.r2_bits)
+
+
+def rho_packed_len(lay: SumLayout, n: int) -> int:
+    """Number of `int64` words along axis `-1` for lane-packed `rho`."""
+    n_i = int(n)
+    if n_i <= 0:
+        return 0
+    return (n_i + lay.rho_lanes - 1) // lay.rho_lanes
 
 
 # ------------------------------------------------------------------------------
@@ -419,43 +608,236 @@ def sub_planes_mod2l_np(a_u64, b_u64, l_max: int):
     return out
 
 
+def _group_plane_op_jax(a_u64, b_u64, lay: SumLayout, fn):
+    rows = a_u64.shape[1]
+    if len(lay.width_groups) == 1:
+        lv, _b0, bc, _p0 = lay.width_groups[0]
+        return fn(
+            a_u64.reshape(bc, lv, rows), b_u64.reshape(bc, lv, rows), lv
+        ).reshape(bc * lv, rows)
+    parts = [
+        fn(
+            a_u64[p0 : p0 + bc * lv].reshape(bc, lv, rows),
+            b_u64[p0 : p0 + bc * lv].reshape(bc, lv, rows),
+            lv,
+        ).reshape(bc * lv, rows)
+        for lv, _b0, bc, p0 in lay.width_groups
+    ]
+    return jnp.concatenate(parts, axis=0)
+
+
+def add_blocks_mod2l_jax(a_u64, b_u64, lay: SumLayout):
+    """Bit-parallel ``(a + b) mod 2^{L_b}`` on flat ``(cdf_words, n)``."""
+    return _group_plane_op_jax(a_u64, b_u64, lay, add_planes_mod2l_jax)
+
+
+def sub_blocks_mod2l_jax(a_u64, b_u64, lay: SumLayout):
+    """Bit-parallel ``(a - b) mod 2^{L_b}`` on flat ``(cdf_words, n)``."""
+    return _group_plane_op_jax(a_u64, b_u64, lay, sub_planes_mod2l_jax)
+
+
+def half_add_plane0_blocks_mod2l_jax(d_cdf_u64, plane0_u64, lay: SumLayout):
+    """Bit-parallel ``(a + plane0) mod 2^{L_b}`` on ``(cdf_words, n)``."""
+    rows = d_cdf_u64.shape[1]
+    if len(lay.width_groups) == 1:
+        lv, _b0, bc, _p0 = lay.width_groups[0]
+        return half_add_plane0_mod2l_jax(
+            d_cdf_u64.reshape(bc, lv, rows), plane0_u64, lv
+        ).reshape(bc * lv, rows)
+    parts = [
+        half_add_plane0_mod2l_jax(
+            d_cdf_u64[p0 : p0 + bc * lv].reshape(bc, lv, rows),
+            plane0_u64[b0 : b0 + bc],
+            lv,
+        ).reshape(bc * lv, rows)
+        for lv, b0, bc, p0 in lay.width_groups
+    ]
+    return jnp.concatenate(parts, axis=0)
+
+
+def add_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
+    """NumPy ``(a + b) mod 2^{L_b}`` on flat ``(cdf_words, n)``."""
+    rows = a_u64.shape[1]
+    out = np.empty_like(a_u64)
+    for lv, _b0, bc, p0 in lay.width_groups:
+        pw = bc * lv
+        out[p0 : p0 + pw] = add_planes_mod2l_np(
+            a_u64[p0 : p0 + pw].reshape(bc, lv, rows),
+            b_u64[p0 : p0 + pw].reshape(bc, lv, rows),
+            lv,
+        ).reshape(pw, rows)
+    return out
+
+
+def sub_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
+    """NumPy ``(a - b) mod 2^{L_b}`` on flat ``(cdf_words, n)``."""
+    rows = a_u64.shape[1]
+    out = np.empty_like(a_u64)
+    for lv, _b0, bc, p0 in lay.width_groups:
+        pw = bc * lv
+        out[p0 : p0 + pw] = sub_planes_mod2l_np(
+            a_u64[p0 : p0 + pw].reshape(bc, lv, rows),
+            b_u64[p0 : p0 + pw].reshape(bc, lv, rows),
+            lv,
+        ).reshape(pw, rows)
+    return out
+
+
 # ------------------------------------------------------------------------------
-# SoA rho packing/unpacking: `(..., rho_words, n)` <-> `(..., len(l_ks), n)`
+# SoA rho packing/unpacking: `(..., rho_words, packed_n)` <-> `(..., M, n)`
 # ------------------------------------------------------------------------------
 
 
-def unpack_rho_jax(rho_i64, lay: SumLayout):
-    """Unpack SoA `(..., rho_words, n)` words into `(..., len(l_ks), n)` u64."""
+def _expand_rho_lanes_jax(u64, lay: SumLayout, n: int):
+    """Expand `(..., packed_n)` uint64 into `(..., n)` uint32 lane elements."""
+    lanes = lay.rho_lanes
+    lane_bits = lay.rho_lane_bits
+    if jax.default_backend() == "cpu" and sys.byteorder == "little":
+        dt = {8: jnp.uint8, 16: jnp.uint16, 32: jnp.uint32}[lane_bits]
+        raw = jax.lax.bitcast_convert_type(u64, dt).reshape(
+            u64.shape[:-1] + (-1,)
+        )[..., :n]
+        return raw if dt == jnp.uint32 else raw.astype(jnp.uint32)
+    half = lanes // 2
+    lo = u64.astype(jnp.uint32)
+    hi = (u64 >> jnp.uint64(32)).astype(jnp.uint32)
+    if lane_bits == 32:
+        parts = [lo, hi]
+    else:
+        mask = jnp.uint32((1 << lane_bits) - 1)
+        parts = [
+            ((lo >> jnp.uint32(j * lane_bits)) if j else lo) & mask
+            for j in range(half)
+        ] + [
+            ((hi >> jnp.uint32(j * lane_bits)) if j else hi) & mask
+            for j in range(half)
+        ]
+    expanded = jnp.stack(parts, axis=-1).reshape(
+        u64.shape[:-1] + (u64.shape[-1] * lanes,)
+    )
+    return expanded[..., :n]
+
+
+def _expand_rho_lanes_np(u64, lay: SumLayout, n: int):
+    """NumPy mirror of `_expand_rho_lanes_jax`."""
+    lanes = lay.rho_lanes
+    lane_bits = lay.rho_lane_bits
+    if sys.byteorder == "little":
+        dt = {8: np.uint8, 16: np.uint16, 32: np.uint32}[lane_bits]
+        u64_c = np.ascontiguousarray(u64)
+        raw = u64_c.view(dt).reshape(u64.shape[:-1] + (-1,))[..., :n]
+        return raw if dt == np.uint32 else raw.astype(np.uint32)
+    half = lanes // 2
+    lo = u64.astype(np.uint32)
+    hi = (u64 >> np.uint64(32)).astype(np.uint32)
+    if lane_bits == 32:
+        parts = [lo, hi]
+    else:
+        mask = np.uint32((1 << lane_bits) - 1)
+        parts = [
+            ((lo >> np.uint32(j * lane_bits)) if j else lo) & mask
+            for j in range(half)
+        ] + [
+            ((hi >> np.uint32(j * lane_bits)) if j else hi) & mask
+            for j in range(half)
+        ]
+    expanded = np.stack(parts, axis=-1).reshape(
+        u64.shape[:-1] + (u64.shape[-1] * lanes,)
+    )
+    return expanded[..., :n]
+
+
+def unpack_rho_jax(rho_i64, lay: SumLayout, n: int | None = None):
+    """Unpack `(..., rho_words, packed_n)` into `(..., len(l_ks), n)` u64."""
     rho_u = jax.lax.bitcast_convert_type(rho_i64, jnp.uint64)
+    if lay.rho_lanes == 1:
+        src = rho_u if n is None else rho_u[..., :n]
+        rows = []
+        for w_idx, bit_off, lk in lay.rho_slots:
+            mask = jnp.uint64((1 << lk) - 1)
+            rows.append((src[..., w_idx, :] >> jnp.uint64(bit_off)) & mask)
+        return jnp.stack(rows, axis=-2)
+    n_out = rho_u.shape[-1] * lay.rho_lanes if n is None else int(n)
+    elem = _expand_rho_lanes_jax(rho_u[..., 0, :], lay, n_out).astype(
+        jnp.uint64
+    )
     rows = []
-    for w_idx, bit_off, lk in lay.rho_slots:
+    for _, bit_off, lk in lay.rho_slots:
         mask = jnp.uint64((1 << lk) - 1)
-        rows.append((rho_u[..., w_idx, :] >> jnp.uint64(bit_off)) & mask)
+        rows.append(((elem >> jnp.uint64(bit_off)) if bit_off else elem) & mask)
     return jnp.stack(rows, axis=-2)
 
 
-def unpack_rho_np(rho_i64, lay: SumLayout):
-    """NumPy unpack of SoA `(..., rho_words, n)` into `(..., len(l_ks), n)`."""
+def unpack_rho_np(rho_i64, lay: SumLayout, n: int | None = None):
+    """NumPy unpack of `(..., rho_words, packed_n)` to `(..., len(l_ks), n)`."""
     rho_u = np.asarray(rho_i64, dtype=np.int64).view(np.uint64)
+    if lay.rho_lanes == 1:
+        src = rho_u if n is None else rho_u[..., :n]
+        rows = []
+        for w_idx, bit_off, lk in lay.rho_slots:
+            mask = np.uint64((1 << lk) - 1)
+            rows.append((src[..., w_idx, :] >> np.uint64(bit_off)) & mask)
+        return np.stack(rows, axis=-2)
+    n_out = rho_u.shape[-1] * lay.rho_lanes if n is None else int(n)
+    elem = _expand_rho_lanes_np(rho_u[..., 0, :], lay, n_out).astype(np.uint64)
     rows = []
-    for w_idx, bit_off, lk in lay.rho_slots:
+    for _, bit_off, lk in lay.rho_slots:
         mask = np.uint64((1 << lk) - 1)
-        rows.append((rho_u[..., w_idx, :] >> np.uint64(bit_off)) & mask)
+        rows.append(((elem >> np.uint64(bit_off)) if bit_off else elem) & mask)
     return np.stack(rows, axis=-2)
 
 
 def pack_rho_jax(slots_u64, lay: SumLayout):
-    """Pack SoA `(..., len(l_ks), n)` slots into `(..., rho_words, n)` i64."""
-    lead_and_n = slots_u64.shape[:-2] + (slots_u64.shape[-1],)
-    out_words = [
-        jnp.zeros(lead_and_n, dtype=jnp.uint64) for _ in range(lay.rho_words)
-    ]
-    for k, (w_idx, bit_off, lk) in enumerate(lay.rho_slots):
-        mask = jnp.uint64((1 << lk) - 1)
-        part = (slots_u64[..., k, :] & mask) << jnp.uint64(bit_off)
-        out_words[w_idx] = out_words[w_idx] | part
-    stacked = jnp.stack(out_words, axis=-2)
-    return jax.lax.bitcast_convert_type(stacked, DATATYPE)
+    """Pack `(..., len(l_ks), n)` slots into `(..., rho_words, packed_n)`."""
+    lead = slots_u64.shape[:-2]
+    n = slots_u64.shape[-1]
+    if lay.rho_lanes == 1:
+        lead_and_n = lead + (n,)
+        out_words = [
+            jnp.zeros(lead_and_n, dtype=jnp.uint64)
+            for _ in range(lay.rho_words)
+        ]
+        for k, (w_idx, bit_off, lk) in enumerate(lay.rho_slots):
+            mask = jnp.uint64((1 << lk) - 1)
+            part = (slots_u64[..., k, :] & mask) << jnp.uint64(bit_off)
+            out_words[w_idx] = out_words[w_idx] | part
+        stacked = jnp.stack(out_words, axis=-2)
+        return jax.lax.bitcast_convert_type(stacked, DATATYPE)
+    if n == 0:
+        return jnp.zeros(lead + (1, 0), dtype=DATATYPE)
+    slots_u32 = slots_u64.astype(jnp.uint32)
+    elem = jnp.zeros(lead + (n,), dtype=jnp.uint32)
+    for k, (_, bit_off, lk) in enumerate(lay.rho_slots):
+        mask = jnp.uint32((1 << lk) - 1) if lk < 32 else jnp.uint32(0xFFFFFFFF)
+        part = slots_u32[..., k, :] & mask
+        if bit_off:
+            part = part << jnp.uint32(bit_off)
+        elem = elem | part
+    lanes = lay.rho_lanes
+    lane_bits = lay.rho_lane_bits
+    rem = n % lanes
+    if rem:
+        pad_width = [(0, 0)] * len(lead) + [(0, lanes - rem)]
+        elem = jnp.pad(elem, pad_width)
+    if jax.default_backend() == "cpu" and sys.byteorder == "little":
+        dt = {8: jnp.uint8, 16: jnp.uint16, 32: jnp.uint32}[lane_bits]
+        typed = elem if dt == jnp.uint32 else elem.astype(dt)
+        packed = jax.lax.bitcast_convert_type(
+            typed.reshape(lead + (-1, lanes)), DATATYPE
+        )
+        return packed[..., None, :]
+    half = lanes // 2
+    grouped = elem.reshape(lead + (-1, lanes))
+    lo = grouped[..., 0]
+    hi = grouped[..., half]
+    for j in range(1, half):
+        sh = jnp.uint32(j * lane_bits)
+        lo = lo | (grouped[..., j] << sh)
+        hi = hi | (grouped[..., half + j] << sh)
+    packed_u64 = lo.astype(jnp.uint64) | (
+        hi.astype(jnp.uint64) << jnp.uint64(32)
+    )
+    return jax.lax.bitcast_convert_type(packed_u64[..., None, :], DATATYPE)
 
 
 # ------------------------------------------------------------------------------
@@ -543,10 +925,9 @@ def _build_plane0_words(r_u, lay: SumLayout):
     return jnp.stack(words, axis=0)
 
 
-def _dealer_arith_rows(r, r_u, rho, lay: SumLayout, mode: str):
-    """Build Z_{2^64} arithmetic rows SoA `(arith_words, n)` after cdf."""
+def _dealer_arith_rows_from_slots(r, r_u, rho_slots, lay: SumLayout, mode: str):
+    """Build Z_{2^64} arithmetic rows SoA `(arith_words, n)` from slots."""
     k_masks, with_neg = mode_k_and_neg(mode)
-    rho_slots = unpack_rho_jax(rho, lay)  # (k_masks, len(l_ks), n)
     rows = []
     if lay.kind == "ltz":
         q = ((r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)).astype(
@@ -595,6 +976,32 @@ def _dealer_arith_rows(r, r_u, rho, lay: SumLayout, mode: str):
     return jnp.concatenate(rows, axis=0)
 
 
+def _dealer_arith_rows(r, r_u, rho, lay: SumLayout, mode: str):
+    """Build Z_{2^64} arithmetic rows SoA `(arith_words, n)` after cdf."""
+    rho_slots = unpack_rho_jax(
+        rho, lay, n=r.shape[0]
+    )  # (k_masks, len(l_ks), n)
+    return _dealer_arith_rows_from_slots(r, r_u, rho_slots, lay, mode)
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "mode"))
+def dealer_material_parts_from_slots(
+    r, rho_slots, lay: SumLayout, mode: str = "cmp"
+):
+    """Compute `(plane0_u64, arith_i64)` directly from unpacked `rho_slots`."""
+    arith_words(lay, mode)
+    n = r.shape[0]
+    if n == 0:
+        return (
+            jnp.zeros((lay.n_blocks, 0), dtype=jnp.uint64),
+            jnp.zeros((arith_words(lay, mode), 0), dtype=DATATYPE),
+        )
+    r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
+    plane0 = _build_plane0_words(r_u, lay)
+    arith = _dealer_arith_rows_from_slots(r, r_u, rho_slots, lay, mode)
+    return plane0, arith
+
+
 @functools.partial(jax.jit, static_argnames=("lay", "mode"))
 def dealer_material_parts(r, rho, lay: SumLayout, mode: str = "cmp"):
     """Compute SoA `(plane0_u64: (n_blocks, n), arith_i64: (arith_w, n))`."""
@@ -621,14 +1028,12 @@ def dealer_material(r, rho, lay: SumLayout, mode: str = "cmp"):
 
     r_u = jax.lax.bitcast_convert_type(r, jnp.uint64)
     plane0 = _build_plane0_words(r_u, lay)
-    cdf_planes = (
-        jnp.zeros((lay.n_blocks, lay.l_max, n), dtype=jnp.uint64)
-        .at[:, 0, :]
+    cdf_flat = (
+        jnp.zeros((lay.cdf_words, n), dtype=jnp.uint64)
+        .at[list(lay.block_plane_offsets), :]
         .set(plane0)
     )
-    cdf_rows = jax.lax.bitcast_convert_type(
-        cdf_planes.reshape(lay.cdf_words, n), DATATYPE
-    )
+    cdf_rows = jax.lax.bitcast_convert_type(cdf_flat, DATATYPE)
     arith_rows = _dealer_arith_rows(r, r_u, rho, lay, mode)
     return jnp.concatenate([cdf_rows, arith_rows], axis=0)
 
@@ -638,23 +1043,31 @@ def dealer_material(r, rho, lay: SumLayout, mode: str = "cmp"):
 # ------------------------------------------------------------------------------
 
 
-def _cdf_planes_to_u32(cdf_planes_u64, lay: SumLayout):
-    """Split `(n_blocks, l_max, n)` u64 into `(2 * n_blocks, l_max, n)` u32."""
-    n = cdf_planes_u64.shape[2]
-    lo = cdf_planes_u64.astype(jnp.uint32)
-    hi = (cdf_planes_u64 >> jnp.uint64(32)).astype(jnp.uint32)
-    return jnp.stack([lo, hi], axis=1).reshape(2 * lay.n_blocks, lay.l_max, n)
-
-
-def _unpack_rho_list_u32(rho_2d, lay: SumLayout):
-    """Unpack SoA `(rho_words, n)` words into `M` 1D `(n,)` uint32 arrays."""
+def _unpack_rho_list_u32(rho_2d, lay: SumLayout, n: int):
+    """Unpack SoA `(rho_words, packed_n)` words into `M` 1D `(n,)` uint32s."""
     rho_u = jax.lax.bitcast_convert_type(rho_2d, jnp.uint64)
+    if lay.rho_lanes == 1:
+        return [
+            (
+                (rho_u[w_idx, :n] >> jnp.uint64(bit_off))
+                & jnp.uint64((1 << lk) - 1)
+            ).astype(jnp.uint32)
+            for w_idx, bit_off, lk in lay.rho_slots
+        ]
+    elem = _expand_rho_lanes_jax(rho_u[0], lay, n)
     return [
-        (
-            (rho_u[w_idx] >> jnp.uint64(bit_off)) & jnp.uint64((1 << lk) - 1)
-        ).astype(jnp.uint32)
-        for w_idx, bit_off, lk in lay.rho_slots
+        ((elem >> jnp.uint32(bit_off)) if bit_off else elem)
+        & (jnp.uint32((1 << lk) - 1) if lk < 32 else jnp.uint32(0xFFFFFFFF))
+        for _, bit_off, lk in lay.rho_slots
     ]
+
+
+def _align_rho_chunk(chunk_size: int, lay: SumLayout) -> int:
+    """Round `chunk_size` down to a positive multiple of `lay.rho_lanes`."""
+    if chunk_size <= 0 or lay.rho_lanes <= 1:
+        return chunk_size
+    lanes = lay.rho_lanes
+    return max(lanes, (chunk_size // lanes) * lanes)
 
 
 def _select_1d_words(span_list, rel_idx, n_span: int):
@@ -687,23 +1100,27 @@ def _select_1d_words(span_list, rel_idx, n_span: int):
 
 
 def _cdf_to_planes_bp(cdf_share, lay: SumLayout, word_bits: int):
-    """Split `(cdf_words, n)` into per-block lists of `l_max` 1D arrays."""
+    """Split `(cdf_words, n)` into per-block lists of `block_ls[b]` arrays."""
     cdf_u = jax.lax.bitcast_convert_type(cdf_share[: lay.cdf_words], jnp.uint64)
     if word_bits == 64:
         return [
-            [cdf_u[b * lay.l_max + p] for p in range(lay.l_max)]
+            [
+                cdf_u[lay.block_plane_offsets[b] + p]
+                for p in range(lay.block_ls[b])
+            ]
             for b in range(lay.n_blocks)
         ]
     planes_bp = []
     for b in range(lay.n_blocks):
-        base = b * lay.l_max
+        base = lay.block_plane_offsets[b]
+        lb = lay.block_ls[b]
         planes_bp.append(
-            [cdf_u[base + p].astype(jnp.uint32) for p in range(lay.l_max)]
+            [cdf_u[base + p].astype(jnp.uint32) for p in range(lb)]
         )
         planes_bp.append(
             [
                 (cdf_u[base + p] >> jnp.uint64(32)).astype(jnp.uint32)
-                for p in range(lay.l_max)
+                for p in range(lb)
             ]
         )
     return planes_bp
@@ -714,7 +1131,7 @@ def _sum_masked_sums_list_from_planes_bp(
 ):
     """Compute Round-1 masked block sums as a list of `M` 1D `(n,)` uint32s."""
     n = c.shape[0]
-    rho_slots = _unpack_rho_list_u32(rho_2d, lay)
+    rho_slots = _unpack_rho_list_u32(rho_2d, lay, n)
     c_u = jax.lax.bitcast_convert_type(c, jnp.uint64)
     if word_bits == 64:
         word_dt = jnp.uint64
@@ -734,18 +1151,19 @@ def _sum_masked_sums_list_from_planes_bp(
         ]
     c_chunks_n = len(lay.chunks)
     r0 = jnp.uint32(1 if is_rank0 else 0)
-    l_max = lay.l_max
 
     if lay.kind == "eqz":
-        mask_0 = jnp.uint32((1 << lay.l_ks[0]) - 1)
+        l0 = lay.l_ks[0]
+        mask_0 = jnp.uint32((1 << l0) - 1)
         w0 = jnp.zeros((n,), dtype=jnp.uint32)
         for h, w in enumerate(lay.chunks):
             off = lay.chunk_offsets[h]
+            lh = lay.chunk_ls[h]
             if w == 1:
                 bo = word_dt(off & bit_mask)
                 b_idx = off >> shift_pow
                 eq_h = None
-                for p in range(l_max):
+                for p in range(lh):
                     bp = (planes_bp[b_idx][p] >> bo) & word_dt(1)
                     if word_bits == 64:
                         bp = bp.astype(jnp.uint32)
@@ -761,7 +1179,7 @@ def _sum_masked_sums_list_from_planes_bp(
                 )
                 bo = idx & word_dt(bit_mask)
                 eq_h = None
-                for p in range(l_max):
+                for p in range(lh):
                     if n_span <= 8:
                         span_src = [
                             planes_bp[b][p] for b in range(b_lo, b_hi + 1)
@@ -780,17 +1198,18 @@ def _sum_masked_sums_list_from_planes_bp(
         s0 = (w0 + rho_slots[0]) & mask_0
         return [s0]
 
-    mask_max = jnp.uint32((1 << l_max) - 1)
     lts = []
     eqs = [jnp.zeros((n,), dtype=jnp.uint32)]
     for h, w in enumerate(lay.chunks):
         off = lay.chunk_offsets[h]
         ch = c_chunks[h]
+        lh = lay.chunk_ls[h]
+        mask_h = jnp.uint32((1 << lh) - 1)
         if w == 1:
             b_idx = off >> shift_pow
             bo = word_dt(off & bit_mask)
             v = None
-            for p in range(l_max):
+            for p in range(lh):
                 bp = (planes_bp[b_idx][p] >> bo) & word_dt(1)
                 if word_bits == 64:
                     bp = bp.astype(jnp.uint32)
@@ -798,7 +1217,7 @@ def _sum_masked_sums_list_from_planes_bp(
             lts.append(jnp.where(ch == word_dt(0), v, jnp.uint32(0)))
             if h >= 1:
                 eq_h = jnp.where(ch == word_dt(0), r0 - v, v)
-                eqs.append(eq_h & mask_max)
+                eqs.append(eq_h & mask_h)
             continue
 
         b_lo = off >> shift_pow
@@ -810,7 +1229,7 @@ def _sum_masked_sums_list_from_planes_bp(
         if n_span <= 8:
             v = None
             pv = None
-            for p in range(l_max):
+            for p in range(lh):
                 span_p = [planes_bp[b][p] for b in range(b_lo, b_hi + 1)]
                 w_p = _select_1d_words(span_p, rel, n_span)
                 bp = (w_p >> bo) & word_dt(1)
@@ -831,7 +1250,7 @@ def _sum_masked_sums_list_from_planes_bp(
             lts.append(v)
             if h >= 1:
                 eq_h = jnp.where(ch > word_dt(0), pv - v, r0 - v)
-                eqs.append(eq_h & mask_max)
+                eqs.append(eq_h & mask_h)
         else:
             if h >= 1:
                 prev_ch = jnp.where(
@@ -844,7 +1263,7 @@ def _sum_masked_sums_list_from_planes_bp(
                 prev_bo = prev_idx & word_dt(bit_mask)
             v = None
             pv = None
-            for p in range(l_max):
+            for p in range(lh):
                 span_arr = jnp.stack(
                     [planes_bp[b][p] for b in range(b_lo, b_hi + 1)], axis=0
                 )
@@ -864,7 +1283,7 @@ def _sum_masked_sums_list_from_planes_bp(
             lts.append(v)
             if h >= 1:
                 eq_h = jnp.where(ch > word_dt(0), pv - v, r0 - v)
-                eqs.append(eq_h & mask_max)
+                eqs.append(eq_h & mask_h)
 
     # Single O(C) reverse suffix sum for external equalities.
     suffix_eq = [None] * c_chunks_n
@@ -889,11 +1308,10 @@ def _sum_masked_sums_list_from_planes_bp(
 
 
 def _sum_masked_sums_from_planes(
-    c, planes, rho_2d, lay: SumLayout, is_rank0: bool, word_bits: int
+    c, cdf_share, rho_2d, lay: SumLayout, is_rank0: bool, word_bits: int
 ):
-    """Compute Round-1 masked block sums SoA `(M, n)` u32 from u32/u64."""
-    n_blk = int(planes.shape[0])
-    planes_bp = [[planes[b, p] for p in range(lay.l_max)] for b in range(n_blk)]
+    """Compute Round-1 masked block sums SoA `(M, n)` u32 from `(cdf_w, n)`."""
+    planes_bp = _cdf_to_planes_bp(cdf_share, lay, word_bits)
     return jnp.stack(
         _sum_masked_sums_list_from_planes_bp(
             c, planes_bp, rho_2d, lay, is_rank0, word_bits
@@ -903,20 +1321,20 @@ def _sum_masked_sums_from_planes(
 
 
 def _sum_masked_sums_from_planes_u32(
-    c, planes_u32, rho_2d, lay: SumLayout, is_rank0: bool
+    c, cdf_share, rho_2d, lay: SumLayout, is_rank0: bool
 ):
-    """Compute Round-1 masked block sums SoA `(M, n)` uint32 from u32 planes."""
+    """Compute Round-1 masked block sums SoA `(M, n)` u32 via u32 planes."""
     return _sum_masked_sums_from_planes(
-        c, planes_u32, rho_2d, lay, is_rank0, word_bits=32
+        c, cdf_share, rho_2d, lay, is_rank0, word_bits=32
     )
 
 
 def _sum_masked_sums_from_planes_u64(
-    c, planes_u64, rho_2d, lay: SumLayout, is_rank0: bool
+    c, cdf_share, rho_2d, lay: SumLayout, is_rank0: bool
 ):
-    """Compute Round-1 masked block sums SoA `(M, n)` uint32 from u64 planes."""
+    """Compute Round-1 masked block sums SoA `(M, n)` u32 via u64 planes."""
     return _sum_masked_sums_from_planes(
-        c, planes_u64, rho_2d, lay, is_rank0, word_bits=64
+        c, cdf_share, rho_2d, lay, is_rank0, word_bits=64
     )
 
 
@@ -957,19 +1375,22 @@ def _sum_masked_sums_chunked(
     c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool, chunk_size: int
 ):
     n = c.shape[0]
+    eff_chunk = _align_rho_chunk(chunk_size, lay)
     m_blocks = len(lay.l_ks)
-    n_full = n // chunk_size
-    tail = n % chunk_size
-    n_main = n_full * chunk_size
+    n_full = n // eff_chunk
+    tail = n % eff_chunk
+    n_main = n_full * eff_chunk
+    rho_per_chunk = eff_chunk // lay.rho_lanes
+    rho_main = n_full * rho_per_chunk
     rho_2d = rho_share if rho_share.ndim == 2 else rho_share[0]
     if n_full > 0:
         xs = (
-            c[:n_main].reshape((n_full, chunk_size)),
+            c[:n_main].reshape((n_full, eff_chunk)),
             cdf_share[: lay.cdf_words, :n_main]
-            .reshape((lay.cdf_words, n_full, chunk_size))
+            .reshape((lay.cdf_words, n_full, eff_chunk))
             .swapaxes(0, 1),
-            rho_2d[:, :n_main]
-            .reshape((lay.rho_words, n_full, chunk_size))
+            rho_2d[:, :rho_main]
+            .reshape((lay.rho_words, n_full, rho_per_chunk))
             .swapaxes(0, 1),
         )
 
@@ -985,7 +1406,7 @@ def _sum_masked_sums_chunked(
         res = _sum_masked_sums_core(
             c[n_main:],
             cdf_share[: lay.cdf_words, n_main:],
-            rho_2d[:, n_main:],
+            rho_2d[:, rho_main:],
             lay,
             is_rank0,
         )
@@ -1026,18 +1447,21 @@ def _sum_masked_sums_wire_jit(
             )
         return _pack_mod_soa_block(jnp.stack(sks, axis=0), lay.l_ks)
 
-    if chunk_size <= 0 or n <= chunk_size:
+    eff_chunk = _align_rho_chunk(chunk_size, lay)
+    if eff_chunk <= 0 or n <= eff_chunk:
         return _wire_blk(c, cdf_share, rho_2d)
-    n_full = n // chunk_size
-    tail = n % chunk_size
-    n_main = n_full * chunk_size
+    n_full = n // eff_chunk
+    tail = n % eff_chunk
+    n_main = n_full * eff_chunk
+    rho_per_chunk = eff_chunk // lay.rho_lanes
+    rho_main = n_full * rho_per_chunk
     xs = (
-        c[:n_main].reshape((n_full, chunk_size)),
+        c[:n_main].reshape((n_full, eff_chunk)),
         cdf_share[: lay.cdf_words, :n_main]
-        .reshape((lay.cdf_words, n_full, chunk_size))
+        .reshape((lay.cdf_words, n_full, eff_chunk))
         .swapaxes(0, 1),
-        rho_2d[:, :n_main]
-        .reshape((lay.rho_words, n_full, chunk_size))
+        rho_2d[:, :rho_main]
+        .reshape((lay.rho_words, n_full, rho_per_chunk))
         .swapaxes(0, 1),
     )
 
@@ -1054,7 +1478,7 @@ def _sum_masked_sums_wire_jit(
                 _wire_blk(
                     c[n_main:],
                     cdf_share[: lay.cdf_words, n_main:],
-                    rho_2d[:, n_main:],
+                    rho_2d[:, rho_main:],
                 ),
             ],
             axis=0,
@@ -1118,20 +1542,23 @@ def _sum_multi_masked_sums_chunked(
     chunk_size: int,
 ):
     k_thresh, n = c_stack.shape
+    eff_chunk = _align_rho_chunk(chunk_size, lay)
     m_blocks = len(lay.l_ks)
-    n_full = n // chunk_size
-    tail = n % chunk_size
-    n_main = n_full * chunk_size
+    n_full = n // eff_chunk
+    tail = n % eff_chunk
+    n_main = n_full * eff_chunk
+    rho_per_chunk = eff_chunk // lay.rho_lanes
+    rho_main = n_full * rho_per_chunk
     if n_full > 0:
         xs = (
             c_stack[:, :n_main]
-            .reshape((k_thresh, n_full, chunk_size))
+            .reshape((k_thresh, n_full, eff_chunk))
             .swapaxes(0, 1),
             cdf_share[: lay.cdf_words, :n_main]
-            .reshape((lay.cdf_words, n_full, chunk_size))
+            .reshape((lay.cdf_words, n_full, eff_chunk))
             .swapaxes(0, 1),
-            rho_multi_share[:, :, :n_main]
-            .reshape((k_thresh, lay.rho_words, n_full, chunk_size))
+            rho_multi_share[:, :, :rho_main]
+            .reshape((k_thresh, lay.rho_words, n_full, rho_per_chunk))
             .transpose(2, 0, 1, 3),
         )
 
@@ -1147,7 +1574,7 @@ def _sum_multi_masked_sums_chunked(
         res = _sum_multi_masked_sums_core(
             c_stack[:, n_main:],
             cdf_share[: lay.cdf_words, n_main:],
-            rho_multi_share[:, :, n_main:],
+            rho_multi_share[:, :, rho_main:],
             lay,
             is_rank0,
         )
@@ -1194,6 +1621,7 @@ def _sum_multi_masked_sums_wire_jit(
     total_bits = sum(lay.l_ks)
     word_bits = 64 if jax.default_backend() == "cpu" else 32
 
+    eff_chunk = _align_rho_chunk(chunk_size, lay)
     if total_bits <= 32:
 
         def _row_words_blk(cb, tb, rb):
@@ -1213,21 +1641,23 @@ def _sum_multi_masked_sums_wire_jit(
                 for t in range(k_thresh)
             ]
 
-        if chunk_size <= 0 or n <= chunk_size:
+        if eff_chunk <= 0 or n <= eff_chunk:
             row_ws = _row_words_blk(c, cdf_share, rho_multi_share)
             rw = row_ws[0] if k_thresh == 1 else jnp.concatenate(row_ws, axis=0)
             return _pack_row_words_u32_block(rw, total_bits)
 
-        n_full = n // chunk_size
-        tail = n % chunk_size
-        n_main = n_full * chunk_size
+        n_full = n // eff_chunk
+        tail = n % eff_chunk
+        n_main = n_full * eff_chunk
+        rho_per_chunk = eff_chunk // lay.rho_lanes
+        rho_main = n_full * rho_per_chunk
         xs = (
-            c[:n_main].reshape((n_full, chunk_size)),
+            c[:n_main].reshape((n_full, eff_chunk)),
             cdf_share[: lay.cdf_words, :n_main]
-            .reshape((lay.cdf_words, n_full, chunk_size))
+            .reshape((lay.cdf_words, n_full, eff_chunk))
             .swapaxes(0, 1),
-            rho_multi_share[:, :, :n_main]
-            .reshape((k_thresh, lay.rho_words, n_full, chunk_size))
+            rho_multi_share[:, :, :rho_main]
+            .reshape((k_thresh, lay.rho_words, n_full, rho_per_chunk))
             .transpose(2, 0, 1, 3),
         )
         _, ys = jax.lax.scan(
@@ -1235,13 +1665,13 @@ def _sum_multi_masked_sums_wire_jit(
             None,
             xs,
         )
-        # ys: (n_full, k_thresh, chunk_size) -> (k_thresh, n_main)
+        # ys: (n_full, k_thresh, eff_chunk) -> (k_thresh, n_main)
         rw_2d = ys.swapaxes(0, 1).reshape((k_thresh, n_main))
         if tail > 0:
             tail_ws = _row_words_blk(
                 c[n_main:],
                 cdf_share[: lay.cdf_words, n_main:],
-                rho_multi_share[:, :, n_main:],
+                rho_multi_share[:, :, rho_main:],
             )
             rw_2d = jnp.concatenate([rw_2d, jnp.stack(tail_ws, axis=0)], axis=1)
         rw = rw_2d.reshape((-1,))
@@ -1263,23 +1693,25 @@ def _sum_multi_masked_sums_wire_jit(
             )
         return out
 
-    if chunk_size <= 0 or n <= chunk_size:
+    if eff_chunk <= 0 or n <= eff_chunk:
         c_stack = c[None, :] - offsets_i64[:, None]
         s_k = _sum_multi_masked_sums_core(
             c_stack, cdf_share, rho_multi_share, lay, is_rank0
         )
         s_2d = jnp.moveaxis(s_k, 1, 0).reshape((m_blocks, k_thresh * n))
         return _pack_mod_soa_block(s_2d, lay.l_ks)
-    n_full = n // chunk_size
-    tail = n % chunk_size
-    n_main = n_full * chunk_size
+    n_full = n // eff_chunk
+    tail = n % eff_chunk
+    n_main = n_full * eff_chunk
+    rho_per_chunk = eff_chunk // lay.rho_lanes
+    rho_main = n_full * rho_per_chunk
     xs = (
-        c[:n_main].reshape((n_full, chunk_size)),
+        c[:n_main].reshape((n_full, eff_chunk)),
         cdf_share[: lay.cdf_words, :n_main]
-        .reshape((lay.cdf_words, n_full, chunk_size))
+        .reshape((lay.cdf_words, n_full, eff_chunk))
         .swapaxes(0, 1),
-        rho_multi_share[:, :, :n_main]
-        .reshape((k_thresh, lay.rho_words, n_full, chunk_size))
+        rho_multi_share[:, :, :rho_main]
+        .reshape((k_thresh, lay.rho_words, n_full, rho_per_chunk))
         .transpose(2, 0, 1, 3),
     )
 
@@ -1295,7 +1727,7 @@ def _sum_multi_masked_sums_wire_jit(
         res = _sum_multi_masked_sums_core(
             c_st_t,
             cdf_share[: lay.cdf_words, n_main:],
-            rho_multi_share[:, :, n_main:],
+            rho_multi_share[:, :, rho_main:],
             lay,
             is_rank0,
         )
@@ -1373,7 +1805,7 @@ def _eval_lut_sum(s, blk_share, lay: SumLayout, lut_offset: int, zero_terms):
         tbl_k = blk_share[off : off + width_k]  # (width_k, n)
         sk = s[k].astype(jnp.int32)
         val_0 = zero_terms[k] - jnp.sum(tbl_k, axis=0)
-        if lk <= 4:
+        if lk <= 5:
             nodes = [val_0] + [tbl_k[j] for j in range(width_k)]
             for bit in range(lk):
                 sel = (sk & jnp.int32(1 << bit)) != 0

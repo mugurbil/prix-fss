@@ -362,6 +362,57 @@ def _party_step_ars_batch():
     return got, rounds
 
 
+def _party_step_ars_batch_cost(shifts):
+    from prix.protocols import _trunc_pr_batch
+
+    arrays = []
+    for m in shifts:
+        vals = _ars_test_ints(m)
+        arrays.append(
+            prix.Array.from_shares(
+                vals if comm.get().get_rank() == 0 else np.zeros_like(vals),
+                precision=0,
+            )
+        )
+    comm.get().reset_communication_stats()
+    ys = _trunc_pr_batch(list(zip(arrays, shifts, strict=True)), ring_bits=62)
+    stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+    got = {
+        idx: np.asarray(comm.get().all_reduce(y.share), dtype=np.int64)
+        for idx, y in enumerate(ys)
+    }
+    return got, stats
+
+
+def _party_rho_bundle_record(n_elem):
+    x = prix.array(np.linspace(-4.0, 4.0, n_elem), src=0)
+
+    def step(inp):
+        return (
+            inp < 0,
+            inp.trunc_pr(62, 16),
+            comparisons.ltz_and_abs_lt(inp, 2.0),
+        )
+
+    pre = bundle_replay.record(step, x)
+    rho_nbytes = {}
+    for sig, _, (_, payload) in pre.items:
+        if sig[0] == "generate_step_sum":
+            _, rho_arr, _ = payload
+            mode_arg = dict(sig[2]).get("mode", "cmp")
+            key = tuple(sig[1][1:4]) + (mode_arg,)
+            rho_nbytes[key] = int(np.asarray(rho_arr.share).nbytes)
+    with bundle_replay.replay(pre):
+        ltz, tr, (g_ltz, g_abs) = step(x)
+    return {
+        "rho_nbytes": rho_nbytes,
+        "ltz": np.asarray(ltz.reconstruct()),
+        "tr": np.asarray(tr.reconstruct()),
+        "g_ltz": np.asarray(g_ltz.reconstruct()),
+        "g_abs": np.asarray(g_abs.reconstruct()),
+    }
+
+
 def _party_step_ars_record_replay():
     vals = _ars_test_ints(16)
     x = prix.Array.from_shares(
@@ -562,6 +613,149 @@ class TestStepLayoutAndConfig(unittest.TestCase):
             cfg.check_known_keys({"mpc.cmp_bits": 1})
         with self.assertRaises(ValueError):
             cfg.check_known_keys({"mpc.cmp_chunk_bits": 17})
+
+
+def _party_stage3_all_modes():
+    vals = np.asarray(
+        [-100.5, -4.001, -4.0, -3.999, -0.5, 0.0, 0.5, 3.999, 4.0, 100.5],
+        dtype=np.float64,
+    )
+    x = prix.array(vals, src=0)
+    out = {
+        "ltz64": np.asarray((x < 0).reconstruct()),
+        "eqz48": np.asarray((x == 0).reconstruct()),
+        "relu64": np.asarray(x.relu().reconstruct()),
+        "ars16": np.asarray(x.trunc_pr(62, 16).reconstruct()),
+    }
+    gl, ga = comparisons.ltz_and_abs_lt(x, 4.0, return_neg_part=False)
+    gln, gan, gneg = comparisons.ltz_and_abs_lt(x, 4.0, return_neg_part=True)
+    multi = comparisons.lt_multi(x, [-4.0, -0.25, 0.25, 4.0])
+    out.update(
+        {
+            "g_ltz": np.asarray(gl.reconstruct()),
+            "g_abs": np.asarray(ga.reconstruct()),
+            "gn_ltz": np.asarray(gln.reconstruct()),
+            "gn_abs": np.asarray(gan.reconstruct()),
+            "gn_neg": np.asarray(gneg.reconstruct()),
+            "multi": np.asarray(multi.reconstruct()),
+        }
+    )
+    return out
+
+
+def _trace_stage3_ltz64():
+    x = prix.array(np.zeros(8, dtype=np.float64), src=0)
+    return x < 0
+
+
+def _party_stage3_ltz64_live(kind="online"):
+    import prix.dealer as dealer
+
+    vals = np.asarray(
+        [-100.5, -4.0, -0.5, 0.0, 0.5, 4.0, 100.5, -(2.0**-16)],
+        dtype=np.float64,
+    )
+    x = prix.array(vals, src=0)
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            out = x < 0
+    else:
+        out = x < 0
+    return np.asarray(out.reconstruct())
+
+
+def _party_stage3_ltz64_files(bundle_dir):
+    vals = np.asarray(
+        [-100.5, -4.0, -0.5, 0.0, 0.5, 4.0, 100.5, -(2.0**-16)],
+        dtype=np.float64,
+    )
+    x = prix.array(vals, src=0)
+    r = comm.get().get_rank()
+    pre = bundle_gen.prepare(
+        bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+    )
+    with bundle_replay.replay(pre):
+        out = x < 0
+    return np.asarray(out.reconstruct())
+
+
+def _party_stage4_round1_widths():
+    n = 19
+    # Raw integer shares with non-zero bits in [32, 62) to test full-ring paths.
+    rng = np.random.default_rng(2026)
+    raw_ints = np.asarray(
+        [-100, -17, -4, -3, -1, 0, 1, 3, 4, 17, 100]
+        + list(rng.integers(-100, 101, size=(n - 11,), dtype=np.int64)),
+        dtype=np.int64,
+    )
+    large_ints = raw_ints.copy()
+    large_ints[:6] = np.asarray(
+        [-(1 << 40), -(1 << 33), 0, 1 << 33, 1 << 40, (1 << 42) - 7],
+        dtype=np.int64,
+    )
+    x_small = prix.Array.from_shares(
+        raw_ints if comm.get().get_rank() == 0 else np.zeros(n, dtype=np.int64),
+        precision=0,
+    )
+    x_large = prix.Array.from_shares(
+        large_ints
+        if comm.get().get_rank() == 0
+        else np.zeros(n, dtype=np.int64),
+        precision=16,
+    )
+    results = {}
+    c = comm.get()
+    for nb in (8, 16, 30, 32, 48, 64):
+        c.reset_communication_stats()
+        ltz = prix.step.step_cmp(x_small, "ltz", nbits=nb, sum_mode=True)
+        ltz_bytes = int(c.comm_bytes)
+        c.reset_communication_stats()
+        gl, ga = prix.step.step_ltz_and_abs_lt(
+            x_small, 4.0, return_neg_part=False, nbits=nb, sum_mode=True
+        )
+        gate_bytes = int(c.comm_bytes)
+        results[f"ltz_{nb}"] = (np.asarray(ltz.reveal()), ltz_bytes)
+        results[f"gate_{nb}"] = (
+            np.asarray(gl.reveal()),
+            np.asarray(ga.reveal()),
+            gate_bytes,
+        )
+
+    # Full-ring preservation for relu, ars, and return_neg_part=True with
+    # upper bits above 2^32 set.
+    c.reset_communication_stats()
+    rel = x_large.relu()
+    relu_bytes = int(c.comm_bytes)
+    c.reset_communication_stats()
+    ars = x_large.trunc_pr(62, 16)
+    ars_bytes = int(c.comm_bytes)
+    c.reset_communication_stats()
+    gnl, gna, gnn = prix.step.step_ltz_and_abs_lt(
+        x_large, 4.0, return_neg_part=True, nbits=48, sum_mode=True
+    )
+    gneg_bytes = int(c.comm_bytes)
+    ltz48_large = prix.step.step_cmp(x_large, "ltz", nbits=48, sum_mode=True)
+    # Also exercise Round-1 packing inside lockstep batching.
+    ls_lt = comparisons.lt_multi(x_small, [-8.0, 8.0])
+    results["large"] = {
+        "ltz48": np.asarray(ltz48_large.reveal()),
+        "relu": (np.asarray(rel.reveal()), relu_bytes),
+        "ars": (np.asarray(ars.reveal()), ars_bytes),
+        "gneg": (
+            np.asarray(gnl.reveal()),
+            np.asarray(gna.reveal()),
+            np.asarray(gnn.reveal()),
+            gneg_bytes,
+        ),
+        "ls_lt": np.asarray(ls_lt.reveal()),
+        "raw": raw_ints,
+        "raw_large": large_ints,
+    }
+    return results
 
 
 class TestStepComparison(unittest.TestCase):
@@ -1072,26 +1266,26 @@ class TestStepSum(unittest.TestCase):
         expected = (
             ("ltz", 14, 0, (4, 4, 5), (2, 1), 2, 4, 80.5),
             ("ltz", 16, 0, (5, 5, 5), (2, 1), 2, 4, 96.5),
-            ("ltz", 32, 0, (6, 6, 6, 6, 7), (2, 2, 1), 3, 8, 297.0),
+            ("ltz", 32, 0, (6, 6, 6, 6, 7), (2, 3), 4, 6, 296.75),
             (
                 "ltz",
                 48,
                 0,
-                (6, 6, 7, 7, 7, 7, 7),
-                (2, 2, 1, 1, 1),
-                3,
-                14,
-                553.75,
+                (5, 6, 6, 6, 6, 6, 6, 6),
+                (2, 2, 1, 1, 2),
+                4,
+                15,
+                537.875,
             ),
             (
                 "ltz",
                 64,
                 0,
-                (6,) * 7 + (7,) * 3,
-                (2, 2, 1, 1, 2, 1, 1),
-                4,
-                23,
-                986.875,
+                (7,) * 9,
+                (2, 2, 1, 1, 3),
+                5,
+                16,
+                970.0,
             ),
             ("ars", 1, 0, (1,), (1,), 1, 1, 40.125),
             ("ars", 16, 0, (5, 5, 6), (2, 1), 2, 4, 104.5),
@@ -1150,17 +1344,32 @@ class TestStepSum(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(sub_j), sub_np)
             np.testing.assert_array_equal(np.asarray(add_j), pa)
 
-        lay64 = sum_kernels.resolve_sum_layout(64, 0, kind="ltz")
-        raw_rho = rng.integers(
-            0, 1 << 63, size=(3, lay64.rho_words, 5), dtype=np.int64
-        )
-        slots_np = sum_kernels.unpack_rho_np(raw_rho, lay64)
-        slots_j = sum_kernels.unpack_rho_jax(jnp.asarray(raw_rho), lay64)
-        np.testing.assert_array_equal(np.asarray(slots_j), slots_np)
-        repacked = sum_kernels.pack_rho_jax(slots_j, lay64)
-        np.testing.assert_array_equal(
-            np.asarray(sum_kernels.unpack_rho_jax(repacked, lay64)), slots_np
-        )
+        for kind_r, nb_r, n_elem in (
+            ("ars", 16, 17),  # r2=4 -> 4-bit lanes (16/word)
+            ("ltz", 32, 17),  # r2=8 -> 8-bit lanes (8/word)
+            ("ltz", 48, 17),  # r2=14 -> 16-bit lanes (4/word)
+            ("ltz", 64, 5),  # r2=23 -> 32-bit lanes (2/word)
+            ("ltz", 64, 0),  # empty n=0
+        ):
+            lay_r = sum_kernels.resolve_sum_layout(nb_r, 0, kind=kind_r)
+            pn = sum_kernels.rho_packed_len(lay_r, n_elem)
+            raw_rho = rng.integers(
+                0, 1 << 63, size=(3, lay_r.rho_words, pn), dtype=np.int64
+            )
+            slots_np = sum_kernels.unpack_rho_np(raw_rho, lay_r, n=n_elem)
+            slots_j = sum_kernels.unpack_rho_jax(
+                jnp.asarray(raw_rho), lay_r, n=n_elem
+            )
+            self.assertEqual(slots_np.shape, (3, len(lay_r.l_ks), n_elem))
+            np.testing.assert_array_equal(np.asarray(slots_j), slots_np)
+            repacked = sum_kernels.pack_rho_jax(slots_j, lay_r)
+            self.assertEqual(repacked.shape, (3, lay_r.rho_words, pn))
+            np.testing.assert_array_equal(
+                np.asarray(
+                    sum_kernels.unpack_rho_jax(repacked, lay_r, n=n_elem)
+                ),
+                slots_np,
+            )
 
     def test_step_sum_cmp_ops_2pc_and_3pc(self):
         runs = [
@@ -1176,9 +1385,9 @@ class TestStepSum(unittest.TestCase):
             res = _run_crypten(_party_cmp_and_ops, world_size=ws, overrides=ov)
             TestStepComparison._assert_ops(self, res, expected_rounds=2)
             if "mpc.cmp_chunk_bits" not in extra:
-                # 48-bit Step-sum cuts key size vs step_2r (553.75 vs 840 B).
+                # 48-bit Step-sum cuts key size vs step_2r (537.875 vs 840 B).
                 self.assertAlmostEqual(
-                    res["ltz_stats"][2]["bytes"], n_elem * 553.75
+                    res["ltz_stats"][2]["bytes"], n_elem * 537.875
                 )
                 self.assertAlmostEqual(
                     res["eqz_stats"][2]["bytes"], n_elem * 224.5
@@ -1460,10 +1669,10 @@ class TestStepSum(unittest.TestCase):
             overrides=ov_sum,
         )
         self.assertEqual(rep_ltz.rounds, 2)
-        self.assertAlmostEqual(rep_ltz.online_bytes / 64, 9.75)
-        self.assertAlmostEqual(rep_ltz.preproc_bytes / 64, 553.75)
+        self.assertAlmostEqual(rep_ltz.online_bytes / 64, 7.875)
+        self.assertAlmostEqual(rep_ltz.preproc_bytes / 64, 537.875)
         self.assertEqual(rep_eqz.rounds, 2)
-        self.assertAlmostEqual(rep_eqz.online_bytes / 64, 8.5)
+        self.assertAlmostEqual(rep_eqz.online_bytes / 64, 6.5)
         self.assertAlmostEqual(rep_eqz.preproc_bytes / 64, 224.5)
         self.assertEqual(rep_relu.rounds, 2)
         self.assertAlmostEqual(rep_relu.online_bytes / 64, 9.75)
@@ -1521,10 +1730,10 @@ class TestStepSum(unittest.TestCase):
         def_ars = cost_model.estimate_cost(
             lambda: cost_model.meta_array((64,)).trunc_pr(62, 16), mode="step"
         )
-        self.assertAlmostEqual(def_ltz.preproc_bytes / 64, 553.75)
+        self.assertAlmostEqual(def_ltz.preproc_bytes / 64, 537.875)
         self.assertAlmostEqual(def_eqz.preproc_bytes / 64, 224.5)
         self.assertAlmostEqual(def_relu.preproc_bytes / 64, 809.75)
-        self.assertAlmostEqual(def_gate_narrow.preproc_bytes / 64, 691.0)
+        self.assertAlmostEqual(def_gate_narrow.preproc_bytes / 64, 537.875)
         self.assertAlmostEqual(def_gate_wide.preproc_bytes / 64, 1309.25)
         self.assertAlmostEqual(def_ars.preproc_bytes / 64, 104.5)
 
@@ -1594,7 +1803,7 @@ class TestStepSum(unittest.TestCase):
             overrides={"mpc.cmp": "step_3r"},
         )
         self.assertEqual(rep_sum.rounds, 2)
-        self.assertAlmostEqual(rep_sum.preproc_bytes / 64, 553.75)
+        self.assertAlmostEqual(rep_sum.preproc_bytes / 64, 537.875)
 
         with self.assertRaisesRegex(ValueError, "cannot both be True"):
             cost_model.estimate_cost(
@@ -1648,12 +1857,23 @@ class TestStepSum(unittest.TestCase):
             ((7,), (3, 3, 3, 3, 2), 3),
             ((3, 64), (3, 3, 3, 3, 2), 3),
             ((19,), (1, 17, 63), 3),
-            # Byte-width (b=8) CPU fast path across 1D/2D shapes, tails, ws>8.
+            # Byte-width (b=8) and u16 (b=16) CPU fast paths across shapes/ws.
             ((1,), (2, 3, 3), 2),
             ((7,), (2, 3, 3), 3),
             ((65,), (8,), 10),
             ((2, 13), (2, 3, 3), 10),
             ((3, 64), (2, 3, 3), 2),
+            ((1,), (4, 4, 4, 4), 2),
+            ((5,), (2, 3, 3, 3, 5), 3),
+            ((65,), (16,), 10),
+            ((2, 13), (4, 4, 4, 4), 10),
+            # 64-bit static-period gcd(b, 64) widths (32 < b <= 64).
+            ((13,), (12, 12, 12), 2),
+            ((19,), (20, 20), 3),
+            ((17,), (16, 16, 16), 2),
+            ((15,), (28, 28), 3),
+            ((11,), (30, 30), 2),
+            ((9,), (32, 32), 2),
             # Minimal-period powers of two and general widths.
             ((65,), (2,), 2),
             ((65,), (2, 2), 3),
@@ -1754,7 +1974,7 @@ class TestStepSum(unittest.TestCase):
                 rng.integers(
                     -(1 << 62),
                     1 << 62,
-                    size=(lay.rho_words, n),
+                    size=(lay.rho_words, sum_kernels.rho_packed_len(lay, n)),
                     dtype=np.int64,
                 )
             )
@@ -2003,7 +2223,11 @@ class TestNonFssOptimizations(unittest.TestCase):
                 rng.integers(
                     -(1 << 62),
                     1 << 62,
-                    size=(1, slay.rho_words, n),
+                    size=(
+                        1,
+                        slay.rho_words,
+                        sum_kernels.rho_packed_len(slay, n),
+                    ),
                     dtype=np.int64,
                 )
             )
@@ -2018,7 +2242,7 @@ class TestNonFssOptimizations(unittest.TestCase):
                     rng.integers(
                         -(1 << 62),
                         1 << 62,
-                        size=(slay.n_blocks, slay.l_max, n),
+                        size=(slay.cdf_words, n),
                         dtype=np.int64,
                     )
                 ),
@@ -2026,13 +2250,11 @@ class TestNonFssOptimizations(unittest.TestCase):
             )
             full_cdf = jax.lax.bitcast_convert_type(
                 full[: slay.cdf_words, :], jnp.uint64
-            ).reshape(slay.n_blocks, slay.l_max, n)
-            got_add = sum_kernels.half_add_plane0_mod2l_jax(
-                noise, p0, slay.l_max
             )
-            ref_add = sum_kernels.add_planes_mod2l_jax(
-                noise, full_cdf, slay.l_max
+            got_add = sum_kernels.half_add_plane0_blocks_mod2l_jax(
+                noise, p0, slay
             )
+            ref_add = sum_kernels.add_blocks_mod2l_jax(noise, full_cdf, slay)
             np.testing.assert_array_equal(
                 np.asarray(got_add), np.asarray(ref_add)
             )
@@ -2261,7 +2483,11 @@ class TestNonFssOptimizations(unittest.TestCase):
                 rng.integers(
                     -(1 << 62),
                     1 << 62,
-                    size=(1, slay.rho_words, n),
+                    size=(
+                        1,
+                        slay.rho_words,
+                        sum_kernels.rho_packed_len(slay, n),
+                    ),
                     dtype=np.int64,
                 )
             )
@@ -2311,54 +2537,63 @@ class TestNonFssOptimizations(unittest.TestCase):
             rec[n_xor:] = np.asarray(b0)[n_xor:] + np.asarray(b1)[n_xor:]
             np.testing.assert_array_equal(rec, exp)
 
-        slay = sum_kernels.resolve_sum_layout(48, 0, kind="ltz")
-        slot_masks = np.asarray(
-            [(1 << lk) - 1 for lk in slay.l_ks], dtype=np.uint64
-        )[None, :, None]
-        for mode in ("cmp", "ltz_abs_lt"):
-            with (
-                mock.patch("jax.default_backend", return_value="tpu"),
-                mock.patch.object(dk, "_PRZS_CHUNK_U64_TPU", 512),
-            ):
-                r0, rho0, b0 = dk._sim_step_sum_jit.__wrapped__(
-                    0, 0, 0, sloc, s0, s1, n, slay, mode, True
-                )
-            with mock.patch("jax.default_backend", return_value="cpu"):
-                r1, rho1, b1 = dk._sim_step_sum_jit.__wrapped__(
-                    0, 0, 0, sloc, s1, s0, n, slay, mode, False
-                )
-            r_rec = np.asarray(r0) + np.asarray(r1)
-            rho_rec = sum_kernels.pack_rho_jax(
-                jnp.asarray(
-                    (
-                        sum_kernels.unpack_rho_np(np.asarray(rho0), slay)
-                        + sum_kernels.unpack_rho_np(np.asarray(rho1), slay)
+        for kind_s, nb_s in (
+            ("ltz", 32),
+            ("ltz", 48),
+            ("ltz", 64),
+            ("ars", 16),
+        ):
+            slay = sum_kernels.resolve_sum_layout(nb_s, 0, kind=kind_s)
+            slot_masks = np.asarray(
+                [(1 << lk) - 1 for lk in slay.l_ks], dtype=np.uint64
+            )[None, :, None]
+            modes_s = ("ars",) if kind_s == "ars" else ("cmp", "ltz_abs_lt")
+            for mode in modes_s:
+                with (
+                    mock.patch("jax.default_backend", return_value="tpu"),
+                    mock.patch.object(dk, "_PRZS_CHUNK_U64_TPU", 512),
+                ):
+                    r0, rho0, b0 = dk._sim_step_sum_jit.__wrapped__(
+                        0, 0, 0, sloc, s0, s1, n, slay, mode, True
                     )
-                    & slot_masks
-                ),
-                slay,
-            )
-            exp = np.asarray(
-                sum_kernels.dealer_material(
-                    jnp.asarray(r_rec), rho_rec, slay, mode
+                with mock.patch("jax.default_backend", return_value="cpu"):
+                    r1, rho1, b1 = dk._sim_step_sum_jit.__wrapped__(
+                        0, 0, 0, sloc, s1, s0, n, slay, mode, False
+                    )
+                self.assertEqual(
+                    rho0.shape[-1], sum_kernels.rho_packed_len(slay, n)
                 )
-            )
-            cdf_w = slay.cdf_words
-            b0_np, b1_np = np.asarray(b0), np.asarray(b1)
-            np.testing.assert_array_equal(
-                b0_np[cdf_w:] + b1_np[cdf_w:], exp[cdf_w:]
-            )
-            p_shape = (slay.n_blocks, slay.l_max, n)
-            cdf_rec = (
-                sum_kernels.add_planes_mod2l_np(
-                    b0_np[:cdf_w].view(np.uint64).reshape(p_shape),
-                    b1_np[:cdf_w].view(np.uint64).reshape(p_shape),
-                    slay.l_max,
+                r_rec = np.asarray(r0) + np.asarray(r1)
+                rho_rec = sum_kernels.pack_rho_jax(
+                    jnp.asarray(
+                        (
+                            sum_kernels.unpack_rho_np(
+                                np.asarray(rho0), slay, n=n
+                            )
+                            + sum_kernels.unpack_rho_np(
+                                np.asarray(rho1), slay, n=n
+                            )
+                        )
+                        & slot_masks
+                    ),
+                    slay,
                 )
-                .reshape(cdf_w, n)
-                .view(np.int64)
-            )
-            np.testing.assert_array_equal(cdf_rec, exp[:cdf_w])
+                exp = np.asarray(
+                    sum_kernels.dealer_material(
+                        jnp.asarray(r_rec), rho_rec, slay, mode
+                    )
+                )
+                cdf_w = slay.cdf_words
+                b0_np, b1_np = np.asarray(b0), np.asarray(b1)
+                np.testing.assert_array_equal(
+                    b0_np[cdf_w:] + b1_np[cdf_w:], exp[cdf_w:]
+                )
+                cdf_rec = sum_kernels.add_blocks_mod2l_np(
+                    b0_np[:cdf_w].view(np.uint64),
+                    b1_np[:cdf_w].view(np.uint64),
+                    slay,
+                ).view(np.int64)
+                np.testing.assert_array_equal(cdf_rec, exp[:cdf_w])
 
     def test_sum_r1_u64_matches_u32(self):
         from prix.step import sum_kernels
@@ -2377,29 +2612,31 @@ class TestNonFssOptimizations(unittest.TestCase):
                     if cb > (nb - 1 if kind == "ltz" else nb):
                         continue
                     lay = sum_kernels.resolve_sum_layout(nb, cb, kind=kind)
-                    planes_u64 = jnp.asarray(
+                    cdf_share = jnp.asarray(
                         rng.integers(
-                            0,
-                            1 << 63,
-                            size=(lay.n_blocks, lay.l_max, n),
-                            dtype=np.uint64,
+                            -(1 << 62),
+                            1 << 62,
+                            size=(lay.cdf_words, n),
+                            dtype=np.int64,
                         )
                     )
-                    planes_u32 = sum_kernels._cdf_planes_to_u32(planes_u64, lay)
                     rho_2d = jnp.asarray(
                         rng.integers(
                             -(1 << 62),
                             1 << 62,
-                            size=(lay.rho_words, n),
+                            size=(
+                                lay.rho_words,
+                                sum_kernels.rho_packed_len(lay, n),
+                            ),
                             dtype=np.int64,
                         )
                     )
                     for is_r0 in (True, False):
                         got_u64 = sum_kernels._sum_masked_sums_from_planes_u64(
-                            c, planes_u64, rho_2d, lay, is_r0
+                            c, cdf_share, rho_2d, lay, is_r0
                         )
                         ref_u32 = sum_kernels._sum_masked_sums_from_planes_u32(
-                            c, planes_u32, rho_2d, lay, is_r0
+                            c, cdf_share, rho_2d, lay, is_r0
                         )
                         np.testing.assert_array_equal(
                             np.asarray(got_u64),
@@ -2411,7 +2648,7 @@ class TestNonFssOptimizations(unittest.TestCase):
         from prix.step import sum_kernels
 
         rng = np.random.default_rng(88)
-        for lk in (1, 2, 3, 4):
+        for lk in (1, 2, 3, 4, 5):
             mk = 1 << lk
             width_k = mk - 1
             n = 32
@@ -2482,7 +2719,10 @@ class TestNonFssOptimizations(unittest.TestCase):
         )
         rhos = jnp.asarray(
             rng.integers(
-                -(1 << 60), 1 << 60, size=(1, ls.rho_words, n), dtype=np.int64
+                -(1 << 60),
+                1 << 60,
+                size=(1, ls.rho_words, sum_kernels.rho_packed_len(ls, n)),
+                dtype=np.int64,
             )
         )
         ws_u = sum_kernels.sum_masked_sums_wire(c, blks, rhos, ls, True)
@@ -2529,7 +2769,11 @@ class TestNonFssOptimizations(unittest.TestCase):
                 rng.integers(
                     -(1 << 60),
                     1 << 60,
-                    size=(len(offs_m), lm.rho_words, n),
+                    size=(
+                        len(offs_m),
+                        lm.rho_words,
+                        sum_kernels.rho_packed_len(lm, n),
+                    ),
                     dtype=np.int64,
                 )
             )
@@ -2565,7 +2809,7 @@ class TestNonFssOptimizations(unittest.TestCase):
                 rng.integers(
                     -(1 << 60),
                     1 << 60,
-                    size=(1, lsp.rho_words, n),
+                    size=(1, lsp.rho_words, sum_kernels.rho_packed_len(lsp, n)),
                     dtype=np.int64,
                 )
             )
@@ -2577,6 +2821,408 @@ class TestNonFssOptimizations(unittest.TestCase):
                 lsp.l_ks,
             )
             np.testing.assert_array_equal(np.asarray(w_got), np.asarray(w_ref))
+
+    def test_rho_lane_packing_lengths_and_bundle_size(self):
+        rng = np.random.default_rng(31415)
+        cases = (
+            ("ars", 16, 0, 8),  # r2=4 -> 8-bit lanes
+            ("ltz", 32, 0, 8),  # r2=6 -> 8-bit lanes
+            ("ltz", 48, 0, 4),  # r2=15 -> 16-bit lanes
+            ("ltz", 64, 0, 4),  # r2=16 -> 16-bit lanes
+            ("ltz", 64, 5, 1),  # r2=35, rho_words=1 -> 64-bit lanes
+            ("ltz", 64, 3, 1),  # r2=69, rho_words=2 -> 64-bit lanes
+        )
+        for kind, nbits, cb, exp_lanes in cases:
+            lay = sum_kernels.resolve_sum_layout(nbits, cb, kind=kind)
+            self.assertEqual(lay.rho_lanes, exp_lanes)
+            for n in (0, 1, 3, 4, 5, 15, 16, 17, 65):
+                pn = sum_kernels.rho_packed_len(lay, n)
+                exp_pn = (
+                    (n + lay.rho_lanes - 1) // lay.rho_lanes if n > 0 else 0
+                )
+                self.assertEqual(pn, exp_pn)
+                raw = rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(2, lay.rho_words, pn),
+                    dtype=np.int64,
+                )
+                unp_np = sum_kernels.unpack_rho_np(raw, lay, n=n)
+                unp_jx = sum_kernels.unpack_rho_jax(jnp.asarray(raw), lay, n=n)
+                self.assertEqual(unp_np.shape, (2, len(lay.l_ks), n))
+                np.testing.assert_array_equal(np.asarray(unp_jx), unp_np)
+                repacked = sum_kernels.pack_rho_jax(unp_jx, lay)
+                self.assertEqual(repacked.shape, (2, lay.rho_words, pn))
+                np.testing.assert_array_equal(
+                    np.asarray(sum_kernels.unpack_rho_jax(repacked, lay, n=n)),
+                    unp_np,
+                )
+                with mock.patch("jax.default_backend", return_value="tpu"):
+                    unp_tpu = sum_kernels.unpack_rho_jax(
+                        jnp.asarray(raw), lay, n=n
+                    )
+                    repacked_tpu = sum_kernels.pack_rho_jax(unp_tpu, lay)
+                np.testing.assert_array_equal(np.asarray(unp_tpu), unp_np)
+                np.testing.assert_array_equal(
+                    np.asarray(repacked_tpu), np.asarray(repacked)
+                )
+
+        # Verify dealer_material_parts_from_slots matches dealer_material_parts.
+        lay48 = sum_kernels.resolve_sum_layout(48, 0, kind="ltz")
+        r_d = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(19,), dtype=np.int64)
+        )
+        pn19 = sum_kernels.rho_packed_len(lay48, 19)
+        rho_d = jnp.asarray(
+            rng.integers(
+                -(1 << 62),
+                1 << 62,
+                size=(1, lay48.rho_words, pn19),
+                dtype=np.int64,
+            )
+        )
+        p0_ref, ar_ref = sum_kernels.dealer_material_parts(
+            r_d, rho_d, lay48, "cmp"
+        )
+        p0_sl, ar_sl = sum_kernels.dealer_material_parts_from_slots(
+            r_d, sum_kernels.unpack_rho_jax(rho_d, lay48, n=19), lay48, "cmp"
+        )
+        np.testing.assert_array_equal(np.asarray(p0_sl), np.asarray(p0_ref))
+        np.testing.assert_array_equal(np.asarray(ar_sl), np.asarray(ar_ref))
+
+        # Verify bundle rho payload shrinks by 4x-16x and replays cleanly.
+        for n_elem in (17, 64):
+            res = _run_step(_party_rho_bundle_record, n_elem)
+            lay_ltz = sum_kernels.resolve_sum_layout(48, 0, kind="ltz")
+            lay_gate = sum_kernels.resolve_sum_layout(
+                30, 0, kind="ltz", mode="ltz_abs_lt"
+            )
+            lay_ars = sum_kernels.resolve_sum_layout(16, 0, kind="ars")
+            self.assertEqual(
+                res["rho_nbytes"][("ltz", 48, 0, "cmp")],
+                sum_kernels.rho_packed_len(lay_ltz, n_elem) * 8,
+            )
+            self.assertEqual(
+                res["rho_nbytes"][("ars", 16, 0, "ars")],
+                sum_kernels.rho_packed_len(lay_ars, n_elem) * 8,
+            )
+            self.assertEqual(
+                res["rho_nbytes"][("ltz", 30, 0, "ltz_abs_lt")],
+                3 * sum_kernels.rho_packed_len(lay_gate, n_elem) * 8,
+            )
+            x_ref = np.linspace(-4.0, 4.0, n_elem)
+            np.testing.assert_array_equal(res["ltz"], (x_ref < 0).astype(float))
+            np.testing.assert_array_equal(
+                res["g_ltz"], (x_ref < 0).astype(float)
+            )
+            np.testing.assert_array_equal(
+                res["g_abs"], (np.abs(x_ref) < 2.0).astype(float)
+            )
+
+    def test_step_ars_sum_batch_same_and_mixed_cost_parity(self):
+        from prix.protocols import _trunc_pr_batch
+
+        for shifts in ((16, 16), (12, 16, 20)):
+            on_got, on_stats = _run_crypten(
+                _party_step_ars_batch_cost,
+                shifts,
+                world_size=2,
+                overrides={"encoder.truncation": "step_ars_sum"},
+            )
+            sim_got, sim_stats = _run_crypten(
+                _party_step_ars_batch_cost,
+                shifts,
+                world_size=2,
+                overrides={
+                    "encoder.truncation": "step_ars_sum",
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            )
+            self.assertEqual(on_stats, sim_stats)
+            self.assertEqual(on_stats[0], 2)
+            for idx, m in enumerate(shifts):
+                vals = _ars_test_ints(m)
+                off = 1 << (m - 1)
+                np.testing.assert_array_equal(on_got[idx], (vals + off) >> m)
+                np.testing.assert_array_equal(sim_got[idx], (vals + off) >> m)
+
+            est = cost_model.estimate_cost(
+                lambda sh=shifts: _trunc_pr_batch(
+                    [
+                        (
+                            cost_model.meta_array(
+                                _ars_test_ints(m).shape, precision=0
+                            ),
+                            m,
+                        )
+                        for m in sh
+                    ],
+                    ring_bits=62,
+                ),
+                mode="crypten",
+                overrides={"encoder.truncation": "step_ars_sum"},
+            )
+            self.assertEqual(est.rounds, 2)
+            self.assertEqual(est.online_bytes, on_stats[1])
+
+    def test_stage3_mode_aware_block_bitwidths_and_parity(self):
+        rng = np.random.default_rng(3030)
+        kind_modes = (
+            ("ltz", "cmp"),
+            ("ltz", "relu"),
+            ("ltz", "ltz_abs_lt"),
+            ("ltz", "ltz_abs_lt_neg"),
+            ("ltz", "multi_4"),
+            ("ars", "ars"),
+            ("eqz", "cmp"),
+        )
+        for nb in (14, 16, 30, 32, 48, 64):
+            for kind, mode in kind_modes:
+                lay = sum_kernels.resolve_sum_layout(
+                    nb, 0, kind=kind, mode=mode
+                )
+                self.assertEqual(len(lay.chunk_ls), len(lay.chunks))
+                self.assertEqual(len(lay.block_ls), lay.n_blocks)
+                self.assertEqual(len(lay.block_plane_offsets), lay.n_blocks)
+                self.assertEqual(lay.cdf_words, sum(lay.block_ls))
+                self.assertEqual(
+                    sum(bc for _, _, bc, _ in lay.width_groups),
+                    lay.n_blocks,
+                )
+                n_pts = 17
+                a_np = np.zeros((lay.cdf_words, n_pts), dtype=np.uint64)
+                b_np = np.zeros((lay.cdf_words, n_pts), dtype=np.uint64)
+                for lb, p0 in zip(
+                    lay.block_ls, lay.block_plane_offsets, strict=True
+                ):
+                    a_np[p0 : p0 + lb] = rng.integers(
+                        0, 1 << 63, size=(lb, n_pts), dtype=np.uint64
+                    )
+                    b_np[p0 : p0 + lb] = rng.integers(
+                        0, 1 << 63, size=(lb, n_pts), dtype=np.uint64
+                    )
+                sub_np = sum_kernels.sub_blocks_mod2l_np(a_np, b_np, lay)
+                add_np = sum_kernels.add_blocks_mod2l_np(sub_np, b_np, lay)
+                np.testing.assert_array_equal(add_np, a_np)
+                sub_jx = sum_kernels.sub_blocks_mod2l_jax(
+                    jnp.asarray(a_np), jnp.asarray(b_np), lay
+                )
+                add_jx = sum_kernels.add_blocks_mod2l_jax(
+                    sub_jx, jnp.asarray(b_np), lay
+                )
+                np.testing.assert_array_equal(np.asarray(sub_jx), sub_np)
+                np.testing.assert_array_equal(np.asarray(add_jx), a_np)
+
+        # Explicitly verify ltz 64 cmp uses the lk=5 mux tree and passes 2PC/3PC
+        # online + simulated, plus offline and file replay.
+        lay64 = sum_kernels.resolve_sum_layout(64, 0, kind="ltz", mode="cmp")
+        self.assertEqual(lay64.l_max, 5)
+        self.assertIn(5, lay64.l_ks)
+
+        ov64 = {
+            "mpc.cmp": "step_sum",
+            "mpc.cmp_bits": 64,
+            "encoder.truncation": "step_ars_sum",
+        }
+        vals = np.asarray(
+            [
+                -100.5,
+                -4.001,
+                -4.0,
+                -3.999,
+                -0.5,
+                0.0,
+                0.5,
+                3.999,
+                4.0,
+                100.5,
+            ],
+            dtype=np.float64,
+        )
+        for ws in (2, 3):
+            for extra in (
+                {},
+                {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+            ):
+                res = _run_step(
+                    _party_stage3_all_modes,
+                    world_size=ws,
+                    overrides={**ov64, **extra},
+                )
+                np.testing.assert_allclose(
+                    res["ltz64"], (vals < 0).astype(float), atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    res["eqz48"], (vals == 0).astype(float), atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    res["relu64"], np.maximum(vals, 0.0), atol=1e-3
+                )
+                ars_exp = (
+                    (np.round(vals * 65536).astype(np.int64) + (1 << 15)) >> 16
+                ) / 65536.0
+                np.testing.assert_allclose(res["ars16"], ars_exp, atol=1e-7)
+                np.testing.assert_allclose(
+                    res["g_ltz"], (vals < 0).astype(float), atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    res["g_abs"], (np.abs(vals) < 4.0).astype(float), atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    res["gn_ltz"], res["g_ltz"], atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    res["gn_abs"], res["g_abs"], atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    res["gn_neg"], np.minimum(vals, 0.0), atol=1e-3
+                )
+                thrs = np.asarray([-4.0, -0.25, 0.25, 4.0], dtype=np.float64)
+                exp_multi = np.stack(
+                    [(vals < t).astype(float) for t in thrs], axis=0
+                )
+                np.testing.assert_allclose(res["multi"], exp_multi, atol=1e-4)
+
+        on64 = _run_step(_party_stage3_ltz64_live, world_size=2, overrides=ov64)
+        with tempfile.TemporaryDirectory() as tmp:
+            import prix.dealer as dealer
+
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger")
+            try:
+                cfg.set_mode("step")
+                with cfg.temp_override(ov64):
+                    tr = dealer.trace(_trace_stage3_ltz64, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override({**ov64, "mpc.dealer": "offline"}):
+                    off64 = prix.run(
+                        _party_stage3_ltz64_live,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+
+            cfg.set_mode("step")
+            with cfg.temp_override(ov64):
+                tr_f = bundle_gen.trace(_trace_stage3_ltz64, world_size=2)
+                setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+                bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+            files64 = _run_step(
+                _party_stage3_ltz64_files,
+                tmp,
+                overrides={**ov64, "mpc.dealer": "files"},
+            )
+        np.testing.assert_array_equal(off64, on64)
+        np.testing.assert_array_equal(files64, on64)
+
+    def test_stage4_round1_packed_c_parity_and_comm_bytes(self):
+        runs = [
+            (2, {"mpc.cmp": "step_sum"}, "shm"),
+            (2, {"mpc.cmp": "step_sum"}, "tcp"),
+            (3, {"mpc.cmp": "step_sum"}, None),
+        ]
+        for ws, ov, transport in runs:
+            cfg.set_mode("step")
+            eff = {"communicator.verbose": True, **ov}
+            with cfg.temp_override(eff):
+                res = prix.run(
+                    _party_stage4_round1_widths,
+                    world_size=ws,
+                    transport=transport,
+                )
+            raw = res["large"]["raw"]
+            raw_large = res["large"]["raw_large"]
+            n = len(raw)
+            for nb in (8, 16, 30, 32, 48, 64):
+                ltz_got, ltz_bytes = res[f"ltz_{nb}"]
+                gl_got, ga_got, gate_bytes = res[f"gate_{nb}"]
+                np.testing.assert_array_equal(
+                    ltz_got, (raw < 0).astype(np.int64)
+                )
+                np.testing.assert_array_equal(
+                    gl_got, (raw < 0).astype(np.int64)
+                )
+                np.testing.assert_array_equal(
+                    ga_got, (np.abs(raw) < 4).astype(np.int64)
+                )
+                if ws == 2:
+                    est_ltz = cost_model.estimate_cost(
+                        lambda nb=nb, n=n: prix.step.step_cmp(
+                            cost_model.meta_array((n,), precision=0),
+                            "ltz",
+                            nbits=nb,
+                            sum_mode=True,
+                        ),
+                        mode="step",
+                        overrides=ov,
+                    )
+                    self.assertEqual(ltz_bytes, est_ltz.online_bytes)
+                    est_gate = cost_model.estimate_cost(
+                        lambda nb=nb, n=n: prix.step.step_ltz_and_abs_lt(
+                            cost_model.meta_array((n,), precision=0),
+                            4.0,
+                            return_neg_part=False,
+                            nbits=nb,
+                            sum_mode=True,
+                        ),
+                        mode="step",
+                        overrides=ov,
+                    )
+                    self.assertEqual(gate_bytes, est_gate.online_bytes)
+
+            rel_got, rel_bytes = res["large"]["relu"]
+            np.testing.assert_array_equal(
+                res["large"]["ltz48"], (raw_large < 0).astype(np.int64)
+            )
+            ars_got, ars_bytes = res["large"]["ars"]
+            gnl, gna, gnn, gneg_bytes = res["large"]["gneg"]
+            np.testing.assert_array_equal(rel_got, np.maximum(raw_large, 0))
+            np.testing.assert_array_equal(
+                ars_got, (raw_large + (1 << 15)) >> 16
+            )
+            np.testing.assert_array_equal(gnl, (raw_large < 0).astype(np.int64))
+            np.testing.assert_array_equal(
+                gna, (np.abs(raw_large) < (4 << 16)).astype(np.int64)
+            )
+            np.testing.assert_array_equal(gnn, np.minimum(raw_large, 0))
+            np.testing.assert_array_equal(
+                res["large"]["ls_lt"],
+                np.stack(
+                    [(raw < -8).astype(np.int64), (raw < 8).astype(np.int64)],
+                    axis=0,
+                ),
+            )
+            if ws == 2:
+                est_rel = cost_model.estimate_cost(
+                    lambda n=n: cost_model.meta_array(
+                        (n,), precision=16
+                    ).relu(),
+                    mode="step",
+                    overrides=ov,
+                )
+                est_ars = cost_model.estimate_cost(
+                    lambda n=n: cost_model.meta_array(
+                        (n,), precision=16
+                    ).trunc_pr(62, 16),
+                    mode="step",
+                    overrides=ov,
+                )
+                est_gneg = cost_model.estimate_cost(
+                    lambda n=n: prix.step.step_ltz_and_abs_lt(
+                        cost_model.meta_array((n,), precision=16),
+                        4.0,
+                        return_neg_part=True,
+                        nbits=48,
+                        sum_mode=True,
+                    ),
+                    mode="step",
+                    overrides=ov,
+                )
+                self.assertEqual(rel_bytes, est_rel.online_bytes)
+                self.assertEqual(ars_bytes, est_ars.online_bytes)
+                self.assertEqual(gneg_bytes, est_gneg.online_bytes)
 
 
 if __name__ == "__main__":

@@ -141,6 +141,13 @@ def _pack_row_words_u32_block(row_words_u32, bits_per_row: int):
             u8 = jnp.pad(u8, (0, 8 - rem))
         return jax.lax.bitcast_convert_type(u8.reshape(-1, 8), DATATYPE)
 
+    if b == 16 and jax.default_backend() == "cpu" and sys.byteorder == "little":
+        u16 = (row_words_u32 & jnp.uint32(0xFFFF)).astype(jnp.uint16)
+        rem = m % 4
+        if rem:
+            u16 = jnp.pad(u16, (0, 4 - rem))
+        return jax.lax.bitcast_convert_type(u16.reshape(-1, 4), DATATYPE)
+
     mask = jnp.uint32((1 << b) - 1) if b < 32 else jnp.uint32(0xFFFFFFFF)
     masked = row_words_u32 & mask
     if b == 32:
@@ -194,23 +201,26 @@ def _pack_row_words_u64_block(row_words_u64, bits_per_row: int):
     b = int(bits_per_row)
     if b <= 32:
         return _pack_row_words_u32_block(row_words_u64.astype(jnp.uint32), b)
+    if b == 64:
+        return jax.lax.bitcast_convert_type(row_words_u64, DATATYPE)
 
     m = row_words_u64.shape[0]
     n_out = (m * b + 63) // 64
-    mask = (
-        jnp.uint64((1 << b) - 1) if b < 64 else jnp.uint64(0xFFFFFFFFFFFFFFFF)
-    )
+    mask = jnp.uint64((1 << b) - 1)
     masked = row_words_u64 & mask
-    rem = m % 64
+    g = math.gcd(b, 64)
+    period = 64 // g
+    wpp = b // g
+    rem = m % period
     if rem:
-        masked = jnp.pad(masked, (0, 64 - rem))
-    rows_t = masked.reshape(-1, 64).T
+        masked = jnp.pad(masked, (0, period - rem))
+    rows_t = masked.reshape(-1, period).T
     out_words = []
-    for w in range(b):
+    for w in range(wpp):
         bit_lo = 64 * w
         bit_hi = bit_lo + 64
         r_start = bit_lo // b
-        r_end = min(63, (bit_hi - 1) // b)
+        r_end = min(period - 1, (bit_hi - 1) // b)
         acc = None
         for r in range(r_start, r_end + 1):
             delta = r * b - bit_lo
@@ -293,24 +303,27 @@ def _unpack_row_words_u64_static_block(
 ):
     """Gather-free static-period unpack into `(n_rows,)` uint64 (`b <= 64`)."""
     b = int(bits_per_row)
-    mask = (
-        jnp.uint64((1 << b) - 1) if b < 64 else jnp.uint64(0xFFFFFFFFFFFFFFFF)
-    )
-    n_groups = (n_rows + 63) // 64
-    need_u64 = n_groups * b
+    if b == 64:
+        if words_u64.shape[0] < n_rows:
+            words_u64 = jnp.pad(words_u64, (0, n_rows - words_u64.shape[0]))
+        return words_u64[:n_rows]
+    mask = jnp.uint64((1 << b) - 1)
+    g = math.gcd(b, 64)
+    period = 64 // g
+    wpp = b // g
+    n_groups = (n_rows + period - 1) // period
+    need_u64 = n_groups * wpp
     if words_u64.shape[0] < need_u64:
         words_u64 = jnp.pad(words_u64, (0, need_u64 - words_u64.shape[0]))
-    w = words_u64[:need_u64].reshape(n_groups, b).T
+    w = words_u64[:need_u64].reshape(n_groups, wpp).T
     cols = []
-    for r in range(64):
+    for r in range(period):
         bit_lo = r * b
         wi = bit_lo // 64
         bo = bit_lo % 64
         lo = (w[wi] >> jnp.uint64(bo)) if bo else w[wi]
         if bo + b > 64:
             val = (lo | (w[wi + 1] << jnp.uint64(64 - bo))) & mask
-        elif b == 64:
-            val = lo
         else:
             val = lo & mask
         cols.append(val)
@@ -777,6 +790,46 @@ def _unpack_summed_mod_b8_cpu(
     return jnp.stack(cols, axis=stack_axis)
 
 
+def _unpack_summed_mod_b16_cpu(
+    stacked_packed, prefix_t: tuple[int, ...], l_ks: tuple[int, ...]
+):
+    """CPU uint16 unpack & mod-sum when `sum(l_ks) == 16` and `off == 0`."""
+    ws = int(stacked_packed.shape[0])
+    m = int(np.prod(prefix_t)) if prefix_t else 1
+    u16_ws = jax.lax.bitcast_convert_type(stacked_packed, jnp.uint16).reshape(
+        ws, -1
+    )[:, :m]
+    if prefix_t:
+        u16_ws = u16_ws.reshape((ws,) + prefix_t)
+    else:
+        u16_ws = u16_ws.reshape((ws,))
+    cols = []
+    slot_off = 0
+    for lk in l_ks:
+        mask16 = jnp.uint16((1 << lk) - 1) if lk < 16 else jnp.uint16(0xFFFF)
+        if ws <= 8:
+            acc = (u16_ws[0] >> jnp.uint16(slot_off)) if slot_off else u16_ws[0]
+            for p in range(1, ws):
+                term = (
+                    (u16_ws[p] >> jnp.uint16(slot_off))
+                    if slot_off
+                    else u16_ws[p]
+                )
+                acc = acc + term
+            cols.append((acc & mask16).astype(jnp.uint32))
+        else:
+            vals = (
+                (u16_ws >> jnp.uint16(slot_off)) if slot_off else u16_ws
+            ) & mask16
+            cols.append(
+                jnp.sum(vals, axis=0, dtype=jnp.uint32)
+                & jnp.uint32((1 << lk) - 1)
+            )
+        slot_off += lk
+    stack_axis = -2 if prefix_t else 0
+    return jnp.stack(cols, axis=stack_axis)
+
+
 @functools.partial(
     jax.jit, static_argnames=("prefix_t", "l_ks", "chunk_rows", "zero_offset")
 )
@@ -802,11 +855,13 @@ def _unpack_summed_mod_jit(
     )
     if (
         zero_offset
-        and total_bits == 8
+        and total_bits in (8, 16)
         and jax.default_backend() == "cpu"
         and sys.byteorder == "little"
     ):
-        return _unpack_summed_mod_b8_cpu(stacked_packed, prefix_t, l_ks)
+        if total_bits == 8:
+            return _unpack_summed_mod_b8_cpu(stacked_packed, prefix_t, l_ks)
+        return _unpack_summed_mod_b16_cpu(stacked_packed, prefix_t, l_ks)
 
     m = int(np.prod(prefix_t)) if prefix_t else 1
     if zero_offset and total_bits <= 64:

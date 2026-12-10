@@ -415,17 +415,18 @@ class SimulatedDealer(Dealer):
             device = self.device
         n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
         lay = sum_kernels.resolve_sum_layout(
-            int(nbits), int(chunk_bits), kind=kind
+            int(nbits), int(chunk_bits), kind=kind, mode=str(mode)
         )
         k_masks, _ = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
         bits = sum_kernels.preproc_bits(lay, n, mode)
         is_rank0 = self.rank == 0
         _acct_preproc(bits)
-        n_rho = k_masks * lay.rho_words
-        tot = n * (1 + n_rho + width)
+        packed_n = sum_kernels.rho_packed_len(lay, n)
+        n_rho = k_masks * lay.rho_words * packed_n
+        tot = n + n_rho + n * width
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
-            tot, n * (1 + n_rho) if is_rank0 else 0
+            tot, (n + n_rho) if is_rank0 else 0
         )
         shares = _sim_step_sum_jit(
             c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0

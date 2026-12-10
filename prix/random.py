@@ -50,6 +50,7 @@ from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
 from prix.runtime.csrc_loader import _require_aes
 from prix.runtime.csrc_loader import aes_available
+from prix.runtime.csrc_loader import ensure_aes_ctr_ffi
 from prix.runtime.metal_loader import _require_metal
 from prix.runtime.metal_loader import check_metal_rc
 from prix.runtime.metal_loader import metal_active
@@ -369,6 +370,27 @@ def aes128_ctr_np(seed, offset_u64, shape):
     return out.reshape(shape)
 
 
+def aes128_ctr_soa_np(seed, base_offset_u64, n_rows, row0, width, rows):
+    """Strided SoA AES-128-CTR stream `(width, rows)` at `base + w*n + row0`."""
+    w = int(width)
+    r = int(rows)
+    out = np.empty((w, r), dtype=np.uint64)
+    if w > 0 and r > 0:
+        lib = _require_aes()
+        k0, k1 = _key_ints(seed)
+        lib.prix_aes128_ctr_soa_u64(
+            ctypes.c_uint64(k0),
+            ctypes.c_uint64(k1),
+            ctypes.c_uint64(int(base_offset_u64) & _M64),
+            ctypes.c_uint64(int(n_rows) & _M64),
+            ctypes.c_uint64(int(row0) & _M64),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.c_size_t(w),
+            ctypes.c_size_t(r),
+        )
+    return out
+
+
 def _sip_rounds(v0, v1, v2, v3, n_rounds, u):
     s13, s51, s32 = u(13), u(51), u(32)
     s16, s48, s21, s43 = u(16), u(48), u(21), u(43)
@@ -619,11 +641,20 @@ def _chacha12_raw(seed, offset_u64, shape):
 
 
 def _aes128_ctr_raw(seed, offset_u64, shape):
-    """Device AES-128-CTR via `jax.pure_callback` (matches host streams)."""
+    """Device AES-128-CTR stream (zero-copy XLA FFI when available)."""
     n = _numel(shape)
+    if n == 0:
+        return jnp.zeros(shape, dtype=DATATYPE)
     k0, k1 = _key_jax(seed)
     key = jnp.stack([k0, k1])
     off = _offset_jax(offset_u64)
+    if _host_aes_preferred() and ensure_aes_ctr_ffi():
+        out = jax.ffi.ffi_call(
+            "prix_aes128_ctr_u64",
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            vmap_method="sequential",
+        )(key, off)
+        return out.reshape(shape)
 
     def _cb(k, o):
         return aes128_ctr_np(
@@ -638,6 +669,26 @@ def _aes128_ctr_raw(seed, offset_u64, shape):
         vmap_method="sequential",
     )
     return jax.lax.bitcast_convert_type(out.reshape(shape), DATATYPE)
+
+
+def _aes128_ctr_soa_raw(
+    seed, base_offset_u64, n_rows: int, row0, width: int, rows: int
+):
+    """Strided SoA AES-128-CTR stream `(width, rows)` via zero-copy XLA FFI."""
+    w = int(width)
+    r = int(rows)
+    if w == 0 or r == 0:
+        return jnp.zeros((w, r), dtype=DATATYPE)
+    k0, k1 = _key_jax(seed)
+    key = jnp.stack([k0, k1])
+    base = _offset_jax(base_offset_u64)
+    r0 = _offset_jax(row0)
+    nr = jnp.uint64(n_rows)
+    return jax.ffi.ffi_call(
+        "prix_aes128_ctr_soa_u64",
+        jax.ShapeDtypeStruct((w, r), DATATYPE),
+        vmap_method="sequential",
+    )(key, base, r0, nr)
 
 
 _STREAM_JAX = {

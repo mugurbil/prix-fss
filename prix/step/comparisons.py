@@ -7,10 +7,15 @@
 
 """Online orchestration for 3-round, 2-round, and weighted-sum Step ops."""
 
+import functools
+
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
+from prix.communicator.bits import _mod_chunk_rows
+from prix.communicator.bits import _pack_row_words_u64_block
 from prix.communicator.bits import reveal_packed_bits
 from prix.communicator.bits import reveal_packed_mod
 from prix.communicator.bits import reveal_packed_row_bits
@@ -39,8 +44,122 @@ def _resolve_sum_mode(sum_mode):
     return cmp_method() == "step_sum"
 
 
+@functools.partial(jax.jit, static_argnames=("dtype",))
+def _add_and_cast_c_jit(x_flat, r_share, dtype):
+    """Fused ``(x + r).astype(dtype)`` for low-bitwidth Round-1 openings."""
+    return (x_flat + r_share).astype(dtype)
+
+
+@functools.partial(jax.jit, static_argnames=("nbits", "chunk_rows"))
+def _add_and_pack_c_jit(x_flat, r_share, nbits: int, chunk_rows: int):
+    """Fused ``(x + r) mod 2^{nbits}`` packed into 1D int64 wire words."""
+    c_u = jax.lax.bitcast_convert_type(x_flat + r_share, jnp.uint64)
+    n = c_u.shape[0]
+    if n == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    if n <= chunk_rows:
+        return _pack_row_words_u64_block(c_u, nbits)
+    n_full = n // chunk_rows
+    tail = n % chunk_rows
+    n_main = n_full * chunk_rows
+    _, ys = jax.lax.scan(
+        lambda _, blk: (None, _pack_row_words_u64_block(blk, nbits)),
+        None,
+        c_u[:n_main].reshape((n_full, chunk_rows)),
+    )
+    out = ys.reshape((-1,))
+    if tail > 0:
+        out = jnp.concatenate(
+            [out, _pack_row_words_u64_block(c_u[n_main:], nbits)], axis=0
+        )
+    return out
+
+
+def _open_masked_c_symbolic(
+    n: int, nbits: int, *, needs_full_ring: bool, async_op: bool = False
+):
+    """Record symbolic Round-1 communication matching `_open_masked_c`."""
+    from prix.diagnostics.cost_model import _MetaShare
+
+    if needs_full_ring or int(nbits) >= 64:
+        return comm.get().all_reduce(
+            _MetaShare((n,), np.int64), async_op=async_op
+        )
+    nb = int(nbits)
+    if nb <= 8:
+        return comm.get().all_reduce(
+            _MetaShare((n,), np.uint8), async_op=async_op
+        )
+    if nb <= 16:
+        return comm.get().all_reduce(
+            _MetaShare((n,), np.uint16), async_op=async_op
+        )
+    if nb <= 32:
+        return comm.get().all_reduce(
+            _MetaShare((n,), np.uint32), async_op=async_op
+        )
+    return reveal_packed_mod(
+        _MetaShare((1, n), np.int64), (nb,), async_op=async_op
+    )
+
+
+def _open_masked_c(
+    x_flat,
+    r_share,
+    nbits: int,
+    *,
+    needs_full_ring: bool,
+    async_op: bool = False,
+):
+    """Open Round-1 ``c = x + r``, packed to ``nbits`` when full ring unused."""
+    from prix.communicator import AsyncCommHandle
+
+    nb = int(nbits)
+    if needs_full_ring or nb >= 64:
+        if async_op:
+            h = comm.get().all_reduce(x_flat + r_share, async_op=True)
+            return AsyncCommHandle(
+                lambda: to_jax(h.wait(), dtype=DATATYPE), h.is_completed
+            )
+        return to_jax(comm.get().all_reduce(x_flat + r_share), dtype=DATATYPE)
+
+    if nb <= 32:
+        dt = jnp.uint8 if nb <= 8 else (jnp.uint16 if nb <= 16 else jnp.uint32)
+        msg = _add_and_cast_c_jit(x_flat, r_share, dt)
+        if async_op:
+            h = comm.get().all_reduce(msg, op="sum", async_op=True)
+            return AsyncCommHandle(
+                lambda: to_jax(h.wait(), dtype=DATATYPE), h.is_completed
+            )
+        return to_jax(comm.get().all_reduce(msg, op="sum"), dtype=DATATYPE)
+
+    n = int(x_flat.shape[0])
+    packed = _add_and_pack_c_jit(x_flat, r_share, nb, _mod_chunk_rows())
+    if async_op:
+        h = reveal_packed_mod(
+            packed,
+            (nb,),
+            async_op=True,
+            already_packed=True,
+            prefix_shape=(n,),
+        )
+        return AsyncCommHandle(
+            lambda: to_jax(h.wait()[0], dtype=DATATYPE), h.is_completed
+        )
+    opened = reveal_packed_mod(
+        packed, (nb,), already_packed=True, prefix_shape=(n,)
+    )
+    return to_jax(opened[0], dtype=DATATYPE)
+
+
 def _step_setup(
-    x, kind, nbits=None, widen: bool = False, f2_monos=None, sum_mode=None
+    x,
+    kind,
+    nbits=None,
+    widen: bool = False,
+    f2_monos=None,
+    sum_mode=None,
+    mode: str | None = None,
 ):
     """Resolve layout, chunk_bits, backend variant, shape, and element count."""
     if comm.get().get_world_size() < 2:
@@ -67,7 +186,9 @@ def _step_setup(
     if use_f2 and use_sum:
         raise ValueError("Step f2_monos and sum_mode cannot both be True")
     lay = (
-        sum_kernels.resolve_sum_layout(eff_bits, chunk_bits, kind=kind)
+        sum_kernels.resolve_sum_layout(
+            eff_bits, chunk_bits, kind=kind, mode=mode
+        )
         if use_sum
         else step_kernels.resolve_layout(
             kind, eff_bits, chunk_bits, f2_monos=use_f2
@@ -88,7 +209,13 @@ def step_cmp(
     from prix.diagnostics.cost_model import is_symbolic_mode
 
     lay, chunk_bits, use_f2, use_sum, shape, n = _step_setup(
-        x, kind, nbits=nbits, widen=widen, f2_monos=f2_monos, sum_mode=sum_mode
+        x,
+        kind,
+        nbits=nbits,
+        widen=widen,
+        f2_monos=f2_monos,
+        sum_mode=sum_mode,
+        mode="cmp",
     )
     ringprobe.record("cmp", x.share)
     if n == 0:
@@ -104,7 +231,7 @@ def step_cmp(
             n, kind, lay.nbits, chunk_bits, mode="cmp", device=x.device
         )
         if is_symbolic_mode():
-            comm.get().all_reduce(_MetaShare((n,), np.int64))
+            _open_masked_c_symbolic(n, lay.nbits, needs_full_ring=False)
             reveal_packed_mod(
                 _MetaShare((len(lay.l_ks), n), np.int64), lay.l_ks
             )
@@ -116,7 +243,7 @@ def step_cmp(
             )
         is_rank0 = comm.get().get_rank() == 0
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-        c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
+        c = _open_masked_c(x_flat, r.share, lay.nbits, needs_full_ring=False)
         s = reveal_packed_mod(
             sum_kernels.sum_masked_sums_wire(
                 c, blk.share, rho.share, lay, is_rank0
@@ -144,7 +271,7 @@ def step_cmp(
     )
 
     if is_symbolic_mode():
-        comm.get().all_reduce(_MetaShare((n,), np.int64))
+        _open_masked_c_symbolic(n, lay.nbits, needs_full_ring=False)
         reveal_packed_bits(_MetaShare((n, lay.nvars), np.int64))
         if use_f2:
             reveal_packed_bits(_MetaShare((n,), np.int64))
@@ -156,7 +283,7 @@ def step_cmp(
         )
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
+    c = _open_masked_c(x_flat, r.share, lay.nbits, needs_full_ring=False)
     e = reveal_packed_row_bits(
         step_kernels.cdf_masked_bits_wire(c, blk.share, m.share, lay),
         lay.nvars,
@@ -193,7 +320,7 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
 
     ringprobe.record("cmp", x.share)
     lay, chunk_bits, use_f2, use_sum, shape, n = _step_setup(
-        x, "ltz", f2_monos=f2_monos, sum_mode=sum_mode
+        x, "ltz", f2_monos=f2_monos, sum_mode=sum_mode, mode="relu"
     )
     if n == 0:
         relu_arr = Array.from_shares(
@@ -370,8 +497,9 @@ def step_ltz_and_abs_lt(
     from prix.diagnostics.cost_model import is_symbolic_mode
 
     ringprobe.record("cmp", x.share)
+    mode = "ltz_abs_lt_neg" if return_neg_part else "ltz_abs_lt"
     lay, chunk_bits, use_f2, use_sum, shape, n = _step_setup(
-        x, "ltz", nbits=nbits, f2_monos=f2_monos, sum_mode=sum_mode
+        x, "ltz", nbits=nbits, f2_monos=f2_monos, sum_mode=sum_mode, mode=mode
     )
     if n == 0:
         ltz_arr = Array.from_shares(
@@ -396,14 +524,15 @@ def step_ltz_and_abs_lt(
             return ltz_arr, check_arr, neg_arr
         return ltz_arr, check_arr
 
-    mode = "ltz_abs_lt_neg" if return_neg_part else "ltz_abs_lt"
     dealer = get_dealer()
     if use_sum:
         r, rho, blk = dealer.generate_step_sum(
             n, "ltz", lay.nbits, chunk_bits, mode=mode, device=x.device
         )
         if is_symbolic_mode():
-            comm.get().all_reduce(_MetaShare((n,), np.int64))
+            _open_masked_c_symbolic(
+                n, lay.nbits, needs_full_ring=bool(return_neg_part)
+            )
             reveal_packed_mod(
                 _MetaShare((3, len(lay.l_ks), n), np.int64), lay.l_ks
             )
@@ -431,7 +560,9 @@ def step_ltz_and_abs_lt(
         is_rank0 = comm.get().get_rank() == 0
         w_int = int(round(float(width) * (1 << x.precision)))
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-        c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
+        c = _open_masked_c(
+            x_flat, r.share, lay.nbits, needs_full_ring=bool(return_neg_part)
+        )
         s_3 = reveal_packed_mod(
             sum_kernels.sum_ltz_abs_lt_masked_sums_wire(
                 c, w_int, blk.share, rho.share, lay, is_rank0
@@ -499,7 +630,9 @@ def step_ltz_and_abs_lt(
     )
 
     if is_symbolic_mode():
-        comm.get().all_reduce(_MetaShare((n,), np.int64))
+        _open_masked_c_symbolic(
+            n, lay.nbits, needs_full_ring=bool(return_neg_part)
+        )
         reveal_packed_bits(_MetaShare((3, n, lay.nvars), np.int64))
         if use_f2:
             reveal_packed_bits(_MetaShare((2, n), np.int64))
@@ -527,7 +660,9 @@ def step_ltz_and_abs_lt(
     is_rank0 = comm.get().get_rank() == 0
     w_int = int(round(float(width) * (1 << x.precision)))
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = to_jax(comm.get().all_reduce(x_flat + r.share), dtype=DATATYPE)
+    c = _open_masked_c(
+        x_flat, r.share, lay.nbits, needs_full_ring=bool(return_neg_part)
+    )
     e_3 = reveal_packed_row_bits(
         step_kernels.cdf_ltz_abs_lt_masked_bits_wire(
             c, w_int, blk.share, m.share, lay
@@ -695,10 +830,16 @@ def step_lt_multi_gen(
     from prix.diagnostics.cost_model import is_symbolic_mode
 
     ringprobe.record("cmp", x.share)
-    lay, chunk_bits, use_f2, use_sum, shape, n = _step_setup(
-        x, "ltz", nbits=nbits, widen=widen, f2_monos=f2_monos, sum_mode=sum_mode
-    )
     k = len(thresholds)
+    lay, chunk_bits, use_f2, use_sum, shape, n = _step_setup(
+        x,
+        "ltz",
+        nbits=nbits,
+        widen=widen,
+        f2_monos=f2_monos,
+        sum_mode=sum_mode,
+        mode=f"multi_{k}" if k > 0 else "cmp",
+    )
     if k == 0 or n == 0:
         return Array.from_shares(
             jnp.zeros((k,) + shape, dtype=DATATYPE),
@@ -718,8 +859,8 @@ def step_lt_multi_gen(
             n, "ltz", lay.nbits, chunk_bits, mode=f"multi_{k}", device=x.device
         )
         if is_symbolic_mode():
-            yield comm.get().all_reduce(
-                _MetaShare((n,), np.int64), async_op=True
+            yield _open_masked_c_symbolic(
+                n, lay.nbits, needs_full_ring=False, async_op=True
             )
             yield reveal_packed_mod(
                 _MetaShare((k, len(lay.l_ks), n), np.int64),
@@ -734,8 +875,9 @@ def step_lt_multi_gen(
             )
         is_rank0 = comm.get().get_rank() == 0
         x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-        c = yield comm.get().all_reduce(x_flat + r.share, async_op=True)
-        c = to_jax(c, dtype=DATATYPE)
+        c = yield _open_masked_c(
+            x_flat, r.share, lay.nbits, needs_full_ring=False, async_op=True
+        )
         offsets = jnp.asarray(raw_t, dtype=DATATYPE)
         s_k = yield reveal_packed_mod(
             sum_kernels.sum_multi_masked_sums_wire(
@@ -767,7 +909,9 @@ def step_lt_multi_gen(
     )
 
     if is_symbolic_mode():
-        yield comm.get().all_reduce(_MetaShare((n,), np.int64), async_op=True)
+        yield _open_masked_c_symbolic(
+            n, lay.nbits, needs_full_ring=False, async_op=True
+        )
         yield reveal_packed_bits(
             _MetaShare((k, n, lay.nvars), np.int64), async_op=True
         )
@@ -783,8 +927,9 @@ def step_lt_multi_gen(
         )
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
-    c = yield comm.get().all_reduce(x_flat + r.share, async_op=True)
-    c = to_jax(c, dtype=DATATYPE)
+    c = yield _open_masked_c(
+        x_flat, r.share, lay.nbits, needs_full_ring=False, async_op=True
+    )
     offsets = jnp.asarray(raw_t, dtype=DATATYPE)
     e_k = yield reveal_packed_row_bits(
         step_kernels.cdf_multi_masked_bits_wire(

@@ -743,6 +743,11 @@ def init(
         dealer.check_dealer_security(comm.get().get_world_size())
         try:
             _rnd_set_session_device(device)
+            from prix.random import _backend_is_cpu
+            from prix.runtime.csrc_loader import configure_cpu_malloc
+
+            if _backend_is_cpu():
+                configure_cpu_malloc()
             _setup_prng()
             LookupTables(device=device)
             if mode_name == "online" and comm.get().get_world_size() > 1:
@@ -750,6 +755,11 @@ def init(
         except Exception:
             uninit()
             raise
+    else:
+        from prix.runtime.csrc_loader import configure_cpu_malloc
+
+        if jax.default_backend() == "cpu":
+            configure_cpu_malloc()
 
 
 def uninit():

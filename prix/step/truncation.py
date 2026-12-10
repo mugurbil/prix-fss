@@ -11,8 +11,6 @@ import jax
 import jax.numpy as jnp
 
 import prix.communicator as comm
-from prix.communicator.bits import mod_shares_to_bits
-from prix.communicator.bits import pack_bits
 from prix.communicator.bits import pack_mod_shares
 from prix.communicator.bits import reveal_packed_bits
 from prix.communicator.bits import reveal_packed_row_bits
@@ -130,6 +128,7 @@ def step_ars_batch_gen(
     if is_symbolic_mode():
         total_r1 = 0
         total_r2 = 0
+        sum_specs = []
         outs = []
         for x, m in items:
             m_i = int(m)
@@ -139,12 +138,12 @@ def step_ars_batch_gen(
                 continue
             if use_sum:
                 lay = sum_kernels.resolve_sum_layout(
-                    m_i, chunk_bits, kind="ars"
+                    m_i, chunk_bits, kind="ars", mode="ars"
                 )
                 dealer.generate_step_sum(
                     n_i, "ars", m_i, chunk_bits, mode="ars", device=x.device
                 )
-                total_r2 += n_i * lay.r2_bits
+                sum_specs.append((n_i, lay.l_ks, lay.r2_bits))
             else:
                 lay = step_kernels.resolve_layout(
                     "ars", m_i, chunk_bits, f2_monos=use_f2
@@ -173,8 +172,15 @@ def step_ars_batch_gen(
                 _MetaShare((total_r1,), np.int64), op="sum", async_op=True
             )
             if use_sum:
+                if len({l_ks for _, l_ks, _ in sum_specs}) == 1:
+                    r2_bits_tot = sum(n_i * r2_b for n_i, _, r2_b in sum_specs)
+                    r2_words = (r2_bits_tot + 63) // 64
+                else:
+                    r2_words = sum(
+                        (n_i * r2_b + 63) // 64 for n_i, _, r2_b in sum_specs
+                    )
                 yield comm.get().all_gather(
-                    pack_bits(_MetaShare((total_r2,), np.int64)), async_op=True
+                    _MetaShare((r2_words,), np.int64), async_op=True
                 )
             else:
                 yield reveal_packed_bits(
@@ -196,7 +202,9 @@ def step_ars_batch_gen(
             meta.append(("noop", x, None))
             continue
         if use_sum:
-            lay = sum_kernels.resolve_sum_layout(m_i, chunk_bits, kind="ars")
+            lay = sum_kernels.resolve_sum_layout(
+                m_i, chunk_bits, kind="ars", mode="ars"
+            )
             r, rho_sh, blk = dealer.generate_step_sum(
                 n_i, "ars", m_i, chunk_bits, mode="ars", device=x.device
             )
@@ -232,6 +240,10 @@ def step_ars_batch_gen(
     c_cat = to_jax(c_cat, dtype=DATATYPE)
 
     n_active = len(msgs_r1)
+    same_l_ks = (
+        use_sum
+        and len({info[2].l_ks for kind, _, info in meta if kind != "noop"}) == 1
+    )
     c_list = []
     r2_parts = []
     r2_nvars = []
@@ -246,7 +258,7 @@ def step_ars_batch_gen(
         r1_off += n_i
         c_list.append(c_i)
         if use_sum:
-            if n_active == 1:
+            if n_active == 1 or not same_l_ks:
                 r2_sum_items.append(
                     (
                         sum_kernels.sum_masked_sums_wire(
@@ -278,34 +290,54 @@ def step_ars_batch_gen(
     if use_sum:
         if n_active == 1:
             packed_r2 = r2_sum_items[0][0]
-        elif len({l_ks for _, l_ks in r2_sum_items}) == 1:
+        elif same_l_ks:
             packed_r2 = pack_mod_shares(
                 jnp.concatenate([s_i for s_i, _ in r2_sum_items], axis=1),
                 r2_sum_items[0][1],
             )
         else:
-            packed_r2 = pack_bits(
-                jnp.concatenate(
-                    [
-                        mod_shares_to_bits(s_i, l_ks).reshape(-1)
-                        for s_i, l_ks in r2_sum_items
-                    ],
-                    axis=0,
-                )
+            packed_r2 = jnp.concatenate(
+                [p_i for p_i, _ in r2_sum_items], axis=0
             )
         gathered = yield comm.get().all_gather(packed_r2, async_op=True)
         outs = []
-        r2_off = 0
+        if same_l_ks and n_active > 1:
+            l_ks0 = r2_sum_items[0][1]
+            s_cat = unpack_summed_mod_from_packed(gathered, 0, (r1_off,), l_ks0)
+            elem_off = 0
+            for (kind, x, info), c_i in zip(meta, c_list, strict=True):
+                if kind == "noop":
+                    outs.append(x)
+                    continue
+                m_i, n_i, lay, _, blk = info
+                s_i = s_cat[:, elem_off : elem_off + n_i]
+                elem_off += n_i
+                y_flat = sum_kernels.sum_ars_output_share(
+                    c_i, s_i, blk.share, lay, jnp.int64(m_i), is_rank0
+                )
+                outs.append(
+                    Array.from_shares(
+                        y_flat.reshape(x.size()),
+                        precision=x.precision,
+                        device=x.device,
+                        ptype=Ptype.arithmetic,
+                    )
+                )
+            return tuple(outs)
+        w_off = 0
         for (kind, x, info), c_i in zip(meta, c_list, strict=True):
             if kind == "noop":
                 outs.append(x)
                 continue
             m_i, n_i, lay, _, blk = info
-            nb = n_i * lay.r2_bits
-            s_i = unpack_summed_mod_from_packed(
-                gathered, r2_off, (n_i,), lay.l_ks
+            w_i = (n_i * lay.r2_bits + 63) // 64
+            g_slice = (
+                gathered
+                if n_active == 1
+                else [g[w_off : w_off + w_i] for g in gathered]
             )
-            r2_off += nb
+            w_off += w_i
+            s_i = unpack_summed_mod_from_packed(g_slice, 0, (n_i,), lay.l_ks)
             y_flat = sum_kernels.sum_ars_output_share(
                 c_i, s_i, blk.share, lay, jnp.int64(m_i), is_rank0
             )

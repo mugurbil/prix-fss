@@ -187,6 +187,59 @@ def _worker_async_array():
     )
 
 
+def _worker_shm_multi_dtype_and_all_gather():
+    c = get()
+    c.set_verbosity(True)
+    rank = c.get_rank()
+    ws = c.get_world_size()
+
+    # Multi-dtype all_reduce with modular wrap-around + exact byte accounting.
+    cases = (
+        (np.uint8, np.array([200, 250, 7], dtype=np.uint8)),
+        (np.uint16, np.array([60000, 65000, 5], dtype=np.uint16)),
+        (np.uint32, np.array([0xFFFFFFF0, 17, 3], dtype=np.uint32)),
+        (np.int64, np.array([12345, -6789, 1], dtype=np.int64)),
+    )
+    for dt, base in cases:
+        arr = jnp.asarray((base * (rank + 1)).astype(dt))
+        c.reset_communication_stats()
+        res_sync = c.all_reduce(arr, op="sum", async_op=False)
+        sync_bytes = int(c.comm_bytes)
+        res_async = c.all_reduce(arr, op="sum", async_op=True).wait()
+        self_sum = np.zeros_like(base, dtype=dt)
+        with np.errstate(over="ignore"):
+            for r in range(ws):
+                self_sum = (self_sum + (base * (r + 1)).astype(dt)).astype(dt)
+        self_arr = np.asarray(res_sync)
+        assert self_arr.dtype == np.dtype(dt)
+        assert np.asarray(res_async).dtype == np.dtype(dt)
+        np.testing.assert_array_equal(self_arr, self_sum)
+        np.testing.assert_array_equal(np.asarray(res_async), self_sum)
+        # Verify byte accounting matches reduced tensor payload per peer.
+        assert sync_bytes == (ws - 1) * int(arr.nbytes)
+
+    if ws == 2:
+        for dt in (np.int64, np.uint32, np.uint16, np.uint8):
+            val = jnp.asarray(np.arange(1, 6, dtype=dt) * (rank + 1), dtype=dt)
+            c.reset_communication_stats()
+            g_sync = c.all_gather(val, async_op=False)
+            g_bytes = int(c.comm_bytes)
+            g_async = c.all_gather(val, async_op=True).wait()
+            assert len(g_sync) == 2 and len(g_async) == 2
+            for rk in (0, 1):
+                exp = np.arange(1, 6, dtype=dt) * (rk + 1)
+                np.testing.assert_array_equal(np.asarray(g_sync[rk]), exp)
+                np.testing.assert_array_equal(np.asarray(g_async[rk]), exp)
+                assert np.asarray(g_sync[rk]).dtype == np.dtype(dt)
+            assert g_bytes == int(val.nbytes)
+
+        empty = jnp.zeros((0,), dtype=np.uint16)
+        g_empty = c.all_gather(empty, async_op=True).wait()
+        assert len(g_empty) == 2
+        assert tuple(g_empty[0].shape) == (0,)
+        assert np.asarray(g_empty[0]).dtype == np.dtype(np.uint16)
+
+
 class TestAsyncComm(unittest.TestCase):
     def test_tcp_async_operations(self):
         launcher = MultiProcessLauncher(
@@ -211,6 +264,20 @@ class TestAsyncComm(unittest.TestCase):
         launcher.start()
         launcher.join()
         launcher.terminate()
+
+    def test_shm_and_mailbox_multi_dtype_and_all_gather(self):
+        l2 = MultiProcessLauncher(
+            2, _worker_shm_multi_dtype_and_all_gather, None, transport="shm"
+        )
+        l2.start()
+        l2.join()
+        l2.terminate()
+
+        prix.run(
+            _worker_shm_multi_dtype_and_all_gather,
+            world_size=3,
+            mode="crypten",
+        )
 
 
 if __name__ == "__main__":

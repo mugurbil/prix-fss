@@ -188,6 +188,82 @@ class TestChunkedPrzs(unittest.TestCase):
                             np.asarray(got), np.asarray(whole)[start:], prg
                         )
 
+    def test_aes_ctr_ffi_and_soa_bit_exact_parity(self):
+        import jax
+        import jax.numpy as jnp
+
+        from prix.dealer import kernels
+        from prix.random import _aes128_ctr_raw
+        from prix.random import _aes128_ctr_soa_raw
+        from prix.random import aes128_ctr_np
+        from prix.random import aes128_ctr_soa_np
+        from prix.runtime.csrc_loader import aes_info
+        from prix.runtime.csrc_loader import ensure_aes_ctr_ffi
+        from prix.step import sum_kernels
+
+        self.assertTrue(ensure_aes_ctr_ffi())
+        self.assertTrue(aes_info().get("aes_ffi"))
+        seed = np.array(
+            [0x0123456789ABCDEF, 0xFEDCBA9876543210], dtype=np.uint64
+        )
+        for off in (0, 1, 7, (1 << 20) + 3):
+            for n in (0, 1, 2, 17, 70000):
+                ref = aes128_ctr_np(seed, off, (n,)).view(np.int64)
+                got = np.asarray(
+                    jax.jit(
+                        lambda o=off, nn=n: _aes128_ctr_raw(seed, o, (nn,))
+                    )()
+                )
+                np.testing.assert_array_equal(got, ref)
+        for off in (0, 1, 7):
+            for n_rows in (17, 70000):
+                for width in (1, 7, 66):
+                    full = aes128_ctr_np(seed, off, (width * n_rows,)).reshape(
+                        width, n_rows
+                    )
+                    for row0, rows in (
+                        (0, 0),
+                        (0, 1),
+                        (3, 17),
+                        (0, n_rows),
+                    ):
+                        if row0 + rows > n_rows:
+                            continue
+                        ref_tile = full[:, row0 : row0 + rows]
+                        got_np = aes128_ctr_soa_np(
+                            seed, off, n_rows, row0, width, rows
+                        )
+                        np.testing.assert_array_equal(got_np, ref_tile)
+
+                        def _run_soa(
+                            o=off, nr=n_rows, r0=row0, w=width, r=rows
+                        ):
+                            return _aes128_ctr_soa_raw(seed, o, nr, r0, w, r)
+
+                        got_jax = np.asarray(jax.jit(_run_soa)())
+                        np.testing.assert_array_equal(
+                            got_jax, ref_tile.view(np.int64)
+                        )
+
+        # Verify chunked (_PRZS_CHUNK_U64=1000) vs unchunked _sim_step_sum_jit.
+        sloc = jnp.asarray([11, 22], dtype=jnp.uint64)
+        s0 = jnp.asarray([33, 44], dtype=jnp.uint64)
+        s1 = jnp.asarray([55, 66], dtype=jnp.uint64)
+        lay = sum_kernels.resolve_sum_layout(48, 0, kind="ltz", mode="cmp")
+        n_sim = 2500
+        jax.clear_caches()
+        ref_out = kernels._sim_step_sum_jit(
+            5, 7, 9, sloc, s0, s1, n_sim, lay, "cmp", True
+        )
+        with mock.patch.object(kernels, "_PRZS_CHUNK_U64", 1000):
+            jax.clear_caches()
+            chk_out = kernels._sim_step_sum_jit(
+                5, 7, 9, sloc, s0, s1, n_sim, lay, "cmp", True
+            )
+        jax.clear_caches()
+        for a, b in zip(chk_out, ref_out, strict=True):
+            np.testing.assert_array_equal(np.asarray(a), np.asarray(b))
+
 
 def _one_hot_party():
     from prix.dealer import get_dealer

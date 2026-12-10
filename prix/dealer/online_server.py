@@ -257,6 +257,7 @@ class OnlineDealerServer:
 
     def step(self, size, kind, nbits, chunk_bits=0, mode="cmp", f2_monos=True):
         """Generate party 0's share of Step comparison / ARS material."""
+        from prix.random import aes128_ctr_soa_np
         from prix.random import prng_tag
         from prix.random import stream_np
         from prix.step import kernels as step_kernels
@@ -293,44 +294,55 @@ class OnlineDealerServer:
             )
             with np.errstate(over="ignore"):
                 for key, off0 in prss_gens:
-                    for w in range(width):
-                        w_off = off0 + np.uint64(w * n + row0)
-                        s_row = stream_np(tag, key, w_off, (rows,)).view(
-                            np.int64
-                        )
-                        if w < n_xor:
-                            out[w, row0 : row0 + rows] ^= s_row
-                        else:
-                            out[w, row0 : row0 + rows] -= s_row
+                    if tag == "aes128-ni":
+                        blk = aes128_ctr_soa_np(
+                            key, off0, n, row0, width, rows
+                        ).view(np.int64)
+                        if n_xor:
+                            out[:n_xor, row0 : row0 + rows] ^= blk[:n_xor]
+                        if n_xor < width:
+                            out[n_xor:, row0 : row0 + rows] -= blk[n_xor:]
+                    else:
+                        for w in range(width):
+                            w_off = off0 + np.uint64(w * n + row0)
+                            s_row = stream_np(tag, key, w_off, (rows,)).view(
+                                np.int64
+                            )
+                            if w < n_xor:
+                                out[w, row0 : row0 + rows] ^= s_row
+                            else:
+                                out[w, row0 : row0 + rows] -= s_row
         return jnp.asarray(out)
 
     def step_sum(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
         """Generate party 0's share of weighted-sum Step correlation blocks."""
+        from prix.random import aes128_ctr_soa_np
         from prix.random import prng_tag
         from prix.random import stream_np
         from prix.step import sum_kernels
 
         n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
         lay = sum_kernels.resolve_sum_layout(
-            int(nbits), int(chunk_bits), kind=kind
+            int(nbits), int(chunk_bits), kind=kind, mode=str(mode)
         )
         k_masks, _ = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
         r = self._get_additive_prss((n,))
         tag = prng_tag()
+        packed_n = sum_kernels.rho_packed_len(lay, n)
         rho_acc = np.zeros((k_masks, len(lay.l_ks), n), dtype=np.uint64)
-        n_rho = n * k_masks * lay.rho_words
+        n_rho = packed_n * k_masks * lay.rho_words
         with np.errstate(over="ignore"):
             for gen in self.generators:
                 key, off0 = gen.next_offset(n_rho)
                 raw = (
-                    stream_np(tag, key, off0, (k_masks, lay.rho_words, n)).view(
-                        np.int64
-                    )
+                    stream_np(
+                        tag, key, off0, (k_masks, lay.rho_words, packed_n)
+                    ).view(np.int64)
                     if n_rho > 0
-                    else np.zeros((k_masks, lay.rho_words, n), dtype=np.int64)
+                    else np.zeros((k_masks, lay.rho_words, 0), dtype=np.int64)
                 )
-                rho_acc += sum_kernels.unpack_rho_np(raw, lay)
+                rho_acc += sum_kernels.unpack_rho_np(raw, lay, n=n)
         slot_masks = np.asarray(
             [(1 << lk) - 1 for lk in lay.l_ks], dtype=np.uint64
         )
@@ -344,37 +356,45 @@ class OnlineDealerServer:
         for row0 in range(0, n, chunk_rows):
             rows = min(chunk_rows, n - row0)
             r_sl = r[row0 : row0 + rows]
-            rho_sl = sum_kernels.pack_rho_jax(
-                jnp.asarray(rho_slots[:, :, row0 : row0 + rows]), lay
-            )
-            plane0_j, arith_j = sum_kernels.dealer_material_parts(
-                r_sl, rho_sl, lay, mode
+            rho_sl_slots = jnp.asarray(rho_slots[:, :, row0 : row0 + rows])
+            plane0_j, arith_j = sum_kernels.dealer_material_parts_from_slots(
+                r_sl, rho_sl_slots, lay, mode
             )
             plane0_np = np.asarray(plane0_j, dtype=np.uint64)
             arith_part = np.array(arith_j, dtype=np.int64, copy=True)
-            cdf_part = np.zeros(
-                (lay.n_blocks, lay.l_max, rows), dtype=np.uint64
-            )
-            cdf_part[:, 0, :] = plane0_np
+            cdf_part = np.zeros((cdf_w, rows), dtype=np.uint64)
+            for b, off_b in enumerate(lay.block_plane_offsets):
+                cdf_part[off_b] = plane0_np[b]
             with np.errstate(over="ignore"):
                 for key, off0 in prss_gens:
-                    cdf_blk = np.empty((cdf_w, rows), dtype=np.uint64)
-                    for w in range(cdf_w):
-                        cdf_blk[w] = stream_np(
-                            tag, key, off0 + np.uint64(w * n + row0), (rows,)
+                    if tag == "aes128-ni":
+                        blk = aes128_ctr_soa_np(key, off0, n, row0, width, rows)
+                        cdf_blk = blk[:cdf_w]
+                        arith_blk = blk[cdf_w:]
+                    else:
+                        cdf_blk = np.empty((cdf_w, rows), dtype=np.uint64)
+                        for w in range(cdf_w):
+                            cdf_blk[w] = stream_np(
+                                tag,
+                                key,
+                                off0 + np.uint64(w * n + row0),
+                                (rows,),
+                            )
+                        arith_blk = np.empty(
+                            (width - cdf_w, rows), dtype=np.uint64
                         )
-                    cdf_part = sum_kernels.sub_planes_mod2l_np(
-                        cdf_part,
-                        cdf_blk.reshape(lay.n_blocks, lay.l_max, rows),
-                        lay.l_max,
+                        for w in range(cdf_w, width):
+                            arith_blk[w - cdf_w] = stream_np(
+                                tag,
+                                key,
+                                off0 + np.uint64(w * n + row0),
+                                (rows,),
+                            )
+                    cdf_part = sum_kernels.sub_blocks_mod2l_np(
+                        cdf_part, cdf_blk, lay
                     )
-                    for w in range(cdf_w, width):
-                        arith_part[w - cdf_w] -= stream_np(
-                            tag, key, off0 + np.uint64(w * n + row0), (rows,)
-                        ).view(np.int64)
-            out[:cdf_w, row0 : row0 + rows] = cdf_part.reshape(
-                cdf_w, rows
-            ).view(np.int64)
+                    arith_part -= arith_blk.view(np.int64)
+            out[:cdf_w, row0 : row0 + rows] = cdf_part.view(np.int64)
             out[cdf_w:, row0 : row0 + rows] = arith_part
         return jnp.asarray(out)
 
