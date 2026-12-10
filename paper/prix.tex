@@ -149,15 +149,15 @@
 \maketitle
 
 \begin{abstract}
-Secure multi-party computation (MPC) enables collaborative training, fine-tuning, and inference over secret-shared data and weights, yet private Transformer protocols force a sharp trade-off.
+Secure multi-party computation (MPC) enables collaborative training, fine-tuning, and inference over secret-shared data and weights, yet private transformer protocols force a sharp trade-off.
 Function secret sharing (FSS) stacks such as SIGMA achieve low online round counts, but rely on heavy pseudorandom-generator (PRG) tree evaluations and large offline key constructions.
 Conversely, non-FSS ring protocols either pay $5$--$8$ online rounds per comparison and faithful truncation via carry circuits, convert to prime fields, or fall back to probabilistic truncation ($\TruncPr$) and bare lookup tables (LUTs).
 
-We present \textbf{PriX}, a semi-honest private Transformer protocol suite over $\Zring$ built from a unified family of \textbf{two-round ring primitives} in the preprocessing model, requiring no FSS tree expansion, no carry circuits, and no prime fields, while working for any $N \ge 2$ parties.
+We present \textbf{PriX}, a semi-honest private transformer protocol suite over $\Zring$ built from a unified family of \textbf{two-round ring primitives} in the preprocessing model, requiring no FSS tree expansion, no carry circuits, and no prime fields, while working for any $N \ge 2$ parties.
 Our primitives follow a two-round pattern: one masked opening, local bit manipulation, secret-shared tables, and a second round to combine the results.
 This pattern yields signed comparison, ReLU, and deterministic truncation.
 We also use exact-indexed continuous wavelet LUTs, boundary checks, scaled tables, and binary-tree maxima.
-By utilizing these primitives, we construct accurate Transformer nonlinearities and implement them in JAX/XLA with a PyTorch/JAX-compatible API.
+By utilizing these primitives, we construct accurate transformer nonlinearities and implement them in JAX/XLA with a PyTorch/JAX-compatible API.
 \end{abstract}
 
 %======================================================================
@@ -169,14 +169,14 @@ Frontier language and foundation models have largely absorbed the public web, pu
 Much of the most valuable remaining data---clinical records, financial transactions, legal documents, and proprietary enterprise or scientific datasets---is gated behind privacy laws, confidentiality agreements, and competitive boundaries, and therefore cannot be centralized or trained on in plaintext.
 Secure multi-party computation (MPC) offers a direct path to unlock this data, enabling collaborative training, fine-tuning, and inference over secret-shared inputs and weights without exposing raw data or model parameters.
 
-Realizing fast, accurate private Transformers over native machine rings $\Zring$, however, hits three protocol bottlenecks:
+Realizing fast, accurate private transformers over native machine rings $\Zring$, however, hits three protocol bottlenecks:
 \begin{enumerate}[leftmargin=1.6em]
     \item \textbf{Heavy FSS tree evaluation vs.\ round-heavy ring comparisons.} Two-party function secret sharing (FSS) protocols such as SIGMA~\cite{gupta2024sigma} and FuseFSS~\cite{fusefss2026} evaluate comparisons and gates in one or two rounds, but pay significant local PRG/AES tree-expansion compute and offline key storage, and remain fundamentally two-party (dishonest-majority $N$-party FSS keys grow exponentially in domain bitwidth~\cite{boyle2015function}). Without FSS, ring comparisons over $\Zring$ either require $5$--$8$ online rounds via carry circuits~\cite{goldreich1987how,escudero2020improved,makri2021rabbit} or convert to prime fields~\cite{damgard2006unconditionally,malten2023comparisons}.
     \item \textbf{Insecure or multi-round truncation.} Fixed-point rescaling and lookup-table (LUT) indexing dominate nonlinear depth. Local share truncation~\cite{mohassel2017secureml,knott2021crypten} leaks wrap errors upon reconstruction~\cite{gupta2024sigma}, while one-round probabilistic truncation $\TruncPr$~\cite{catrina2010secure,escudero2020improved} introduces a secret-mask-dependent rounding error that misses the standard truncation functionality~\cite{li2023efficient,ugurbil2023truncation} and realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl}. Faithful deterministic ring alternatives over $\Zring$ without two-party FSS instead cost $3$--$6$ online rounds~\cite{damgard2019new,escudero2020improved,keller2022secure}.
     \item \textbf{Silent range failures on released checkpoints.} Prior ring LUT stacks such as Curl~\cite{santos2024curl} evaluate GeLU, SiLU, and inverse square root via bare one-hot tables over narrow domains ($[-4, 4)$ and $[0, 2)$). On released Hugging Face checkpoints, pre-activation magnitudes routinely reach $|x| \approx 277$ and LayerNorm variances span $[2^{-16}, 10^4+]$, causing bare LUTs to wrap modulo the table size and diverge.
 \end{enumerate}
 
-We address all three bottlenecks in \textbf{PriX}, a semi-honest private Transformer protocol suite over $\Zring$ built from a single family of lightweight, table-based two-round ring primitives in the preprocessing model.
+We address all three bottlenecks in \textbf{PriX}, a semi-honest private transformer protocol suite over $\Zring$ built from a single family of lightweight, table-based two-round ring primitives in the preprocessing model.
 By replacing cryptographic FSS tree expansion and multi-round carry circuits with local table reads and small-modulus integer arithmetic, PriX delivers low-round, compact, faithful execution even in the standard two-party setting---and because every primitive relies solely on additive secret sharing over $\Zring$, the exact same protocols generalize natively to any $N \ge 2$ dishonest-majority parties.
 Despite the low-level ring protocols underneath, PriX exposes a familiar PyTorch- and JAX-compatible programming interface (Figure~\ref{fig:api}): practitioners can import unmodified PyTorch or JAX/Flax models, calibrate layer ranges on public data, separate single-use offline preprocessing from online execution, and run private inference or training across $N \ge 2$ parties in a few lines of Python.
 
@@ -245,13 +245,13 @@ def train_step(x_b, y_b):
 \end{lstlisting}
 \hrule height 0pt width \linewidth
 \end{minipage}
-\caption{Programming interface in PriX. \textbf{Left:} importing PyTorch (\texttt{from\_pytorch} via \texttt{torch.fx}) and JAX/Flax (\texttt{from\_jax} via \texttt{jaxpr}) models, calibrating layer ranges on public data, separating single-use offline randomness from online evaluation (\texttt{dealer.record}/\texttt{replay}), revealing outputs only to the client (\texttt{dst=0}), and launching $N$-party execution via \texttt{prix.run}. \textbf{Right:} authoring a Transformer block with \texttt{prix.nn} and running reverse-mode private training over our two-round ring protocols.}
+\caption{Programming interface in PriX. \textbf{Left:} importing PyTorch (\texttt{from\_pytorch} via \texttt{torch.fx}) and JAX/Flax (\texttt{from\_jax} via \texttt{jaxpr}) models, calibrating layer ranges on public data, separating single-use offline randomness from online evaluation (\texttt{dealer.record}/\texttt{replay}), revealing outputs only to the client (\texttt{dst=0}), and launching $N$-party execution via \texttt{prix.run}. \textbf{Right:} authoring a transformer block with \texttt{prix.nn} and running reverse-mode private training over our two-round ring protocols.}
 \label{fig:api}
 \end{figure}
 
 Section~\ref{sec:prelims} fixes notation and our threat model.
 Section~\ref{sec:primitives} develops our core two-round primitives---weighted chunk-sum comparison ($\Pi_{\mathsf{Cmp}}$, \S\ref{sec:cmp}), Beaver-free ReLU ($\Pi_{\mathsf{ReLU}}$, \S\ref{sec:relu}), and faithful deterministic truncation ($\Pi_{\mathsf{Trunc}}$, \S\ref{sec:trunc})---each requiring only two online rounds and zero prime-field conversions.
-Section~\ref{sec:step} composes them into full-range Transformer nonlinearities via exact-indexed continuous $\mathrm{bior}(5,3)$ LUTs, lockstep round-overlapping exact-tail activation gates, four-window range-extended inverse square root, and Beaver-free binary-tree maxima.
+Section~\ref{sec:step} composes them into full-range transformer nonlinearities via exact-indexed continuous $\mathrm{bior}(5,3)$ LUTs, lockstep round-overlapping exact-tail activation gates, four-window range-extended inverse square root, and Beaver-free binary-tree maxima.
 Section~\ref{sec:eval} evaluates PriX against SIGMA, FuseFSS, SHAFT, CrypTen, and Curl; Section~\ref{sec:related} surveys related work; and Section~\ref{sec:conclusion} concludes.
 
 %======================================================================
@@ -540,7 +540,7 @@ Finally, when $\delta_{\mathrm{rnd}} = 0$ (floor mode), subtracting $2^s$ times 
 \label{sec:step}
 %======================================================================
 
-We build a complete, semi-honest private Transformer protocol suite over $\Zring$ ($f = 16$, $N \ge 2$) directly on top of our two-round comparison (\S\ref{sec:cmp}), Beaver-free ReLU (\S\ref{sec:relu}), and faithful truncation (\S\ref{sec:trunc}) primitives---avoiding both the PRG tree expansion of FSS protocols and the silent out-of-range failures and round inflation of prior ring lookup-table (LUT) stacks such as Curl~\cite{santos2024curl}.
+We build a complete, semi-honest private transformer protocol suite over $\Zring$ ($f = 16$, $N \ge 2$) directly on top of our two-round comparison (\S\ref{sec:cmp}), Beaver-free ReLU (\S\ref{sec:relu}), and faithful truncation (\S\ref{sec:trunc}) primitives---avoiding both the PRG tree expansion of FSS protocols and the silent out-of-range failures and round inflation of prior ring lookup-table (LUT) stacks such as Curl~\cite{santos2024curl}.
 Beyond those core primitives, we introduce five protocol-level designs:
 \begin{enumerate}[leftmargin=1.8em, itemsep=2pt]
   \item \textbf{Fused templates and exact indexing} (\S\ref{sec:step_primitives}): two-round weighted chunk-sum comparisons ($\Pi_{\mathsf{Cmp}}$), Beaver-free fused ReLU ($\Pi_{\mathsf{ReLU}}$), shared-mask multi-threshold and band gates, and two-round faithful deterministic truncation ($\Pi_{\mathsf{Trunc}}$).
@@ -762,8 +762,8 @@ We therefore use a full binary reduction tree (Protocol~\ref{prot:step_max}), co
 \protcost{\textbf{Cost:} $2\lceil\log_2 L\rceil$ online rounds ($14$ rounds at $L = 128$), $L - 1$ fused ReLU calls, and $0$ Beaver multiplications.}
 }
 
-\paragraph{Composite Transformer layers and masked-weight linear algebra.}
-Combining Protocols~\ref{prot:step_lut}--\ref{prot:step_max} yields full-range Transformer blocks over $\Zring$ for any $N \ge 2$ parties:
+\paragraph{Composite transformer layers and masked-weight linear algebra.}
+Combining Protocols~\ref{prot:step_lut}--\ref{prot:step_max} yields full-range transformer blocks over $\Zring$ for any $N \ge 2$ parties:
 \begin{itemize}[leftmargin=1.6em, itemsep=2pt]
   \item \textbf{Softmax:} Protocol~\ref{prot:step_max} extracts row maxima in $2\lceil\log_2 L\rceil$ rounds; Protocol~\ref{prot:step_gate} (1-threshold $\exp$ on $[-8, 0)$, $2^6$ bins) evaluates numerators in $7$ rounds; Protocol~\ref{prot:step_lut} evaluates a $2^{10}$-entry $\mathrm{bior}(5,3)$ reciprocal on $[1, 64)$ (widened automatically to row length $L$ when needed) in $6$ rounds; and one unit-bounded Beaver multiply + faithful truncation finishes in $3$ rounds ($2\lceil\log_2 L\rceil + 16$ rounds total, e.g., $30$ rounds at $L = 128$).
   \item \textbf{LayerNorm / RMSNorm:} mean subtraction and variance squaring (1 Beaver multiply + faithful truncation) feed directly into Protocol~\ref{prot:step_rsqrt} ($7$ rounds over $[2^{-16}, 2^{16})$), followed by normalization and affine scaling.
@@ -801,7 +801,7 @@ Table~\ref{tab:step_summary} summarizes the exact parameters, comparison widths,
 \paragraph{Security.}
 Every protocol in Sections~\ref{sec:primitives}--\ref{sec:step} is secure in the semi-honest $\Fdealer$-hybrid model against a static adversary corrupting up to $N - 1$ parties.
 Every value opened during execution---the Round-1 masked input $c = (x + r) \bmod 2^{64}$, each Round-2 masked block sum $s^{(t)}_k = (W^{(t)}_k + \rho^{(t)}_k) \bmod 2^{L_k}$ (masked by fresh independent $\rho^{(t)}_k$ per threshold $t$ even when shifted openings $c - \tau_t$ are correlated, and independent across lockstep-overlapped threads), the one-hot rotation $z = (q - r_{\mathrm{oh}}) \bmod S$, and Beaver/masked-weight openings---is blinded by a fresh uniform pad from $\Fdealer$, so the adversary's view is identically distributed to uniform random elements independent of all secret inputs and weights.
-Under the documented input promises (half-range for truncation and $|x| < 2^{12}$ for narrowed tail gates), every output is exact and deterministic, avoiding the mask-dependent rounding error of $\TruncPr$ (while PriX-Prob explicitly targets Curl's weaker cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}); end-to-end security across full Transformer blocks follows by standard semi-honest composition~\cite{canetti2000security}, and masked-weight setup ensures $\Fdealer$ never sees model weights.
+Under the documented input promises (half-range for truncation and $|x| < 2^{12}$ for narrowed tail gates), every output is exact and deterministic, avoiding the mask-dependent rounding error of $\TruncPr$ (while PriX-Prob explicitly targets Curl's weaker cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}); end-to-end security across full transformer blocks follows by standard semi-honest composition~\cite{canetti2000security}, and masked-weight setup ensures $\Fdealer$ never sees model weights.
 
 %======================================================================
 \section{Evaluation}
@@ -813,17 +813,17 @@ Under the documented input promises (half-range for truncation and $|x| < 2^{12}
 \label{sec:related}
 %======================================================================
 
-\paragraph{Private Transformer frameworks and ring LUT stacks.}
+\paragraph{Private transformer frameworks and ring LUT stacks.}
 CrypTen~\cite{knott2021crypten} popularized secret-shared machine learning in PyTorch over $\Zring$, supporting $N$-party arithmetic and binary sharing with iterative and polynomial approximations, but relies on eager Python dispatch, a trusted-first-party (\texttt{TFP}) provider, and insecure local truncation~\cite{mohassel2017secureml,gupta2024sigma}.
-Building on CrypTen, Curl~\cite{santos2024curl} introduced $N$-party wavelet-encoded one-hot LUTs ($\mathrm{bior}(5,3)$) derived from Ripple's fully homomorphic encryption (FHE) wavelet approximations~\cite{gouert2024ripple}, evaluating nonlinearities over narrow windows with probabilistic truncation $\TruncPr$; SHAFT~\cite{kei2025shaft} similarly builds on CrypTen with constant-round piecewise and LUT-assisted approximations for Transformers.
+Building on CrypTen, Curl~\cite{santos2024curl} introduced $N$-party wavelet-encoded one-hot LUTs ($\mathrm{bior}(5,3)$) derived from Ripple's fully homomorphic encryption (FHE) wavelet approximations~\cite{gouert2024ripple}, evaluating nonlinearities over narrow windows with probabilistic truncation $\TruncPr$; SHAFT~\cite{kei2025shaft} similarly builds on CrypTen with constant-round piecewise and LUT-assisted approximations for transformers.
 However, bare LUTs without exact tails wrap silently on released checkpoints, and $\TruncPr$ realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl,li2023efficient}.
 Fission~\cite{ugurbil2025fission} scales distributed privacy-preserving large language model (LLM) inference across parties and workers, addressing distributed execution while leaving the underlying round-heavy $N$-party comparison and truncation primitives intact.
 In the honest-majority three-party setting, PUMA~\cite{dong2023puma} and SPU~\cite{ma2023spu} achieve fast LLaMA inference via replicated sharing and piecewise approximations, while dealer-free hybrid homomorphic-encryption (HE)--MPC systems---including Cheetah~\cite{huang2022cheetah}, Iron~\cite{hao2022iron}, BOLT~\cite{pang2024bolt}, BumbleBee~\cite{lu2025bumblebee}, and Nimbus~\cite{li2024nimbus}---eliminate the preprocessing dealer at the cost of heavier homomorphic linear layers and 2-party specialization.
-Recent systematizations of private Transformer inference~\cite{sok2026private,sok2026transformer} highlight the lack of shared evaluation contracts across these silos.
+Recent systematizations of private transformer inference~\cite{sok2026private,sok2026transformer} highlight the lack of shared evaluation contracts across these silos.
 
 \paragraph{Two-party function secret sharing (FSS).}
 Two-party FSS~\cite{boyle2015function,boyle2019secure,boyle2021fss} enables low-round private neural networks such as Pika~\cite{wagh2022pika}, LLAMA~\cite{gupta2022llama}, Grotto~\cite{storrier2023grotto}, and Orca~\cite{jawalkar2024orca}.
-At Transformer scale, SIGMA~\cite{gupta2024sigma} combines distributed comparison functions (DCFs) with 1-round deterministic DCF-based arithmetic right-shift (ARS) truncation and lookup tables; Wave~\cite{reis2025wave} pairs FSS with biorthogonal wavelet transforms for mixed-mode two-party computation (2PC); FuseFSS~\cite{fusefss2026} fuses nonlinear Transformer gates via distributed multi-point functions; and SplineX~\cite{ugurbil2026spline} constructs piece-independent vector-DCF spline gates with exact asymptotic tails for real checkpoints.
+At transformer scale, SIGMA~\cite{gupta2024sigma} combines distributed comparison functions (DCFs) with 1-round deterministic DCF-based arithmetic right-shift (ARS) truncation and lookup tables; Wave~\cite{reis2025wave} pairs FSS with biorthogonal wavelet transforms for mixed-mode two-party computation (2PC); FuseFSS~\cite{fusefss2026} fuses nonlinear transformer gates via distributed multi-point functions; and SplineX~\cite{ugurbil2026spline} constructs piece-independent vector-DCF spline gates with exact asymptotic tails for real checkpoints.
 Recent work such as Paras~\cite{mouris2026paras} further extends two-server distributed point function (DPF) protocols to active security for private histograms.
 All of these FSS designs, however, pay substantial local PRG tree-expansion compute and key storage, and remain fundamentally two-party in the dishonest-majority setting because $N$-party FSS keys scale exponentially in domain bitwidth~\cite{boyle2015function}.
 PriX avoids FSS tree expansion altogether with lightweight two-round ring primitives that are competitive with---and faster in local compute and more compact in offline storage than---two-party FSS while working identically for any $N \ge 2$ parties.
