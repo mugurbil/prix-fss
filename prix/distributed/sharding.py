@@ -28,6 +28,7 @@ from jax.sharding import PartitionSpec
 import numpy as np
 
 import prix.communicator as comm
+from prix.config import cfg
 from prix.encoder import DATATYPE
 from prix.encoder import adapt_sharding
 from prix.encoder import to_jax
@@ -176,9 +177,17 @@ def shard_array(x, sharding):
         x.share = to_jax(x.share, device=target, dtype=DATATYPE)
         x.device = target
         if getattr(x, "_plain_encoded", None) is not None:
-            x._plain_encoded = to_jax(
-                x._plain_encoded, device=target, dtype=DATATYPE
-            )
+            from prix.diagnostics.cost_model import _MetaShare
+
+            if not isinstance(x._plain_encoded, _MetaShare):
+                pe_dev = (
+                    jax.devices("cpu")[0]
+                    if bool(getattr(cfg.mpc, "offload_plain_weights", False))
+                    else target
+                )
+                x._plain_encoded = to_jax(
+                    x._plain_encoded, device=pe_dev, dtype=DATATYPE
+                )
         return x
     if isinstance(x, (jax.Array, np.ndarray)):
         target = adapt_sharding(sharding, x.shape)

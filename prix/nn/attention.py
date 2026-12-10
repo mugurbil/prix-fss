@@ -21,23 +21,35 @@ from prix.nn.norm import RMSNorm
 class MultiheadAttention(Module):
     """Multi-head scaled dot-product attention over `(batch, seq, embed_dim)`.
 
-    Mirrors the core of ``torch.nn.MultiheadAttention`` with
-    ``batch_first=True``, with two differences: ``forward`` returns only the
-    attention output (attention weights are not returned), and ``attn_mask``
-    must be a public additive mask broadcastable to
-    (batch, num_heads, query_len, key_len). Dropout is not supported (inference
-    only).
+    Supports standard MHA (`num_kv_heads=None`) and Grouped-Query Attention
+    (GQA, `num_kv_heads < num_heads`), with optional explicit `head_dim`
+    (e.g. Qwen3 where `num_heads * head_dim != embed_dim`). Mirrors
+    ``torch.nn.MultiheadAttention`` with ``batch_first=True``, returning only
+    the attention output. ``attn_mask`` must be a public additive mask
+    broadcastable to ``(batch, num_heads, query_len, key_len)``. Dropout is
+    not supported (inference only).
     """
 
     def __init__(
-        self, embed_dim, num_heads, dropout=0.0, bias=True, batch_first=True
+        self,
+        embed_dim,
+        num_heads,
+        dropout=0.0,
+        bias=True,
+        batch_first=True,
+        num_kv_heads=None,
+        head_dim=None,
     ):
         super().__init__()
-        if embed_dim % num_heads != 0:
-            raise ValueError(
-                f"embed_dim ({embed_dim}) must be divisible by "
-                f"num_heads ({num_heads})"
-            )
+        if head_dim is None:
+            if embed_dim % num_heads != 0:
+                raise ValueError(
+                    f"embed_dim ({embed_dim}) must be divisible by "
+                    f"num_heads ({num_heads})"
+                )
+            self.head_dim = embed_dim // num_heads
+        else:
+            self.head_dim = int(head_dim)
         if not batch_first:
             raise NotImplementedError(
                 "only batch_first=True (batch, seq, embed_dim) inputs are "
@@ -45,20 +57,43 @@ class MultiheadAttention(Module):
             )
         if dropout:
             raise NotImplementedError("attention dropout is not supported")
-        self.embed_dim = embed_dim
-        self.num_heads = num_heads
-        self.head_dim = embed_dim // num_heads
-        self.q_proj = Linear(embed_dim, embed_dim, bias=bias)
-        self.k_proj = Linear(embed_dim, embed_dim, bias=bias)
-        self.v_proj = Linear(embed_dim, embed_dim, bias=bias)
-        self.out_proj = Linear(embed_dim, embed_dim, bias=bias)
+        self.embed_dim = int(embed_dim)
+        self.num_heads = int(num_heads)
+        self.num_kv_heads = (
+            self.num_heads if num_kv_heads is None else int(num_kv_heads)
+        )
+        if self.num_kv_heads <= 0 or self.num_heads % self.num_kv_heads != 0:
+            raise ValueError(
+                f"num_heads ({self.num_heads}) must be divisible by "
+                f"num_kv_heads ({self.num_kv_heads})"
+            )
+        self.num_kv_groups = self.num_heads // self.num_kv_heads
+        q_dim = self.num_heads * self.head_dim
+        kv_dim = self.num_kv_heads * self.head_dim
+        self.q_proj = Linear(self.embed_dim, q_dim, bias=bias)
+        self.k_proj = Linear(self.embed_dim, kv_dim, bias=bias)
+        self.v_proj = Linear(self.embed_dim, kv_dim, bias=bias)
+        self.out_proj = Linear(q_dim, self.embed_dim, bias=bias)
 
-    def _split_heads(self, x):
+    def _split_heads(self, x, num_heads=None):
         b, t, _ = x.shape
-        shape = (b, t, self.num_heads, self.head_dim)
+        h = self.num_heads if num_heads is None else int(num_heads)
+        shape = (b, t, h, self.head_dim)
         if isinstance(x, prix.Array):
             return x.reshape(*shape).transpose(1, 2)
         return jnp.swapaxes(jnp.reshape(x, shape), 1, 2)
+
+    def _repeat_kv(self, x):
+        if self.num_kv_groups == 1:
+            return x
+        if isinstance(x, prix.Array):
+            b, kv_h, t, hd = x.shape
+            return (
+                x[:, :, None, :, :]
+                .expand(b, kv_h, self.num_kv_groups, t, hd)
+                .reshape(b, self.num_heads, t, hd)
+            )
+        return jnp.repeat(x, self.num_kv_groups, axis=1)
 
     def forward(self, query, key=None, value=None, attn_mask=None):
         """Computes multi-head attention over `(query, key, value)`."""
@@ -68,7 +103,7 @@ class MultiheadAttention(Module):
         key = query if key is None else key
         value = key if value is None else value
         b, t, _ = query.shape
-        if same_qkv:
+        if same_qkv and self.num_kv_heads == self.num_heads:
             q_lin, k_lin, v_lin = coalesced_linear(
                 query, (self.q_proj, self.k_proj, self.v_proj)
             )
@@ -76,10 +111,11 @@ class MultiheadAttention(Module):
             q_lin = self.q_proj(query)
             k_lin = self.k_proj(key)
             v_lin = self.v_proj(value)
-        q = self._split_heads(q_lin)
-        k = self._split_heads(k_lin)
-        v = self._split_heads(v_lin)
+        q = self._split_heads(q_lin, self.num_heads)
+        k = self._repeat_kv(self._split_heads(k_lin, self.num_kv_heads))
+        v = self._repeat_kv(self._split_heads(v_lin, self.num_kv_heads))
         scale = self.head_dim**-0.5
+        q_dim = self.num_heads * self.head_dim
         if isinstance(q, prix.Array):
             scores = q.matmul(k.transpose(-2, -1), scale=scale)
             keep = None
@@ -91,13 +127,13 @@ class MultiheadAttention(Module):
                 keep = am > -1e3
                 scores = scores + jnp.where(keep, am, 0.0)
             ctx = prix.approximations.softmax_matmul(scores, v, mask=keep)
-            ctx = ctx.transpose(1, 2).reshape(b, t, self.embed_dim)
+            ctx = ctx.transpose(1, 2).reshape(b, t, q_dim)
         else:
             scores = jnp.matmul(q, jnp.swapaxes(k, -2, -1)) * scale
             if attn_mask is not None:
                 scores = scores + attn_mask
             ctx = jnp.matmul(jax.nn.softmax(scores, axis=-1), v)
-            ctx = jnp.reshape(jnp.swapaxes(ctx, 1, 2), (b, t, self.embed_dim))
+            ctx = jnp.reshape(jnp.swapaxes(ctx, 1, 2), (b, t, q_dim))
         return self.out_proj(ctx)
 
 

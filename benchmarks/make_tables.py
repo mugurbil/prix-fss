@@ -3644,6 +3644,16 @@ def _collect_multidevice_entries(d, mode_key):
     for rec in (tp_inf.get("runs") or {}).values():
         if isinstance(rec, dict):
             entries.append((mode_key, rec.get("_env") or fenv))
+    tp_lad = me.get("tp_ladder") or {}
+    if isinstance(tp_lad, dict):
+        for lm in tp_lad.values():
+            if not isinstance(lm, dict):
+                continue
+            if lm.get("_env"):
+                entries.append((mode_key, lm["_env"]))
+            for rec in (lm.get("runs") or {}).values():
+                if isinstance(rec, dict):
+                    entries.append((mode_key, rec.get("_env") or fenv))
     dp_trn = me.get("dp_train") or {}
     if isinstance(dp_trn, dict) and dp_trn.get("_env"):
         entries.append((mode_key, dp_trn["_env"]))
@@ -3750,6 +3760,133 @@ def _render_multidevice_mode(me, prefix=""):
     return body_rows
 
 
+_MULTIDEV_LABELS = {
+    "tiny_tp": "Tiny-TP",
+    "tiny_gqa": "Tiny-GQA",
+    "bert_large": "BERT-large",
+    "qwen3_1.7b": "Qwen3-1.7B",
+    "llama3_8b": "Llama-3-8B",
+    "qwen3_8b": "Qwen3-8B",
+    "qwen3_14b": "Qwen3-14B",
+    "gemma2_27b": "Gemma-2-27B",
+    "qwen3_32b": "Qwen3-32B",
+    "llama3_70b": "Llama-3-70B",
+}
+
+
+def _fmt_param_count(n_params):
+    """Format parameter count compactly (e.g., 7.0B, 68.5B, 134M)."""
+    if not n_params:
+        return "--"
+    n = float(n_params)
+    if n >= 1e9:
+        return f"{n / 1e9:.1f}B"
+    if n >= 1e6:
+        return f"{n / 1e6:.0f}M"
+    return f"{n / 1e3:.0f}K"
+
+
+def _render_step_multidevice(me):
+    """Format PriX Step large-model TP scaling/ladder rows."""
+    rows_top = []
+    rows_bot = []
+    seen = set()
+    ok_records = []
+
+    def _emit_tp_block(tp_inf, target_rows, skip_seen=False):
+        if not isinstance(tp_inf, dict):
+            return
+        runs = tp_inf.get("runs") or {}
+        mname = str(tp_inf.get("model", "model"))
+        spec = tp_inf.get("spec") or {}
+        lbl = _MULTIDEV_LABELS.get(mname) or str(
+            spec.get("label") or mname.replace("_", "-")
+        )
+        top_params = tp_inf.get("param_count")
+        for k in sorted(runs, key=lambda x: int(x)):
+            rec = runs[k]
+            if not isinstance(rec, dict):
+                continue
+            tp_deg = int(rec.get("tp_degree", k))
+            if skip_seen and (mname, tp_deg) in seen:
+                continue
+            seen.add((mname, tp_deg))
+            p_cnt = rec.get("param_count", top_params)
+            p_str = _fmt_param_count(p_cnt)
+            est = float(rec.get("est_mem_gb_per_chip", 0.0))
+            mem_s = f"{est:.1f} GB" if est >= 0.1 else f"{est * 1e3:.1f} MB"
+            if rec.get("status") == "oom":
+                target_rows.append(
+                    f"{lbl} & {p_str} & {tp_deg} & {mem_s} & "
+                    "OOM & -- & -- & -- \\\\"
+                )
+            else:
+                t_s = float(
+                    rec.get("time_s", rec.get("median_ms", 0.0) / 1000.0)
+                )
+                tpm = float(rec["tokens_per_min"])
+                rds = int(rec["rounds"])
+                ogb = float(rec["online_mb"]) / 1000.0
+                target_rows.append(
+                    f"{lbl} & {p_str} & {tp_deg} & {mem_s} & "
+                    f"{t_s:.2f} & {tpm:,.1f} & {rds:,} & {ogb:.2f} \\\\"
+                )
+                ok_records.append(
+                    (float(p_cnt or 0), lbl, tp_deg, est, t_s, tpm, rds, ogb)
+                )
+
+    tp_inf = me.get("tp_infer") or {}
+    _emit_tp_block(tp_inf, rows_top, skip_seen=False)
+    tp_lad = me.get("tp_ladder") or {}
+    if isinstance(tp_lad, dict):
+        for lm in tp_lad.values():
+            _emit_tp_block(lm, rows_bot, skip_seen=True)
+
+    if not rows_top and not rows_bot:
+        return None
+
+    tp_runs = tp_inf.get("runs") or {}
+    if tp_runs:
+        mname = str(tp_inf.get("model", "model"))
+        spec = tp_inf.get("spec") or {}
+        lbl = _MULTIDEV_LABELS.get(mname) or str(
+            spec.get("label") or mname.replace("_", "-")
+        )
+        macro("StepMultiDevTpModel", lbl)
+        ok_tp = [
+            tp_runs[k]
+            for k in sorted(tp_runs, key=lambda x: int(x))
+            if isinstance(tp_runs[k], dict) and tp_runs[k].get("status") == "ok"
+        ]
+        if ok_tp:
+            pk = ok_tp[-1]
+            macro("StepMultiDevTpMaxDeg", str(int(pk["tp_degree"])))
+            macro("StepMultiDevTpMaxTokMin", f"{pk['tokens_per_min']:,.1f}")
+            macro(
+                "StepMultiDevTpMaxSpeedupX",
+                f"{pk.get('speedup_vs_base', 1.0):.2f}",
+            )
+            macro("StepMultiDevTpRounds", f"{int(pk['rounds']):,}")
+    if ok_records:
+        max_p, max_lbl, max_tp, max_hbm, max_ts, max_tpm, max_rds, max_ogb = (
+            max(ok_records, key=lambda it: (it[0], it[2]))
+        )
+        macro("StepMultiDevMaxModel", max_lbl)
+        macro("StepMultiDevMaxParamsB", f"{max_p / 1e9:.1f}")
+        macro("StepMultiDevMaxDeg", str(max_tp))
+        macro("StepMultiDevMaxChipGB", f"{max_hbm:.1f}")
+        macro("StepMultiDevMaxTimeS", f"{max_ts:.2f}")
+        macro("StepMultiDevMaxTokMin", f"{max_tpm:,.1f}")
+        macro("StepMultiDevMaxRounds", f"{max_rds:,}")
+        macro("StepMultiDevMaxOnlineGB", f"{max_ogb:.2f}")
+
+    body = list(rows_top)
+    if rows_top and rows_bot:
+        body.append(r"\midrule")
+    body.extend(rows_bot)
+    return body
+
+
 def multidevice_tables(d=None):
     """Write `multidevice.tex` and MultiDev macros."""
     if d is None:
@@ -3821,6 +3958,36 @@ def multidevice_tables(d=None):
                 write(
                     os.path.join(TABLES, "prix_multidevice.tex"),
                     tabular("llrrrrr", header + "\n".join(prix_rows) + "\n"),
+                )
+    step_key = next(
+        (k for k in ("step", "step_prob") if isinstance(d.get(k), dict)),
+        None,
+    )
+    if step_key:
+        step_entries = _collect_multidevice_entries(d, step_key)
+        if guard("tab:step_multidevice", step_entries):
+            step_rows = _render_step_multidevice(d[step_key])
+            if step_rows:
+                prov_row(
+                    "tab:step_multidevice",
+                    "benchmarks/benchmark_multidevice.py (step)",
+                    d,
+                    fallback_file="results/multidevice.json",
+                    entries=step_entries,
+                )
+                step_hdr = (
+                    r"\textbf{Model} & \textbf{Params} & \textbf{TP} & "
+                    r"\textbf{HBM / chip} & \textbf{Time (s)} & "
+                    r"\textbf{Tok/min} & \textbf{Rounds} & "
+                    r"\textbf{Online (GB)} \\"
+                    "\n\\midrule\n"
+                )
+                write(
+                    os.path.join(TABLES, "step_multidevice.tex"),
+                    tabular(
+                        "@{}lrrrrrrr@{}",
+                        step_hdr + "\n".join(step_rows) + "\n",
+                    ),
                 )
     return True
 

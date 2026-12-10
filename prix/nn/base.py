@@ -403,6 +403,16 @@ class Module:
                                 enc_param._plain_encoded = _MetaShare(
                                     param.shape, np.int64
                                 )
+                            elif bool(
+                                getattr(
+                                    prix.cfg.mpc, "offload_plain_weights", False
+                                )
+                            ):
+                                enc_param._plain_encoded = prix.encoder.encode(
+                                    np.asarray(param),
+                                    precision=enc_param.precision,
+                                    device=jax.devices("cpu")[0],
+                                )
                             else:
                                 enc_param._plain_encoded = prix.encoder.encode(
                                     param,

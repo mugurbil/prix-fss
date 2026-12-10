@@ -63,7 +63,6 @@ import prix.communicator as comm  # noqa: E402
 from prix.communicator import tcp_communicator  # noqa: E402
 import prix.dealer as dealer  # noqa: E402
 from prix.distributed.sharding import batch_sharded  # noqa: E402
-from prix.distributed.sharding import get_party_devices  # noqa: E402
 from prix.distributed.sharding import init_device_mesh  # noqa: E402
 from prix.distributed.sharding import replicated  # noqa: E402
 from prix.distributed.sharding import shard_array  # noqa: E402
@@ -71,41 +70,131 @@ import prix.nn as nn  # noqa: E402
 
 TP_INFER_MODELS = {
     "tiny_tp": {
+        "label": "Tiny-TP",
         "kind": "encoder",
         "n_layers": 2,
         "dim": 128,
         "heads": 4,
+        "kv_heads": 4,
+        "head_dim": 32,
         "ffn": 512,
         "seq_len": 32,
         "swiglu": False,
         "act": "gelu",
     },
+    "tiny_gqa": {
+        "label": "Tiny-GQA",
+        "kind": "decoder",
+        "n_layers": 2,
+        "dim": 128,
+        "heads": 4,
+        "kv_heads": 2,
+        "head_dim": 32,
+        "ffn": 256,
+        "seq_len": 32,
+        "swiglu": True,
+        "act": "silu",
+    },
     "bert_large": {
+        "label": "BERT-large",
         "kind": "encoder",
         "n_layers": 24,
         "dim": 1024,
         "heads": 16,
+        "kv_heads": 16,
+        "head_dim": 64,
         "ffn": 4096,
         "seq_len": 128,
         "swiglu": False,
         "act": "gelu",
     },
+    "qwen3_1.7b": {
+        "label": "Qwen3-1.7B",
+        "kind": "decoder",
+        "n_layers": 28,
+        "dim": 2048,
+        "heads": 16,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "ffn": 6144,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "silu",
+    },
+    "llama3_8b": {
+        "label": "Llama-3-8B",
+        "kind": "decoder",
+        "n_layers": 32,
+        "dim": 4096,
+        "heads": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "ffn": 14336,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "silu",
+    },
     "qwen3_8b": {
+        "label": "Qwen3-8B",
         "kind": "decoder",
         "n_layers": 36,
         "dim": 4096,
         "heads": 32,
+        "kv_heads": 8,
+        "head_dim": 128,
         "ffn": 12288,
         "seq_len": 128,
         "swiglu": True,
         "act": "silu",
     },
     "qwen3_14b": {
+        "label": "Qwen3-14B",
         "kind": "decoder",
         "n_layers": 40,
         "dim": 5120,
         "heads": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
         "ffn": 17408,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "silu",
+    },
+    "gemma2_27b": {
+        "label": "Gemma-2-27B",
+        "kind": "decoder",
+        "n_layers": 46,
+        "dim": 4608,
+        "heads": 32,
+        "kv_heads": 16,
+        "head_dim": 128,
+        "ffn": 36864,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "gelu",
+    },
+    "qwen3_32b": {
+        "label": "Qwen3-32B",
+        "kind": "decoder",
+        "n_layers": 64,
+        "dim": 5120,
+        "heads": 40,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "ffn": 25600,
+        "seq_len": 128,
+        "swiglu": True,
+        "act": "silu",
+    },
+    "llama3_70b": {
+        "label": "Llama-3-70B",
+        "kind": "decoder",
+        "n_layers": 80,
+        "dim": 8192,
+        "heads": 64,
+        "kv_heads": 8,
+        "head_dim": 128,
+        "ffn": 28672,
         "seq_len": 128,
         "swiglu": True,
         "act": "silu",
@@ -176,19 +265,33 @@ class ParallelTransformerBlock(nn.Module):
 
 
 class ParallelDecoderBlock(nn.Module):
-    """Tensor/head-parallel Decoder layer (RMSNorm + MHA + SwiGLU FFN)."""
+    """Tensor/head-parallel Decoder layer (RMSNorm + GQA + SwiGLU FFN)."""
 
-    def __init__(self, embed_dim, num_heads, ffn_dim, mesh=None):
+    def __init__(
+        self,
+        embed_dim,
+        num_heads,
+        ffn_dim,
+        num_kv_heads=None,
+        head_dim=None,
+        activation="silu",
+        mesh=None,
+    ):
         super().__init__()
         self.norm1 = nn.RMSNorm(embed_dim)
         self.attn = nn.ParallelMultiheadAttention(
-            embed_dim, num_heads, bias=False, mesh=mesh
+            embed_dim,
+            num_heads,
+            bias=False,
+            num_kv_heads=num_kv_heads,
+            head_dim=head_dim,
+            mesh=mesh,
         )
         self.norm2 = nn.RMSNorm(embed_dim)
         self.ffn = nn.ParallelFFN(
             embed_dim,
             ffn_dim,
-            activation="silu",
+            activation=activation,
             bias=False,
             swiglu=True,
             mesh=mesh,
@@ -229,14 +332,30 @@ class ParallelTransformerStack(nn.Module):
         super().__init__()
         n_layers = int(spec["n_layers"])
         d, h, f = int(spec["dim"]), int(spec["heads"]), int(spec["ffn"])
-        cls = (
-            ParallelDecoderBlock
-            if spec.get("swiglu", False)
-            else ParallelTransformerBlock
+        kv_h = int(spec.get("kv_heads", h))
+        hd = int(spec.get("head_dim", d // h))
+        act = str(
+            spec.get("act", "silu" if spec.get("swiglu", False) else "gelu")
         )
-        self.blocks = nn.ModuleList(
-            [cls(d, h, f, mesh=mesh) for _ in range(n_layers)]
-        )
+        if spec.get("swiglu", False):
+            blocks = [
+                ParallelDecoderBlock(
+                    d,
+                    h,
+                    f,
+                    num_kv_heads=kv_h,
+                    head_dim=hd,
+                    activation=act,
+                    mesh=mesh,
+                )
+                for _ in range(n_layers)
+            ]
+        else:
+            blocks = [
+                ParallelTransformerBlock(d, h, f, mesh=mesh)
+                for _ in range(n_layers)
+            ]
+        self.blocks = nn.ModuleList(blocks)
         self.final_norm = (
             nn.RMSNorm(d) if spec.get("swiglu", False) else nn.LayerNorm(d)
         )
@@ -256,12 +375,21 @@ class ParallelTransformerStack(nn.Module):
 
 
 def estimate_tp_model_params(spec: dict) -> int:
-    """Return total block + norm parameter count for `spec`."""
-    d, f, n_l = int(spec["dim"]), int(spec["ffn"]), int(spec["n_layers"])
+    """Return total block + norm parameter count for `spec` (with GQA)."""
+    d = int(spec["dim"])
+    h = int(spec["heads"])
+    kv_h = int(spec.get("kv_heads", h))
+    hd = int(spec.get("head_dim", d // h))
+    f = int(spec["ffn"])
+    n_l = int(spec["n_layers"])
+    q_dim = h * hd
+    kv_dim = kv_h * hd
     if spec.get("swiglu", False):
-        per_block = 4 * d * d + 3 * d * f + 2 * d
+        attn = 2 * d * q_dim + 2 * d * kv_dim
+        per_block = attn + 3 * d * f + 2 * d
         return n_l * per_block + d
-    per_block = 4 * (d * d + d) + (d * f + f) + (f * d + d) + 4 * d
+    attn = (d * q_dim + q_dim) + 2 * (d * kv_dim + kv_dim) + (q_dim * d + d)
+    per_block = attn + (d * f + f) + (f * d + d) + 4 * d
     return n_l * per_block + 2 * d
 
 
@@ -317,37 +445,47 @@ def _bench_module(mod_fn, x_sh, warmup=1, iters=3):
     }
 
 
-def _resolve_infer_spec(args) -> tuple[str, dict]:
-    if args.infer_model == "custom":
-        return "custom", {
+def _resolve_infer_spec(args, model_name=None) -> tuple[str, dict]:
+    name = model_name or args.infer_model
+    if name == "custom":
+        spec = {
+            "label": "Custom",
             "kind": "encoder",
             "n_layers": int(args.n_layers),
             "dim": int(args.embed_dim),
             "heads": int(args.num_heads),
+            "kv_heads": int(args.num_heads),
+            "head_dim": int(args.embed_dim) // int(args.num_heads),
             "ffn": int(args.ffn_dim),
             "seq_len": int(args.seq_len),
             "swiglu": False,
             "act": "gelu",
         }
-    spec = dict(TP_INFER_MODELS[args.infer_model])
+    else:
+        spec = dict(TP_INFER_MODELS[name])
     if args.seq_len_override is not None:
         spec["seq_len"] = int(args.seq_len_override)
-    return args.infer_model, spec
+    if args.n_layers_override is not None:
+        spec["n_layers"] = int(args.n_layers_override)
+    return name, spec
 
 
-def _run_tp_infer(tp_list, args, env_rec):
-    model_name, spec = _resolve_infer_spec(args)
+def _run_tp_infer(tp_list, args, env_rec, model_name=None, spec=None):
+    if model_name is None or spec is None:
+        model_name, spec = _resolve_infer_spec(args)
     b_sz = int(args.batch_size)
     seq_l = int(spec["seq_len"])
     dim = int(spec["dim"])
+    kv_h = int(spec.get("kv_heads", spec["heads"]))
     n_params = estimate_tp_model_params(spec)
-    # Each parameter uses an 8-byte int64 share (+ 8-byte plain_encoded on owner
-    # + masked-weight cache), so >= 16 B/param on the weight-owning party.
-    weight_gb_1p = (n_params * 16.0) / 1e9
+    offload_plain = bool(getattr(prix.cfg.mpc, "offload_plain_weights", False))
+    # Each parameter uses an 8-byte int64 share (+ 8-byte _plain_encoded on
+    # owner HBM unless offload_plain_weights keeps _plain_encoded in host RAM).
+    bytes_per_param = 8.0 if offload_plain else 16.0
+    weight_gb_1p = (n_params * bytes_per_param) / 1e9
     share_only_gb = (n_params * 8.0) / 1e9
 
     c = comm.get()
-    avail = len(get_party_devices(tp_degree=1, dp_degree=1))
     # Total available devices per party:
     all_local = len(jax.local_devices())
     ws = c.get_world_size()
@@ -366,10 +504,15 @@ def _run_tp_infer(tp_list, args, env_rec):
                 f"(only {avail} devices/party available)"
             )
             continue
-        if int(spec["heads"]) % tp != 0 or int(spec["ffn"]) % tp != 0:
+        if (
+            int(spec["heads"]) % tp != 0
+            or kv_h % tp != 0
+            or int(spec["ffn"]) % tp != 0
+        ):
             prix.print(
                 f"  [tp_infer:{model_name}] skipping tp={tp} "
-                f"(heads={spec['heads']} or ffn={spec['ffn']} not divisible)"
+                f"(heads={spec['heads']}, kv_heads={kv_h}, or "
+                f"ffn={spec['ffn']} not divisible)"
             )
             continue
 
@@ -421,6 +564,7 @@ def _run_tp_infer(tp_list, args, env_rec):
                 "param_count": int(n_params),
                 "share_gb_total": float(share_only_gb),
                 "est_mem_gb_per_chip": float(per_chip_gb),
+                "offload_plain_weights": offload_plain,
                 "_env": env_rec,
             }
             prix.print(
@@ -436,6 +580,7 @@ def _run_tp_infer(tp_list, args, env_rec):
                 "param_count": int(n_params),
                 "share_gb_total": float(share_only_gb),
                 "est_mem_gb_per_chip": float(per_chip_gb),
+                "offload_plain_weights": offload_plain,
                 "median_ms": stats["median_ms"],
                 "mean_ms": stats["mean_ms"],
                 "time_s": float(med_s),
@@ -683,6 +828,7 @@ def _party_body(args):
             fss_prg_rounds=None,
             prng=args.prng,
         )
+        prix.cfg.mpc.offload_plain_weights = bool(args.offload_plain_weights)
         env_rec = provenance.variant_env(extra={"variant": mode_name})
         out = {
             "title": title,
@@ -692,6 +838,26 @@ def _party_body(args):
         }
         if args.task in ("all", "tp_infer"):
             out["tp_infer"] = _run_tp_infer(tp_list, args, env_rec)
+            if args.infer_models:
+                ladder_names = [
+                    m.strip() for m in args.infer_models.split(",") if m.strip()
+                ]
+                ladder_tp = (
+                    int(args.ladder_tp)
+                    if args.ladder_tp is not None
+                    else max(tp_list)
+                )
+                ladder = {}
+                for mname in ladder_names:
+                    _, mspec = _resolve_infer_spec(args, model_name=mname)
+                    ladder[mname] = _run_tp_infer(
+                        [ladder_tp],
+                        args,
+                        env_rec,
+                        model_name=mname,
+                        spec=mspec,
+                    )
+                out["tp_ladder"] = ladder
         if args.task in ("all", "dp_train"):
             out["dp_train"] = _run_dp_train(dp_list, regimes, args, env_rec)
         results[mode_name] = out
@@ -768,10 +934,28 @@ def parse_args(argv=None):
         help="model preset for tensor-parallel inference",
     )
     p.add_argument(
+        "--infer-models",
+        type=str,
+        default=None,
+        help="optional comma-separated model ladder run at --ladder-tp",
+    )
+    p.add_argument(
+        "--ladder-tp",
+        type=int,
+        default=None,
+        help="TP degree for --infer-models ladder (default: max --tp-degrees)",
+    )
+    p.add_argument(
         "--tp-degrees",
         type=str,
         default="1,2,4,8",
         help="Comma-separated TP degrees to benchmark",
+    )
+    p.add_argument(
+        "--offload-plain-weights",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="keep _plain_encoded in host CPU RAM (8 B/param HBM on TPU)",
     )
     p.add_argument(
         "--max-chip-gb",
@@ -816,6 +1000,12 @@ def parse_args(argv=None):
         type=int,
         default=None,
         help="override preset sequence length",
+    )
+    p.add_argument(
+        "--n-layers-override",
+        type=int,
+        default=None,
+        help="override preset layer count (useful for smoke tests)",
     )
     p.add_argument("--embed-dim", type=int, default=128)
     p.add_argument("--num-heads", type=int, default=4)

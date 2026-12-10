@@ -196,6 +196,63 @@ def _worker_parallel_mha_and_moe():
     }
 
 
+def _worker_gqa_and_offload(offload_plain=True):
+    tp = _available_tp_degree()
+    mesh = init_device_mesh(tp_degree=tp)
+    rank = comm.get().get_rank()
+
+    rng = np.random.default_rng(17)
+    x_np = rng.standard_normal((2, 4, 12)).astype(np.float32) * 0.35
+
+    mha_ref = nn.MultiheadAttention(
+        embed_dim=12, num_heads=4, num_kv_heads=2, head_dim=4, bias=False
+    )
+    mha_par = nn.ParallelMultiheadAttention(
+        embed_dim=12,
+        num_heads=4,
+        num_kv_heads=2,
+        head_dim=4,
+        bias=False,
+        mesh=mesh,
+    )
+    for name, shp in (
+        ("q_proj", (16, 12)),
+        ("k_proj", (8, 12)),
+        ("v_proj", (8, 12)),
+        ("out_proj", (12, 16)),
+    ):
+        w = rng.standard_normal(shp).astype(np.float32) * 0.2
+        getattr(mha_ref, name).set_parameter("weight", jnp.asarray(w))
+        getattr(mha_par, name).set_parameter("weight", jnp.asarray(w))
+
+    mha_ref.make_private(src=1)
+    mha_par.make_private(src=1)
+
+    x_ref = prix.array(x_np, src=0)
+    x_sh = shard_array(prix.array(x_np, src=0), replicated(mesh))
+
+    out_ref = np.asarray(mha_ref(x_ref).reconstruct())
+    out_par = np.asarray(mha_par(x_sh).reconstruct())
+    k_rep = mha_par._repeat_kv(
+        mha_par._split_heads(mha_par.k_proj(x_sh), mha_par.num_kv_heads)
+    )
+    pe = mha_par.q_proj.weight._plain_encoded
+    pe_on_cpu0 = (
+        pe.devices() == {jax.devices("cpu")[0]}
+        if (rank == 1 and pe is not None)
+        else True
+    )
+    return {
+        "tp": tp,
+        "gqa_diff": float(np.max(np.abs(out_ref - out_par))),
+        "k_rep_shape": tuple(k_rep.shape),
+        "k_rep_spec": _sharding_spec(k_rep),
+        "w_spec": _sharding_spec(mha_par.q_proj.weight),
+        "pe_on_cpu0": bool(pe_on_cpu0),
+        "has_pe": (pe is not None) if rank == 1 else True,
+    }
+
+
 def _build_tiny_dp_classifier(rng_seed=11):
     rng = np.random.default_rng(rng_seed)
 
@@ -384,6 +441,28 @@ class TestSharded(unittest.TestCase):
                 float(np.max(np.abs(r1["grad_head"] - r2["grad_head"]))),
                 1e-2,
             )
+
+    def test_parallel_gqa_and_offload_plain_weights(self):
+        for overrides in (
+            {"mpc.offload_plain_weights": True},
+            {
+                "mpc.dealer": "simulated",
+                "mpc.simulated_dealer": True,
+                "mpc.offload_plain_weights": True,
+            },
+        ):
+            prix.cfg.load_config("step")
+            with prix.cfg.temp_override(overrides):
+                res = prix.run(_worker_gqa_and_offload, True, world_size=2)
+            self.assertLess(res["gqa_diff"], 1e-3)
+            self.assertEqual(res["k_rep_shape"], (2, 4, 4, 4))
+            self.assertTrue(res["has_pe"])
+            self.assertTrue(res["pe_on_cpu0"])
+            if res["tp"] >= 2:
+                self.assertEqual(
+                    _strip_trailing_none(res["k_rep_spec"]), (None, "tp")
+                )
+                self.assertEqual(_strip_trailing_none(res["w_spec"]), ("tp",))
 
 
 def test_parallel_mha_and_moe():

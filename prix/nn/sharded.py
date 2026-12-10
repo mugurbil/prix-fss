@@ -216,6 +216,8 @@ class ParallelMultiheadAttention(MultiheadAttention):
         dropout=0.0,
         bias=True,
         batch_first=True,
+        num_kv_heads=None,
+        head_dim=None,
         mesh=None,
     ):
         super().__init__(
@@ -224,19 +226,23 @@ class ParallelMultiheadAttention(MultiheadAttention):
             dropout=dropout,
             bias=bias,
             batch_first=batch_first,
+            num_kv_heads=num_kv_heads,
+            head_dim=head_dim,
         )
         self._mesh = mesh
+        q_dim = self.num_heads * self.head_dim
+        kv_dim = self.num_kv_heads * self.head_dim
         self.q_proj = ColumnParallelLinear(
-            embed_dim, embed_dim, bias=bias, gather_output=False, mesh=mesh
+            embed_dim, q_dim, bias=bias, gather_output=False, mesh=mesh
         )
         self.k_proj = ColumnParallelLinear(
-            embed_dim, embed_dim, bias=bias, gather_output=False, mesh=mesh
+            embed_dim, kv_dim, bias=bias, gather_output=False, mesh=mesh
         )
         self.v_proj = ColumnParallelLinear(
-            embed_dim, embed_dim, bias=bias, gather_output=False, mesh=mesh
+            embed_dim, kv_dim, bias=bias, gather_output=False, mesh=mesh
         )
         self.out_proj = RowParallelLinear(
-            embed_dim, embed_dim, bias=bias, input_is_parallel=True, mesh=mesh
+            q_dim, embed_dim, bias=bias, input_is_parallel=True, mesh=mesh
         )
 
     @property
@@ -252,9 +258,15 @@ class ParallelMultiheadAttention(MultiheadAttention):
             proj.shard_parameters(self._mesh)
         return self
 
-    def _split_heads(self, x):
-        out = super()._split_heads(x)
+    def _split_heads(self, x, num_heads=None):
+        out = super()._split_heads(x, num_heads=num_heads)
         return shard_array(out, head_sharded(self.mesh))
+
+    def _repeat_kv(self, x):
+        out = super()._repeat_kv(x)
+        if self.num_kv_groups > 1:
+            return shard_array(out, head_sharded(self.mesh))
+        return out
 
 
 class ParallelFFN(Module):

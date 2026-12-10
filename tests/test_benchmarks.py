@@ -4590,6 +4590,111 @@ def test_multidevice_tables_and_oom_row(tmp_path, monkeypatch):
     assert mt.MACROS["MultiDevDpRounds"] == "320"
 
 
+def test_step_multidevice_ladder_table_and_gqa_params(tmp_path, monkeypatch):
+    """Verify GQA parameter counts and `step_multidevice.tex` ladder output."""
+    sys.path.insert(0, BENCH)
+    import benchmark_multidevice as bm
+    import make_tables as mt
+
+    q8 = bm.estimate_tp_model_params(bm.TP_INFER_MODELS["qwen3_8b"])
+    g27 = bm.estimate_tp_model_params(bm.TP_INFER_MODELS["gemma2_27b"])
+    l70 = bm.estimate_tp_model_params(bm.TP_INFER_MODELS["llama3_70b"])
+    assert 6.8e9 < q8 < 7.2e9
+    assert 25.5e9 < g27 < 26.5e9
+    assert 68.0e9 < l70 < 69.0e9
+
+    monkeypatch.setattr(mt, "TABLES", str(tmp_path))
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "REFUSED", [])
+
+    env = {
+        "git": {"commit": "abc", "diff_sha256": None},
+        "cfg_hash": "h_step",
+        "prg": {"secure": True, "fss_prg_effective": "chacha12"},
+    }
+    sample = {
+        "_env": env,
+        "step": {
+            "_env": env,
+            "tp_infer": {
+                "model": "qwen3_8b",
+                "param_count": q8,
+                "_env": env,
+                "runs": {
+                    "1": {
+                        "tp_degree": 1,
+                        "status": "oom",
+                        "param_count": q8,
+                        "est_mem_gb_per_chip": 55.6,
+                        "_env": env,
+                    },
+                    "8": {
+                        "tp_degree": 8,
+                        "status": "ok",
+                        "param_count": q8,
+                        "est_mem_gb_per_chip": 6.95,
+                        "time_s": 8.2,
+                        "tokens_per_min": 936.6,
+                        "rounds": 3456,
+                        "online_mb": 1420.0,
+                        "speedup_vs_base": 1.0,
+                        "_env": env,
+                    },
+                },
+            },
+            "tp_ladder": {
+                "qwen3_8b": {
+                    "model": "qwen3_8b",
+                    "param_count": q8,
+                    "_env": env,
+                    "runs": {
+                        "8": {
+                            "tp_degree": 8,
+                            "status": "ok",
+                            "param_count": q8,
+                            "est_mem_gb_per_chip": 6.95,
+                            "time_s": 8.2,
+                            "tokens_per_min": 936.6,
+                            "rounds": 3456,
+                            "online_mb": 1420.0,
+                            "_env": env,
+                        }
+                    },
+                },
+                "llama3_70b": {
+                    "model": "llama3_70b",
+                    "param_count": l70,
+                    "_env": env,
+                    "runs": {
+                        "8": {
+                            "tp_degree": 8,
+                            "status": "ok",
+                            "param_count": l70,
+                            "est_mem_gb_per_chip": 68.45,
+                            "time_s": 42.0,
+                            "tokens_per_min": 182.9,
+                            "rounds": 7680,
+                            "online_mb": 8400.0,
+                            "_env": env,
+                        }
+                    },
+                },
+            },
+        },
+    }
+    assert mt.multidevice_tables(sample) is True
+    step_tex = (tmp_path / "step_multidevice.tex").read_text()
+    assert "Qwen3-8B" in step_tex
+    assert "Llama-3-70B" in step_tex
+    assert "68.5B" in step_tex
+    assert "OOM" in step_tex
+    assert step_tex.count("Qwen3-8B") == 2  # tp=1 + tp=8, ladder deduped
+    assert mt.MACROS["StepMultiDevMaxModel"] == "Llama-3-70B"
+    assert mt.MACROS["StepMultiDevMaxParamsB"] == "68.5"
+    assert mt.MACROS["StepMultiDevMaxOnlineGB"] == "8.40"
+
+
 def test_run_studies_trimmed_stages_and_gpu_flags():
     """Verify study script syntax, trimmed STAGES_ALL, and mode flags."""
     import re

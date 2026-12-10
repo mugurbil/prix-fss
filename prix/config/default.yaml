@@ -219,6 +219,7 @@ mpc:
   cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_sum / step_2r / step_3r (0 = DP-balanced optimum; 1..16 = fixed width)
   gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w), negative exp (max(gate_input_bits, lut_max_bits) + precision + 2), and Softmax/LogSoftmax max reductions (gate_input_bits + precision + 4) under mpc.cmp: step_sum / step_2r / step_3r; null = cmp_bits
   masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
+  offload_plain_weights: False  # keep weight owner's _plain_encoded on CPU host RAM instead of accelerator HBM (cuts owner HBM from ~16 B/param to ~8 B/param for large models)
   fss_bits: 48             # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic
   # matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022). 2 parties;

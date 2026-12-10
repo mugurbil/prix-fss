@@ -568,9 +568,14 @@ class PipelinedLinearExecutor:
             )
 
             if use_linear_triple:
+                from prix.diagnostics.cost_model import _MetaShare
+
                 w_plain = getattr(w_t, "_plain_encoded", None)
-                if w_plain is not None and isinstance(
-                    dev_b, jax.sharding.NamedSharding
+                if (
+                    w_plain is not None
+                    and dev_b is not None
+                    and not getattr(dealer, "MASKED_WEIGHTS", False)
+                    and not isinstance(w_plain, _MetaShare)
                 ):
                     w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
                 a, c = dealer.generate_linear_triple(
