@@ -118,6 +118,11 @@ def _i64_to_u32_flat(words_i64):
     return jnp.stack([lo, hi], axis=-1).reshape(u64.shape[:-1] + (-1,))
 
 
+def _bitcast_bytes_supported() -> bool:
+    """Whether little-endian byte/u16 bitcast pack/unpack is supported."""
+    return sys.byteorder == "little" and jax.default_backend() in ("cpu", "gpu")
+
+
 def _pack_row_words_u32_block(row_words_u32, bits_per_row: int):
     """Pack `(m,)` `bits_per_row`-bit uint32 words (`b <= 32`) into int64s.
 
@@ -134,14 +139,14 @@ def _pack_row_words_u32_block(row_words_u32, bits_per_row: int):
         blocks = (padded & jnp.uint32(1)).reshape(-1, 32)
         packed_u32 = jnp.sum(blocks << _BIT_SHIFTS_U32[None, :], axis=1)
         return _u32_pairs_to_i64(packed_u32[: 2 * n_out])
-    if b == 8 and jax.default_backend() == "cpu" and sys.byteorder == "little":
+    if b == 8 and _bitcast_bytes_supported():
         u8 = (row_words_u32 & jnp.uint32(0xFF)).astype(jnp.uint8)
         rem = m % 8
         if rem:
             u8 = jnp.pad(u8, (0, 8 - rem))
         return jax.lax.bitcast_convert_type(u8.reshape(-1, 8), DATATYPE)
 
-    if b == 16 and jax.default_backend() == "cpu" and sys.byteorder == "little":
+    if b == 16 and _bitcast_bytes_supported():
         u16 = (row_words_u32 & jnp.uint32(0xFFFF)).astype(jnp.uint16)
         rem = m % 4
         if rem:
@@ -746,10 +751,10 @@ def _unpack_summed_mod_dynamic_block(
     return jnp.stack(cols, axis=0)
 
 
-def _unpack_summed_mod_b8_cpu(
+def _unpack_summed_mod_b8_le(
     stacked_packed, prefix_t: tuple[int, ...], l_ks: tuple[int, ...]
 ):
-    """Byte-direct CPU unpack & mod-sum when `sum(l_ks) == 8` and `off == 0`."""
+    """Little-endian byte-direct unpack & mod-sum when `sum(l_ks) == 8`."""
     ws = int(stacked_packed.shape[0])
     m = int(np.prod(prefix_t)) if prefix_t else 1
     bytes_ws = jax.lax.bitcast_convert_type(stacked_packed, jnp.uint8).reshape(
@@ -790,10 +795,10 @@ def _unpack_summed_mod_b8_cpu(
     return jnp.stack(cols, axis=stack_axis)
 
 
-def _unpack_summed_mod_b16_cpu(
+def _unpack_summed_mod_b16_le(
     stacked_packed, prefix_t: tuple[int, ...], l_ks: tuple[int, ...]
 ):
-    """CPU uint16 unpack & mod-sum when `sum(l_ks) == 16` and `off == 0`."""
+    """Little-endian uint16 unpack & mod-sum when `sum(l_ks) == 16`."""
     ws = int(stacked_packed.shape[0])
     m = int(np.prod(prefix_t)) if prefix_t else 1
     u16_ws = jax.lax.bitcast_convert_type(stacked_packed, jnp.uint16).reshape(
@@ -853,15 +858,10 @@ def _unpack_summed_mod_jit(
         if not prefix_t
         else prefix_t[:-1] + (len(l_ks), prefix_t[-1])
     )
-    if (
-        zero_offset
-        and total_bits in (8, 16)
-        and jax.default_backend() == "cpu"
-        and sys.byteorder == "little"
-    ):
+    if zero_offset and total_bits in (8, 16) and _bitcast_bytes_supported():
         if total_bits == 8:
-            return _unpack_summed_mod_b8_cpu(stacked_packed, prefix_t, l_ks)
-        return _unpack_summed_mod_b16_cpu(stacked_packed, prefix_t, l_ks)
+            return _unpack_summed_mod_b8_le(stacked_packed, prefix_t, l_ks)
+        return _unpack_summed_mod_b16_le(stacked_packed, prefix_t, l_ks)
 
     m = int(np.prod(prefix_t)) if prefix_t else 1
     if zero_offset and total_bits <= 64:

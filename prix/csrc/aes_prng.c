@@ -525,7 +525,8 @@ void prix_aes128_ctr_soa_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t base_o
     const size_t chunks_per_row = (rows + tile - 1) / tile;
     const ptrdiff_t total_tasks = (ptrdiff_t)(width * chunks_per_row);
     const __m128i* rk_p = rk;
-    PRIX_PARALLEL_RANGE_BEGIN(_t_beg, _t_end, total_tasks, total_tasks > 1) {
+    const int do_parallel = total_tasks > 1 && (rows > tile || width > tile / rows);
+    PRIX_PARALLEL_RANGE_BEGIN(_t_beg, _t_end, total_tasks, do_parallel) {
     for (ptrdiff_t t = _t_beg; t < _t_end; ++t) {
         size_t w = (size_t)t / chunks_per_row;
         size_t c = (size_t)t % chunks_per_row;

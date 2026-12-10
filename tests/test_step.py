@@ -3224,6 +3224,85 @@ class TestNonFssOptimizations(unittest.TestCase):
                 self.assertEqual(ars_bytes, est_ars.online_bytes)
                 self.assertEqual(gneg_bytes, est_gneg.online_bytes)
 
+    def test_gpu_u64_bitcast_and_wire_chunk_alignment(self):
+        import sys
+
+        from prix.communicator import bits
+
+        with mock.patch("jax.default_backend", return_value="cpu"):
+            self.assertEqual(sum_kernels._sum_word_bits(), 64)
+            self.assertEqual(
+                sum_kernels._bitcast_lanes_supported(),
+                sys.byteorder == "little",
+            )
+            self.assertEqual(
+                bits._bitcast_bytes_supported(), sys.byteorder == "little"
+            )
+        with mock.patch("jax.default_backend", return_value="gpu"):
+            self.assertEqual(sum_kernels._sum_word_bits(), 64)
+            self.assertEqual(
+                sum_kernels._bitcast_lanes_supported(),
+                sys.byteorder == "little",
+            )
+            self.assertEqual(
+                bits._bitcast_bytes_supported(), sys.byteorder == "little"
+            )
+        with mock.patch("jax.default_backend", return_value="tpu"):
+            self.assertEqual(sum_kernels._sum_word_bits(), 32)
+            self.assertFalse(sum_kernels._bitcast_lanes_supported())
+            self.assertFalse(bits._bitcast_bytes_supported())
+
+        # Verify non-64-aligned chunk_size still produces bit-identical wire
+        # output in single and multi-threshold Pi^sum wire packers.
+        rng = np.random.default_rng(707)
+        n = 155
+        c = jnp.asarray(
+            rng.integers(-(1 << 46), 1 << 46, size=(n,), dtype=np.int64)
+        )
+        for kind, nb, mode in (
+            ("ltz", 48, "cmp"),
+            ("ars", 16, "ars"),
+            ("ltz", 29, "multi_2"),
+        ):
+            lay = sum_kernels.resolve_sum_layout(nb, 0, kind=kind, mode=mode)
+            k_m, _ = sum_kernels.mode_k_and_neg(mode)
+            blk = jnp.asarray(
+                rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(sum_kernels.block_width(lay, mode), n),
+                    dtype=np.int64,
+                )
+            )
+            rho = jnp.asarray(
+                rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(
+                        k_m,
+                        lay.rho_words,
+                        sum_kernels.rho_packed_len(lay, n),
+                    ),
+                    dtype=np.int64,
+                )
+            )
+            if mode == "multi_2":
+                offs = jnp.asarray([-4 << 16, 4 << 16], dtype=jnp.int64)
+                ref = sum_kernels._sum_multi_masked_sums_wire_jit(
+                    c, offs, blk, rho, lay, True, 0
+                )
+                got = sum_kernels._sum_multi_masked_sums_wire_jit(
+                    c, offs, blk, rho, lay, True, 70
+                )
+            else:
+                ref = sum_kernels._sum_masked_sums_wire_jit(
+                    c, blk, rho, lay, True, 0
+                )
+                got = sum_kernels._sum_masked_sums_wire_jit(
+                    c, blk, rho, lay, True, 70
+                )
+            np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -435,7 +435,9 @@ def _get_aes_lib():
         )
         _AES_INFO["matmul_ffi"] = bool(lib.prix_cpu_matmul_has_ffi())
         _AES_INFO["aes_ffi"] = bool(lib.prix_aes_has_ffi())
-        configure_cpu_malloc()
+        _jax_mod = sys.modules.get("jax")
+        if _jax_mod is None or _jax_mod.default_backend() == "cpu":
+            configure_cpu_malloc()
         _AES_LIB = lib
         return _AES_LIB
 

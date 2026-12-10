@@ -688,11 +688,21 @@ def sub_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
 # ------------------------------------------------------------------------------
 
 
+def _sum_word_bits() -> int:
+    """Native bit-plane word width: 32 on TPU (no native u64), 64 on CPU/GPU."""
+    return 32 if jax.default_backend() == "tpu" else 64
+
+
+def _bitcast_lanes_supported() -> bool:
+    """Whether little-endian sub-64 bitcast lane pack/expand is supported."""
+    return sys.byteorder == "little" and jax.default_backend() in ("cpu", "gpu")
+
+
 def _expand_rho_lanes_jax(u64, lay: SumLayout, n: int):
     """Expand `(..., packed_n)` uint64 into `(..., n)` uint32 lane elements."""
     lanes = lay.rho_lanes
     lane_bits = lay.rho_lane_bits
-    if jax.default_backend() == "cpu" and sys.byteorder == "little":
+    if _bitcast_lanes_supported():
         dt = {8: jnp.uint8, 16: jnp.uint16, 32: jnp.uint32}[lane_bits]
         raw = jax.lax.bitcast_convert_type(u64, dt).reshape(
             u64.shape[:-1] + (-1,)
@@ -819,7 +829,7 @@ def pack_rho_jax(slots_u64, lay: SumLayout):
     if rem:
         pad_width = [(0, 0)] * len(lead) + [(0, lanes - rem)]
         elem = jnp.pad(elem, pad_width)
-    if jax.default_backend() == "cpu" and sys.byteorder == "little":
+    if _bitcast_lanes_supported():
         dt = {8: jnp.uint8, 16: jnp.uint16, 32: jnp.uint32}[lane_bits]
         typed = elem if dt == jnp.uint32 else elem.astype(dt)
         packed = jax.lax.bitcast_convert_type(
@@ -1068,6 +1078,14 @@ def _align_rho_chunk(chunk_size: int, lay: SumLayout) -> int:
         return chunk_size
     lanes = lay.rho_lanes
     return max(lanes, (chunk_size // lanes) * lanes)
+
+
+def _align_wire_chunk(chunk_size: int, lay: SumLayout) -> int:
+    """Round `chunk_size` down to a multiple of `lcm(64, lay.rho_lanes)`."""
+    if chunk_size <= 0:
+        return chunk_size
+    step = math.lcm(64, lay.rho_lanes)
+    return max(step, (chunk_size // step) * step)
 
 
 def _select_1d_words(span_list, rel_idx, n_span: int):
@@ -1342,7 +1360,7 @@ def _sum_masked_sums_core(
     c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool
 ):
     rho_2d = rho_share if rho_share.ndim == 2 else rho_share[0]
-    word_bits = 64 if jax.default_backend() == "cpu" else 32
+    word_bits = _sum_word_bits()
     planes_bp = _cdf_to_planes_bp(cdf_share, lay, word_bits)
     return jnp.stack(
         _sum_masked_sums_list_from_planes_bp(
@@ -1434,7 +1452,7 @@ def _sum_masked_sums_wire_jit(
     n = c.shape[0]
     rho_2d = rho_share if rho_share.ndim == 2 else rho_share[0]
     total_bits = sum(lay.l_ks)
-    word_bits = 64 if jax.default_backend() == "cpu" else 32
+    word_bits = _sum_word_bits()
 
     def _wire_blk(cb, tb, rb):
         planes_bp = _cdf_to_planes_bp(tb, lay, word_bits)
@@ -1447,7 +1465,7 @@ def _sum_masked_sums_wire_jit(
             )
         return _pack_mod_soa_block(jnp.stack(sks, axis=0), lay.l_ks)
 
-    eff_chunk = _align_rho_chunk(chunk_size, lay)
+    eff_chunk = _align_wire_chunk(chunk_size, lay)
     if eff_chunk <= 0 or n <= eff_chunk:
         return _wire_blk(c, cdf_share, rho_2d)
     n_full = n // eff_chunk
@@ -1502,7 +1520,7 @@ def _sum_multi_masked_sums_core(
 ):
     """Fused Round-1 `(K, M, n)` uint32 shares reading `cdf_share` once."""
     k_thresh = c_stack.shape[0]
-    word_bits = 64 if jax.default_backend() == "cpu" else 32
+    word_bits = _sum_word_bits()
     planes_bp = _cdf_to_planes_bp(cdf_share, lay, word_bits)
     return jnp.stack(
         [
@@ -1619,9 +1637,9 @@ def _sum_multi_masked_sums_wire_jit(
     n = c.shape[0]
     m_blocks = len(lay.l_ks)
     total_bits = sum(lay.l_ks)
-    word_bits = 64 if jax.default_backend() == "cpu" else 32
+    word_bits = _sum_word_bits()
 
-    eff_chunk = _align_rho_chunk(chunk_size, lay)
+    eff_chunk = _align_wire_chunk(chunk_size, lay)
     if total_bits <= 32:
 
         def _row_words_blk(cb, tb, rb):
@@ -1676,15 +1694,15 @@ def _sum_multi_masked_sums_wire_jit(
             rw_2d = jnp.concatenate([rw_2d, jnp.stack(tail_ws, axis=0)], axis=1)
         rw = rw_2d.reshape((-1,))
         m_tot = k_thresh * n
-        if m_tot <= chunk_size:
+        if m_tot <= eff_chunk:
             return _pack_row_words_u32_block(rw, total_bits)
-        nf_p = m_tot // chunk_size
-        t_p = m_tot % chunk_size
-        nm_p = nf_p * chunk_size
+        nf_p = m_tot // eff_chunk
+        t_p = m_tot % eff_chunk
+        nm_p = nf_p * eff_chunk
         _, wp = jax.lax.scan(
             lambda _, b: (None, _pack_row_words_u32_block(b, total_bits)),
             None,
-            rw[:nm_p].reshape((nf_p, chunk_size)),
+            rw[:nm_p].reshape((nf_p, eff_chunk)),
         )
         out = wp.reshape((-1,))
         if t_p > 0:
@@ -1734,15 +1752,15 @@ def _sum_multi_masked_sums_wire_jit(
         s_k = jnp.concatenate([s_k, res], axis=2)
     s_2d = jnp.moveaxis(s_k, 1, 0).reshape((m_blocks, k_thresh * n))
     m_tot = k_thresh * n
-    if m_tot <= chunk_size:
+    if m_tot <= eff_chunk:
         return _pack_mod_soa_block(s_2d, lay.l_ks)
-    nf_p = m_tot // chunk_size
-    t_p = m_tot % chunk_size
-    nm_p = nf_p * chunk_size
+    nf_p = m_tot // eff_chunk
+    t_p = m_tot % eff_chunk
+    nm_p = nf_p * eff_chunk
     _, wp = jax.lax.scan(
         lambda _, b: (None, _pack_mod_soa_block(b, lay.l_ks)),
         None,
-        s_2d[:, :nm_p].reshape((m_blocks, nf_p, chunk_size)).swapaxes(0, 1),
+        s_2d[:, :nm_p].reshape((m_blocks, nf_p, eff_chunk)).swapaxes(0, 1),
     )
     out = wp.reshape((-1,))
     if t_p > 0:
