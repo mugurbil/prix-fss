@@ -1553,22 +1553,22 @@ _EXT128_STYLES = [
     ("spline_prob", "SplineX (prob)", "#2a78d6", "o", True, False),
     ("step", "PriX Step", "#b8860b", "d", True, True),
     ("step_prob", "PriX Step (prob)", "#b8860b", "d", True, False),
-    ("sigma_official", "SIGMA (off.)", "#1baf7a", "^", False, True),
-    ("fusefss_official", "FuseFSS (off.)", "#eb6834", "s", False, False),
-    ("curl_official", "Curl (off.)*", "#e87ba4", "D", False, False),
-    ("shaft_official", "SHAFT (off.)*", "#008300", "P", False, False),
-    ("crypten_official", "CrypTen (off.)*", "#e34948", "*", False, False),
+    ("sigma_official", "SIGMA", "#1baf7a", "^", False, True),
+    ("fusefss_official", "FuseFSS", "#eb6834", "s", False, False),
+    ("curl_official", "Curl*", "#e87ba4", "D", False, False),
+    ("shaft_official", "SHAFT*", "#008300", "P", False, False),
+    ("crypten_official", "CrypTen*", "#e34948", "*", False, False),
 ]
 _STEP_EXT128_STYLES = [
-    ("step", "PriX", "#b8860b", "d", True, True)
-    if k == "step"
-    else (
-        ("step_prob", "PriX-Prob", "#b8860b", "d", True, False)
-        if k == "step_prob"
-        else (k, lab, col, mk, ours, std)
-    )
-    for k, lab, col, mk, ours, std in _EXT128_STYLES
-    if k not in ("spline", "spline_prob")
+    # (key, label, color, marker, is_ours, is_standard_trunc)
+    ("plaintext_pytorch", "Plaintext", "#4d4d4d", "x", False, True),
+    ("step", "PriX", "#0072B2", "D", True, True),
+    ("step_prob", "PriX-Prob", "#0072B2", "D", True, False),
+    ("sigma_official", "SIGMA", "#008a66", "^", False, True),
+    ("fusefss_official", "FuseFSS", "#E69F00", "s", False, False),
+    ("curl_official", "Curl*", "#c45100", "s", False, False),
+    ("shaft_official", "SHAFT*", "#7A4FA3", "P", False, False),
+    ("crypten_official", "CrypTen*", "#B22222", "*", False, False),
 ]
 
 
@@ -1668,9 +1668,18 @@ def _load_ext128_backend(results_dir, dev_tag):
 
 
 def _draw_ext128_err_scatter(
-    ax, records, x_key, xticks_cand, xlabel, title, styles=None
+    ax,
+    records,
+    x_key,
+    xticks_cand,
+    xlabel,
+    title,
+    styles=None,
+    show_whiskers=True,
+    neutral_fail_band=False,
+    step_layout=False,
 ):
-    """Draw log-log NMAE (or MAE fallback) + Max-Error whisker scatter."""
+    """Draw log-log NMAE (or MAE fallback) + optional Max-Error whisker."""
     style_list = styles if styles is not None else _EXT128_STYLES
     cands = []
     for k, *_ in style_list:
@@ -1787,6 +1796,24 @@ def _draw_ext128_err_scatter(
         )
         for i, v in enumerate(capped_items)
     }
+    step_offsets = {
+        "rounds": {
+            "step_prob": ((-8, 4), "right"),
+            "step": ((8, -4), "left"),
+            "sigma_official": ((-8, -12), "right"),
+            "shaft_official": ((-8, 1), "right"),
+            "curl_official": ((4, 11), "left"),
+            "crypten_official": ((8, -12), "left"),
+        },
+        "online_gb_1p": {
+            "sigma_official": ((8, -11), "left"),
+            "step_prob": ((9, 6), "left"),
+            "step": ((9, -9), "left"),
+            "curl_official": ((-9, -2), "right"),
+            "crypten_official": ((-4, 12), "right"),
+            "shaft_official": ((-8, -14), "right"),
+        },
+    }
 
     y_vals = []
     for (
@@ -1804,7 +1831,12 @@ def _draw_ext128_err_scatter(
     ) in valid:
         y_vals.append(py)
         # Draw vertical stem from point error up to max error (capped at y_cap).
-        if max_f is not None and math.isfinite(max_f) and max_f > py:
+        if (
+            show_whiskers
+            and max_f is not None
+            and math.isfinite(max_f)
+            and max_f > py
+        ):
             top_y = min(max_f, y_cap)
             y_vals.append(top_y)
             ax.plot(
@@ -1826,10 +1858,26 @@ def _draw_ext128_err_scatter(
                 zorder=3,
             )
 
-        sz = 64 if mk == "*" else 44
-        face = col if is_std else "white"
-        edge = "white" if is_std else col
-        lw = 0.4 if (is_std and mk == "*") else (0.9 if is_std else 1.4)
+        if step_layout and is_ours and not is_std:
+            sz = 82
+            face = "#e6f2fa"
+            edge = col
+            lw = 1.5
+            zorder = 4
+        else:
+            sz = 64 if mk == "*" else 44
+            face = col if is_std else "white"
+            edge = "white" if is_std else col
+            lw = (
+                0.4
+                if (is_std and mk == "*")
+                else ((0.8 if step_layout else 0.9) if is_std else 1.4)
+            )
+            zorder = (
+                (6 if step_layout else 5)
+                if (is_ours and is_std)
+                else (4 if is_ours else 3)
+            )
         ax.scatter(
             rx,
             py,
@@ -1838,9 +1886,16 @@ def _draw_ext128_err_scatter(
             edgecolor=edge,
             marker=mk,
             linewidth=lw,
-            zorder=5 if (is_ours and is_std) else (4 if is_ours else 3),
+            zorder=zorder,
         )
-        if capped:
+        if step_layout and k in step_offsets.get(x_key, {}):
+            (dx, dy), ha = step_offsets[x_key][k]
+            ann = (
+                f"{lab.rstrip('*')} ({_fmt_nmae_cap(raw_err)})"
+                if capped
+                else lab.rstrip("*")
+            )
+        elif capped:
             (dx, dy), ha = cap_offsets[k]
             ann = f"{lab.rstrip('*')} ({_fmt_nmae_cap(raw_err)})"
         else:
@@ -1860,52 +1915,93 @@ def _draw_ext128_err_scatter(
             xytext=(dx, dy),
             textcoords="offset points",
             ha=ha,
-            fontsize=6.5,
+            fontsize=7.2 if step_layout else 6.5,
             fontweight="bold" if is_ours else "normal",
             color=col,
         )
 
     ax.set_xscale("log")
     ax.set_yscale("log")
-    ymin = min(y_vals) * 0.28
-    ymax = max(y_vals) * (3.6 if capped_items else 2.5)
+    if step_layout and not show_whiskers:
+        ymin = min(min(y_vals) * 0.28, 1e-3)
+        ymax = max(y_vals) * (4.2 if capped_items else 2.5)
+    else:
+        ymin = min(y_vals) * 0.28
+        ymax = max(y_vals) * (3.6 if capped_items else 2.5)
     if use_nmae:
-        ymin = min(ymin, 1.5e-4)
+        if not (step_layout and not show_whiskers):
+            ymin = min(ymin, 1.5e-4)
         ymax = max(ymax, 0.15)
-        ax.axhspan(0.05, ymax, color="#fdf0f0", zorder=0)
-        ax.axhline(
-            0.05, color="#c0392b", linestyle="--", linewidth=0.95, zorder=2
+        ax.axhspan(
+            0.05,
+            ymax,
+            color="#f1f2f5" if neutral_fail_band else "#fdf0f0",
+            zorder=0,
         )
+        ax.axhline(
+            0.05,
+            color="#8c2d2d" if neutral_fail_band else "#c0392b",
+            linestyle="--",
+            linewidth=0.9 if neutral_fail_band else 0.95,
+            alpha=0.85 if neutral_fail_band else 1.0,
+            zorder=2,
+        )
+        fail_x = 0.02 if (step_layout and x_key == "rounds") else 0.98
+        fail_ha = "left" if (step_layout and x_key == "rounds") else "right"
         ax.text(
-            0.98,
-            0.056,
+            fail_x,
+            0.058 if step_layout else 0.056,
             "0.05 (fail)",
             transform=ax.get_yaxis_transform(),
-            ha="right",
+            ha=fail_ha,
             va="bottom",
-            fontsize=6.3,
-            color="#c0392b",
+            fontsize=7.0 if step_layout else 6.3,
+            color="#8c2d2d" if neutral_fail_band else "#c0392b",
         )
     ax.set_ylim(ymin, ymax)
-    ax.set_xlim(x_min * 0.28, x_max * (1.65 if capped_items else 1.55))
-    xticks = [t for t in xticks_cand if 0.75 * x_min <= t <= 1.3 * x_max]
+    if step_layout:
+        ax.set_xlim(
+            x_min * 0.45,
+            x_max * (1.65 if x_key == "online_gb_1p" else 1.55),
+        )
+    else:
+        ax.set_xlim(x_min * 0.28, x_max * (1.65 if capped_items else 1.55))
+    tick_lo = 0.55 if step_layout else 0.75
+    tick_hi = 1.45 if step_layout else 1.3
+    xticks = [t for t in xticks_cand if tick_lo * x_min <= t <= tick_hi * x_max]
     if len(xticks) >= 2:
         ax.set_xticks(xticks)
-        ax.set_xticklabels([f"{t:g}" for t in xticks], fontsize=7.4)
+        ax.set_xticklabels(
+            [f"{t:g}" for t in xticks],
+            fontsize=7.5 if step_layout else 7.4,
+        )
     else:
-        ax.tick_params(axis="x", labelsize=7.4)
+        ax.tick_params(axis="x", labelsize=7.5 if step_layout else 7.4)
     ax.minorticks_off()
-    ax.tick_params(axis="y", labelsize=7.4)
+    ax.tick_params(axis="y", labelsize=7.5 if step_layout else 7.4)
     ax.set_xlabel(xlabel, fontsize=8.2)
-    ax.set_ylabel(
-        "12L NMAE (pt) / norm. max" if use_nmae else "12L MAE (pt) / Max (cap)",
-        fontsize=8.0,
-    )
-    ax.set_title(title, fontsize=8.5, fontweight="bold")
+    if show_whiskers:
+        ylabel = (
+            "12L NMAE (pt) / norm. max"
+            if use_nmae
+            else "12L MAE (pt) / Max (cap)"
+        )
+    else:
+        ylabel = "12L NMAE" if use_nmae else "12L MAE"
+    ax.set_ylabel(ylabel, fontsize=8.2 if step_layout else 8.0)
+    ax.set_title(title, fontsize=8.8 if step_layout else 8.5, fontweight="bold")
     _style(ax)
 
 
-def _draw_ext128_bars(ax, rec, title, styles=None):
+def _draw_ext128_bars(
+    ax,
+    rec,
+    title,
+    styles=None,
+    log_scale=False,
+    soft_hatch=False,
+    step_layout=False,
+):
     """Draw sorted 12L BERT-base latency bars (fastest-first)."""
     style_list = styles if styles is not None else _EXT128_STYLES
     items = []
@@ -1914,6 +2010,37 @@ def _draw_ext128_bars(ax, rec, title, styles=None):
         if m and m.get("time_s") is not None:
             items.append((float(m["time_s"]), k, lab, col, is_ours, is_std))
     if not items:
+        if step_layout:
+            ax.set_facecolor("#fafbfc")
+            ax.set_xticks([0.5])
+            ax.set_xticklabels([" "], fontsize=7.5)
+            ax.set_yticks([])
+            ax.tick_params(axis="both", length=0)
+            for sp in ax.spines.values():
+                sp.set_visible(True)
+                sp.set_edgecolor("#cfd4dc")
+                sp.set_linestyle("--")
+                sp.set_linewidth(0.75)
+            ax.grid(False)
+            ax.set_xlabel(
+                "12L BERT-base time (s, log)"
+                if log_scale
+                else "12L BERT-base time (s)",
+                fontsize=8.2,
+                color=MUTED,
+            )
+            ax.text(
+                0.5,
+                0.5,
+                "Pending run",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+                fontsize=8.5,
+                color=MUTED,
+            )
+            ax.set_title(title, fontsize=8.8, fontweight="bold")
+            return
         ax.text(
             0.5,
             0.5,
@@ -1931,78 +2058,181 @@ def _draw_ext128_bars(ax, rec, title, styles=None):
     items.sort(key=lambda it: it[0])
     y = np.arange(len(items))
     vals = [it[0] for it in items]
-    outlier_cap = (
-        vals[-2] * 1.45
-        if len(vals) >= 3 and vals[-2] > 0 and vals[-1] > 4.0 * vals[-2]
-        else None
-    )
-    plot_vals = (
-        [min(v, outlier_cap) for v in vals] if outlier_cap is not None else vals
-    )
-    max_v = max(plot_vals)
 
-    for idx, (pv, (val, _k, _lab, col, is_ours, is_std)) in enumerate(
-        zip(plot_vals, items, strict=True)
-    ):
-        bar = ax.barh(
-            idx,
-            pv,
-            height=0.64,
-            color=col if is_std else "white",
-            edgecolor=col,
-            linewidth=0.5 if is_std else 1.3,
-            hatch="" if is_std else "////",
-        )[0]
-        by = bar.get_y()
-        bh = bar.get_height()
-        if outlier_cap is not None and val > outlier_cap:
-            bx = pv * 0.84
-            dx = max_v * 0.032
-            for off in (-dx * 0.65, dx * 0.65):
-                ax.plot(
-                    [bx + off - dx * 0.5, bx + off + dx * 0.5],
-                    [by - bh * 0.08, by + bh * 1.08],
-                    color="white",
-                    linewidth=2.2,
-                    zorder=5,
-                )
-                ax.plot(
-                    [bx + off - dx * 0.5, bx + off + dx * 0.5],
-                    [by - bh * 0.08, by + bh * 1.08],
-                    color=INK,
-                    linewidth=0.8,
-                    zorder=6,
-                )
-        if val < 0.2:
-            lbl = f"{val * 1000:.0f}ms"
-        elif val >= 100:
-            lbl = f"{val:.1f}s"
-        else:
-            lbl = f"{val:.2f}s"
-        ax.text(
-            pv + max_v * 0.03,
-            by + bh / 2,
-            lbl,
-            va="center",
-            ha="left",
-            fontsize=6.4,
-            color=INK,
-            fontweight="bold" if is_ours else "normal",
+    if log_scale:
+        pos_vals = [v for v in vals if v > 0]
+        min_v = min(pos_vals) if pos_vals else 1e-2
+        max_v = max(vals) if vals else 1.0
+        xmin = 10.0 ** math.floor(math.log10(min_v) - 0.35)
+        xmax = max(
+            max_v * (11.5 if step_layout else 8.5),
+            xmin * 100.0,
         )
+        for idx, (val, _k, _lab, col, _is_ours, is_std) in enumerate(items):
+            bar_w = max(val - xmin, 0.0)
+            if soft_hatch:
+                if is_std:
+                    ax.barh(
+                        idx,
+                        bar_w,
+                        left=xmin,
+                        height=0.64,
+                        color=col,
+                        alpha=0.92,
+                        edgecolor=col,
+                        linewidth=0.6,
+                    )
+                else:
+                    rgb = np.array(matplotlib.colors.to_rgb(col))
+                    fill_tint = tuple(0.13 * rgb + 0.87)
+                    hatch_col = tuple(0.42 * rgb + 0.58)
+                    ax.barh(
+                        idx,
+                        bar_w,
+                        left=xmin,
+                        height=0.64,
+                        facecolor=fill_tint,
+                        edgecolor=hatch_col,
+                        linewidth=0.3,
+                        hatch="///",
+                    )
+                    ax.barh(
+                        idx,
+                        bar_w,
+                        left=xmin,
+                        height=0.64,
+                        facecolor="none",
+                        edgecolor=col,
+                        linewidth=1.15,
+                    )
+            else:
+                ax.barh(
+                    idx,
+                    bar_w,
+                    left=xmin,
+                    height=0.64,
+                    color=col if is_std else "white",
+                    edgecolor=col,
+                    linewidth=0.5 if is_std else 1.3,
+                    hatch="" if is_std else "////",
+                )
+            if val < 0.2:
+                lbl = f"{val * 1000:.0f}ms"
+            elif val >= 100:
+                lbl = f"{val:.1f}s"
+            else:
+                lbl = f"{val:.2f}s"
+            x_lbl = max(val, xmin) * (
+                (xmax / xmin) ** (0.024 if step_layout else 0.022)
+            )
+            ax.text(
+                x_lbl,
+                idx,
+                lbl,
+                va="center",
+                ha="left",
+                fontsize=7.2 if step_layout else 6.4,
+                color=INK,
+                fontweight="bold" if _is_ours else "normal",
+            )
+    else:
+        outlier_cap = (
+            vals[-2] * 1.45
+            if len(vals) >= 3 and vals[-2] > 0 and vals[-1] > 4.0 * vals[-2]
+            else None
+        )
+        plot_vals = (
+            [min(v, outlier_cap) for v in vals]
+            if outlier_cap is not None
+            else vals
+        )
+        max_v = max(plot_vals)
+
+        for idx, (pv, (val, _k, _lab, col, is_ours, is_std)) in enumerate(
+            zip(plot_vals, items, strict=True)
+        ):
+            bar = ax.barh(
+                idx,
+                pv,
+                height=0.64,
+                color=col if is_std else "white",
+                edgecolor=col,
+                linewidth=0.5 if is_std else 1.3,
+                hatch="" if is_std else "////",
+            )[0]
+            by = bar.get_y()
+            bh = bar.get_height()
+            if outlier_cap is not None and val > outlier_cap:
+                bx = pv * 0.84
+                dx = max_v * 0.032
+                for off in (-dx * 0.65, dx * 0.65):
+                    ax.plot(
+                        [bx + off - dx * 0.5, bx + off + dx * 0.5],
+                        [by - bh * 0.08, by + bh * 1.08],
+                        color="white",
+                        linewidth=2.2,
+                        zorder=5,
+                    )
+                    ax.plot(
+                        [bx + off - dx * 0.5, bx + off + dx * 0.5],
+                        [by - bh * 0.08, by + bh * 1.08],
+                        color=INK,
+                        linewidth=0.8,
+                        zorder=6,
+                    )
+            if val < 0.2:
+                lbl = f"{val * 1000:.0f}ms"
+            elif val >= 100:
+                lbl = f"{val:.1f}s"
+            else:
+                lbl = f"{val:.2f}s"
+            ax.text(
+                pv + max_v * 0.03,
+                by + bh / 2,
+                lbl,
+                va="center",
+                ha="left",
+                fontsize=7.2 if step_layout else 6.4,
+                color=INK,
+                fontweight="bold" if is_ours else "normal",
+            )
 
     ax.set_yticks(y)
-    ax.set_yticklabels([it[2] for it in items], fontsize=6.9)
+    ax.set_yticklabels(
+        [it[2] for it in items], fontsize=7.6 if step_layout else 6.9
+    )
     for tick, it in zip(ax.get_yticklabels(), items, strict=True):
         if it[4]:
             tick.set_fontweight("bold")
     ax.invert_yaxis()
-    ax.set_xlim(0, max_v * (1.46 if outlier_cap is not None else 1.38))
-    ax.xaxis.set_major_locator(
-        matplotlib.ticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
-    )
-    ax.tick_params(axis="x", labelsize=7.4)
-    ax.set_xlabel("12L BERT-base time (s)", fontsize=8.2)
-    ax.set_title(title, fontsize=8.2, fontweight="bold")
+    if log_scale:
+        ax.set_xscale("log")
+        ax.set_xlim(xmin, xmax)
+        e_lo = int(math.ceil(math.log10(xmin) - 1e-9))
+        e_hi = int(math.floor(math.log10(xmax) + 1e-9))
+        xticks = [10.0**e for e in range(e_lo, e_hi + 1)]
+        if len(xticks) >= 2:
+            ax.set_xticks(xticks)
+            ax.set_xticklabels(
+                [
+                    "1k" if e == 3 else f"{10.0**e:g}"
+                    for e in range(e_lo, e_hi + 1)
+                ],
+                fontsize=7.5 if step_layout else 7.4,
+            )
+        ax.minorticks_off()
+        ax.set_xlabel(
+            "12L BERT-base time (s, log)",
+            fontsize=8.2,
+        )
+    else:
+        ax.set_xlim(0, max_v * (1.46 if outlier_cap is not None else 1.38))
+        ax.xaxis.set_major_locator(
+            matplotlib.ticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
+        )
+        ax.tick_params(axis="x", labelsize=7.5 if step_layout else 7.4)
+        ax.set_xlabel("12L BERT-base time (s)", fontsize=8.2)
+    ax.set_title(title, fontsize=8.8 if step_layout else 8.2, fontweight="bold")
     _style(ax)
     ax.grid(False, axis="y")
 
@@ -2012,6 +2242,13 @@ def plot_fig_external_tradeoff(
     filename="fig_external_tradeoff.pdf",
     styles=None,
     prefer_local_when_no_wan=False,
+    include_rounds=True,
+    lan_wan_only=False,
+    log_bars=False,
+    show_whiskers=True,
+    neutral_fail_band=False,
+    soft_hatch=False,
+    step_layout=False,
 ):
     """12L BERT-base (L=128): PriX (+_prob) vs official artifacts."""
     style_list = styles if styles is not None else _EXT128_STYLES
@@ -2021,7 +2258,12 @@ def plot_fig_external_tradeoff(
 
     backends = []
     for hw_lbl, bp in (("CPU", cpu_by_prof), ("GPU", gpu_by_prof)):
-        if bp.get("lan") or bp.get("wan") or bp.get("local"):
+        has_data = (
+            (bp.get("lan") or bp.get("wan"))
+            if lan_wan_only
+            else (bp.get("lan") or bp.get("wan") or bp.get("local"))
+        )
+        if has_data:
             backends.append((hw_lbl, bp))
     if not backends:
         return False
@@ -2031,8 +2273,9 @@ def plot_fig_external_tradeoff(
     # SIGMA rounds (if reported) instead of overwriting with CPU unbatched.
     merged = {}
     sigma_has_gpu_rounds = False
+    merge_profs = ("wan", "lan") if lan_wan_only else ("wan", "lan", "local")
     for hw_lbl, bp in backends:
-        for prof in ("wan", "lan", "local"):
+        for prof in merge_profs:
             for k, m in (bp.get(prof) or {}).items():
                 cur = merged.setdefault(k, {})
                 for fld, val in m.items():
@@ -2056,6 +2299,11 @@ def plot_fig_external_tradeoff(
             paper_refs = (json.load(f) or {}).get("systems") or {}
 
     def _slot_bars(bp, hw_lbl, lbl_a, lbl_b):
+        if lan_wan_only:
+            return (
+                (bp.get("lan") or {}, f"{lbl_a} Online LAN ({hw_lbl})"),
+                (bp.get("wan") or {}, f"{lbl_b} Online WAN ({hw_lbl})"),
+            )
         if (
             prefer_local_when_no_wan
             and not bp.get("wan")
@@ -2077,14 +2325,104 @@ def plot_fig_external_tradeoff(
             f"{lbl_b} Online WAN ({hw_lbl})",
         )
 
-    if len(backends) >= 2:
+    rounds_cands = (
+        (500, 1000, 2000, 4000, 8000)
+        if step_layout
+        else (250, 500, 1000, 2000, 4000, 8000)
+    )
+    online_cands = (
+        (0.5, 1, 2, 4, 8)
+        if step_layout
+        else (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16)
+    )
+
+    if not include_rounds:
+        if len(backends) >= 2:
+            (hw0, bp0), (hw1, bp1) = backends[0], backends[1]
+            (r0a, t0a), (r0b, t0b) = _slot_bars(bp0, hw0, "(b)", "(c)")
+            (r1a, t1a), (r1b, t1b) = _slot_bars(bp1, hw1, "(d)", "(e)")
+            fig = plt.figure(figsize=(7.0, 4.75), dpi=300)
+            gs = fig.add_gridspec(2, 3, width_ratios=[1.22, 1.0, 1.0])
+            ax_err = fig.add_subplot(gs[:, 0])
+            _draw_ext128_err_scatter(
+                ax_err,
+                merged,
+                "online_gb_1p",
+                online_cands,
+                "Online traffic / party (GB, log)",
+                "(a) Error vs. online traffic",
+                styles=style_list,
+                show_whiskers=show_whiskers,
+                neutral_fail_band=neutral_fail_band,
+                step_layout=step_layout,
+            )
+            for ax_b, rec_b, ttl_b in (
+                (fig.add_subplot(gs[0, 1]), r0a, t0a),
+                (fig.add_subplot(gs[0, 2]), r0b, t0b),
+                (fig.add_subplot(gs[1, 1]), r1a, t1a),
+                (fig.add_subplot(gs[1, 2]), r1b, t1b),
+            ):
+                _draw_ext128_bars(
+                    ax_b,
+                    rec_b,
+                    ttl_b,
+                    styles=style_list,
+                    log_scale=log_bars,
+                    soft_hatch=soft_hatch,
+                    step_layout=step_layout,
+                )
+            fig.tight_layout(
+                w_pad=0.95, h_pad=1.1, rect=[0.0, 0.075, 0.99, 1.0]
+            )
+        else:
+            hw0, bp0 = backends[0]
+            (r0a, t0a), (r0b, t0b) = _slot_bars(bp0, hw0, "(b)", "(c)")
+            fig, axes = plt.subplots(
+                1,
+                3,
+                figsize=(6.8, 2.85),
+                dpi=300,
+                gridspec_kw={"width_ratios": [1.22, 1.0, 1.0]},
+            )
+            _draw_ext128_err_scatter(
+                axes[0],
+                merged,
+                "online_gb_1p",
+                online_cands,
+                "Online traffic / party (GB, log)",
+                "(a) Error vs. online traffic",
+                styles=style_list,
+                show_whiskers=show_whiskers,
+                neutral_fail_band=neutral_fail_band,
+                step_layout=step_layout,
+            )
+            _draw_ext128_bars(
+                axes[1],
+                r0a,
+                t0a,
+                styles=style_list,
+                log_scale=log_bars,
+                soft_hatch=soft_hatch,
+                step_layout=step_layout,
+            )
+            _draw_ext128_bars(
+                axes[2],
+                r0b,
+                t0b,
+                styles=style_list,
+                log_scale=log_bars,
+                soft_hatch=soft_hatch,
+                step_layout=step_layout,
+            )
+            fig.tight_layout(w_pad=0.95, rect=[0.0, 0.115, 0.99, 1.0])
+    elif len(backends) >= 2:
         (hw0, bp0), (hw1, bp1) = backends[0], backends[1]
         (r0a, t0a), (r0b, t0b) = _slot_bars(bp0, hw0, "(b)", "(c)")
         (r1a, t1a), (r1b, t1b) = _slot_bars(bp1, hw1, "(e)", "(f)")
         fig, axes = plt.subplots(
             2,
             3,
-            figsize=(7.4, 4.85),
+            figsize=(7.2, 4.85) if step_layout else (7.4, 4.85),
             dpi=300,
             gridspec_kw={"width_ratios": [1.28, 1.05, 1.05]},
         )
@@ -2092,32 +2430,77 @@ def plot_fig_external_tradeoff(
             axes[0, 0],
             merged,
             "rounds",
-            (250, 500, 1000, 2000, 4000, 8000),
+            rounds_cands,
             "Total rounds (12L, log)",
             "(a) Error vs. rounds",
             styles=style_list,
+            show_whiskers=show_whiskers,
+            neutral_fail_band=neutral_fail_band,
+            step_layout=step_layout,
         )
-        _draw_ext128_bars(axes[0, 1], r0a, t0a, styles=style_list)
-        _draw_ext128_bars(axes[0, 2], r0b, t0b, styles=style_list)
+        _draw_ext128_bars(
+            axes[0, 1],
+            r0a,
+            t0a,
+            styles=style_list,
+            log_scale=log_bars,
+            soft_hatch=soft_hatch,
+            step_layout=step_layout,
+        )
+        _draw_ext128_bars(
+            axes[0, 2],
+            r0b,
+            t0b,
+            styles=style_list,
+            log_scale=log_bars,
+            soft_hatch=soft_hatch,
+            step_layout=step_layout,
+        )
         _draw_ext128_err_scatter(
             axes[1, 0],
             merged,
             "online_gb_1p",
-            (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
+            online_cands,
             "Online traffic / party (GB, log)",
             "(d) Error vs. online traffic",
             styles=style_list,
+            show_whiskers=show_whiskers,
+            neutral_fail_band=neutral_fail_band,
+            step_layout=step_layout,
         )
-        _draw_ext128_bars(axes[1, 1], r1a, t1a, styles=style_list)
-        _draw_ext128_bars(axes[1, 2], r1b, t1b, styles=style_list)
-        fig.tight_layout(w_pad=0.9, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0])
+        _draw_ext128_bars(
+            axes[1, 1],
+            r1a,
+            t1a,
+            styles=style_list,
+            log_scale=log_bars,
+            soft_hatch=soft_hatch,
+            step_layout=step_layout,
+        )
+        _draw_ext128_bars(
+            axes[1, 2],
+            r1b,
+            t1b,
+            styles=style_list,
+            log_scale=log_bars,
+            soft_hatch=soft_hatch,
+            step_layout=step_layout,
+        )
+        if step_layout:
+            fig.tight_layout(
+                w_pad=1.15, h_pad=1.15, rect=[0.0, 0.075, 0.99, 1.0]
+            )
+        else:
+            fig.tight_layout(
+                w_pad=0.9, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0]
+            )
     else:
         hw0, bp0 = backends[0]
         (r0a, t0a), (r0b, t0b) = _slot_bars(bp0, hw0, "(b)", "(d)")
         fig, axes = plt.subplots(
             2,
             2,
-            figsize=(7.2, 4.75),
+            figsize=(6.8, 4.65) if step_layout else (7.2, 4.75),
             dpi=300,
             gridspec_kw={"width_ratios": [1.18, 1.0]},
         )
@@ -2125,23 +2508,52 @@ def plot_fig_external_tradeoff(
             axes[0, 0],
             merged,
             "rounds",
-            (250, 500, 1000, 2000, 4000, 8000),
+            rounds_cands,
             "Total rounds (12L, log)",
             "(a) Error vs. rounds",
             styles=style_list,
+            show_whiskers=show_whiskers,
+            neutral_fail_band=neutral_fail_band,
+            step_layout=step_layout,
         )
-        _draw_ext128_bars(axes[0, 1], r0a, t0a, styles=style_list)
+        _draw_ext128_bars(
+            axes[0, 1],
+            r0a,
+            t0a,
+            styles=style_list,
+            log_scale=log_bars,
+            soft_hatch=soft_hatch,
+            step_layout=step_layout,
+        )
         _draw_ext128_err_scatter(
             axes[1, 0],
             merged,
             "online_gb_1p",
-            (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
+            online_cands,
             "Online traffic / party (GB, log)",
             "(c) Error vs. online traffic",
             styles=style_list,
+            show_whiskers=show_whiskers,
+            neutral_fail_band=neutral_fail_band,
+            step_layout=step_layout,
         )
-        _draw_ext128_bars(axes[1, 1], r0b, t0b, styles=style_list)
-        fig.tight_layout(w_pad=1.1, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0])
+        _draw_ext128_bars(
+            axes[1, 1],
+            r0b,
+            t0b,
+            styles=style_list,
+            log_scale=log_bars,
+            soft_hatch=soft_hatch,
+            step_layout=step_layout,
+        )
+        if step_layout:
+            fig.tight_layout(
+                w_pad=1.15, h_pad=1.15, rect=[0.0, 0.075, 0.99, 1.0]
+            )
+        else:
+            fig.tight_layout(
+                w_pad=1.1, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0]
+            )
 
     # Annotate FuseFSS accuracy/paper reference and SIGMA CPU batching note.
     extra_notes = []
@@ -2160,7 +2572,11 @@ def plot_fig_external_tradeoff(
             f"Paper ref.: FuseFSS GPU = {fp['online_gb_1p']:.2f} GB online"
             f" / {fp['key_gb_1p']:.1f} GB key."
         )
-    if "sigma_official" in merged and not sigma_has_gpu_rounds:
+    if (
+        include_rounds
+        and "sigma_official" in merged
+        and not sigma_has_gpu_rounds
+    ):
         extra_notes.append("SIGMA CPU rounds unbatched.")
     footer = (
         "Filled = standard trunc. (ARS / Step-ARS); open/hatched = TruncPr /"
@@ -2174,7 +2590,7 @@ def plot_fig_external_tradeoff(
         footer,
         ha="center",
         va="bottom",
-        fontsize=6.4,
+        fontsize=6.8 if step_layout else 6.4,
         color=MUTED,
         linespacing=1.25,
     )
@@ -2190,7 +2606,14 @@ def plot_fig_step_external_tradeoff(
         results_dir=results_dir,
         filename=filename,
         styles=_STEP_EXT128_STYLES,
-        prefer_local_when_no_wan=True,
+        prefer_local_when_no_wan=False,
+        include_rounds=False,
+        lan_wan_only=True,
+        log_bars=True,
+        show_whiskers=False,
+        neutral_fail_band=True,
+        soft_hatch=True,
+        step_layout=True,
     )
 
 

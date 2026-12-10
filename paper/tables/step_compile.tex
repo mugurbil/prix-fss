@@ -1,12 +1,9 @@
-\begin{tabular}{@{}llrrrrr@{}}
+\begin{tabular}{@{}lrrrrr@{}}
 \toprule
-\textbf{Backend} & \textbf{Model} & \textbf{Cold (s)} & \textbf{Cached Start (s)} & \textbf{Steady (s)} & \textbf{Cache Speedup} & \textbf{Cache (MB)} \\
+\textbf{Backend} & \textbf{Cold (s)} & \textbf{Cached Start (s)} & \textbf{Steady (s)} & \textbf{Cache Speedup} & \textbf{Cache (MB)} \\
 \midrule
-CPU EPYC 7B13 & \texttt{bert\_base} & 43.23 & 13.55 & 2.18 & 3.2$\times$ & 4.6 \\
-CPU EPYC 7B13 & \texttt{bert\_base\_16} & 33.46 & 9.37 & 0.62 & 3.6$\times$ & 3.8 \\
-M2 Pro Metal & \texttt{bert\_base} & 17.61 & 4.42 & 0.74 & 4.0$\times$ & 3.8 \\
-M2 Pro Metal & \texttt{bert\_base\_16} & 12.10 & 3.10 & 0.15 & 3.9$\times$ & 3.0 \\
-TPU v6e & \texttt{bert\_base} & 1065.44 & 45.81 & 1.93 & 23.3$\times$ & 525.2 \\
-TPU v6e & \texttt{bert\_base\_16} & 593.46 & 36.29 & 0.35 & 16.4$\times$ & 227.1 \\
+CPU EPYC 7B13 & 43.23 & 13.55 & 2.18 & 3.2$\times$ & 4.6 \\
+M2 Pro Metal & 17.61 & 4.42 & 0.74 & 4.0$\times$ & 3.8 \\
+TPU v6e & 1065.44 & 45.81 & 1.93 & 23.3$\times$ & 525.2 \\
 \bottomrule
 \end{tabular}

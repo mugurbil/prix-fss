@@ -4297,9 +4297,9 @@ def compile_tables(docs=None):
             rows.append(row_s)
             if r.get("mode") != "spline":
                 prix_rows.append(row_s)
-            if r.get("mode") == "step":
+            if r.get("mode") == "step" and r.get("model") == "bert_base":
                 step_rows.append(
-                    f"{prefix}\\texttt{{{model}}} & "
+                    f"{backend_lbl} & "
                     f"{cold:.2f} & {warm:.2f} & {steady:.2f} & "
                     f"{sp:.1f}$\\times$ & {cmb:.1f} \\\\"
                 )
@@ -4350,13 +4350,13 @@ def compile_tables(docs=None):
         )
     if step_rows:
         step_hdr = (
-            f"{be_hdr}\\textbf{{Model}} & "
+            r"\textbf{Backend} & "
             r"\textbf{Cold (s)} & \textbf{Cached Start (s)} & "
             r"\textbf{Steady (s)} & \textbf{Cache Speedup} & "
             r"\textbf{Cache (MB)} \\"
             "\n\\midrule\n"
         )
-        step_spec = "@{}llrrrrr@{}" if multi else "@{}lrrrrr@{}"
+        step_spec = "@{}lrrrrr@{}"
         write(
             os.path.join(TABLES, "step_compile.tex"),
             tabular(step_spec, step_hdr + "\n".join(step_rows) + "\n"),
@@ -5115,11 +5115,11 @@ _EXT128_SYSTEMS = [
     ("spline_prob", "SplineX (prob)", "SplineProb", "prix"),
     ("step", "PriX Step", "Step", "prix"),
     ("step_prob", "PriX Step (prob)", "StepProb", "prix"),
-    ("sigma_official", "SIGMA (off.)", "Sigma", "ext"),
-    ("fusefss_official", "FuseFSS (off.)", "Fusefss", "ext"),
-    ("curl_official", "Curl (off.)", "Curl", "ext_pt"),
-    ("shaft_official", "SHAFT (off.)", "Shaft", "ext_pt"),
-    ("crypten_official", "CrypTen (off.)", "Crypten", "ext_pt"),
+    ("sigma_official", "SIGMA", "Sigma", "ext"),
+    ("fusefss_official", "FuseFSS", "Fusefss", "ext"),
+    ("curl_official", "Curl", "Curl", "ext_pt"),
+    ("shaft_official", "SHAFT", "Shaft", "ext_pt"),
+    ("crypten_official", "CrypTen", "Crypten", "ext_pt"),
 ]
 _STEP_EXT128_SYSTEMS = [
     (
@@ -5236,12 +5236,9 @@ def ext128_tables():
         if not plain_recs and not by_prof:
             continue
 
-        prof_cols = []
-        if "local" in by_prof or plain_recs:
+        prof_cols = [p for p in ("lan", "wan") if p in by_prof]
+        if not prof_cols and ("local" in by_prof or plain_recs):
             prof_cols.append("local")
-        for p in ("lan", "wan"):
-            if p in by_prof:
-                prof_cols.append(p)
 
         plain_ref = plain_recs.get("plaintext_pytorch") or plain_recs.get(
             "plaintext_jax"
@@ -5368,9 +5365,10 @@ def ext128_tables():
 
                 lat_tex = []
                 lat_md = []
+                plain_col = "local" if "local" in prof_cols else primary_prof
                 for p in prof_cols:
                     if is_plain:
-                        tv = base_m.get("time_s") if p == "local" else None
+                        tv = base_m.get("time_s") if p == plain_col else None
                     else:
                         pm = (by_prof.get(p) or {}).get(key)
                         tv = pm.get("time_s") if pm else None

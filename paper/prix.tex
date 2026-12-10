@@ -157,7 +157,7 @@ We present \textbf{PriX}, a semi-honest $N$-party private transformer protocol s
 Our primitives follow a two-round pattern: one masked opening, local bit manipulation, secret-shared tables, and a second round to combine the results.
 This pattern yields signed comparison, ReLU, and deterministic truncation.
 We also use exact-indexed continuous wavelet lookup tables, boundary checks, scaled tables, and binary-tree maxima.
-By utilizing these primitives, we construct accurate transformer nonlinearities and implement them in JAX/XLA with a PyTorch/JAX-compatible API.
+By utilizing these primitives, we construct accurate transformer nonlinearities and implement them in XLA with a PyTorch/JAX-compatible API.
 \end{abstract}
 
 %======================================================================
@@ -395,21 +395,21 @@ Table~\ref{tab:cmp_cost} compares $\Pi_{\mathsf{Cmp}}$ analytically against ring
 \textbf{Protocol / Family} & \textbf{Rounds} & \textbf{Online / elem} & \textbf{Offline / elem} & \textbf{Online PRGs} & \textbf{Parties} \\
 \midrule
 CrypTen GMW carry circuit~\cite{knott2021crypten} & $8$ & $45.38\text{ B}^\dagger$ & $76.0\text{ B}^\dagger$ & $0$ & $N \ge 2$ \\
-edaBits / Rabbit carry tree~\cite{escudero2020improved,makri2021rabbit} & $8$ & $29.63\text{ B}$ & $56.4\text{ B}$ & $0$ & $N \ge 2$ \\
-Malten et al.\ ($\mathcal{P}^{\mathrm{logR},\nu=4}$)~\cite{malten2023comparisons} & $6$ & $12.63\text{ B}$ & $44.5\text{ B}$ & $0$ & $N \ge 2$ \\
-Malten et al.\ ($\mathcal{P}^{\mathrm{logR},\nu=8}$)~\cite{malten2023comparisons} & $5$ & $9.88\text{ B}$ & $194.1\text{ B}$ & $0$ & $N \ge 2$ \\
-Damg{\aa}rd et al.\ ($\Pi_{\mathsf{PrepCompare}}$, $g=4$)~\cite{damgard2026modulus} & $2$ & $25.50\text{ B}$ & $5{,}096\text{ B}^\ddagger$ & $0$ & $N \ge 2$ \\
-Zyskind et al.\ ($\mathrm{LTRand} + q$-fold)~\cite{zyskind2025high} & $2$ & $8.88\text{ B}$ & $2{,}273\text{ B}$ & $0$ & $N \ge 2$ \\
+edaBits / Rabbit carry tree~\cite{escudero2020improved,makri2021rabbit} & $8$ & $27.63\text{ B}$ & $56.4\text{ B}$ & $0$ & $N \ge 2$ \\
+Malten et al.\ ($\mathcal{P}^{\mathrm{logR},\nu=4}$)~\cite{malten2023comparisons} & $6$ & $10.63\text{ B}$ & $44.5\text{ B}$ & $0$ & $N \ge 2$ \\
+Malten et al.\ ($\mathcal{P}^{\mathrm{logR},\nu=8}$)~\cite{malten2023comparisons} & $5$ & $7.88\text{ B}$ & $194.1\text{ B}$ & $0$ & $N \ge 2$ \\
+Damg{\aa}rd et al.\ ($\Pi_{\mathsf{PrepCompare}}$, $g=4$)~\cite{damgard2026modulus} & $2$ & $23.50\text{ B}$ & $5{,}096\text{ B}^\ddagger$ & $0$ & $N \ge 2$ \\
+Zyskind et al.\ ($\mathrm{LTRand} + q$-fold)~\cite{zyskind2025high} & $2$ & $6.88\text{ B}$ & $2{,}273\text{ B}$ & $0$ & $N \ge 2$ \\
 \midrule
-2PC DCF ($\mathbb{Z}_{2^{64}}$ payload)~\cite{boyle2021fss} & $1$ & $8.00\text{ B}$ & $1{,}180\text{ B}$ & $47$ & 2PC only \\
-SIGMA / Grotto DPF + daBit ($\nu = 7$)~\cite{storrier2023grotto,gupta2024sigma,jawalkar2024orca} & $2$ & $8.13\text{ B}$ & $688.4\text{ B}$ & $41$ & 2PC only \\
+2PC DCF ($\mathbb{Z}_{2^{64}}$ payload)~\cite{boyle2021fss} & $1$ & $6.00\text{ B}$ & $1{,}180\text{ B}$ & $47$ & 2PC only \\
+SIGMA / Grotto DPF + daBit ($\nu = 7$)~\cite{storrier2023grotto,gupta2024sigma,jawalkar2024orca} & $2$ & $6.13\text{ B}$ & $688.4\text{ B}$ & $41$ & 2PC only \\
 \midrule
-\textbf{PriX $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp})} & $\mathbf{2}$ & $\mathbf{7.75\text{ B}}^\S$ & $\mathbf{553.8\text{ B}}$ & $\mathbf{0}$ & $\mathbf{N \ge 2}$ \\
+\textbf{PriX $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp})} & $\mathbf{2}$ & $\mathbf{7.75\text{ B}}$ & $\mathbf{553.8\text{ B}}^\S$ & $\mathbf{0}$ & $\mathbf{N \ge 2}$ \\
 \bottomrule
 \end{tabular}%
 }
 \vspace{2pt}
-{\footnotesize $^\dagger$\,CrypTen's 64-bit A2B Sklansky SPK adder + 1-bit B2A, bit-packed to its 181 active AND gates ($208.1\text{ B}$ online / $320.1\text{ B}$ offline in CrypTen's 64-bit word-aligned PyTorch tensors). $^\ddagger$\,Unsigned borrow of $\Pi_{\mathsf{PrepCompare}}$ ($5{,}242\text{ B}$ with $q$-folding). $^\S$\,Packed $n$-bit opening $c \bmod 2^{48}$ ($9.75\text{ B}$ with full 64-bit $c$; $544\text{ B}$ dealer-to-$P_0$ with seed compression). At full-ring $n = 64$, $\Pi_{\mathsf{Cmp}}$ takes $2$ rounds, $10.88\text{ B}$ online, and $986.9\text{ B}$ offline (vs.\ $1{,}596\text{ B}$ DCF, $944.4\text{ B}$ DPF, $8{,}008\text{ B}$ Damg{\aa}rd et al.).}
+{\footnotesize $^\dagger$\,CrypTen's 64-bit A2B Sklansky SPK adder + 1-bit B2A, bit-packed to its 181 active AND gates ($208.1\text{ B}$ online / $320.1\text{ B}$ offline in CrypTen's 64-bit word-aligned PyTorch tensors). $^\ddagger$\,Unsigned borrow of $\Pi_{\mathsf{PrepCompare}}$ ($5{,}242\text{ B}$ with $q$-folding). All masked-opening rows pack Round~1 to $c \bmod 2^{48}$ ($6\text{ B}$; $+2.00\text{ B}$ with full 64-bit $c$, e.g., $9.75\text{ B}$ for $\Pi_{\mathsf{Cmp}}$ and $8.13\text{ B}$ for SIGMA/Grotto). $^\S$\,$544\text{ B}$ dealer-to-$P_0$ with seed compression. At full-ring $n = 64$, $\Pi_{\mathsf{Cmp}}$ takes $2$ rounds, $10.88\text{ B}$ online, and $986.9\text{ B}$ offline (vs.\ $1{,}596\text{ B}$ DCF, $944.4\text{ B}$ DPF, $8{,}008\text{ B}$ Damg{\aa}rd et al.).}
 \end{table}
 
 \FloatBarrier
@@ -903,11 +903,11 @@ Every table, figure, and reported number is generated programmatically from prov
 \subsection{End-to-End Comparison Against External Baselines}
 \label{sec:eval_external}
 
-Table~\ref{tab:ext128} and Figure~\ref{fig:ext_tradeoff} benchmark 12-layer BERT-base ($d = 768$, $L = 128$, unmodified Hugging Face weights) for PriX and PriX-Prob (pre-recorded online replay) alongside fp32 plaintext (PyTorch and JAX JIT) and four unmodified external 2PC artifacts under identical loopback and LAN shaping: C++ SIGMA~\cite{gupta2024sigma} (official \texttt{EzPC} binary with its 3rd-party dealer), PyTorch Curl~\cite{santos2024curl}, PyTorch SHAFT~\cite{kei2025shaft}, and PyTorch CrypTen~\cite{knott2021crypten} (official FuseFSS~\cite{fusefss2026} requires CUDA and has no CPU transformer binary).
+Table~\ref{tab:ext128} and Figure~\ref{fig:ext_tradeoff} benchmark 12-layer BERT-base ($d = 768$, $L = 128$, unmodified Hugging Face weights) for PriX and PriX-Prob (pre-recorded online replay) alongside fp32 plaintext (PyTorch and JAX JIT) and four unmodified external 2PC artifacts under identical LAN shaping: C++ SIGMA~\cite{gupta2024sigma} (official \texttt{EzPC} binary with its 3rd-party dealer), PyTorch Curl~\cite{santos2024curl}, PyTorch SHAFT~\cite{kei2025shaft}, and PyTorch CrypTen~\cite{knott2021crypten} (official FuseFSS~\cite{fusefss2026} requires CUDA and has no CPU transformer binary).
 
 \begin{table}[t]
 \centering
-\caption{End-to-end 12-layer BERT-base ($L = 128$, 2 parties + dealer on AMD EPYC 7B13 CPU) against unmodified external artifacts and fp32 plaintext. $^\ast$PyTorch baselines use CrypTen's inline \texttt{TFP} provider (Local/LAN columns report total time); SIGMA CPU rounds are unbatched across attention heads.}
+\caption{End-to-end 12-layer BERT-base ($L = 128$, 2 parties + dealer on AMD EPYC 7B13 CPU) against unmodified external artifacts and fp32 plaintext. $^\ast$PyTorch baselines use CrypTen's inline \texttt{TFP} provider (runtime columns report total time); SIGMA CPU rounds are unbatched across attention heads.}
 \label{tab:ext128}
 \restable{\textwidth}{step_ext128_cpu}
 \end{table}
@@ -915,12 +915,12 @@ Table~\ref{tab:ext128} and Figure~\ref{fig:ext_tradeoff} benchmark 12-layer BERT
 \begin{figure}[t]
 \centering
 \resfig{\textwidth}{fig_step_external_tradeoff}
-\caption{12-layer BERT-base ($L = 128$) accuracy--cost Pareto trade-off against unmodified external artifacts: (a)~12-layer NMAE (with max-error whisker) vs.\ total rounds; (c)~12-layer NMAE vs.\ per-party online traffic; and sorted runtime on (b)~Local loopback and (d)~10~Gbit/s LAN. Filled markers/bars denote standard truncation (SIGMA ARS / PriX Step-ARS); open/hatched denote $\TruncPr$ or local share truncation.}
+\caption{12-layer BERT-base ($L = 128$) accuracy--cost Pareto trade-off against unmodified external artifacts: (a)~12-layer NMAE vs.\ per-party online traffic; and sorted runtime (log scale) on (b)~10~Gbit/s LAN and (c)~100~Mbit/s WAN. Filled markers/bars denote standard truncation (SIGMA ARS / PriX Step-ARS); open/hatched denote $\TruncPr$ or local share truncation.}
 \label{fig:ext_tradeoff}
 \end{figure}
 
 \begin{itemize}[leftmargin=1.6em, itemsep=2pt]
-    \item \textbf{Latency and round efficiency.} PriX completes 12-layer BERT-base in \res{ExtBertCpuStepLocalS}~s locally and \res{ExtBertCpuStepLanS}~s on LAN (\res{ExtBertCpuStepLanVsPlainX}$\times$ fp32 PyTorch), running \textbf{\res{ExtBertCpuSigmaVsStepLocalX}$\times$ faster locally} and \textbf{\res{ExtBertCpuSigmaVsStepLanX}$\times$ faster on LAN} than official C++ SIGMA (\res{ExtBertCpuSigmaLocalS}~s / \res{ExtBertCpuSigmaLanS}~s), and \textbf{\res{ExtBertCpuCurlVsStepLanX}$\times$--\res{ExtBertCpuCryptenVsStepLanX}$\times$ faster on LAN} than PyTorch Curl (\res{ExtBertCpuCurlLanS}~s), SHAFT (\res{ExtBertCpuShaftLanS}~s), and CrypTen (\res{ExtBertCpuCryptenLanS}~s). PriX-Prob lowers LAN runtime further to \res{ExtBertCpuStepProbLanS}~s (\res{ExtBertCpuStepProbLanVsPlainX}$\times$ plaintext).
+    \item \textbf{Latency and round efficiency.} PriX completes 12-layer BERT-base in \res{ExtBertCpuStepLanS}~s on LAN (\res{ExtBertCpuStepLanVsPlainX}$\times$ fp32 PyTorch), running \textbf{\res{ExtBertCpuSigmaVsStepLanX}$\times$ faster on LAN} than official C++ SIGMA (\res{ExtBertCpuSigmaLanS}~s), and \textbf{\res{ExtBertCpuCurlVsStepLanX}$\times$--\res{ExtBertCpuCryptenVsStepLanX}$\times$ faster on LAN} than PyTorch Curl (\res{ExtBertCpuCurlLanS}~s), SHAFT (\res{ExtBertCpuShaftLanS}~s), and CrypTen (\res{ExtBertCpuCryptenLanS}~s). PriX-Prob lowers LAN runtime further to \res{ExtBertCpuStepProbLanS}~s (\res{ExtBertCpuStepProbLanVsPlainX}$\times$ plaintext).
     \item \textbf{Offline keys, generation time, and online traffic.} Replacing FSS tree expansion with compact step tables shrinks per-party offline storage by \textbf{\res{ExtBertCpuStepVsSigmaKeyPct}\%} vs.\ SIGMA (\res{ExtBertCpuStepKeyGB}~GB vs.\ \res{ExtBertCpuSigmaKeyGB}~GB, or \res{ExtBertCpuStepProbKeyGB}~GB under PriX-Prob) while accelerating offline generation by \textbf{\res{ExtBertCpuSigmaVsStepOffX}$\times$} (\res{ExtBertCpuStepOffS}~s vs.\ \res{ExtBertCpuSigmaOffS}~s). Online, PriX exchanges \res{ExtBertCpuStepCommGB}~GB/party in \res{ExtBertCpuStepRounds} rounds---\res{ExtBertCpuSigmaVsStepRoundsX}$\times$ fewer rounds than SIGMA's unbatched CPU execution (\res{ExtBertCpuSigmaRounds} rounds) and \res{ExtBertCpuCurlVsStepCommX}$\times$--\res{ExtBertCpuShaftVsStepCommX}$\times$ less online traffic than Curl (\res{ExtBertCpuCurlCommGB}~GB), CrypTen (\res{ExtBertCpuCryptenCommGB}~GB), and SHAFT (\res{ExtBertCpuShaftCommGB}~GB).
     \item \textbf{12-layer numerical fidelity.} Exact-tail gates, four-window $x^{-1/2}$, and $\mathrm{bior}(5,3)$ LUTs keep PriX at \textbf{\res{ExtBertCpuStepNmae}} 12-layer NMAE (\res{ExtBertCpuSigmaVsStepNmaeX}$\times$ lower error than SIGMA's \res{ExtBertCpuSigmaNmae}), whereas Curl (\res{ExtBertCpuCurlNmae}), SHAFT (\res{ExtBertCpuShaftNmae}), and CrypTen (\res{ExtBertCpuCryptenNmae}) diverge catastrophically because real activations exceed their fixed LUT bounds and CrypTen/SHAFT rely on local share truncation.
 \end{itemize}
@@ -964,7 +964,7 @@ Persistent caching cuts startup time by \res{CompileCpuStepBertBaseSpeedupX}$\ti
 
 \begin{table}[t]
 \centering
-\caption{Cold XLA compilation vs.\ persistent compilation cache startup (\texttt{\textasciitilde/.cache/prix/jax}), steady-state 2PC block time, and cache footprint for PriX across CPU, Apple M2 Pro Metal, and Google TPU~v6e.}
+\caption{Cold XLA compilation vs.\ persistent compilation cache startup (\texttt{\textasciitilde/.cache/prix/jax}), steady-state 2PC BERT-base ($L = 128$) block time, and cache footprint for PriX across CPU, Apple M2 Pro Metal, and Google TPU~v6e.}
 \label{tab:compile}
 \restable{\textwidth}{step_compile}
 \end{table}

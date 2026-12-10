@@ -296,17 +296,17 @@ A subset file (`baselines/subsets/<name>.json`, written by `baselines/make_subse
 `bash benchmarks/run_external_bert128.sh` evaluates full 12-layer `BERT-base` ($L = 128$, `textattack/bert-base-uncased-SST-2`) across PriX (`spline`, `spline_prob`, `step`, `step_prob`) and unmodified official external 2PC+dealer artifacts (`SIGMA`, `FuseFSS`, `Curl`, `SHAFT`, `CrypTen`) under matched Linux `tc netem` shaping (`local`, `lan` at 0.2 ms RTT / 10 Gbps per direction, `wan` at 40 ms RTT / 100 Mbps per direction), alongside FP32 plaintext baselines from `benchmarks/benchmark_plaintext_bert128.py` (PyTorch HuggingFace `BertEncoder` and JIT-compiled JAX PriX module on single-party core pinning).
 
 <!-- generated:ext128_cpu:begin -->
-| System | Key (GB) | Off. (s) | Rounds | Comm (GB) | Local (s) | LAN (s) | vs. Plain | 12L NMAE |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Plaintext (PyTorch FP32) | — | — | — | — | 0.046 | — | 1.0x | 7e-7 |
-| Plaintext (JAX JIT FP32) | — | — | — | — | 0.053 | — | 1.2x | 2e-6 |
-| SplineX | 19.54 | 14.55 | 564 | 0.435 | 6.24 | 6.34 | 139x | 5e-3 |
-| SplineX (prob) | 7.51 | 3.50 | 540 | 0.378 | 3.83 | 4.11 | 90x | 6e-3 |
-| PriX Step | 14.40 | 5.60 | 1,020 | 0.917 | 4.52 | 4.94 | 108x | 4e-3 |
-| PriX Step (prob) | 11.28 | 5.11 | 804 | 0.902 | 4.38 | 4.51 | 99x | 4e-3 |
-| SIGMA (off.) | 23.29 | 183.3 | 7,056 | 0.825 | 101.4 | 152.4 | 3,336x | 0.038 |
-| Curl (off.)* | — | — | 1,644 | 3.488 | 230.3 | 253.1 | 5,542x | **7.1e8** |
-| SHAFT (off.)* | — | — | 1,440 | 5.399 | 227.3 | 253.6 | 5,553x | **2.9e9** |
-| CrypTen (off.)* | — | — | 2,388 | 4.474 | 254.3 | 256.7 | 5,620x | **2.9e9** |
+| System | Key (GB) | Off. (s) | Rounds | Comm (GB) | LAN (s) | vs. Plain | 12L NMAE |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plaintext (PyTorch FP32) | — | — | — | — | 0.046 | 1.0x | 7e-7 |
+| Plaintext (JAX JIT FP32) | — | — | — | — | 0.053 | 1.2x | 2e-6 |
+| SplineX | 19.54 | 14.55 | 564 | 0.435 | 6.34 | 139x | 5e-3 |
+| SplineX (prob) | 7.51 | 3.50 | 540 | 0.378 | 4.11 | 90x | 6e-3 |
+| PriX Step | 14.40 | 5.60 | 1,020 | 0.917 | 4.94 | 108x | 4e-3 |
+| PriX Step (prob) | 11.28 | 5.11 | 804 | 0.902 | 4.51 | 99x | 4e-3 |
+| SIGMA | 23.29 | 183.3 | 7,056 | 0.825 | 152.4 | 3,336x | 0.038 |
+| Curl* | — | — | 1,644 | 3.488 | 253.1 | 5,542x | **7.1e8** |
+| SHAFT* | — | — | 1,440 | 5.399 | 253.6 | 5,553x | **2.9e9** |
+| CrypTen* | — | — | 2,388 | 4.474 | 256.7 | 5,620x | **2.9e9** |
 <!-- generated:ext128_cpu:end -->
 

@@ -1,18 +1,18 @@
-\begin{tabular}{@{}lrrrrrrrr@{}}
+\begin{tabular}{@{}lrrrrrrr@{}}
 \toprule
-\textbf{System} & \textbf{Key (GB)} & \textbf{Off.\ (s)} & \textbf{Rounds} & \textbf{Comm (GB)} & \textbf{Local (s)} & \textbf{LAN (s)} & \textbf{vs.\ Plain} & \textbf{12L NMAE} \\
+\textbf{System} & \textbf{Key (GB)} & \textbf{Off.\ (s)} & \textbf{Rounds} & \textbf{Comm (GB)} & \textbf{LAN (s)} & \textbf{vs.\ Plain} & \textbf{12L NMAE} \\
 \midrule
-Plaintext (PyTorch FP32) & -- & -- & -- & -- & 0.046 & -- & 1.0$\times$ & 7e-7 \\
-Plaintext (JAX JIT FP32) & -- & -- & -- & -- & 0.053 & -- & 1.2$\times$ & 2e-6 \\
+Plaintext (PyTorch FP32) & -- & -- & -- & -- & 0.046 & 1.0$\times$ & 7e-7 \\
+Plaintext (JAX JIT FP32) & -- & -- & -- & -- & 0.053 & 1.2$\times$ & 2e-6 \\
 \midrule
-SplineX & 19.54 & 14.55 & 564 & 0.435 & 6.24 & 6.34 & 139$\times$ & 5e-3 \\
-SplineX (prob) & 7.51 & 3.50 & 540 & 0.378 & 3.83 & 4.11 & 90$\times$ & 6e-3 \\
-PriX Step & 14.40 & 5.60 & 1,020 & 0.917 & 4.52 & 4.94 & 108$\times$ & 4e-3 \\
-PriX Step (prob) & 11.28 & 5.11 & 804 & 0.902 & 4.38 & 4.51 & 99$\times$ & 4e-3 \\
+SplineX & 19.54 & 14.55 & 564 & 0.435 & 6.34 & 139$\times$ & 5e-3 \\
+SplineX (prob) & 7.51 & 3.50 & 540 & 0.378 & 4.11 & 90$\times$ & 6e-3 \\
+PriX Step & 14.40 & 5.60 & 1,020 & 0.917 & 4.94 & 108$\times$ & 4e-3 \\
+PriX Step (prob) & 11.28 & 5.11 & 804 & 0.902 & 4.51 & 99$\times$ & 4e-3 \\
 \midrule
-SIGMA (off.) & 23.29 & 183.3 & 7,056 & 0.825 & 101.4 & 152.4 & 3,336$\times$ & 0.038 \\
-Curl (off.)$^\ast$ & -- & -- & 1,644 & 3.488 & 230.3 & 253.1 & 5,542$\times$ & \textbf{7.1e8} \\
-SHAFT (off.)$^\ast$ & -- & -- & 1,440 & 5.399 & 227.3 & 253.6 & 5,553$\times$ & \textbf{2.9e9} \\
-CrypTen (off.)$^\ast$ & -- & -- & 2,388 & 4.474 & 254.3 & 256.7 & 5,620$\times$ & \textbf{2.9e9} \\
+SIGMA & 23.29 & 183.3 & 7,056 & 0.825 & 152.4 & 3,336$\times$ & 0.038 \\
+Curl$^\ast$ & -- & -- & 1,644 & 3.488 & 253.1 & 5,542$\times$ & \textbf{7.1e8} \\
+SHAFT$^\ast$ & -- & -- & 1,440 & 5.399 & 253.6 & 5,553$\times$ & \textbf{2.9e9} \\
+CrypTen$^\ast$ & -- & -- & 2,388 & 4.474 & 256.7 & 5,620$\times$ & \textbf{2.9e9} \\
 \bottomrule
 \end{tabular}

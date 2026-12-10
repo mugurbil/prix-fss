@@ -8439,6 +8439,9 @@ def test_ext128_plaintext_schema_and_provenance_and_table(
     step_tex = step_tex_path.read_text()
     assert "PriX &" in step_tex
     assert "SplineX" not in step_tex
+    assert "Local (s)" not in step_tex
+    assert "Local (s)" not in tex
+    assert "0.050" in step_tex
     assert "ExtBertCpuSigmaVsStepLanX" in mt.MACROS
     assert "ExtBertCpuStepVsSigmaKeyPct" in mt.MACROS
     assert "vs. Plain" in md_by_dev["cpu"]
@@ -8478,6 +8481,9 @@ def test_ext128_plaintext_schema_and_provenance_and_table(
         is True
     )
     assert (fdir / "fig_external_tradeoff_plain.pdf").exists()
+    step_keys = [row[0] for row in pp._STEP_EXT128_STYLES]
+    assert "plaintext_pytorch" in step_keys
+    assert "plaintext_jax" not in step_keys
     assert (
         pp.plot_fig_step_external_tradeoff(
             results_dir=str(rdir),
@@ -8543,7 +8549,17 @@ def test_step_paper_tables_and_plot(tmp_path, monkeypatch):
                 "cache_speedup_x": 3.0,
                 "cache_mb": 2.0,
                 "_env": env,
-            }
+            },
+            "step/bert_base_16": {
+                "mode": "step",
+                "model": "bert_base_16",
+                "cold_s": 9.0,
+                "warm_cache_s": 3.0,
+                "steady_s": 0.2,
+                "cache_speedup_x": 3.0,
+                "cache_mb": 1.5,
+                "_env": env,
+            },
         },
         "_env": env,
     }
@@ -8717,7 +8733,9 @@ def test_step_paper_tables_and_plot(tmp_path, monkeypatch):
     assert mt.MACROS["StepHwCpuBlockS"] == "0.42"
     step_comp = (tdir / "step_compile.tex").read_text()
     assert "Preset" not in step_comp
-    assert r"\texttt{bert\_base}" in step_comp
+    assert "Model" not in step_comp
+    assert "12.00" in step_comp
+    assert "bert_base_16" not in step_comp and "9.00" not in step_comp
     step_glue = (tdir / "step_glue_full.tex").read_text()
     assert "PriX" in step_glue
     assert mt.MACROS["GlueMnliPlainAcc"] == "84.6"
