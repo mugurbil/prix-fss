@@ -108,12 +108,22 @@ def config_hash():
 class Trace:
     """Public request sequence of one inference: signatures and shapes."""
 
-    def __init__(self, items, weights, world_size, cfg_hash):
+    def __init__(
+        self,
+        items,
+        weights,
+        world_size,
+        cfg_hash,
+        prng=None,
+        fss_prg=None,
+    ):
         """Construct a `Trace` from normalized signatures and weight shapes."""
         self.items = list(items)
         self.weights = dict(weights)  # weight id -> base shape
         self.world_size = int(world_size)
         self.config_hash = cfg_hash
+        self.prng = prng
+        self.fss_prg = fss_prg
 
     def __len__(self):
         return len(self.items)
@@ -122,15 +132,18 @@ class Trace:
         """Serialize this trace to a JSON string."""
         from prix.dealer.codec import _enc
 
-        return json.dumps(
-            dict(
-                version=FORMAT_VERSION,
-                world_size=self.world_size,
-                config_hash=self.config_hash,
-                weights={k: list(v) for k, v in self.weights.items()},
-                items=[_enc(sig, []) for sig in self.items],
-            )
+        payload = dict(
+            version=FORMAT_VERSION,
+            world_size=self.world_size,
+            config_hash=self.config_hash,
+            weights={k: list(v) for k, v in self.weights.items()},
+            items=[_enc(sig, []) for sig in self.items],
         )
+        if self.prng is not None:
+            payload["prng"] = self.prng
+        if self.fss_prg is not None:
+            payload["fss_prg"] = self.fss_prg
+        return json.dumps(payload)
 
     @staticmethod
     def from_json(text):
@@ -143,6 +156,8 @@ class Trace:
             {k: tuple(v) for k, v in d["weights"].items()},
             d["world_size"],
             d["config_hash"],
+            prng=d.get("prng"),
+            fss_prg=d.get("fss_prg"),
         )
 
     def save(self, path):

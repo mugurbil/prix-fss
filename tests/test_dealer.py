@@ -644,6 +644,64 @@ class TestOfflineDealer(unittest.TestCase):
                     ],
                 )
 
+    def test_offline_generate_adopts_trace_prgs_when_auto(self):
+        """CPU dealer with prng='auto' adopts GPU-style chacha12 trace PRGs."""
+        import tempfile
+
+        import prix.dealer as dealer
+        import prix.random as rand
+
+        # Trace with explicit chacha12 (the tag GPU parties resolve for 'auto').
+        ctx = _session(
+            "step",
+            {
+                "mpc.prng": "chacha12",
+                "mpc.fss_prg": "chacha12",
+            },
+        )
+        try:
+            tr = dealer.trace(_trace_step, world_size=2)
+        finally:
+            ctx.__exit__(None, None, None)
+
+        self.assertEqual(tr.prng, "chacha12")
+        self.assertEqual(tr.fss_prg, "chacha12")
+
+        # Dealer configured with 'auto' (which resolves to aes128-ni on CPU)
+        # adopts the trace's chacha12 tags for both generate() and
+        # generate_to_dir(), and restores _AGREED on exit.
+        ctx = _session("step", {"mpc.prng": "auto", "mpc.fss_prg": "auto"})
+        try:
+            rand.clear_agreed_tags()
+            setup, bundles = dealer.generate(tr, n=1)
+            self.assertEqual(dict(rand._AGREED), {})
+            self.assertEqual(setup[0].meta["prng"], "chacha12")
+            self.assertEqual(setup[0].meta["fss_prg"], "chacha12")
+            self.assertEqual(setup[0].meta["config_hash"], tr.config_hash)
+            self.assertEqual(bundles[0][0].meta["prng"], "chacha12")
+
+            with tempfile.TemporaryDirectory() as d:
+                summary = dealer.generate_to_dir(tr, d, n=1)
+                self.assertEqual(summary["n"], 1)
+                self.assertEqual(dict(rand._AGREED), {})
+                loaded = dealer.load(f"{d}/party0_00000.prixpre")
+                self.assertEqual(loaded.meta["prng"], "chacha12")
+                self.assertEqual(loaded.meta["config_hash"], tr.config_hash)
+
+            # Explicit mismatch on the dealer side is still refused.
+            with prix.cfg.temp_override({"mpc.prng": "siphash24"}):
+                with self.assertRaisesRegex(ValueError, "different config"):
+                    dealer.generate(tr, n=1)
+
+            # Non-cryptographic tag tampered into a trace is refused.
+            bad_tr = dealer.Trace.from_json(tr.to_json())
+            bad_tr.prng = "threefry"
+            with self.assertRaises(ValueError):
+                dealer.generate(bad_tr, n=1)
+            self.assertEqual(dict(rand._AGREED), {})
+        finally:
+            ctx.__exit__(None, None, None)
+
 
 def _online_onehot_party():
     from prix.dealer import get_dealer

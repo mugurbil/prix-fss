@@ -240,6 +240,119 @@ def _worker_shm_multi_dtype_and_all_gather():
         assert np.asarray(g_empty[0]).dtype == np.dtype(np.uint16)
 
 
+def _worker_lockstep_coalesce():
+    from prix.communicator.lockstep import run_concurrently
+
+    c = get()
+    c.set_verbosity(True)
+    rank = c.get_rank()
+    ws = c.get_world_size()
+
+    def _ar_gen(arr, op="sum"):
+        res = yield c.all_reduce(arr, op=op, async_op=True)
+        return res
+
+    def _ag_gen(arr):
+        res = yield c.all_gather(arr, async_op=True)
+        return res
+
+    # Path 1: same-dtype all_reduce (sum and bxor), plus malicious_audit.
+    a0 = jnp.array([10 * (rank + 1), 20 * (rank + 1)], dtype=jnp.int64)
+    a1 = jnp.array(
+        [[1 + rank, 2 + rank], [3 + rank, 4 + rank]], dtype=jnp.int64
+    )
+    c.reset_communication_stats()
+    seq_before = getattr(c, "_seq_id", None)
+    with prix.diagnostics.security.malicious_audit() as auditor:
+        r0, r1 = run_concurrently(_ar_gen(a0, "sum"), _ar_gen(a1, "sum"))
+        assert c.comm_rounds == 1
+        assert c.comm_bytes == (ws - 1) * (int(a0.nbytes) + int(a1.nbytes))
+        if seq_before is not None:
+            assert c._seq_id - seq_before == 1
+    exp0 = sum(
+        np.array([10 * (r + 1), 20 * (r + 1)], np.int64) for r in range(ws)
+    )
+    exp1 = sum(
+        np.array([[1 + r, 2 + r], [3 + r, 4 + r]], np.int64) for r in range(ws)
+    )
+    np.testing.assert_array_equal(np.asarray(r0), exp0)
+    np.testing.assert_array_equal(np.asarray(r1), exp1)
+    assert auditor.num_events == 2
+
+    # Path 1b: same-dtype all_reduce with bxor.
+    x0 = jnp.array([0x101 + rank, 0x202 + rank], dtype=jnp.int64)
+    x1 = jnp.array([0x303 + rank], dtype=jnp.int64)
+    c.reset_communication_stats()
+    seq_before = getattr(c, "_seq_id", None)
+    rx0, rx1 = run_concurrently(_ar_gen(x0, "bxor"), _ar_gen(x1, "bxor"))
+    ex0 = np.zeros(2, dtype=np.int64)
+    ex1 = np.zeros(1, dtype=np.int64)
+    for r in range(ws):
+        ex0 ^= np.array([0x101 + r, 0x202 + r], dtype=np.int64)
+        ex1 ^= np.array([0x303 + r], dtype=np.int64)
+    np.testing.assert_array_equal(np.asarray(rx0), ex0)
+    np.testing.assert_array_equal(np.asarray(rx1), ex1)
+    assert c.comm_rounds == 1
+    assert c.comm_bytes == (ws - 1) * (int(x0.nbytes) + int(x1.nbytes))
+    if seq_before is not None:
+        assert c._seq_id - seq_before == 1
+
+    # Path 2a: two same-dtype all_gathers (Step Round-2 pattern).
+    g0 = jnp.array([100 + rank, 200 + rank], dtype=jnp.int64)
+    g1 = jnp.array([300 + rank, 400 + rank, 500 + rank], dtype=jnp.int64)
+    c.reset_communication_stats()
+    seq_before = getattr(c, "_seq_id", None)
+    rg0, rg1 = run_concurrently(_ag_gen(g0), _ag_gen(g1))
+    assert len(rg0) == ws and len(rg1) == ws
+    for r in range(ws):
+        np.testing.assert_array_equal(
+            np.asarray(rg0[r]), np.array([100 + r, 200 + r], dtype=np.int64)
+        )
+        np.testing.assert_array_equal(
+            np.asarray(rg1[r]),
+            np.array([300 + r, 400 + r, 500 + r], dtype=np.int64),
+        )
+    assert c.comm_rounds == 1
+    assert c.comm_bytes == (ws - 1) * (int(g0.nbytes) + int(g1.nbytes))
+    if seq_before is not None:
+        assert c._seq_id - seq_before == 1
+
+    # Path 2b: mixed all_reduce(sum) + all_gather (Step Round-1 pattern).
+    c.reset_communication_stats()
+    seq_before = getattr(c, "_seq_id", None)
+    mr0, mg1 = run_concurrently(_ar_gen(a0, "sum"), _ag_gen(g1))
+    np.testing.assert_array_equal(np.asarray(mr0), exp0)
+    assert len(mg1) == ws
+    for r in range(ws):
+        np.testing.assert_array_equal(
+            np.asarray(mg1[r]),
+            np.array([300 + r, 400 + r, 500 + r], dtype=np.int64),
+        )
+    assert c.comm_rounds == 1
+    assert c.comm_bytes == (ws - 1) * (int(a0.nbytes) + int(g1.nbytes))
+    if seq_before is not None:
+        assert c._seq_id - seq_before == 1
+
+    # Path 3: mixed-dtype all_reduce(sum) (cmp_bits=32 pattern).
+    u32 = jnp.array([0xFFFFFFF0 + rank, 7 + rank], dtype=jnp.uint32)
+    c.reset_communication_stats()
+    seq_before = getattr(c, "_seq_id", None)
+    ra, ru = run_concurrently(_ar_gen(a0, "sum"), _ar_gen(u32, "sum"))
+    exp_u32 = np.zeros(2, dtype=np.uint32)
+    with np.errstate(over="ignore"):
+        for r in range(ws):
+            exp_u32 = (
+                exp_u32 + np.array([0xFFFFFFF0 + r, 7 + r], dtype=np.uint32)
+            ).astype(np.uint32)
+    np.testing.assert_array_equal(np.asarray(ra), exp0)
+    np.testing.assert_array_equal(np.asarray(ru), exp_u32)
+    assert np.asarray(ru).dtype == np.uint32
+    assert c.comm_rounds == 1
+    assert c.comm_bytes == (ws - 1) * (int(a0.nbytes) + int(u32.nbytes))
+    if seq_before is not None:
+        assert c._seq_id - seq_before == 1
+
+
 class TestAsyncComm(unittest.TestCase):
     def test_tcp_async_operations(self):
         launcher = MultiProcessLauncher(
@@ -278,6 +391,17 @@ class TestAsyncComm(unittest.TestCase):
             world_size=3,
             mode="crypten",
         )
+
+    def test_lockstep_coalescing_shm_tcp_and_3p(self):
+        for transport in ("shm", "tcp"):
+            launcher = MultiProcessLauncher(
+                2, _worker_lockstep_coalesce, None, transport=transport
+            )
+            launcher.start()
+            launcher.join()
+            launcher.terminate()
+
+        prix.run(_worker_lockstep_coalesce, world_size=3, mode="step")
 
 
 if __name__ == "__main__":

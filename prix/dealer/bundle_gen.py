@@ -44,6 +44,9 @@ from prix.dealer.staging import _snapshot
 
 
 def _trace_party(step):
+    from prix.fss import fss_prg_tag
+    from prix.random import prng_tag
+
     pre = _record(
         step, (), {}, store=False
     )  # signatures only: nothing is stored
@@ -56,6 +59,8 @@ def _trace_party(step):
         weights,
         comm.get().get_world_size(),
         config_hash(),
+        prng=prng_tag(),
+        fss_prg=fss_prg_tag(),
     ).to_json()
     if comm.get().broadcast_obj(mine, 0) != mine:
         raise RuntimeError(
@@ -63,6 +68,49 @@ def _trace_party(step):
             "data-oblivious"
         )
     return mine
+
+
+@contextlib.contextmanager
+def _adopt_trace_prgs(tr):
+    """Adopt a trace's resolved PRGs when the dealer leaves them on `'auto'`.
+
+    Mirrors `OnlineDealerServer._prg_handshake` so a CPU dealer process
+    (`OfflineDealerServer` or offline `generate`/`generate_to_dir`) can
+    generate matching bundles for GPU/TPU traces where `'auto'` resolved to
+    `'chacha12'`, while still refusing explicit mismatches, non-cryptographic
+    PRGs, or AES tags without AES-NI.
+    """
+    from prix import random as _rnd
+    from prix.runtime.jit import sync_prng_mode
+
+    saved = dict(_rnd._AGREED)
+    adopted = False
+    try:
+        for kind, tag, raw in (
+            ("prng", tr.prng, getattr(cfg.mpc, "prng", "auto")),
+            ("fss_prg", tr.fss_prg, getattr(cfg.mpc, "fss_prg", "auto")),
+        ):
+            if (
+                tag is not None
+                and str(raw).strip().lower() == "auto"
+                and kind not in _rnd._AGREED
+            ):
+                if tag == "aes128-ni" and not _rnd.aes_available():
+                    from prix.runtime import csrc_loader
+
+                    raise RuntimeError(
+                        f"trace requires cfg.mpc.{kind}='aes128-ni' but the "
+                        "AES-NI library is unavailable "
+                        f"({csrc_loader._AES_ERROR or 'unknown reason'})"
+                    )
+                _rnd.set_agreed_tag(kind, tag)
+                adopted = True
+        yield
+    finally:
+        _rnd._AGREED.clear()
+        _rnd._AGREED.update(saved)
+        if adopted:
+            sync_prng_mode()
 
 
 def trace(step, world_size=2, mode=None, **run_kwargs):
@@ -215,81 +263,82 @@ def generate(tr, n=1):
 
     if isinstance(tr, str):
         tr = Trace.from_json(tr)
-    if tr.config_hash != config_hash():
-        raise ValueError(
-            "the trace was made with a different configuration than the "
-            "dealer's"
+    with _adopt_trace_prgs(tr):
+        if tr.config_hash != config_hash():
+            raise ValueError(
+                "the trace was made with a different configuration than the "
+                "dealer's"
+            )
+        prng_eff, fss_eff = check_prg_security()
+        sync_prng_mode()
+        ws = tr.world_size
+        # 128-bit seeds from OS entropy that never leave the dealer.
+        seeds = dict(
+            pair=[fresh_seed() for _ in range(ws)],
+            local=[fresh_seed() for _ in range(ws)],
+            **{"global": fresh_seed()},
         )
-    prng_eff, fss_eff = check_prg_security()
-    sync_prng_mode()
-    ws = tr.world_size
-    # 128-bit seeds from OS entropy that never leave the dealer.
-    seeds = dict(
-        pair=[fresh_seed() for _ in range(ws)],
-        local=[fresh_seed() for _ in range(ws)],
-        **{"global": fresh_seed()},
-    )
-    gmask = PRNGGenerator(seed=fresh_seed())
-    masks = {
-        wid: generate_random_ring_element(tuple(shape), generator=gmask)
-        for wid, shape in tr.weights.items()
-    }
-    meta = dict(
-        world_size=ws,
-        config_hash=tr.config_hash,
-        prng=prng_eff,
-        fss_prg=fss_eff,
-        seed_bits=SEED_BITS,
-    )
-    setup_id = secrets.token_hex(16)
-    bundle_ids = [
-        secrets.token_hex(16) for _ in range(n)
-    ]  # one per inference, shared by all parties
-    setup, bundles = [], [[None] * ws for _ in range(n)]
+        gmask = PRNGGenerator(seed=fresh_seed())
+        masks = {
+            wid: generate_random_ring_element(tuple(shape), generator=gmask)
+            for wid, shape in tr.weights.items()
+        }
+        meta = dict(
+            world_size=ws,
+            config_hash=tr.config_hash,
+            prng=prng_eff,
+            fss_prg=fss_eff,
+            seed_bits=SEED_BITS,
+        )
+        setup_id = secrets.token_hex(16)
+        bundle_ids = [
+            secrets.token_hex(16) for _ in range(n)
+        ]  # one per inference, shared by all parties
+        setup, bundles = [], [[None] * ws for _ in range(n)]
 
-    t0 = time.perf_counter()
-    # Per inference, summed over parties (the first includes compilation).
-    gen_times = [0.0] * n
-    for r in range(ws):
-        with _as_party(r, ws, seeds):
-            sim = SimulatedDealer()
-            s = Bundle()
-            for wid, shape in tr.weights.items():
-                (b,) = _share_batch(
-                    [masks[wid] if r == 0 else None],
-                    (tuple(shape),),
-                    ("arithmetic",),
-                )
-                s.items.append(
-                    (("weight_mask", wid, tuple(shape)), None, ("plain", b))
-                )
-                s.nbytes += _nbytes(b)
-            s.n_requests = len(s.items)
-            s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
-            setup.append(s)
-            for i in range(n):
-                reset_preproc_stats()
-                ti = time.perf_counter()
-                pre = _gen_items(sim, tr, r, masks)
-                _block_until_ready([p for _, _, (_, p) in pre.items])
-                gen_times[i] += time.perf_counter() - ti
-                ks = get_preproc_stats()
-                pre.meta = dict(
-                    meta,
-                    rank=r,
-                    kind="inference",
-                    index=i,
-                    bundle_id=bundle_ids[i],
-                    key_bytes_1p=ks["bytes"],
-                    key_bytes_1p_l128=ks["bytes_l128"],
-                )
-                bundles[i][r] = pre
-    elapsed = time.perf_counter() - t0
-    for b in bundles:
-        for pre in b:
-            pre.offline_ms = 1e3 * elapsed / max(n, 1)
-            pre.meta["gen_s"] = gen_times[pre.meta["index"]]
-    return setup, bundles
+        t0 = time.perf_counter()
+        # Per inference, summed over parties (the first includes compilation).
+        gen_times = [0.0] * n
+        for r in range(ws):
+            with _as_party(r, ws, seeds):
+                sim = SimulatedDealer()
+                s = Bundle()
+                for wid, shape in tr.weights.items():
+                    (b,) = _share_batch(
+                        [masks[wid] if r == 0 else None],
+                        (tuple(shape),),
+                        ("arithmetic",),
+                    )
+                    s.items.append(
+                        (("weight_mask", wid, tuple(shape)), None, ("plain", b))
+                    )
+                    s.nbytes += _nbytes(b)
+                s.n_requests = len(s.items)
+                s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
+                setup.append(s)
+                for i in range(n):
+                    reset_preproc_stats()
+                    ti = time.perf_counter()
+                    pre = _gen_items(sim, tr, r, masks)
+                    _block_until_ready([p for _, _, (_, p) in pre.items])
+                    gen_times[i] += time.perf_counter() - ti
+                    ks = get_preproc_stats()
+                    pre.meta = dict(
+                        meta,
+                        rank=r,
+                        kind="inference",
+                        index=i,
+                        bundle_id=bundle_ids[i],
+                        key_bytes_1p=ks["bytes"],
+                        key_bytes_1p_l128=ks["bytes_l128"],
+                    )
+                    bundles[i][r] = pre
+        elapsed = time.perf_counter() - t0
+        for b in bundles:
+            for pre in b:
+                pre.offline_ms = 1e3 * elapsed / max(n, 1)
+                pre.meta["gen_s"] = gen_times[pre.meta["index"]]
+        return setup, bundles
 
 
 def write_bundles(setup, bundles, out_dir, compress=False):
@@ -328,92 +377,93 @@ def generate_to_dir(tr, out_dir, n=1, compress=False):
 
     if isinstance(tr, str):
         tr = Trace.from_json(tr)
-    if tr.config_hash != config_hash():
-        raise ValueError(
-            "the trace was made with a different configuration than the "
-            "dealer's"
-        )
-    prng_eff, fss_eff = check_prg_security()
-    sync_prng_mode()
-    os.makedirs(out_dir, exist_ok=True)
-    ws = tr.world_size
-    seeds = dict(
-        pair=[fresh_seed() for _ in range(ws)],
-        local=[fresh_seed() for _ in range(ws)],
-        **{"global": fresh_seed()},
-    )
-    gmask = PRNGGenerator(seed=fresh_seed())
-    masks = {
-        wid: generate_random_ring_element(tuple(shape), generator=gmask)
-        for wid, shape in tr.weights.items()
-    }
-    meta = dict(
-        world_size=ws,
-        config_hash=tr.config_hash,
-        prng=prng_eff,
-        fss_prg=fss_eff,
-        seed_bits=SEED_BITS,
-    )
-    setup_id = secrets.token_hex(16)
-    bundle_ids = [secrets.token_hex(16) for _ in range(n)]
-    t0 = time.perf_counter()
-    for r in range(ws):
-        with _as_party(r, ws, seeds):
-            sim = SimulatedDealer()
-            s = Bundle()
-            for wid, shape in tr.weights.items():
-                (b,) = _share_batch(
-                    [masks[wid] if r == 0 else None],
-                    (tuple(shape),),
-                    ("arithmetic",),
-                )
-                s.items.append(
-                    (("weight_mask", wid, tuple(shape)), None, ("plain", b))
-                )
-                s.nbytes += _nbytes(b)
-            s.n_requests = len(s.items)
-            s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
-            save(
-                s,
-                os.path.join(out_dir, f"setup_party{r}.prixpre"),
-                s.meta,
-                compress=compress,
+    with _adopt_trace_prgs(tr):
+        if tr.config_hash != config_hash():
+            raise ValueError(
+                "the trace was made with a different configuration than the "
+                "dealer's"
             )
-            del s
-            for i in range(n):
-                reset_preproc_stats()
-                ti = time.perf_counter()
-                pre = _gen_items(sim, tr, r, masks)
-                _block_until_ready([p for _, _, (_, p) in pre.items])
-                dt = time.perf_counter() - ti
-                ks = get_preproc_stats()
-                pre.offline_ms = 1e3 * dt
-                pre.meta = dict(
-                    meta,
-                    rank=r,
-                    kind="inference",
-                    index=i,
-                    bundle_id=bundle_ids[i],
-                    key_bytes_1p=ks["bytes"],
-                    key_bytes_1p_l128=ks["bytes_l128"],
-                    gen_s=dt,
-                )
+        prng_eff, fss_eff = check_prg_security()
+        sync_prng_mode()
+        os.makedirs(out_dir, exist_ok=True)
+        ws = tr.world_size
+        seeds = dict(
+            pair=[fresh_seed() for _ in range(ws)],
+            local=[fresh_seed() for _ in range(ws)],
+            **{"global": fresh_seed()},
+        )
+        gmask = PRNGGenerator(seed=fresh_seed())
+        masks = {
+            wid: generate_random_ring_element(tuple(shape), generator=gmask)
+            for wid, shape in tr.weights.items()
+        }
+        meta = dict(
+            world_size=ws,
+            config_hash=tr.config_hash,
+            prng=prng_eff,
+            fss_prg=fss_eff,
+            seed_bits=SEED_BITS,
+        )
+        setup_id = secrets.token_hex(16)
+        bundle_ids = [secrets.token_hex(16) for _ in range(n)]
+        t0 = time.perf_counter()
+        for r in range(ws):
+            with _as_party(r, ws, seeds):
+                sim = SimulatedDealer()
+                s = Bundle()
+                for wid, shape in tr.weights.items():
+                    (b,) = _share_batch(
+                        [masks[wid] if r == 0 else None],
+                        (tuple(shape),),
+                        ("arithmetic",),
+                    )
+                    s.items.append(
+                        (("weight_mask", wid, tuple(shape)), None, ("plain", b))
+                    )
+                    s.nbytes += _nbytes(b)
+                s.n_requests = len(s.items)
+                s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
                 save(
-                    pre,
-                    os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
-                    pre.meta,
+                    s,
+                    os.path.join(out_dir, f"setup_party{r}.prixpre"),
+                    s.meta,
                     compress=compress,
                 )
-                del pre
-    elapsed = time.perf_counter() - t0
-    return dict(
-        out_dir=out_dir,
-        world_size=ws,
-        n=int(n),
-        setup_id=setup_id,
-        bundle_ids=bundle_ids,
-        elapsed_s=elapsed,
-    )
+                del s
+                for i in range(n):
+                    reset_preproc_stats()
+                    ti = time.perf_counter()
+                    pre = _gen_items(sim, tr, r, masks)
+                    _block_until_ready([p for _, _, (_, p) in pre.items])
+                    dt = time.perf_counter() - ti
+                    ks = get_preproc_stats()
+                    pre.offline_ms = 1e3 * dt
+                    pre.meta = dict(
+                        meta,
+                        rank=r,
+                        kind="inference",
+                        index=i,
+                        bundle_id=bundle_ids[i],
+                        key_bytes_1p=ks["bytes"],
+                        key_bytes_1p_l128=ks["bytes_l128"],
+                        gen_s=dt,
+                    )
+                    save(
+                        pre,
+                        os.path.join(out_dir, f"party{r}_{i:05d}.prixpre"),
+                        pre.meta,
+                        compress=compress,
+                    )
+                    del pre
+        elapsed = time.perf_counter() - t0
+        return dict(
+            out_dir=out_dir,
+            world_size=ws,
+            n=int(n),
+            setup_id=setup_id,
+            bundle_ids=bundle_ids,
+            elapsed_s=elapsed,
+        )
 
 
 def iter_bundles(

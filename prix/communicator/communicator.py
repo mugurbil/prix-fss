@@ -22,6 +22,9 @@ from prix.runtime.tls import PartyLocal
 # lane thread has its own lane_id while sharing party state via `PartyLocal`.
 _PIPELINE_LANE = threading.local()
 
+# Per-thread active same-round lockstep collective batch (`_LockstepBatch`).
+_LOCKSTEP_BATCH = threading.local()
+
 _ASYNC_ARG_POS = {
     "all_reduce": 3,
     "reduce": 4,
@@ -40,6 +43,18 @@ def set_pipeline_lane(lane_state):
 def get_pipeline_lane():
     """Return `(sched, lane_id)` if this thread is a staggered pipeline lane."""
     return getattr(_PIPELINE_LANE, "state", None)
+
+
+def set_lockstep_batch(batch):
+    """Set this thread's active lockstep round batch and return the previous."""
+    prev = getattr(_LOCKSTEP_BATCH, "batch", None)
+    _LOCKSTEP_BATCH.batch = batch
+    return prev
+
+
+def get_lockstep_batch():
+    """Return the active lockstep round batch on this thread, or None."""
+    return getattr(_LOCKSTEP_BATCH, "batch", None)
 
 
 class AsyncCommHandle:
@@ -421,6 +436,13 @@ def _logging(func):
                         kwargs = {**kwargs, "async_op": True}
         else:
             sched = lane_id = None
+
+        if not force_async and func.__name__ in ("all_reduce", "all_gather"):
+            batch = getattr(_LOCKSTEP_BATCH, "batch", None)
+            if batch is not None:
+                deferred = batch.try_defer(self, func.__name__, args, kwargs)
+                if deferred is not None:
+                    return deferred
 
         if self.is_verbose():
             # Bytes and rounds are counted by the transports
