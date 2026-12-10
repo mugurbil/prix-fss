@@ -17,6 +17,7 @@ import numpy as np
 from prix.config import cfg
 from prix.runtime.csrc_loader import _require_aes
 from prix.runtime.csrc_loader import check_aes_rc
+from prix.runtime.csrc_loader import ensure_aes_fss_ffi
 from prix.runtime.metal_loader import _require_metal
 from prix.runtime.metal_loader import check_metal_rc
 from prix.runtime.metal_loader import metal_active
@@ -239,24 +240,21 @@ def _chacha_core(init, rounds: int, *, looped: bool = False):
     return [xi + ii for xi, ii in zip(x, init, strict=True)]
 
 
-def _chacha_block_split(
-    lo,
-    hi,
+def _chacha_block_u32(
+    k0,
+    k1,
+    k2,
+    k3,
     nonce: int,
     rounds: int,
     *,
     barrier: bool = False,
     word_slice: slice | None = None,
 ):
-    """Evaluates one ChaCha block keyed by split 128-bit seeds `(lo, hi)`."""
-    lo_m = lo & _SEED_MASK
-    k = [
-        lo_m.astype(jnp.uint32),
-        (lo_m >> jnp.uint64(32)).astype(jnp.uint32),
-        hi.astype(jnp.uint32),
-        (hi >> jnp.uint64(32)).astype(jnp.uint32),
-    ]
-    z = jnp.zeros_like(k[0])
+    """Evaluates one ChaCha block keyed by 4 `uint32` words `(k0..k3)`."""
+    k0m = k0 & jnp.uint32(_SEED_MASK_U32)
+    k = [k0m, k1, k2, k3]
+    z = jnp.zeros_like(k0m)
     init = (
         [z + jnp.uint32(c) for c in _TAU]
         + k
@@ -270,6 +268,30 @@ def _chacha_block_split(
     if barrier and not looped:
         w = jax.lax.optimization_barrier(w)
     return w
+
+
+def _chacha_block_split(
+    lo,
+    hi,
+    nonce: int,
+    rounds: int,
+    *,
+    barrier: bool = False,
+    word_slice: slice | None = None,
+):
+    """Evaluates one ChaCha block keyed by split 128-bit seeds `(lo, hi)`."""
+    lo_u = jnp.asarray(lo, dtype=jnp.uint64)
+    hi_u = jnp.asarray(hi, dtype=jnp.uint64)
+    return _chacha_block_u32(
+        lo_u.astype(jnp.uint32),
+        (lo_u >> jnp.uint64(32)).astype(jnp.uint32),
+        hi_u.astype(jnp.uint32),
+        (hi_u >> jnp.uint64(32)).astype(jnp.uint32),
+        nonce,
+        rounds,
+        barrier=barrier,
+        word_slice=word_slice,
+    )
 
 
 def _chacha_block(
@@ -637,8 +659,15 @@ def _aes128_dpf_eval_lt_jax(
 def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
     rest = alpha.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
-    cw_lvls = max(0, int(nbits) - 3)
+    nbits_i = int(nbits)
+    cw_lvls = max(0, nbits_i - 3)
     n_leaves = 8
+    if n == 0:
+        return (
+            jnp.zeros((cw_lvls, 2) + rest, dtype=jnp.uint64),
+            jnp.zeros((cw_lvls,) + rest, dtype=DATATYPE),
+            jnp.zeros((n_leaves,) + rest, dtype=DATATYPE),
+        )
 
     def _cb(a_np, k0_np, k1_np):
         lib = _require_aes()
@@ -659,7 +688,7 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
                 vcw.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
                 gcw.ctypes.data_as(i64_p),
                 ctypes.c_size_t(n),
-                ctypes.c_int(nbits),
+                ctypes.c_int(nbits_i),
             ),
             "prix_aes128_dcf_gen_arith",
         )
@@ -671,6 +700,26 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
 
     if not isinstance(alpha, jax.core.Tracer):
         return _aes_out(_cb(alpha, k0_0, k1_0), alpha)
+    if jax.default_backend() == "cpu" and ensure_aes_fss_ffi():
+        cw_f, vcw_f, gcw_f = jax.ffi.ffi_call(
+            "prix_aes128_dcf_gen_arith",
+            (
+                jax.ShapeDtypeStruct((cw_lvls, 2, n), jnp.uint64),
+                jax.ShapeDtypeStruct((cw_lvls, n), DATATYPE),
+                jax.ShapeDtypeStruct((n_leaves, n), DATATYPE),
+            ),
+            vmap_method="sequential",
+        )(
+            jnp.reshape(alpha, (n,)).astype(jnp.uint64),
+            jnp.reshape(k0_0, (2, n)).astype(jnp.uint64),
+            jnp.reshape(k1_0, (2, n)).astype(jnp.uint64),
+            jnp.int64(nbits_i),
+        )
+        return (
+            cw_f.reshape((cw_lvls, 2) + rest),
+            vcw_f.reshape((cw_lvls,) + rest),
+            gcw_f.reshape((n_leaves,) + rest),
+        )
     sh_cw = jax.ShapeDtypeStruct((cw_lvls, 2) + rest, jnp.uint64)
     sh_vcw = jax.ShapeDtypeStruct((cw_lvls,) + rest, DATATYPE)
     sh_gcw = jax.ShapeDtypeStruct((n_leaves,) + rest, DATATYPE)
@@ -684,18 +733,36 @@ def _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
     )
 
 
-def _aes128_dcf_eval_arith_jax(
-    x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
+def _aes128_dcf_eval_arith_common(
+    x,
+    s_init,
+    cw_all,
+    v_cw_all,
+    g_cw,
+    party_id,
+    nbits: int,
+    *,
+    r_hi=None,
+    msb_r=None,
+    trunc_mode: int = 0,
 ):
     rest = x.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
-    cw_lvls = max(0, int(nbits) - 3)
+    nbits_i = int(nbits)
+    cw_lvls = max(0, nbits_i - 3)
     n_leaves = 8
+    if n == 0:
+        return jnp.zeros(rest, dtype=DATATYPE)
 
-    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np, pid_np):
+    def _cb(*cb_args):
+        if trunc_mode == 0:
+            x_np, s_np, cw_np, vcw_np, gcw_np, pid_np = cb_args
+        elif trunc_mode == 1:
+            x_np, rhi_np, s_np, cw_np, vcw_np, gcw_np, pid_np = cb_args
+        else:
+            x_np, rhi_np, msb_np, s_np, cw_np, vcw_np, gcw_np, pid_np = cb_args
         lib = _require_aes()
         pid_i = int(np.asarray(pid_np).item())
-        xc = _c_u64(x_np, (n,))
         sc = _c_u64(s_np, (2, n))
         cwc = _c_u64(cw_np, (cw_lvls, 2, n))
         vcwc = _c_i64(vcw_np, (cw_lvls, n))
@@ -703,38 +770,161 @@ def _aes128_dcf_eval_arith_jax(
         out = np.empty((n,), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
-        check_aes_rc(
-            lib.prix_aes128_dcf_eval_arith(
-                xc.ctypes.data_as(u64_p),
-                sc.ctypes.data_as(u64_p),
-                cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
-                vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
-                gcwc.ctypes.data_as(i64_p),
-                out.ctypes.data_as(i64_p),
-                ctypes.c_size_t(n),
-                ctypes.c_int(pid_i),
-                ctypes.c_int(nbits),
-            ),
-            "prix_aes128_dcf_eval_arith",
-        )
+        cw_p = cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None
+        vcw_p = vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None
+        if trunc_mode == 0:
+            xc = _c_u64(x_np, (n,))
+            check_aes_rc(
+                lib.prix_aes128_dcf_eval_arith(
+                    xc.ctypes.data_as(u64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cw_p,
+                    vcw_p,
+                    gcwc.ctypes.data_as(i64_p),
+                    out.ctypes.data_as(i64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(pid_i),
+                    ctypes.c_int(nbits_i),
+                ),
+                "prix_aes128_dcf_eval_arith",
+            )
+        elif trunc_mode == 1:
+            xhc = _c_i64(x_np, (n,))
+            rhc = _c_i64(rhi_np, (n,))
+            check_aes_rc(
+                lib.prix_aes128_sigma_tr_eval(
+                    xhc.ctypes.data_as(i64_p),
+                    rhc.ctypes.data_as(i64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cw_p,
+                    vcw_p,
+                    gcwc.ctypes.data_as(i64_p),
+                    out.ctypes.data_as(i64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(pid_i),
+                    ctypes.c_int(nbits_i),
+                ),
+                "prix_aes128_sigma_tr_eval",
+            )
+        else:
+            xhc = _c_i64(x_np, (n,))
+            rhc = _c_i64(rhi_np, (n,))
+            msbc = _c_i64(msb_np, (n,))
+            check_aes_rc(
+                lib.prix_aes128_sigma_ars_eval(
+                    xhc.ctypes.data_as(i64_p),
+                    rhc.ctypes.data_as(i64_p),
+                    msbc.ctypes.data_as(i64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cw_p,
+                    vcw_p,
+                    gcwc.ctypes.data_as(i64_p),
+                    out.ctypes.data_as(i64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(pid_i),
+                    ctypes.c_int(nbits_i),
+                ),
+                "prix_aes128_sigma_ars_eval",
+            )
         return out.reshape(rest)
 
-    if not any(
-        isinstance(v, jax.core.Tracer)
-        for v in (x, s_init, cw_all, v_cw_all, g_cw, party_id)
-    ):
-        return _aes_out(_cb(x, s_init, cw_all, v_cw_all, g_cw, party_id), x)
+    extra = ()
+    if trunc_mode == 1:
+        extra = (r_hi,)
+    elif trunc_mode == 2:
+        extra = (r_hi, msb_r)
+    inputs = (x, *extra, s_init, cw_all, v_cw_all, g_cw, party_id)
+    if not any(isinstance(v, jax.core.Tracer) for v in inputs):
+        out_arr = _cb(x, *extra, s_init, cw_all, v_cw_all, g_cw, party_id)
+        return _aes_out(out_arr, x)
+    if jax.default_backend() == "cpu" and ensure_aes_fss_ffi():
+        target = (
+            "prix_aes128_dcf_eval_arith",
+            "prix_aes128_sigma_tr_eval",
+            "prix_aes128_sigma_ars_eval",
+        )[trunc_mode]
+        x_arg = (
+            jnp.reshape(x, (n,)).astype(jnp.uint64)
+            if trunc_mode == 0
+            else jnp.reshape(jax.lax.bitcast_convert_type(x, DATATYPE), (n,))
+        )
+        extra_args = tuple(jnp.reshape(v, (n,)).astype(DATATYPE) for v in extra)
+        out_f = jax.ffi.ffi_call(
+            target,
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            vmap_method="sequential",
+        )(
+            x_arg,
+            *extra_args,
+            jnp.reshape(s_init, (2, n)).astype(jnp.uint64),
+            jnp.reshape(cw_all, (cw_lvls, 2, n)).astype(jnp.uint64),
+            jnp.reshape(v_cw_all, (cw_lvls, n)).astype(DATATYPE),
+            jnp.reshape(g_cw, (n_leaves, n)).astype(DATATYPE),
+            jnp.asarray(party_id, dtype=jnp.int64),
+            jnp.int64(nbits_i),
+        )
+        return out_f.reshape(rest)
     sh_out = jax.ShapeDtypeStruct(rest, DATATYPE)
     return jax.pure_callback(
         _cb,
         sh_out,
         x,
+        *extra,
         s_init,
         cw_all,
         v_cw_all,
         g_cw,
         jnp.asarray(party_id, dtype=jnp.int32),
         vmap_method="sequential",
+    )
+
+
+def _aes128_dcf_eval_arith_jax(
+    x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits: int
+):
+    return _aes128_dcf_eval_arith_common(
+        x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits, trunc_mode=0
+    )
+
+
+def _aes128_sigma_tr_eval_jax(
+    x_hat, r_hi_sh, s_init, cw_all, v_cw_all, g_cw, party_id, j_depth: int
+):
+    return _aes128_dcf_eval_arith_common(
+        x_hat,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        party_id,
+        j_depth,
+        r_hi=r_hi_sh,
+        trunc_mode=1,
+    )
+
+
+def _aes128_sigma_ars_eval_jax(
+    x_hat,
+    r_hi_sh,
+    msb_r_sh,
+    s_init,
+    cw_all,
+    v_cw_all,
+    g_cw,
+    party_id,
+    f: int,
+):
+    return _aes128_dcf_eval_arith_common(
+        x_hat,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        party_id,
+        f,
+        r_hi=r_hi_sh,
+        msb_r=msb_r_sh,
+        trunc_mode=2,
     )
 
 
@@ -1388,19 +1578,37 @@ def _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits: int):
     )
 
 
-def _metal_chacha_dcf_eval_arith_jax(
-    x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
+def _metal_chacha_dcf_eval_arith_common(
+    x,
+    s_init,
+    cw_all,
+    v_cw_all,
+    g_cw,
+    party_id: int,
+    nbits: int,
+    *,
+    r_hi=None,
+    msb_r=None,
+    trunc_mode: int = 0,
 ):
     rest = x.shape
     n = int(np.prod(rest)) if len(rest) > 0 else 1
-    cw_lvls = max(0, int(nbits) - 3)
+    nbits_i = int(nbits)
+    cw_lvls = max(0, nbits_i - 3)
     n_leaves = 8
     rounds = _chacha_rounds()
+    if n == 0:
+        return jnp.zeros(rest, dtype=DATATYPE)
 
-    def _cb(x_np, s_np, cw_np, vcw_np, gcw_np, pid_np):
+    def _cb(*cb_args):
+        if trunc_mode == 0:
+            x_np, s_np, cw_np, vcw_np, gcw_np, pid_np = cb_args
+        elif trunc_mode == 1:
+            x_np, rhi_np, s_np, cw_np, vcw_np, gcw_np, pid_np = cb_args
+        else:
+            x_np, rhi_np, msb_np, s_np, cw_np, vcw_np, gcw_np, pid_np = cb_args
         lib = _require_metal()
         pid_i = int(np.asarray(pid_np).item())
-        xc = _c_u64(x_np, (n,))
         sc = _c_u64(s_np, (2, n))
         cwc = _c_u64(cw_np, (cw_lvls, 2, n))
         vcwc = _c_i64(vcw_np, (cw_lvls, n))
@@ -1408,39 +1616,138 @@ def _metal_chacha_dcf_eval_arith_jax(
         out = np.empty((n,), dtype=np.int64)
         u64_p = ctypes.POINTER(ctypes.c_uint64)
         i64_p = ctypes.POINTER(ctypes.c_int64)
-        check_metal_rc(
-            lib.prix_metal_chacha_dcf_eval_arith(
-                xc.ctypes.data_as(u64_p),
-                sc.ctypes.data_as(u64_p),
-                cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None,
-                vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None,
-                gcwc.ctypes.data_as(i64_p),
-                out.ctypes.data_as(i64_p),
-                ctypes.c_size_t(n),
-                ctypes.c_int(pid_i),
-                ctypes.c_int(nbits),
-                ctypes.c_int(rounds),
-            ),
-            "prix_metal_chacha_dcf_eval_arith",
-        )
+        cw_p = cwc.ctypes.data_as(u64_p) if cw_lvls > 0 else None
+        vcw_p = vcwc.ctypes.data_as(i64_p) if cw_lvls > 0 else None
+        if trunc_mode == 0:
+            xc = _c_u64(x_np, (n,))
+            check_metal_rc(
+                lib.prix_metal_chacha_dcf_eval_arith(
+                    xc.ctypes.data_as(u64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cw_p,
+                    vcw_p,
+                    gcwc.ctypes.data_as(i64_p),
+                    out.ctypes.data_as(i64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(pid_i),
+                    ctypes.c_int(nbits_i),
+                    ctypes.c_int(rounds),
+                ),
+                "prix_metal_chacha_dcf_eval_arith",
+            )
+        elif trunc_mode == 1:
+            xhc = _c_i64(x_np, (n,))
+            rhc = _c_i64(rhi_np, (n,))
+            check_metal_rc(
+                lib.prix_metal_chacha_sigma_tr_eval(
+                    xhc.ctypes.data_as(i64_p),
+                    rhc.ctypes.data_as(i64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cw_p,
+                    vcw_p,
+                    gcwc.ctypes.data_as(i64_p),
+                    out.ctypes.data_as(i64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(pid_i),
+                    ctypes.c_int(nbits_i),
+                    ctypes.c_int(rounds),
+                ),
+                "prix_metal_chacha_sigma_tr_eval",
+            )
+        else:
+            xhc = _c_i64(x_np, (n,))
+            rhc = _c_i64(rhi_np, (n,))
+            msbc = _c_i64(msb_np, (n,))
+            check_metal_rc(
+                lib.prix_metal_chacha_sigma_ars_eval(
+                    xhc.ctypes.data_as(i64_p),
+                    rhc.ctypes.data_as(i64_p),
+                    msbc.ctypes.data_as(i64_p),
+                    sc.ctypes.data_as(u64_p),
+                    cw_p,
+                    vcw_p,
+                    gcwc.ctypes.data_as(i64_p),
+                    out.ctypes.data_as(i64_p),
+                    ctypes.c_size_t(n),
+                    ctypes.c_int(pid_i),
+                    ctypes.c_int(nbits_i),
+                    ctypes.c_int(rounds),
+                ),
+                "prix_metal_chacha_sigma_ars_eval",
+            )
         return out.reshape(rest)
 
-    if not any(
-        isinstance(v, jax.core.Tracer)
-        for v in (x, s_init, cw_all, v_cw_all, g_cw, party_id)
-    ):
-        return _aes_out(_cb(x, s_init, cw_all, v_cw_all, g_cw, party_id), x)
+    extra = ()
+    if trunc_mode == 1:
+        extra = (r_hi,)
+    elif trunc_mode == 2:
+        extra = (r_hi, msb_r)
+    inputs = (x, *extra, s_init, cw_all, v_cw_all, g_cw, party_id)
+    if not any(isinstance(v, jax.core.Tracer) for v in inputs):
+        return _aes_out(
+            _cb(x, *extra, s_init, cw_all, v_cw_all, g_cw, party_id), x
+        )
     sh_out = jax.ShapeDtypeStruct(rest, DATATYPE)
     return jax.pure_callback(
         _cb,
         sh_out,
         x,
+        *extra,
         s_init,
         cw_all,
         v_cw_all,
         g_cw,
         jnp.asarray(party_id, dtype=jnp.int32),
         vmap_method="sequential",
+    )
+
+
+def _metal_chacha_dcf_eval_arith_jax(
+    x, s_init, cw_all, v_cw_all, g_cw, party_id: int, nbits: int
+):
+    return _metal_chacha_dcf_eval_arith_common(
+        x, s_init, cw_all, v_cw_all, g_cw, party_id, nbits, trunc_mode=0
+    )
+
+
+def _metal_chacha_sigma_tr_eval_jax(
+    x_hat, r_hi_sh, s_init, cw_all, v_cw_all, g_cw, party_id: int, j_depth: int
+):
+    return _metal_chacha_dcf_eval_arith_common(
+        x_hat,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        party_id,
+        j_depth,
+        r_hi=r_hi_sh,
+        trunc_mode=1,
+    )
+
+
+def _metal_chacha_sigma_ars_eval_jax(
+    x_hat,
+    r_hi_sh,
+    msb_r_sh,
+    s_init,
+    cw_all,
+    v_cw_all,
+    g_cw,
+    party_id: int,
+    f: int,
+):
+    return _metal_chacha_dcf_eval_arith_common(
+        x_hat,
+        s_init,
+        cw_all,
+        v_cw_all,
+        g_cw,
+        party_id,
+        f,
+        r_hi=r_hi_sh,
+        msb_r=msb_r_sh,
+        trunc_mode=2,
     )
 
 

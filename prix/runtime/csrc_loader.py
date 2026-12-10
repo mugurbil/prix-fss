@@ -25,6 +25,7 @@ _AES_INFO = {}
 _AES_LOCK = threading.Lock()
 _FFI_REGISTERED = False
 _AES_CTR_FFI_REGISTERED = False
+_AES_FSS_FFI_REGISTERED = False
 _CPU_MALLOC_CONFIGURED = False
 
 
@@ -211,6 +212,26 @@ def _bind_aes(lib):
         ),
         "prix_aes128_dcf_eval_arith": (
             [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_sigma_tr_eval": (
+            [i64_p, i64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci],
+            ci,
+        ),
+        "prix_aes128_sigma_ars_eval": (
+            [
+                i64_p,
+                i64_p,
+                i64_p,
+                u64_p,
+                u64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                sz,
+                ci,
+                ci,
+            ],
             ci,
         ),
         "prix_aes128_grotto_parities": (
@@ -507,6 +528,26 @@ def ensure_cpu_matmul_ffi() -> bool:
             return False
 
 
+def _register_aes_ffi_targets(lib, names) -> bool:
+    """Register zero-copy XLA CPU FFI targets for `<name>_ffi` symbols."""
+    if not lib or not _AES_INFO.get("aes_ffi"):
+        return False
+    try:
+        import jax
+
+        for name in names:
+            sym = getattr(lib, f"{name}_ffi")
+            addr = ctypes.cast(sym, ctypes.c_void_p).value
+            jax.ffi.register_ffi_target(
+                name,
+                jax.ffi.pycapsule(addr),
+                platform="cpu",
+            )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def ensure_aes_ctr_ffi() -> bool:
     """Register zero-copy XLA CPU FFI targets for `prix_aes128_ctr_*`."""
     global _AES_CTR_FFI_REGISTERED
@@ -518,21 +559,37 @@ def ensure_aes_ctr_ffi() -> bool:
     with _AES_LOCK:
         if _AES_CTR_FFI_REGISTERED:
             return True
-        try:
-            import jax
-
-            for name in ("prix_aes128_ctr_u64", "prix_aes128_ctr_soa_u64"):
-                sym = getattr(lib, f"{name}_ffi")
-                addr = ctypes.cast(sym, ctypes.c_void_p).value
-                jax.ffi.register_ffi_target(
-                    name,
-                    jax.ffi.pycapsule(addr),
-                    platform="cpu",
-                )
+        ok = _register_aes_ffi_targets(
+            lib, ("prix_aes128_ctr_u64", "prix_aes128_ctr_soa_u64")
+        )
+        if ok:
             _AES_CTR_FFI_REGISTERED = True
+        return ok
+
+
+def ensure_aes_fss_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for AES DCF/ARS kernels."""
+    global _AES_FSS_FFI_REGISTERED
+    if _AES_FSS_FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("aes_ffi"):
+        return False
+    with _AES_LOCK:
+        if _AES_FSS_FFI_REGISTERED:
             return True
-        except Exception:  # noqa: BLE001
-            return False
+        ok = _register_aes_ffi_targets(
+            lib,
+            (
+                "prix_aes128_dcf_gen_arith",
+                "prix_aes128_dcf_eval_arith",
+                "prix_aes128_sigma_tr_eval",
+                "prix_aes128_sigma_ars_eval",
+            ),
+        )
+        if ok:
+            _AES_FSS_FFI_REGISTERED = True
+        return ok
 
 
 def _require_aes():

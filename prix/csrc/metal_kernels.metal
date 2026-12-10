@@ -296,21 +296,25 @@ inline void chacha_core(thread uint32_t init[16], uint rounds, thread uint32_t o
     for (uint i = 0; i < 16; ++i) out[i] = x[i] + init[i];
 }
 
-inline void chacha_fss_block(uint64_t seed_lo, uint64_t seed_hi,
-                             uint32_t nonce, uint rounds,
-                             thread uint32_t out[16]) {
-    uint64_t lo = seed_lo & 0xFFFFFFFFFFFFFFFCull;
-    uint32_t k0 = uint32_t(lo);
-    uint32_t k1 = uint32_t(lo >> 32);
-    uint32_t k2 = uint32_t(seed_hi);
-    uint32_t k3 = uint32_t(seed_hi >> 32);
+inline void chacha_fss_block_u32(uint32_t k0, uint32_t k1, uint32_t k2, uint32_t k3,
+                                 uint32_t nonce, uint rounds,
+                                 thread uint32_t out[16]) {
+    uint32_t k0m = k0 & 0xFFFFFFFCu;
     uint32_t init[16] = {
         0x61707865u, 0x3120646Eu, 0x79622D36u, 0x6B206574u,
-        k0, k1, k2, k3,
-        k0, k1, k2, k3,
+        k0m, k1, k2, k3,
+        k0m, k1, k2, k3,
         0u, nonce, 0u, 0u
     };
     chacha_core(init, rounds, out);
+}
+
+inline void chacha_fss_block(uint64_t seed_lo, uint64_t seed_hi,
+                             uint32_t nonce, uint rounds,
+                             thread uint32_t out[16]) {
+    chacha_fss_block_u32(uint32_t(seed_lo), uint32_t(seed_lo >> 32),
+                         uint32_t(seed_hi), uint32_t(seed_hi >> 32),
+                         nonce, rounds, out);
 }
 
 inline uint64_t pack_u64(uint32_t lo, uint32_t hi) {
@@ -534,6 +538,7 @@ struct DcfParams {
     uint nbits;
     uint party_id;
     uint rounds;
+    uint trunc_mode;
 };
 
 kernel void dcf_gen_arith_chacha(
@@ -548,12 +553,20 @@ kernel void dcf_gen_arith_chacha(
 ) {
     if (j >= p.n) return;
     uint64_t a = alpha[j];
-    uint64_t s0_lo = k0_in[j] & ~3ull;
-    uint64_t s0_hi = k0_in[p.n + j];
-    uint64_t s1_lo = k1_in[j] & ~3ull;
-    uint64_t s1_hi = k1_in[p.n + j];
-    uint64_t t0 = 0ull;
-    uint64_t t1 = 1ull;
+    uint64_t k0_lo = k0_in[j];
+    uint64_t k0_hi = k0_in[p.n + j];
+    uint64_t k1_lo = k1_in[j];
+    uint64_t k1_hi = k1_in[p.n + j];
+    uint32_t s0_0 = uint32_t(k0_lo) & 0xFFFFFFFCu;
+    uint32_t s0_1 = uint32_t(k0_lo >> 32);
+    uint32_t s0_2 = uint32_t(k0_hi);
+    uint32_t s0_3 = uint32_t(k0_hi >> 32);
+    uint32_t s1_0 = uint32_t(k1_lo) & 0xFFFFFFFCu;
+    uint32_t s1_1 = uint32_t(k1_lo >> 32);
+    uint32_t s1_2 = uint32_t(k1_hi);
+    uint32_t s1_3 = uint32_t(k1_hi >> 32);
+    uint32_t t0 = 0u;
+    uint32_t t1 = 1u;
     uint64_t V = 0ull;
 
     uint cw_lvls = (p.nbits > 3u) ? (p.nbits - 3u) : 0u;
@@ -564,64 +577,124 @@ kernel void dcf_gen_arith_chacha(
     for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
         uint shift = p.nbits - 1u - lvl;
         uint64_t ai = (a >> shift) & 1ull;
-        chacha_fss_block(s0_lo, s0_hi, NONCE_PRG4, p.rounds, w0);
-        chacha_fss_block(s1_lo, s1_hi, NONCE_PRG4, p.rounds, w1);
+        bool go_r = (ai != 0ull);
+        chacha_fss_block_u32(s0_0, s0_1, s0_2, s0_3, NONCE_PRG4, p.rounds, w0);
+        chacha_fss_block_u32(s1_0, s1_1, s1_2, s1_3, NONCE_PRG4, p.rounds, w1);
 
-        uint64_t s0L_lo = pack_u64(w0[0], w0[1]) & ~3ull;
-        uint64_t s0L_hi = pack_u64(w0[2], w0[3]);
-        uint64_t s0R_lo = pack_u64(w0[4], w0[5]) & ~3ull;
-        uint64_t s0R_hi = pack_u64(w0[6], w0[7]);
-        uint64_t t0L = uint64_t(w0[8] & 1u);
-        uint64_t t0R = uint64_t(w0[9] & 1u);
+        uint32_t s0L_0 = w0[0] & 0xFFFFFFFCu, s0L_1 = w0[1], s0L_2 = w0[2], s0L_3 = w0[3];
+        uint32_t s0R_0 = w0[4] & 0xFFFFFFFCu, s0R_1 = w0[5], s0R_2 = w0[6], s0R_3 = w0[7];
+        uint32_t t0L = w0[8] & 1u, t0R = w0[9] & 1u;
         uint64_t v0L = pack_u64(w0[10], w0[11]);
         uint64_t v0R = pack_u64(w0[12], w0[13]);
 
-        uint64_t s1L_lo = pack_u64(w1[0], w1[1]) & ~3ull;
-        uint64_t s1L_hi = pack_u64(w1[2], w1[3]);
-        uint64_t s1R_lo = pack_u64(w1[4], w1[5]) & ~3ull;
-        uint64_t s1R_hi = pack_u64(w1[6], w1[7]);
-        uint64_t t1L = uint64_t(w1[8] & 1u);
-        uint64_t t1R = uint64_t(w1[9] & 1u);
+        uint32_t s1L_0 = w1[0] & 0xFFFFFFFCu, s1L_1 = w1[1], s1L_2 = w1[2], s1L_3 = w1[3];
+        uint32_t s1R_0 = w1[4] & 0xFFFFFFFCu, s1R_1 = w1[5], s1R_2 = w1[6], s1R_3 = w1[7];
+        uint32_t t1L = w1[8] & 1u, t1R = w1[9] & 1u;
         uint64_t v1L = pack_u64(w1[10], w1[11]);
         uint64_t v1R = pack_u64(w1[12], w1[13]);
 
-        uint64_t s_cw_lo = sel64(ai, s0L_lo ^ s1L_lo, s0R_lo ^ s1R_lo) & ~3ull;
-        uint64_t s_cw_hi = sel64(ai, s0L_hi ^ s1L_hi, s0R_hi ^ s1R_hi);
-        uint64_t t_cw_L = t0L ^ t1L ^ ai ^ 1ull;
-        uint64_t t_cw_R = t0R ^ t1R ^ ai;
+        uint32_t s_cw0 = (go_r ? (s0L_0 ^ s1L_0) : (s0R_0 ^ s1R_0)) & 0xFFFFFFFCu;
+        uint32_t s_cw1 = go_r ? (s0L_1 ^ s1L_1) : (s0R_1 ^ s1R_1);
+        uint32_t s_cw2 = go_r ? (s0L_2 ^ s1L_2) : (s0R_2 ^ s1R_2);
+        uint32_t s_cw3 = go_r ? (s0L_3 ^ s1L_3) : (s0R_3 ^ s1R_3);
+        uint32_t t_cw_L = t0L ^ t1L ^ uint32_t(ai) ^ 1u;
+        uint32_t t_cw_R = t0R ^ t1R ^ uint32_t(ai);
 
         uint64_t dL = v0L - v1L;
         uint64_t dR = v0R - v1R;
         uint64_t d_lose = sel64(ai, dL, dR);
         uint64_t d_keep = sel64(ai, dR, dL);
         uint64_t raw_vcw = ai - V - d_lose;
-        uint64_t v_cw_u = sel64(t1, 0ull - raw_vcw, raw_vcw);
-        V = V + d_keep + sel64(t1, 0ull - v_cw_u, v_cw_u);
+        uint64_t v_cw_u = sel64(uint64_t(t1), 0ull - raw_vcw, raw_vcw);
+        V = V + d_keep + sel64(uint64_t(t1), 0ull - v_cw_u, v_cw_u);
 
         uint64_t cw_off = uint64_t(lvl) * 2ull * uint64_t(p.n);
-        cw_out[cw_off + j] = s_cw_lo | t_cw_L | (t_cw_R << 1);
-        cw_out[cw_off + p.n + j] = s_cw_hi;
+        cw_out[cw_off + j] = pack_u64(s_cw0 | t_cw_L | (t_cw_R << 1), s_cw1);
+        cw_out[cw_off + p.n + j] = pack_u64(s_cw2, s_cw3);
         v_cw_out[uint64_t(lvl) * uint64_t(p.n) + j] = int64_t(v_cw_u);
 
-        uint64_t t_cw_keep = sel64(ai, t_cw_R, t_cw_L);
-        uint64_t m0 = 0ull - t0;
-        uint64_t m1 = 0ull - t1;
-        s0_lo = sel64(ai, s0R_lo, s0L_lo) ^ (s_cw_lo & m0);
-        s0_hi = sel64(ai, s0R_hi, s0L_hi) ^ (s_cw_hi & m0);
-        s1_lo = sel64(ai, s1R_lo, s1L_lo) ^ (s_cw_lo & m1);
-        s1_hi = sel64(ai, s1R_hi, s1L_hi) ^ (s_cw_hi & m1);
-        t0 = sel64(ai, t0R, t0L) ^ (t0 & t_cw_keep);
-        t1 = sel64(ai, t1R, t1L) ^ (t1 & t_cw_keep);
+        uint32_t t_cw_keep = go_r ? t_cw_R : t_cw_L;
+        uint32_t m0 = 0u - t0;
+        uint32_t m1 = 0u - t1;
+        s0_0 = (go_r ? s0R_0 : s0L_0) ^ (s_cw0 & m0);
+        s0_1 = (go_r ? s0R_1 : s0L_1) ^ (s_cw1 & m0);
+        s0_2 = (go_r ? s0R_2 : s0L_2) ^ (s_cw2 & m0);
+        s0_3 = (go_r ? s0R_3 : s0L_3) ^ (s_cw3 & m0);
+        s1_0 = (go_r ? s1R_0 : s1L_0) ^ (s_cw0 & m1);
+        s1_1 = (go_r ? s1R_1 : s1L_1) ^ (s_cw1 & m1);
+        s1_2 = (go_r ? s1R_2 : s1L_2) ^ (s_cw2 & m1);
+        s1_3 = (go_r ? s1R_3 : s1L_3) ^ (s_cw3 & m1);
+        t0 = (go_r ? t0R : t0L) ^ (t0 & t_cw_keep);
+        t1 = (go_r ? t1R : t1L) ^ (t1 & t_cw_keep);
     }
     // 3-bit early-terminated leaf: 1 ChaCha block yields all 8 int64 words.
-    chacha_fss_block(s0_lo, s0_hi, NONCE_DCFL, p.rounds, w0);
-    chacha_fss_block(s1_lo, s1_hi, NONCE_DCFL, p.rounds, w1);
+    chacha_fss_block_u32(s0_0, s0_1, s0_2, s0_3, NONCE_DCFL, p.rounds, w0);
+    chacha_fss_block_u32(s1_0, s1_1, s1_2, s1_3, NONCE_DCFL, p.rounds, w1);
     uint64_t a_lo = a & leaf_mask;
+    uint64_t t1_u = uint64_t(t1);
     for (uint b = 0; b < 8u; ++b) {
         uint64_t d_b = pack_u64(w0[2 * b], w0[2 * b + 1]) - pack_u64(w1[2 * b], w1[2 * b + 1]);
         uint64_t raw_b = (uint64_t(b) < a_lo ? 1ull : 0ull) - V - d_b;
-        g_cw_out[uint64_t(b) * uint64_t(p.n) + j] = int64_t(sel64(t1, 0ull - raw_b, raw_b));
+        g_cw_out[uint64_t(b) * uint64_t(p.n) + j] = int64_t(sel64(t1_u, 0ull - raw_b, raw_b));
     }
+}
+
+inline uint64_t dcf_eval_arith_u32_walk(
+    uint64_t xv,
+    device const uint64_t* s_init,
+    device const uint64_t* cw_all,
+    device const int64_t* v_cw_all,
+    device const int64_t* g_cw,
+    constant DcfParams& p,
+    uint j
+) {
+    uint64_t s_lo0 = s_init[j];
+    uint64_t s_hi0 = s_init[p.n + j];
+    uint32_t s0 = uint32_t(s_lo0) & 0xFFFFFFFCu;
+    uint32_t s1 = uint32_t(s_lo0 >> 32);
+    uint32_t s2 = uint32_t(s_hi0);
+    uint32_t s3 = uint32_t(s_hi0 >> 32);
+    uint32_t t = p.party_id & 1u;
+    uint64_t acc = 0ull;
+
+    uint cw_lvls = (p.nbits > 3u) ? (p.nbits - 3u) : 0u;
+    uint leaf_bits = p.nbits - cw_lvls;
+    uint64_t leaf_mask = (1ull << leaf_bits) - 1ull;
+
+    uint32_t w[16];
+    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
+        uint shift = p.nbits - 1u - lvl;
+        uint32_t xi = uint32_t(xv >> shift) & 1u;
+        bool go_r = (xi != 0u);
+        chacha_fss_block_u32(s0, s1, s2, s3, NONCE_PRG4, p.rounds, w);
+
+        uint32_t s_nr0 = (go_r ? w[4] : w[0]) & 0xFFFFFFFCu;
+        uint32_t s_nr1 = go_r ? w[5] : w[1];
+        uint32_t s_nr2 = go_r ? w[6] : w[2];
+        uint32_t s_nr3 = go_r ? w[7] : w[3];
+        uint32_t t_nr = (go_r ? w[9] : w[8]) & 1u;
+        uint64_t v_raw = go_r ? pack_u64(w[12], w[13]) : pack_u64(w[10], w[11]);
+
+        uint64_t cw_off = uint64_t(lvl) * 2ull * uint64_t(p.n);
+        uint64_t cw_lo = cw_all[cw_off + j];
+        uint64_t cw_hi = cw_all[cw_off + p.n + j];
+        uint32_t t_cw = uint32_t(cw_lo >> xi) & 1u;
+        uint64_t v_cw_u = uint64_t(v_cw_all[uint64_t(lvl) * uint64_t(p.n) + j]);
+        uint32_t m32 = 0u - t;
+        uint64_t m64 = 0ull - uint64_t(t);
+
+        acc += v_raw + (v_cw_u & m64);
+        s0 = s_nr0 ^ ((uint32_t(cw_lo) & 0xFFFFFFFCu) & m32);
+        s1 = s_nr1 ^ (uint32_t(cw_lo >> 32) & m32);
+        s2 = s_nr2 ^ (uint32_t(cw_hi) & m32);
+        s3 = s_nr3 ^ (uint32_t(cw_hi >> 32) & m32);
+        t = t_nr ^ (t & t_cw);
+    }
+    chacha_fss_block_u32(s0, s1, s2, s3, NONCE_DCFL, p.rounds, w);
+    uint x_lo = uint(xv & leaf_mask);
+    uint64_t v_leaf = pack_u64(w[2 * x_lo], w[2 * x_lo + 1]);
+    acc += v_leaf + (uint64_t(g_cw[uint64_t(x_lo) * uint64_t(p.n) + j]) & (0ull - uint64_t(t)));
+    return acc;
 }
 
 kernel void dcf_eval_arith_chacha(
@@ -635,44 +708,38 @@ kernel void dcf_eval_arith_chacha(
     uint j [[thread_position_in_grid]]
 ) {
     if (j >= p.n) return;
-    uint64_t xv = x[j];
-    uint64_t s_lo = s_init[j] & ~3ull;
-    uint64_t s_hi = s_init[p.n + j];
-    uint64_t t = uint64_t(p.party_id & 1u);
-    uint64_t acc = 0ull;
-
-    uint cw_lvls = (p.nbits > 3u) ? (p.nbits - 3u) : 0u;
-    uint leaf_bits = p.nbits - cw_lvls;
-    uint64_t leaf_mask = (1ull << leaf_bits) - 1ull;
-
-    uint32_t w[16];
-    for (uint lvl = 0; lvl < cw_lvls; ++lvl) {
-        uint shift = p.nbits - 1u - lvl;
-        uint64_t xi = (xv >> shift) & 1ull;
-        chacha_fss_block(s_lo, s_hi, NONCE_PRG4, p.rounds, w);
-
-        uint64_t s_nr_lo = (xi ? pack_u64(w[4], w[5]) : pack_u64(w[0], w[1])) & ~3ull;
-        uint64_t s_nr_hi = (xi ? pack_u64(w[6], w[7]) : pack_u64(w[2], w[3]));
-        uint64_t t_nr = uint64_t((xi ? w[9] : w[8]) & 1u);
-        uint64_t v_raw = xi ? pack_u64(w[12], w[13]) : pack_u64(w[10], w[11]);
-
-        uint64_t cw_off = uint64_t(lvl) * 2ull * uint64_t(p.n);
-        uint64_t cw_lo = cw_all[cw_off + j];
-        uint64_t cw_hi = cw_all[cw_off + p.n + j];
-        uint64_t t_cw = (cw_lo >> xi) & 1ull;
-        uint64_t v_cw_u = uint64_t(v_cw_all[uint64_t(lvl) * uint64_t(p.n) + j]);
-        uint64_t m = 0ull - t;
-
-        acc += v_raw + (v_cw_u & m);
-        s_lo = s_nr_lo ^ ((cw_lo & ~3ull) & m);
-        s_hi = s_nr_hi ^ (cw_hi & m);
-        t = t_nr ^ (t & t_cw);
-    }
-    chacha_fss_block(s_lo, s_hi, NONCE_DCFL, p.rounds, w);
-    uint x_lo = uint(xv & leaf_mask);
-    uint64_t v_leaf = pack_u64(w[2 * x_lo], w[2 * x_lo + 1]);
-    acc += v_leaf + (uint64_t(g_cw[uint64_t(x_lo) * uint64_t(p.n) + j]) & (0ull - t));
+    uint64_t acc = dcf_eval_arith_u32_walk(x[j], s_init, cw_all, v_cw_all, g_cw, p, j);
     out[j] = int64_t((p.party_id == 1u) ? (0ull - acc) : acc);
+}
+
+kernel void sigma_trunc_eval_chacha(
+    device const uint64_t* x [[buffer(0)]],
+    device const int64_t* r_hi [[buffer(1)]],
+    device const int64_t* msb_r [[buffer(2)]],
+    device const uint64_t* s_init [[buffer(3)]],
+    device const uint64_t* cw_all [[buffer(4)]],
+    device const int64_t* v_cw_all [[buffer(5)]],
+    device const int64_t* g_cw [[buffer(6)]],
+    device int64_t* out [[buffer(7)]],
+    constant DcfParams& p [[buffer(8)]],
+    uint j [[thread_position_in_grid]]
+) {
+    if (j >= p.n) return;
+    uint64_t xv = x[j];
+    uint64_t acc = dcf_eval_arith_u32_walk(xv, s_init, cw_all, v_cw_all, g_cw, p, j);
+    uint64_t carry_u = (p.party_id == 1u) ? (0ull - acc) : acc;
+    uint64_t x_hi = (p.nbits >= 64u) ? 0ull : (xv >> p.nbits);
+    uint64_t tr = ((p.party_id == 0u) ? x_hi : 0ull) - uint64_t(r_hi[j]) - carry_u;
+    if (p.trunc_mode == 2u) {
+        uint64_t not_msb_mask = (xv >> 63) - 1ull;
+        if (p.nbits < 64u) {
+            tr += (uint64_t(msb_r[j]) & not_msb_mask) << (64u - p.nbits);
+        }
+        if (p.party_id == 0u && p.nbits <= 62u) {
+            tr -= (1ull << (62u - p.nbits));
+        }
+    }
+    out[j] = int64_t(tr);
 }
 
 struct VdcfParams {

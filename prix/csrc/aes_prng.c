@@ -1774,11 +1774,40 @@ int prix_aes128_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in, cons
     return 0;
 }
 
+#ifdef __GNUC__
+#define PRIX_PREFETCH(ptr, loc) __builtin_prefetch((const void*)(ptr), 0, (loc))
+#else
+#define PRIX_PREFETCH(ptr, loc) ((void)0)
+#endif
+
+static inline int64_t dcf_eval_arith_finish(
+    uint64_t xv_u, uint64_t val, int64_t r_hi_val, int64_t msb_r_val,
+    int party_id, int nbits, int trunc_mode) {
+    uint64_t carry_u = (party_id == 1) ? (0ULL - val) : val;
+    if (trunc_mode == 0) {
+        return (int64_t)carry_u;
+    }
+    uint64_t x_hi = (nbits >= 64) ? 0ULL : (xv_u >> nbits);
+    uint64_t tr = ((party_id == 0) ? x_hi : 0ULL) - (uint64_t)r_hi_val - carry_u;
+    if (trunc_mode == 2) {
+        uint64_t not_msb_mask = (xv_u >> 63) - 1ULL;  // ~0ULL if msb == 0, else 0ULL
+        if (nbits < 64) {
+            tr += (((uint64_t)msb_r_val & not_msb_mask) << (64 - nbits));
+        }
+        if (party_id == 0 && nbits <= 62) {
+            tr -= (1ULL << (62 - nbits));
+        }
+    }
+    return (int64_t)tr;
+}
+
 #if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
 __attribute__((target("vaes,avx512f,avx512vl")))
-static void dcf_eval_arith_vaes_tile(const uint64_t* x, const uint64_t* s0_lo_in, const uint64_t* s0_hi_in,
+static void dcf_eval_arith_vaes_tile(const uint64_t* x, const int64_t* r_hi, const int64_t* msb_r,
+                                     const uint64_t* s0_lo_in, const uint64_t* s0_hi_in,
                                      const uint64_t* cw_all, const int64_t* v_cw_all, const int64_t* g_cw,
-                                     int64_t* out, size_t j0, size_t n_elems, int party_id, int nbits, int cw_lvls,
+                                     int64_t* out, size_t j0, size_t n_elems, int party_id, int nbits,
+                                     int cw_lvls, int trunc_mode,
                                      const __m128i rkL[11], const __m128i rkR[11], const __m128i rkV[11]) {
     __m512i KL[11], KR[11], KV[11];
     init_vaes_fss_keys(rkL, rkR, rkV, KL, KR, KV);
@@ -1807,6 +1836,19 @@ static void dcf_eval_arith_vaes_tile(const uint64_t* x, const uint64_t* s0_lo_in
     uint32_t t_bits = (party_id & 1) ? 0xFFFFU : 0U;
 
     for (int lvl = 0; lvl < cw_lvls; ++lvl) {
+        if (lvl + 1 < cw_lvls) {
+            const uint64_t* n_cw_lo = cw_all + (size_t)(lvl + 1) * 2 * n_elems + j0;
+            const uint64_t* n_cw_hi = n_cw_lo + n_elems;
+            const int64_t* n_vcw = v_cw_all + (size_t)(lvl + 1) * n_elems + j0;
+            PRIX_PREFETCH(n_cw_lo, 1);
+            PRIX_PREFETCH(n_cw_hi, 1);
+            PRIX_PREFETCH(n_vcw, 1);
+            if (j0 + 8 < n_elems) {
+                PRIX_PREFETCH(n_cw_lo + 8, 1);
+                PRIX_PREFETCH(n_cw_hi + 8, 1);
+                PRIX_PREFETCH(n_vcw + 8, 1);
+            }
+        }
         const int shift = nbits - 1 - lvl;
         const uint64_t* cw_lvl = cw_all + (size_t)lvl * 2 * n_elems;
         const int64_t* vcw_lvl = v_cw_all + (size_t)lvl * n_elems;
@@ -1901,6 +1943,15 @@ static void dcf_eval_arith_vaes_tile(const uint64_t* x, const uint64_t* s0_lo_in
         xlo_v[u] = xv[u] & leaf_mask;
         xlf_or[2 * u + 0] = xlo_v[u] >> 1;
         xlf_or[2 * u + 1] = 0ULL;
+        PRIX_PREFETCH(&g_cw[(size_t)xlo_v[u] * n_elems + idx[u]], 0);
+    }
+    if (trunc_mode >= 1) {
+        PRIX_PREFETCH(r_hi + j0, 0);
+        if (trunc_mode == 2) PRIX_PREFETCH(msb_r + j0, 0);
+        if (j0 + 8 < n_elems) {
+            PRIX_PREFETCH(r_hi + j0 + 8, 0);
+            if (trunc_mode == 2) PRIX_PREFETCH(msb_r + j0 + 8, 0);
+        }
     }
     __m512i lx0 = _mm512_or_si512(s0, _mm512_load_si512((const void*)&xlf_or[0]));
     __m512i lx1 = _mm512_or_si512(s1, _mm512_load_si512((const void*)&xlf_or[8]));
@@ -1922,24 +1973,30 @@ static void dcf_eval_arith_vaes_tile(const uint64_t* x, const uint64_t* s0_lo_in
     _mm512_store_si512((void*)&acc_arr[8], acc1);
     for (int u = 0; u < 16; ++u) {
         if (j0 + (size_t)u < n_elems) {
+            size_t j = j0 + (size_t)u;
             uint64_t xl = xlo_v[u];
             uint64_t v_leaf = yv[2 * u + (xl & 1ULL)];
-            uint64_t g_term = ((uint64_t)g_cw[(size_t)xl * n_elems + idx[u]]) & (0ULL - (uint64_t)((t_bits >> u) & 1U));
+            uint64_t g_term = ((uint64_t)g_cw[(size_t)xl * n_elems + j]) & (0ULL - (uint64_t)((t_bits >> u) & 1U));
             uint64_t val = acc_arr[u] + v_leaf + g_term;
-            out[j0 + (size_t)u] = (int64_t)((party_id == 1) ? (0ULL - val) : val);
+            int64_t rhi = (trunc_mode >= 1) ? r_hi[j] : 0;
+            int64_t msb = (trunc_mode == 2) ? msb_r[j] : 0;
+            out[j] = dcf_eval_arith_finish(xv[u], val, rhi, msb, party_id, nbits, trunc_mode);
         }
     }
 }
 #endif
 
-int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
+static int dcf_eval_arith_impl(const uint64_t* x, const int64_t* r_hi, const int64_t* msb_r,
+                               const uint64_t* s_init, const uint64_t* cw_all,
                                const int64_t* v_cw_all, const int64_t* g_cw, int64_t* out, size_t n_elems,
-                               int party_id, int nbits) {
+                               int party_id, int nbits, int trunc_mode) {
     if (nbits < 1 || nbits > 64) return -1;
     if (n_elems == 0) return 0;
     const int cw_lvls = (nbits > 3) ? (nbits - 3) : 0;
     if (!x || !s_init || !g_cw || !out) return -2;
     if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
+    if (trunc_mode >= 1 && !r_hi) return -2;
+    if (trunc_mode == 2 && !msb_r) return -2;
     const uint64_t leaf_mask = (1ULL << (nbits - cw_lvls)) - 1ULL;
     __m128i rkL[11], rkR[11], rkV[11];
     get_fss_round_keys(rkL, rkR, rkV);
@@ -1952,8 +2009,9 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
         const ptrdiff_t nb16 = (ptrdiff_t)((n_elems + 15) / 16);
         PRIX_PARALLEL_RANGE_BEGIN(_b_beg, _b_end, nb16, nb16 >= 16) {
         for (ptrdiff_t b = _b_beg; b < _b_end; ++b) {
-            dcf_eval_arith_vaes_tile(x, s0_lo_in, s0_hi_in, cw_all, v_cw_all, g_cw, out,
-                                     (size_t)b * 16, n_elems, party_id, nbits, cw_lvls, rkL_p, rkR_p, rkV_p);
+            dcf_eval_arith_vaes_tile(x, r_hi, msb_r, s0_lo_in, s0_hi_in, cw_all, v_cw_all, g_cw, out,
+                                     (size_t)b * 16, n_elems, party_id, nbits, cw_lvls, trunc_mode,
+                                     rkL_p, rkR_p, rkV_p);
         }
         } PRIX_PARALLEL_RANGE_END;
         return 0;
@@ -1981,6 +2039,16 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
         }
         const __m128i mask_no2 = _mm_set_epi64x(-1LL, (long long)~3ULL);
         for (int lvl = 0; lvl < cw_lvls; ++lvl) {
+            if (lvl + 1 < cw_lvls) {
+                const uint64_t* n_cw_lo = cw_all + (size_t)(lvl + 1) * 2 * n_elems + j0;
+                const uint64_t* n_cw_hi = n_cw_lo + n_elems;
+                const int64_t* n_vcw = v_cw_all + (size_t)(lvl + 1) * n_elems + j0;
+                for (size_t pf = 0; pf < blen; pf += 8) {
+                    PRIX_PREFETCH(n_cw_lo + pf, 1);
+                    PRIX_PREFETCH(n_cw_hi + pf, 1);
+                    PRIX_PREFETCH(n_vcw + pf, 1);
+                }
+            }
             int shift = nbits - 1 - lvl;
             const uint64_t* cw_lo_lvl = cw_all + (size_t)lvl * 2 * n_elems + j0;
             const uint64_t* cw_hi_lvl = cw_lo_lvl + n_elems;
@@ -2038,17 +2106,47 @@ int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const 
         for (size_t u = 0; u < blen; ++u) {
             x_lo[u] = xv[u] & leaf_mask;
             lx[u] = _mm_or_si128(s[u], _mm_set_epi64x(0LL, (long long)(x_lo[u] >> 1)));
+            PRIX_PREFETCH(&g_cw[(size_t)x_lo[u] * n_elems + j0 + u], 0);
+        }
+        if (trunc_mode >= 1) {
+            for (size_t pf = 0; pf < blen; pf += 8) {
+                PRIX_PREFETCH(r_hi + j0 + pf, 0);
+                if (trunc_mode == 2) PRIX_PREFETCH(msb_r + j0 + pf, 0);
+            }
         }
         aes128_mmo_batch(lx, blen, rkV_p, ly);
         for (size_t u = 0; u < blen; ++u) {
+            size_t j = j0 + u;
             uint64_t v_leaf = (x_lo[u] & 1ULL) ? hi64(ly[u]) : lo64(ly[u]);
-            uint64_t g_term = ((uint64_t)g_cw[(size_t)x_lo[u] * n_elems + j0 + u]) & (0ULL - (uint64_t)t[u]);
+            uint64_t g_term = ((uint64_t)g_cw[(size_t)x_lo[u] * n_elems + j]) & (0ULL - (uint64_t)t[u]);
             uint64_t val = acc[u] + v_leaf + g_term;
-            out[j0 + u] = (int64_t)((party_id == 1) ? (0ULL - val) : val);
+            int64_t rhi = (trunc_mode >= 1) ? r_hi[j] : 0;
+            int64_t msb = (trunc_mode == 2) ? msb_r[j] : 0;
+            out[j] = dcf_eval_arith_finish(xv[u], val, rhi, msb, party_id, nbits, trunc_mode);
         }
     }
     } PRIX_PARALLEL_RANGE_END;
     return 0;
+}
+
+int prix_aes128_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init, const uint64_t* cw_all,
+                               const int64_t* v_cw_all, const int64_t* g_cw, int64_t* out, size_t n_elems,
+                               int party_id, int nbits) {
+    return dcf_eval_arith_impl(x, NULL, NULL, s_init, cw_all, v_cw_all, g_cw, out, n_elems, party_id, nbits, 0);
+}
+
+int prix_aes128_sigma_tr_eval(const int64_t* x_hat, const int64_t* r_hi, const uint64_t* s_init,
+                              const uint64_t* cw_all, const int64_t* v_cw_all, const int64_t* g_cw,
+                              int64_t* out, size_t n_elems, int party_id, int nbits) {
+    return dcf_eval_arith_impl((const uint64_t*)x_hat, r_hi, NULL, s_init, cw_all, v_cw_all, g_cw, out,
+                               n_elems, party_id, nbits, 1);
+}
+
+int prix_aes128_sigma_ars_eval(const int64_t* x_hat, const int64_t* r_hi, const int64_t* msb_r,
+                               const uint64_t* s_init, const uint64_t* cw_all, const int64_t* v_cw_all,
+                               const int64_t* g_cw, int64_t* out, size_t n_elems, int party_id, int nbits) {
+    return dcf_eval_arith_impl((const uint64_t*)x_hat, r_hi, msb_r, s_init, cw_all, v_cw_all, g_cw, out,
+                               n_elems, party_id, nbits, 2);
 }
 
 // Expand top `J` DPF tree levels in-place from 1 root into `2^J` leaves `(tree_s, tree_t)`.
@@ -5218,6 +5316,169 @@ XLA_FFI_Error* prix_aes128_ctr_soa_u64_ffi(XLA_FFI_CallFrame* cf) {
         *(const uint64_t*)row0->data, (uint64_t*)out->data, (size_t)out->dims[0],
         (size_t)out->dims[1]);
     return NULL;
+}
+
+XLA_FFI_Error* prix_aes128_dcf_gen_arith_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 4 || cf->rets.size != 3) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_gen_arith expects 4 args and 3 rets");
+    }
+    const XLA_FFI_Buffer* alpha = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* k0 = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* k1 = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* nb_buf = (const XLA_FFI_Buffer*)cf->args.args[3];
+    XLA_FFI_Buffer* cw = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    XLA_FFI_Buffer* vcw = (XLA_FFI_Buffer*)cf->rets.rets[1];
+    XLA_FFI_Buffer* gcw = (XLA_FFI_Buffer*)cf->rets.rets[2];
+    if (!alpha || !k0 || !k1 || !nb_buf || !cw || !vcw || !gcw ||
+        alpha->rank != 1 || k0->rank != 2 || k1->rank != 2 || nb_buf->rank != 0 ||
+        cw->rank != 3 || vcw->rank != 2 || gcw->rank != 2 ||
+        !prix_ffi_is_i64(alpha->dtype) || !prix_ffi_is_i64(k0->dtype) ||
+        !prix_ffi_is_i64(k1->dtype) || !prix_ffi_is_i64(nb_buf->dtype) ||
+        !prix_ffi_is_i64(cw->dtype) || !prix_ffi_is_i64(vcw->dtype) ||
+        !prix_ffi_is_i64(gcw->dtype) || !nb_buf->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_gen_arith invalid buffer ranks/dtypes");
+    }
+    int64_t nbits_i64 = *(const int64_t*)nb_buf->data;
+    if (nbits_i64 < 1 || nbits_i64 > 64) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_gen_arith nbits out of range [1, 64]");
+    }
+    int nbits = (int)nbits_i64;
+    size_t n = (size_t)alpha->dims[0];
+    int64_t cw_lvls = (nbits > 3) ? (nbits - 3) : 0;
+    if (k0->dims[0] != 2 || (size_t)k0->dims[1] != n ||
+        k1->dims[0] != 2 || (size_t)k1->dims[1] != n ||
+        cw->dims[0] != cw_lvls || cw->dims[1] != 2 || (size_t)cw->dims[2] != n ||
+        vcw->dims[0] != cw_lvls || (size_t)vcw->dims[1] != n ||
+        gcw->dims[0] != 8 || (size_t)gcw->dims[1] != n) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_gen_arith buffer dimension mismatch");
+    }
+    if (n == 0) return NULL;
+    if (!alpha->data || !k0->data || !k1->data || !gcw->data ||
+        (cw_lvls > 0 && (!cw->data || !vcw->data))) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_gen_arith null buffer data");
+    }
+    int rc = prix_aes128_dcf_gen_arith(
+        (const uint64_t*)alpha->data, (const uint64_t*)k0->data,
+        (const uint64_t*)k1->data,
+        cw_lvls > 0 ? (uint64_t*)cw->data : NULL,
+        cw_lvls > 0 ? (int64_t*)vcw->data : NULL,
+        (int64_t*)gcw->data, n, nbits);
+    if (rc != 0) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_gen_arith failed");
+    }
+    return NULL;
+}
+
+static XLA_FFI_Error* prix_aes128_dcf_eval_ffi_common(XLA_FFI_CallFrame* cf, int trunc_mode) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    const size_t n_extra = (size_t)trunc_mode;
+    const size_t expected_args = 7 + n_extra;
+    if (cf->args.size != expected_args || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_eval_arith_ffi wrong argument count");
+    }
+    const XLA_FFI_Buffer* x = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* r_hi = (trunc_mode >= 1) ? (const XLA_FFI_Buffer*)cf->args.args[1] : NULL;
+    const XLA_FFI_Buffer* msb_r = (trunc_mode == 2) ? (const XLA_FFI_Buffer*)cf->args.args[2] : NULL;
+    const XLA_FFI_Buffer* s_init = (const XLA_FFI_Buffer*)cf->args.args[1 + n_extra];
+    const XLA_FFI_Buffer* cw = (const XLA_FFI_Buffer*)cf->args.args[2 + n_extra];
+    const XLA_FFI_Buffer* vcw = (const XLA_FFI_Buffer*)cf->args.args[3 + n_extra];
+    const XLA_FFI_Buffer* gcw = (const XLA_FFI_Buffer*)cf->args.args[4 + n_extra];
+    const XLA_FFI_Buffer* pid_buf = (const XLA_FFI_Buffer*)cf->args.args[5 + n_extra];
+    const XLA_FFI_Buffer* nb_buf = (const XLA_FFI_Buffer*)cf->args.args[6 + n_extra];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!x || !s_init || !cw || !vcw || !gcw || !pid_buf || !nb_buf || !out ||
+        (trunc_mode >= 1 && !r_hi) || (trunc_mode == 2 && !msb_r) ||
+        x->rank != 1 || s_init->rank != 2 || cw->rank != 3 || vcw->rank != 2 ||
+        gcw->rank != 2 || pid_buf->rank != 0 || nb_buf->rank != 0 || out->rank != 1 ||
+        !prix_ffi_is_i64(x->dtype) || !prix_ffi_is_i64(s_init->dtype) ||
+        !prix_ffi_is_i64(cw->dtype) || !prix_ffi_is_i64(vcw->dtype) ||
+        !prix_ffi_is_i64(gcw->dtype) || !prix_ffi_is_i64(pid_buf->dtype) ||
+        !prix_ffi_is_i64(nb_buf->dtype) || !prix_ffi_is_i64(out->dtype) ||
+        (trunc_mode >= 1 && (r_hi->rank != 1 || !prix_ffi_is_i64(r_hi->dtype))) ||
+        (trunc_mode == 2 && (msb_r->rank != 1 || !prix_ffi_is_i64(msb_r->dtype))) ||
+        !pid_buf->data || !nb_buf->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_eval_arith_ffi invalid buffer ranks/dtypes");
+    }
+    int64_t nbits_i64 = *(const int64_t*)nb_buf->data;
+    int64_t party_i64 = *(const int64_t*)pid_buf->data;
+    if (nbits_i64 < 1 || nbits_i64 > 64) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_eval_arith_ffi nbits out of range [1, 64]");
+    }
+    int nbits = (int)nbits_i64;
+    size_t n = (size_t)x->dims[0];
+    int64_t cw_lvls = (nbits > 3) ? (nbits - 3) : 0;
+    if (s_init->dims[0] != 2 || (size_t)s_init->dims[1] != n ||
+        cw->dims[0] != cw_lvls || cw->dims[1] != 2 || (size_t)cw->dims[2] != n ||
+        vcw->dims[0] != cw_lvls || (size_t)vcw->dims[1] != n ||
+        gcw->dims[0] != 8 || (size_t)gcw->dims[1] != n ||
+        (size_t)out->dims[0] != n ||
+        (trunc_mode >= 1 && (size_t)r_hi->dims[0] != n) ||
+        (trunc_mode == 2 && (size_t)msb_r->dims[0] != n)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_eval_arith_ffi buffer dimension mismatch");
+    }
+    if (n == 0) return NULL;
+    if (!x->data || !s_init->data || !gcw->data || !out->data ||
+        (cw_lvls > 0 && (!cw->data || !vcw->data)) ||
+        (trunc_mode >= 1 && !r_hi->data) ||
+        (trunc_mode == 2 && !msb_r->data)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_eval_arith_ffi null buffer data");
+    }
+    int rc = dcf_eval_arith_impl(
+        (const uint64_t*)x->data,
+        (trunc_mode >= 1) ? (const int64_t*)r_hi->data : NULL,
+        (trunc_mode == 2) ? (const int64_t*)msb_r->data : NULL,
+        (const uint64_t*)s_init->data,
+        cw_lvls > 0 ? (const uint64_t*)cw->data : NULL,
+        cw_lvls > 0 ? (const int64_t*)vcw->data : NULL,
+        (const int64_t*)gcw->data,
+        (int64_t*)out->data,
+        n,
+        (int)party_i64,
+        nbits,
+        trunc_mode);
+    if (rc != 0) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_aes128_dcf_eval_arith_ffi failed");
+    }
+    return NULL;
+}
+
+XLA_FFI_Error* prix_aes128_dcf_eval_arith_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_aes128_dcf_eval_ffi_common(cf, 0);
+}
+
+XLA_FFI_Error* prix_aes128_sigma_tr_eval_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_aes128_dcf_eval_ffi_common(cf, 1);
+}
+
+XLA_FFI_Error* prix_aes128_sigma_ars_eval_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_aes128_dcf_eval_ffi_common(cf, 2);
 }
 
 int prix_aes_has_ffi(void) { return 1; }

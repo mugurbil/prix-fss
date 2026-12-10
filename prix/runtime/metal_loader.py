@@ -218,6 +218,27 @@ def _bind_metal(lib):
             [u64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci, ci],
             ci,
         ),
+        "prix_metal_chacha_sigma_tr_eval": (
+            [i64_p, i64_p, u64_p, u64_p, i64_p, i64_p, i64_p, sz, ci, ci, ci],
+            ci,
+        ),
+        "prix_metal_chacha_sigma_ars_eval": (
+            [
+                i64_p,
+                i64_p,
+                i64_p,
+                u64_p,
+                u64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                sz,
+                ci,
+                ci,
+                ci,
+            ],
+            ci,
+        ),
         "prix_metal_chacha_vdcf_gen": (
             [
                 u64_p,

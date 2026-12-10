@@ -286,6 +286,44 @@ def _fss_max_party(a_np, b_np):
     return max_rounds, max_bytes, np.asarray(y_max.reconstruct())
 
 
+def _sigma_ars_e2e_party():
+    """Worker exercising sigma_ars_trunc and batch_trunc under spline."""
+    c = prix.comm.get()
+    x1_np = np.linspace(-6.0, 6.0, 128, dtype=np.float32)
+    x2_np = np.linspace(-3.0, 3.0, 64, dtype=np.float32)
+    p1 = prix.array(x1_np * x1_np, src=0, precision=32)
+    p2 = prix.array(x2_np * x2_np, src=1, precision=32)
+
+    c.set_verbosity(True)
+    c.reset_communication_stats()
+    b1 = prix.batch_trunc([(p1, 16)])[0]
+    b1_rounds, b1_bytes = int(c.comm_rounds), int(c.comm_bytes)
+    c.reset_communication_stats()
+    b2_0, b2_1 = prix.batch_trunc([(p1, 16), (p2, 12)])
+    b2_rounds, b2_bytes = int(c.comm_rounds), int(c.comm_bytes)
+    c.set_verbosity(False)
+
+    y_rn = prix.fss.sigma_ars_trunc(p1, 16, round_nearest=True)
+    y_fl = prix.fss.sigma_ars_trunc(p1, 16, round_nearest=False)
+
+    p1_plain = np.asarray(p1.reveal(), dtype=np.int64)
+    p2_plain = np.asarray(p2.reveal(), dtype=np.int64)
+    return {
+        "b1_rounds": b1_rounds,
+        "b1_bytes": b1_bytes,
+        "b1_prec": int(b1.precision),
+        "b1_raw": np.asarray(b1.reveal(), dtype=np.int64),
+        "b2_rounds": b2_rounds,
+        "b2_bytes": b2_bytes,
+        "b2_0_raw": np.asarray(b2_0.reveal(), dtype=np.int64),
+        "b2_1_raw": np.asarray(b2_1.reveal(), dtype=np.int64),
+        "p1_plain": p1_plain,
+        "p2_plain": p2_plain,
+        "y_rn_raw": np.asarray(y_rn.reveal(), dtype=np.int64),
+        "y_fl_raw": np.asarray(y_fl.reveal(), dtype=np.int64),
+    }
+
+
 class TestDefaultFSSOptimizations(unittest.TestCase):
     """Regression test suite for FSS LUT and DMPF optimizations."""
 
@@ -2283,3 +2321,291 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                 r["got"], r["ref"], atol=2e-2, err_msg=f"{tag}/acc"
             )
         np.testing.assert_allclose(r_online["got"], r_online["ref"], atol=2e-2)
+
+    def test_sigma_trunc_multi_hardware_parity_and_ffi(self):
+        """Pin AES FFI, ChaCha12 uint32/tiled parity, buckets, and e2e runs."""
+        import jax
+        import jax.numpy as jnp
+
+        from prix.fss import truncation as trunc
+        from prix.runtime import csrc_loader
+
+        # 1. Bucket boundaries for ChaCha XLA CW padding.
+        for lvls, exp_b in [
+            (0, 17),
+            (1, 17),
+            (13, 17),
+            (17, 17),
+            (18, 32),
+            (27, 32),
+            (32, 32),
+            (33, 61),
+            (61, 61),
+        ]:
+            self.assertEqual(trunc._dcf_pad_bucket(lvls), exp_b)
+
+        # 2. Bit-exact parity across f=1..62/64, shapes, and party IDs.
+        rng = np.random.default_rng(2026)
+        prgs = ["chacha12"]
+        if jax.default_backend() == "cpu" and csrc_loader.aes_available():
+            prgs.append("aes128-ni")
+
+        cases = [
+            ((137,), nb)
+            for nb in (1, 2, 3, 4, 8, 14, 16, 19, 20, 30, 34, 42, 62)
+        ] + [(sh, 16) for sh in ((0,), (1,), (13,), (128,), (3, 5))]
+        for prg in prgs:
+            with prix.cfg.temp_override({"mpc.fss_prg": prg, "mpc.prng": prg}):
+                for shape, nb in cases:
+                    k0 = jnp.asarray(
+                        rng.integers(
+                            0, 1 << 63, size=(2,) + shape, dtype=np.uint64
+                        )
+                    )
+                    k1 = jnp.asarray(
+                        rng.integers(
+                            0, 1 << 63, size=(2,) + shape, dtype=np.uint64
+                        )
+                    )
+                    r_hi0 = rng.integers(
+                        -(1 << 60), 1 << 60, size=shape, dtype=np.int64
+                    )
+                    msb0 = rng.integers(
+                        -(1 << 60), 1 << 60, size=shape, dtype=np.int64
+                    )
+                    r0 = rng.integers(
+                        -(1 << 62), 1 << 62, size=shape, dtype=np.int64
+                    )
+                    r1 = rng.integers(
+                        -(1 << 62), 1 << 62, size=shape, dtype=np.int64
+                    )
+                    r_u = np.asarray(r0 + r1, dtype=np.uint64)
+                    mask_u = np.uint64((1 << nb) - 1)
+                    r_lo = jnp.asarray(r_u & mask_u)
+                    r_hi = (r_u >> np.uint64(nb)).astype(np.int64)
+                    r_hi1 = r_hi - r_hi0
+                    msb_r = (r_u >> np.uint64(63)).astype(np.int64)
+                    msb1 = msb_r - msb0
+
+                    x0 = rng.integers(
+                        -(1 << 60), 1 << 60, size=shape, dtype=np.int64
+                    )
+                    x1 = rng.integers(
+                        -(1 << 60), 1 << 60, size=shape, dtype=np.int64
+                    )
+                    x_sum = x0 + x1
+                    x_hat = x_sum + (1 << 62) + (1 << (nb - 1)) + r0 + r1
+                    xh = jnp.asarray(x_hat)
+
+                    cw, vcw, gcw = trunc.dcf_gen_arith_jit(r_lo, k0, k1, nb)
+                    d0 = np.asarray(
+                        trunc.dcf_eval_arith_jit(
+                            jnp.asarray(x_hat, dtype=np.uint64),
+                            k0,
+                            cw,
+                            vcw,
+                            gcw,
+                            0,
+                            nb,
+                        )
+                    )
+                    d1 = np.asarray(
+                        trunc.dcf_eval_arith_jit(
+                            jnp.asarray(x_hat, dtype=np.uint64),
+                            k1,
+                            cw,
+                            vcw,
+                            gcw,
+                            1,
+                            nb,
+                        )
+                    )
+                    x_u = np.asarray(x_hat, dtype=np.uint64)
+                    exp_dcf = ((x_u & mask_u) < (r_u & mask_u)).astype(np.int64)
+                    np.testing.assert_array_equal(
+                        d0 + d1,
+                        exp_dcf,
+                        err_msg=f"{prg}/dcf shape={shape} nb={nb}",
+                    )
+
+                    tr0 = np.asarray(
+                        trunc._sigma_tr_eval_jit(
+                            xh, jnp.asarray(r_hi0), k0, cw, vcw, gcw, 0, nb
+                        )
+                    )
+                    tr1 = np.asarray(
+                        trunc._sigma_tr_eval_jit(
+                            xh, jnp.asarray(r_hi1), k1, cw, vcw, gcw, 1, nb
+                        )
+                    )
+                    mod_mask = np.uint64((1 << (64 - nb)) - 1)
+                    x_sh_u = np.asarray(
+                        x_sum + (1 << 62) + (1 << (nb - 1)), dtype=np.uint64
+                    )
+                    exp_tr = (x_sh_u >> np.uint64(nb)) & mod_mask
+                    np.testing.assert_array_equal(
+                        (tr0 + tr1).astype(np.uint64) & mod_mask,
+                        exp_tr,
+                        err_msg=f"{prg}/tr shape={shape} nb={nb}",
+                    )
+
+                    a0 = np.asarray(
+                        trunc._sigma_ars_eval_jit(
+                            xh,
+                            jnp.asarray(r_hi0),
+                            jnp.asarray(msb0),
+                            k0,
+                            cw,
+                            vcw,
+                            gcw,
+                            0,
+                            nb,
+                        )
+                    )
+                    a1 = np.asarray(
+                        trunc._sigma_ars_eval_jit(
+                            xh,
+                            jnp.asarray(r_hi1),
+                            jnp.asarray(msb1),
+                            k1,
+                            cw,
+                            vcw,
+                            gcw,
+                            1,
+                            nb,
+                        )
+                    )
+                    np.testing.assert_array_equal(
+                        a0 + a1,
+                        (x_sum + (1 << (nb - 1))) >> nb,
+                        err_msg=f"{prg}/ars shape={shape} nb={nb}",
+                    )
+
+        # 3. Verify ChaCha XLA VMEM/L2 tiling matches untiled (multiple + tail).
+        orig_lanes = trunc._fss_eval_lanes
+        with prix.cfg.temp_override(
+            {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"}
+        ):
+            for n in (32, 64, 77):
+                f = 16
+                r_lo = jnp.asarray(
+                    rng.integers(0, 1 << f, size=(n,), dtype=np.uint64)
+                )
+                k0 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                )
+                k1 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=(2, n), dtype=np.uint64)
+                )
+                xh = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+                )
+                rhi = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+                )
+                msb = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+                )
+                cw_u, vcw_u, gcw_u = trunc.dcf_gen_arith_jit(r_lo, k0, k1, f)
+                y_u = np.asarray(
+                    trunc._sigma_ars_eval_jit(
+                        xh, rhi, msb, k0, cw_u, vcw_u, gcw_u, 1, f
+                    )
+                )
+                trunc._fss_eval_lanes = lambda: 32
+                try:
+                    cw_t, vcw_t, gcw_t = trunc.dcf_gen_arith_jit(
+                        r_lo, k0, k1, f
+                    )
+                    y_t = np.asarray(
+                        trunc._sigma_ars_eval_jit(
+                            xh, rhi, msb, k0, cw_t, vcw_t, gcw_t, 1, f
+                        )
+                    )
+                finally:
+                    trunc._fss_eval_lanes = orig_lanes
+                np.testing.assert_array_equal(
+                    np.asarray(cw_t), np.asarray(cw_u)
+                )
+                np.testing.assert_array_equal(
+                    np.asarray(vcw_t), np.asarray(vcw_u)
+                )
+                np.testing.assert_array_equal(
+                    np.asarray(gcw_t), np.asarray(gcw_u)
+                )
+                np.testing.assert_array_equal(y_t, y_u)
+
+        # 4. On CPU with AES-NI, check zero-copy XLA FFI & P0/P1 sharing.
+        if jax.default_backend() == "cpu" and csrc_loader.aes_available():
+            self.assertTrue(csrc_loader.ensure_aes_fss_ffi())
+            with prix.cfg.temp_override(
+                {"mpc.fss_prg": "aes128-ni", "mpc.prng": "aes128-ni"}
+            ):
+                n = 16
+                f = 16
+                x0 = jnp.zeros((n,), dtype=jnp.int64)
+                s0 = jnp.zeros((2, n), dtype=jnp.uint64)
+                cw0 = jnp.zeros((f - 3, 2, n), dtype=jnp.uint64)
+                vcw0 = jnp.zeros((f - 3, n), dtype=jnp.int64)
+                gcw0 = jnp.zeros((8, n), dtype=jnp.int64)
+                jax.block_until_ready(
+                    trunc._sigma_ars_eval_jit(
+                        x0, x0, x0, s0, cw0, vcw0, gcw0, 0, f
+                    )
+                )
+                jf = trunc._sigma_ars_eval_aes_jit._cache[
+                    ("aes128-ni", "aes128-ni", False)
+                ]
+                csz_after_p0 = jf._cache_size()
+                jax.block_until_ready(
+                    trunc._sigma_ars_eval_jit(
+                        x0, x0, x0, s0, cw0, vcw0, gcw0, 1, f
+                    )
+                )
+                self.assertEqual(jf._cache_size(), csz_after_p0)
+                hlo = jf.lower(
+                    x0, x0, x0, s0, cw0, vcw0, gcw0, 0, f=f
+                ).as_text()
+                self.assertIn("prix_aes128_sigma_ars_eval", hlo)
+                self.assertNotIn("pure_callback", hlo)
+
+        # 5. End-to-end spline `sigma_ars_trunc` and `batch_trunc` parity.
+        for tag, ov in [
+            ("online_auto", {}),
+            (
+                "sim_auto",
+                {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+            ),
+            (
+                "online_chacha12",
+                {"mpc.fss_prg": "chacha12", "mpc.prng": "chacha12"},
+            ),
+        ]:
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("spline")
+                with prix.cfg.temp_override(ov):
+                    r = prix.run(
+                        _sigma_ars_e2e_party, world_size=2, timeout=180
+                    )
+            self.assertEqual(r["b1_rounds"], 1, f"{tag}/b1_rounds")
+            self.assertEqual(r["b1_bytes"], 128 * 8, f"{tag}/b1_bytes")
+            self.assertEqual(r["b1_prec"], 32, f"{tag}/b1_prec")
+            self.assertEqual(r["b2_rounds"], 1, f"{tag}/b2_rounds")
+            self.assertEqual(r["b2_bytes"], (128 + 64) * 8, f"{tag}/b2_bytes")
+            exp_p1_rn = (r["p1_plain"] + (1 << 15)) >> 16
+            exp_p2_rn = (r["p2_plain"] + (1 << 11)) >> 12
+            np.testing.assert_array_equal(
+                r["b1_raw"], exp_p1_rn, err_msg=f"{tag}/b1"
+            )
+            np.testing.assert_array_equal(
+                r["b2_0_raw"], exp_p1_rn, err_msg=f"{tag}/b2_0"
+            )
+            np.testing.assert_array_equal(
+                r["b2_1_raw"], exp_p2_rn, err_msg=f"{tag}/b2_1"
+            )
+            np.testing.assert_array_equal(
+                r["y_rn_raw"], exp_p1_rn, err_msg=f"{tag}/y_rn"
+            )
+            np.testing.assert_array_equal(
+                r["y_fl_raw"], r["p1_plain"] >> 16, err_msg=f"{tag}/y_fl"
+            )

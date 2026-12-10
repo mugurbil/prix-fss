@@ -13,20 +13,21 @@ import numpy as np
 
 import prix.communicator as comm
 from prix.diagnostics import ringprobe
-from prix.fss.primitives import _SEED_MASK
+from prix.fss.primitives import _SEED_MASK_U32
 from prix.fss.primitives import DATATYPE
 from prix.fss.primitives import _aes128_dcf_eval_arith_jax
 from prix.fss.primitives import _aes128_dcf_gen_arith_jax
+from prix.fss.primitives import _aes128_sigma_ars_eval_jax
+from prix.fss.primitives import _aes128_sigma_tr_eval_jax
 from prix.fss.primitives import _bit_at_u32
-from prix.fss.primitives import _chacha_block
-from prix.fss.primitives import _chacha_block_split
+from prix.fss.primitives import _chacha_block_u32
 from prix.fss.primitives import _chacha_rounds
-from prix.fss.primitives import _cw_pack
+from prix.fss.primitives import _fss_eval_lanes
 from prix.fss.primitives import _fss_jit
 from prix.fss.primitives import _metal_chacha_dcf_eval_arith_jax
 from prix.fss.primitives import _metal_chacha_dcf_gen_arith_jax
-from prix.fss.primitives import _prg4
-from prix.fss.primitives import _smask
+from prix.fss.primitives import _metal_chacha_sigma_ars_eval_jax
+from prix.fss.primitives import _metal_chacha_sigma_tr_eval_jax
 from prix.fss.primitives import _u64
 from prix.fss.primitives import _u64_to_u32_pair
 from prix.fss.primitives import _use_aes_fss
@@ -34,11 +35,31 @@ from prix.fss.primitives import _use_metal_fss
 from prix.fss.primitives import metal_min_elems
 from prix.fss.primitives import seed_from_raw
 from prix.random import _prg_raw
+from prix.runtime.jit import locked_jit
 
 _MAX_DCF_BITS = 64
 _DCF_ARITH_LEAF_BITS = 3
 _DCF_ARITH_N_LEAVES = 1 << _DCF_ARITH_LEAF_BITS
 _DCF_ARITH_LEAF_NONCE = 0x4443464C  # "DCFL"
+_DCF_PAD_MAX = _MAX_DCF_BITS - _DCF_ARITH_LEAF_BITS
+_DCF_PAD_BUCKETS = (17, 32, _DCF_PAD_MAX)
+
+
+def _dcf_pad_bucket(lvls: int) -> int:
+    """Returns the smallest static CW depth bucket covering `lvls`."""
+    lv = int(lvls)
+    if lv > _DCF_PAD_MAX:
+        raise ValueError(f"DCF levels {lv} exceed {_DCF_PAD_MAX}")
+    for b in _DCF_PAD_BUCKETS:
+        if lv <= b:
+            return b
+    return _DCF_PAD_MAX
+
+
+@locked_jit
+def _sigma_r1_mask_jit(x_flat, r_sh, offset_i64):
+    """Fused Round-1 masking `(x_flat + offset_i64) + r_sh`."""
+    return (x_flat + offset_i64) + r_sh
 
 
 def dcf_arith_cw_levels(nbits: int) -> int:
@@ -65,100 +86,197 @@ def _select8_xla(vals, idx_u32):
     return jnp.where(b2, v47, v03)
 
 
-@_fss_jit(eager_aes=False)
+@_fss_jit(static_argnames=("buf_lvls",), eager_aes=False)
 def _dcf_gen_arith_xla_jit(
     alpha: jnp.ndarray,
     k0_0: jnp.ndarray,
     k1_0: jnp.ndarray,
     nbits_i32: jnp.ndarray,
+    buf_lvls: int = _DCF_PAD_MAX,
 ):
-    s0 = _smask(k0_0, True)
-    s1 = _smask(k1_0, True)
-    t0 = jnp.zeros_like(alpha)
-    t1 = jnp.ones_like(alpha)
-    V = jnp.zeros(alpha.shape, dtype=DATATYPE)
+    rest = alpha.shape
+    n = int(np.prod(rest)) if len(rest) > 0 else 1
+    if n == 0:
+        return (
+            jnp.zeros((buf_lvls, 2) + rest, dtype=jnp.uint64),
+            jnp.zeros((buf_lvls,) + rest, dtype=DATATYPE),
+            jnp.zeros((_DCF_ARITH_N_LEAVES,) + rest, dtype=DATATYPE),
+        )
+    a_flat = alpha.reshape((n,))
+    k0_flat = k0_0.reshape((2, n))
+    k1_flat = k1_0.reshape((2, n))
     nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
     d_lvls = jnp.maximum(jnp.int32(0), nb - jnp.int32(_DCF_ARITH_LEAF_BITS))
-    cw_buf = jnp.zeros((_MAX_DCF_BITS, 2) + alpha.shape, dtype=jnp.uint64)
-    vcw_buf = jnp.zeros((_MAX_DCF_BITS,) + alpha.shape, dtype=DATATYPE)
+    rounds = _chacha_rounds()
+    mask_u32 = jnp.uint32(_SEED_MASK_U32)
+    one32 = jnp.uint32(1)
+    zero32 = jnp.uint32(0)
 
-    def body(i, carry):
-        s0, t0, s1, t1, V, cw_buf, vcw_buf = carry
-        shift = jnp.minimum(
-            (nb - jnp.int32(1) - i).astype(jnp.uint64), jnp.uint64(63)
+    def _gen_tile(a_t, k0_t, k1_t):
+        m = int(a_t.shape[0])
+        a_lo32, a_hi32 = _u64_to_u32_pair(a_t)
+        k0_0_w, k0_1_w = _u64_to_u32_pair(k0_t[0])
+        k0_2_w, k0_3_w = _u64_to_u32_pair(k0_t[1])
+        k1_0_w, k1_1_w = _u64_to_u32_pair(k1_t[0])
+        k1_2_w, k1_3_w = _u64_to_u32_pair(k1_t[1])
+        sw0 = jnp.stack([k0_0_w & mask_u32, k1_0_w & mask_u32], axis=0)
+        sw1 = jnp.stack([k0_1_w, k1_1_w], axis=0)
+        sw2 = jnp.stack([k0_2_w, k1_2_w], axis=0)
+        sw3 = jnp.stack([k0_3_w, k1_3_w], axis=0)
+        z32 = jnp.zeros((m,), dtype=jnp.uint32)
+        o32 = jnp.ones((m,), dtype=jnp.uint32)
+        t01_32 = jnp.stack([z32, o32], axis=0)
+        V = jnp.zeros((m,), dtype=DATATYPE)
+        cw_t = jnp.zeros((buf_lvls, 2, m), dtype=jnp.uint64)
+        vcw_t = jnp.zeros((buf_lvls, m), dtype=DATATYPE)
+        nb_u = nb.astype(jnp.uint32)
+
+        def body(i, carry):
+            w0_s, w1_s, w2_s, w3_s, t32_s, V_s, c_buf, vc_buf = carry
+            shift32 = (nb_u - one32 - i.astype(jnp.uint32)) & jnp.uint32(63)
+            ai32 = _bit_at_u32(a_lo32, a_hi32, shift32)
+            go_r = ai32 != zero32
+
+            w = _chacha_block_u32(
+                w0_s,
+                w1_s,
+                w2_s,
+                w3_s,
+                0x50524734,
+                rounds,
+                barrier=True,
+                word_slice=slice(0, 14),
+            )
+            sL0, sL1, sL2, sL3 = w[0] & mask_u32, w[1], w[2], w[3]
+            sR0, sR1, sR2, sR3 = w[4] & mask_u32, w[5], w[6], w[7]
+            tL32 = w[8] & one32
+            tR32 = w[9] & one32
+            vL = jax.lax.bitcast_convert_type(_u64(w[10], w[11]), DATATYPE)
+            vR = jax.lax.bitcast_convert_type(_u64(w[12], w[13]), DATATYPE)
+
+            s_cw0 = jnp.where(go_r, sL0[0] ^ sL0[1], sR0[0] ^ sR0[1]) & mask_u32
+            s_cw1 = jnp.where(go_r, sL1[0] ^ sL1[1], sR1[0] ^ sR1[1])
+            s_cw2 = jnp.where(go_r, sL2[0] ^ sL2[1], sR2[0] ^ sR2[1])
+            s_cw3 = jnp.where(go_r, sL3[0] ^ sL3[1], sR3[0] ^ sR3[1])
+            t_cw_L = tL32[0] ^ tL32[1] ^ ai32 ^ one32
+            t_cw_R = tR32[0] ^ tR32[1] ^ ai32
+            cw_lo = _u64(s_cw0 | t_cw_L | (t_cw_R << one32), s_cw1)
+            cw_hi = _u64(s_cw2, s_cw3)
+            cw_packed = jnp.stack([cw_lo, cw_hi], axis=0)
+
+            dL = vL[0] - vL[1]
+            dR = vR[0] - vR[1]
+            d_lose = jnp.where(go_r, dL, dR)
+            d_keep = jnp.where(go_r, dR, dL)
+            t1_on = t32_s[1] != zero32
+            raw_vcw = ai32.astype(DATATYPE) - V_s - d_lose
+            v_cw = jnp.where(t1_on, -raw_vcw, raw_vcw)
+            V_next = V_s + d_keep + jnp.where(t1_on, -v_cw, v_cw)
+
+            go_r_2d = go_r[None, :]
+            t_on = t32_s != zero32
+            t_cw_keep = jnp.where(go_r, t_cw_R, t_cw_L)[None, :]
+            w0_next = jnp.where(go_r_2d, sR0, sL0) ^ jnp.where(
+                t_on, s_cw0[None, :], zero32
+            )
+            w1_next = jnp.where(go_r_2d, sR1, sL1) ^ jnp.where(
+                t_on, s_cw1[None, :], zero32
+            )
+            w2_next = jnp.where(go_r_2d, sR2, sL2) ^ jnp.where(
+                t_on, s_cw2[None, :], zero32
+            )
+            w3_next = jnp.where(go_r_2d, sR3, sL3) ^ jnp.where(
+                t_on, s_cw3[None, :], zero32
+            )
+            t_next = jnp.where(go_r_2d, tR32, tL32) ^ (t32_s & t_cw_keep)
+
+            c_buf = c_buf.at[i].set(cw_packed)
+            vc_buf = vc_buf.at[i].set(v_cw)
+            return (
+                w0_next,
+                w1_next,
+                w2_next,
+                w3_next,
+                t_next,
+                V_next,
+                c_buf,
+                vc_buf,
+            )
+
+        w0_e, w1_e, w2_e, w3_e, t32_e, V_e, cw_t, vcw_t = jax.lax.fori_loop(
+            jnp.int32(0),
+            d_lvls,
+            body,
+            (sw0, sw1, sw2, sw3, t01_32, V, cw_t, vcw_t),
         )
-        alpha_i = (alpha >> shift) & jnp.uint64(1)
-        go_right = alpha_i == jnp.uint64(1)
+        wl = _chacha_block_u32(
+            w0_e,
+            w1_e,
+            w2_e,
+            w3_e,
+            _DCF_ARITH_LEAF_NONCE,
+            rounds,
+            barrier=True,
+        )
+        w01 = jnp.stack(
+            [
+                jax.lax.bitcast_convert_type(
+                    _u64(wl[2 * b], wl[2 * b + 1]), DATATYPE
+                )
+                for b in range(_DCF_ARITH_N_LEAVES)
+            ],
+            axis=0,
+        )
+        d_leaf = w01[:, 0] - w01[:, 1]
+        rem32 = (nb - d_lvls).astype(jnp.uint32)
+        leaf_mask32 = (one32 << rem32) - one32
+        a_lo = a_lo32 & leaf_mask32
+        b_idx = jnp.arange(_DCF_ARITH_N_LEAVES, dtype=jnp.uint32)[:, None]
+        target = (b_idx < a_lo[None, :]).astype(DATATYPE)
+        raw_g = target - V_e[None, :] - d_leaf
+        g_t = jnp.where(t32_e[1][None, :] != zero32, -raw_g, raw_g)
+        return cw_t, vcw_t, g_t
 
-        s01 = jnp.stack([s0, s1], axis=1)
-        sL, tL, vL, sR, tR, vR = _prg4(s01, True, barrier=True)
-        s0L, s1L = sL[:, 0], sL[:, 1]
-        s0R, s1R = sR[:, 0], sR[:, 1]
-        t0L, t1L = tL[0], tL[1]
-        t0R, t1R = tR[0], tR[1]
-        v0L, v1L = vL[0], vL[1]
-        v0R, v1R = vR[0], vR[1]
+    tile_n = max(1, _fss_eval_lanes() // 2)
+    if n <= tile_n:
+        cw_f, vcw_f, g_f = _gen_tile(a_flat, k0_flat, k1_flat)
+    else:
+        cw_f = jnp.zeros((buf_lvls, 2, n), dtype=jnp.uint64)
+        vcw_f = jnp.zeros((buf_lvls, n), dtype=DATATYPE)
+        g_f = jnp.zeros((_DCF_ARITH_N_LEAVES, n), dtype=DATATYPE)
+        full_steps = n // tile_n
+        rem = n % tile_n
 
-        s_lose_0 = jnp.where(go_right, s0L, s0R)
-        s_lose_1 = jnp.where(go_right, s1L, s1R)
-        s_cw = s_lose_0 ^ s_lose_1
+        def step_fn(k, acc_tup):
+            c_b, vc_b, g_b = acc_tup
+            off = k * jnp.int32(tile_n)
+            at = jax.lax.dynamic_slice(a_flat, (off,), (tile_n,))
+            k0t = jax.lax.dynamic_slice(k0_flat, (0, off), (2, tile_n))
+            k1t = jax.lax.dynamic_slice(k1_flat, (0, off), (2, tile_n))
+            ct, vct, gt = _gen_tile(at, k0t, k1t)
+            c_b = jax.lax.dynamic_update_slice(c_b, ct, (0, 0, off))
+            vc_b = jax.lax.dynamic_update_slice(vc_b, vct, (0, off))
+            g_b = jax.lax.dynamic_update_slice(g_b, gt, (0, off))
+            return c_b, vc_b, g_b
 
-        t_cw_L = t0L ^ t1L ^ alpha_i ^ jnp.uint64(1)
-        t_cw_R = t0R ^ t1R ^ alpha_i
-        cw_packed = _cw_pack(s_cw, t_cw_L, t_cw_R, True)
+        if full_steps > 0:
+            cw_f, vcw_f, g_f = jax.lax.fori_loop(
+                0, full_steps, step_fn, (cw_f, vcw_f, g_f)
+            )
+        if rem > 0:
+            tail_off = full_steps * tile_n
+            ct, vct, gt = _gen_tile(
+                a_flat[tail_off:], k0_flat[:, tail_off:], k1_flat[:, tail_off:]
+            )
+            cw_f = jax.lax.dynamic_update_slice(cw_f, ct, (0, 0, tail_off))
+            vcw_f = jax.lax.dynamic_update_slice(vcw_f, vct, (0, tail_off))
+            g_f = jax.lax.dynamic_update_slice(g_f, gt, (0, tail_off))
 
-        v0_lose = jnp.where(go_right, v0L, v0R)
-        v1_lose = jnp.where(go_right, v1L, v1R)
-        v0_keep = jnp.where(go_right, v0R, v0L)
-        v1_keep = jnp.where(go_right, v1R, v1L)
-
-        sign_t1 = jnp.where(t1 == jnp.uint64(1), jnp.int64(-1), jnp.int64(1))
-        target_lose = alpha_i.astype(DATATYPE)
-        v_cw = sign_t1 * (target_lose - V - (v0_lose - v1_lose))
-        V_next = V + (v0_keep - v1_keep) + sign_t1 * v_cw
-
-        s0_keep = jnp.where(go_right, s0R, s0L)
-        s1_keep = jnp.where(go_right, s1R, s1L)
-        t0_keep = jnp.where(go_right, t0R, t0L)
-        t1_keep = jnp.where(go_right, t1R, t1L)
-        t_cw_keep = jnp.where(go_right, t_cw_R, t_cw_L)
-
-        s0_next = s0_keep ^ jnp.where(t0 == jnp.uint64(1), s_cw, jnp.uint64(0))
-        s1_next = s1_keep ^ jnp.where(t1 == jnp.uint64(1), s_cw, jnp.uint64(0))
-        t0_next = t0_keep ^ (t0 & t_cw_keep)
-        t1_next = t1_keep ^ (t1 & t_cw_keep)
-        cw_buf = cw_buf.at[i].set(cw_packed)
-        vcw_buf = vcw_buf.at[i].set(v_cw)
-        return s0_next, t0_next, s1_next, t1_next, V_next, cw_buf, vcw_buf
-
-    s0_end, _, s1_end, t1_end, V_end, cw_buf, vcw_buf = jax.lax.fori_loop(
-        jnp.int32(0), d_lvls, body, (s0, t0, s1, t1, V, cw_buf, vcw_buf)
+    return (
+        cw_f.reshape((buf_lvls, 2) + rest),
+        vcw_f.reshape((buf_lvls,) + rest),
+        g_f.reshape((_DCF_ARITH_N_LEAVES,) + rest),
     )
-    # 3-bit early-terminated leaf: 1 ChaCha block yields all 8 int64 words.
-    s01_end = jnp.stack([_smask(s0_end, True), _smask(s1_end, True)], axis=1)
-    w = _chacha_block(
-        s01_end, _DCF_ARITH_LEAF_NONCE, _chacha_rounds(), barrier=True
-    )
-    w01 = jnp.stack(
-        [
-            jax.lax.bitcast_convert_type(_u64(w[2 * b], w[2 * b + 1]), DATATYPE)
-            for b in range(_DCF_ARITH_N_LEAVES)
-        ],
-        axis=0,
-    )
-    d_leaf = w01[:, 0] - w01[:, 1]
-    rem = (nb - d_lvls).astype(jnp.uint64)
-    leaf_mask = (jnp.uint64(1) << rem) - jnp.uint64(1)
-    a_lo = alpha & leaf_mask
-    b_idx = jnp.arange(_DCF_ARITH_N_LEAVES, dtype=jnp.uint64).reshape(
-        (_DCF_ARITH_N_LEAVES,) + (1,) * alpha.ndim
-    )
-    target = (b_idx < a_lo[None, ...]).astype(DATATYPE)
-    sign_t1_end = jnp.where(
-        t1_end == jnp.uint64(1), jnp.int64(-1), jnp.int64(1)
-    )
-    g_cw = sign_t1_end[None, ...] * (target - V_end[None, ...] - d_leaf)
-    return cw_buf, vcw_buf, g_cw
 
 
 def dcf_gen_arith_jit(
@@ -186,20 +304,20 @@ def dcf_gen_arith_jit(
         return _aes128_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits_i)
     if _use_metal_fss() and alpha.size >= metal_min_elems():
         return _metal_chacha_dcf_gen_arith_jax(alpha, k0_0, k1_0, nbits_i)
-    cw_buf, vcw_buf, g_cw = _dcf_gen_arith_xla_jit(
-        alpha, k0_0, k1_0, np.int32(nbits_i)
-    )
     cw_lvls = dcf_arith_cw_levels(nbits_i)
+    buf_lvls = _dcf_pad_bucket(cw_lvls)
+    cw_buf, vcw_buf, g_cw = _dcf_gen_arith_xla_jit(
+        alpha, k0_0, k1_0, np.int32(nbits_i), buf_lvls=buf_lvls
+    )
     return cw_buf[:cw_lvls], vcw_buf[:cw_lvls], g_cw
 
 
 def _pad_dcf_cw(cw_all: jnp.ndarray, v_cw_all: jnp.ndarray):
-    """Pads DCF correction words along axis 0 to `_MAX_DCF_BITS`."""
+    """Pads DCF correction words along axis 0 to a bucketed static depth."""
     lvls = int(cw_all.shape[0])
-    if lvls > _MAX_DCF_BITS:
-        raise ValueError(f"DCF levels {lvls} exceed {_MAX_DCF_BITS}")
-    if lvls < _MAX_DCF_BITS:
-        pad = _MAX_DCF_BITS - lvls
+    target = _dcf_pad_bucket(lvls)
+    if lvls < target:
+        pad = target - lvls
         cw_all = jnp.pad(cw_all, ((0, pad),) + ((0, 0),) * (cw_all.ndim - 1))
         v_cw_all = jnp.pad(
             v_cw_all, ((0, pad),) + ((0, 0),) * (v_cw_all.ndim - 1)
@@ -207,7 +325,7 @@ def _pad_dcf_cw(cw_all: jnp.ndarray, v_cw_all: jnp.ndarray):
     return cw_all, v_cw_all
 
 
-@_fss_jit(static_argnames=("party_id", "nbits"))
+@_fss_jit(static_argnames=("nbits",), eager_aes=False)
 def _dcf_eval_arith_aes_jit(
     x: jnp.ndarray,
     s_init: jnp.ndarray,
@@ -222,6 +340,215 @@ def _dcf_eval_arith_aes_jit(
     )
 
 
+def _dcf_eval_arith_xla_impl(
+    x: jnp.ndarray,
+    s_init: jnp.ndarray,
+    cw_pad: jnp.ndarray,
+    v_cw_pad: jnp.ndarray,
+    g_cw: jnp.ndarray,
+    party_id: int,
+    nbits_i32: jnp.ndarray,
+    *,
+    r_hi: jnp.ndarray | None = None,
+    msb_r: jnp.ndarray | None = None,
+    trunc_mode: int = 0,
+):
+    """Shared 32-bit ChaCha state walk + fused epilogue with VMEM/L2 tiling."""
+    orig_shape = x.shape
+    n = int(np.prod(orig_shape)) if len(orig_shape) > 0 else 1
+    if n == 0:
+        return jnp.zeros(orig_shape, dtype=DATATYPE)
+
+    lvls_pad = int(cw_pad.shape[0])
+    if s_init.shape[1:] != orig_shape:
+        s_init = jnp.broadcast_to(s_init, (2,) + orig_shape)
+    if cw_pad.shape[2:] != orig_shape:
+        cw_pad = jnp.broadcast_to(cw_pad, (lvls_pad, 2) + orig_shape)
+    if v_cw_pad.shape[1:] != orig_shape:
+        v_cw_pad = jnp.broadcast_to(v_cw_pad, (lvls_pad,) + orig_shape)
+    if g_cw.shape[1:] != orig_shape:
+        g_cw = jnp.broadcast_to(g_cw, (_DCF_ARITH_N_LEAVES,) + orig_shape)
+    if trunc_mode >= 1 and r_hi.shape != orig_shape:
+        r_hi = jnp.broadcast_to(r_hi, orig_shape)
+    if trunc_mode == 2 and msb_r.shape != orig_shape:
+        msb_r = jnp.broadcast_to(msb_r, orig_shape)
+
+    x_u_flat = jax.lax.bitcast_convert_type(x, jnp.uint64).reshape((n,))
+    s_flat = s_init.reshape((2, n))
+    cw_flat = cw_pad.reshape((lvls_pad, 2, n))
+    vcw_flat = v_cw_pad.reshape((lvls_pad, n))
+    gcw_flat = g_cw.reshape((_DCF_ARITH_N_LEAVES, n))
+    rhi_flat = r_hi.reshape((n,)) if trunc_mode >= 1 else None
+    msb_flat = msb_r.reshape((n,)) if trunc_mode == 2 else None
+
+    pid = jnp.asarray(party_id, dtype=jnp.int32)
+    pid_is_0 = pid == jnp.int32(0)
+    pid_is_1 = pid == jnp.int32(1)
+    nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
+    nb_u = nb.astype(jnp.uint32)
+    d_lvls = jnp.maximum(jnp.int32(0), nb - jnp.int32(_DCF_ARITH_LEAF_BITS))
+    rem32 = (nb - d_lvls).astype(jnp.uint32)
+    leaf_mask32 = (jnp.uint32(1) << rem32) - jnp.uint32(1)
+    rounds = _chacha_rounds()
+    one32 = jnp.uint32(1)
+    zero32 = jnp.uint32(0)
+    mask_u32 = jnp.uint32(_SEED_MASK_U32)
+    t_init_32 = pid.astype(jnp.uint32) & one32
+
+    if trunc_mode >= 1:
+        nb_u64 = nb.astype(jnp.uint64)
+        sh64 = jnp.minimum(nb_u64, jnp.uint64(63))
+        nb_ge64 = nb_u64 >= jnp.uint64(64)
+    if trunc_mode == 2:
+        nb_i64 = jnp.asarray(nb, dtype=DATATYPE)
+        sh_gap_shift = jnp.clip(jnp.int64(64) - nb_i64, 0, 63)
+        gap_const = jnp.int64(1) << jnp.clip(
+            jnp.int64(_ARS_GAP_BITS) - nb_i64, 0, 62
+        )
+
+    def _eval_tile(x_u_t, s_t, g_t, rhi_t, msb_t, slice_off, tlen: int):
+        s0_0, s1_0 = _u64_to_u32_pair(s_t[0])
+        s2_0, s3_0 = _u64_to_u32_pair(s_t[1])
+        s0_0 = s0_0 & mask_u32
+        t0_32 = jnp.full((tlen,), t_init_32, dtype=jnp.uint32)
+        acc0 = jnp.zeros((tlen,), dtype=DATATYPE)
+        x_lo32, x_hi32 = _u64_to_u32_pair(x_u_t)
+
+        def body(i, carry):
+            s0, s1, s2, s3, t32, acc = carry
+            shift32 = (nb_u - one32 - i.astype(jnp.uint32)) & jnp.uint32(63)
+            x_i32 = _bit_at_u32(x_lo32, x_hi32, shift32)
+            go_r = x_i32 != zero32
+
+            w = _chacha_block_u32(
+                s0,
+                s1,
+                s2,
+                s3,
+                0x50524734,
+                rounds,
+                barrier=True,
+                word_slice=slice(0, 14),
+            )
+            s_nr0 = jnp.where(go_r, w[4], w[0]) & mask_u32
+            s_nr1 = jnp.where(go_r, w[5], w[1])
+            s_nr2 = jnp.where(go_r, w[6], w[2])
+            s_nr3 = jnp.where(go_r, w[7], w[3])
+            t_nr32 = jnp.where(go_r, w[9], w[8]) & one32
+            w_v_lo = jnp.where(go_r, w[12], w[10])
+            w_v_hi = jnp.where(go_r, w[13], w[11])
+            v_raw = jax.lax.bitcast_convert_type(_u64(w_v_lo, w_v_hi), DATATYPE)
+
+            if slice_off is None:
+                cw_lo = cw_flat[i, 0]
+                cw_hi = cw_flat[i, 1]
+                v_cw = vcw_flat[i]
+            else:
+                cw_lo = jax.lax.dynamic_slice(
+                    cw_flat, (i, 0, slice_off), (1, 1, tlen)
+                )[0, 0]
+                cw_hi = jax.lax.dynamic_slice(
+                    cw_flat, (i, 1, slice_off), (1, 1, tlen)
+                )[0, 0]
+                v_cw = jax.lax.dynamic_slice(
+                    vcw_flat, (i, slice_off), (1, tlen)
+                )[0]
+
+            cw0, cw1 = _u64_to_u32_pair(cw_lo)
+            cw2, cw3 = _u64_to_u32_pair(cw_hi)
+            t_cw32 = (cw0 >> x_i32) & one32
+            t_on = t32 != zero32
+            t_m32 = zero32 - t32
+
+            acc_next = acc + (v_raw + jnp.where(t_on, v_cw, jnp.int64(0)))
+            s0_next = s_nr0 ^ ((cw0 & mask_u32) & t_m32)
+            s1_next = s_nr1 ^ (cw1 & t_m32)
+            s2_next = s_nr2 ^ (cw2 & t_m32)
+            s3_next = s_nr3 ^ (cw3 & t_m32)
+            t_next32 = t_nr32 ^ (t32 & t_cw32)
+            return s0_next, s1_next, s2_next, s3_next, t_next32, acc_next
+
+        s0_e, s1_e, s2_e, s3_e, t_e32, acc = jax.lax.fori_loop(
+            jnp.int32(0), d_lvls, body, (s0_0, s1_0, s2_0, s3_0, t0_32, acc0)
+        )
+        w_leaf = _chacha_block_u32(
+            s0_e, s1_e, s2_e, s3_e, _DCF_ARITH_LEAF_NONCE, rounds, barrier=True
+        )
+        x_lo32_leaf = x_lo32 & leaf_mask32
+        v_lo = _select8_xla(w_leaf[0::2], x_lo32_leaf)
+        v_hi = _select8_xla(w_leaf[1::2], x_lo32_leaf)
+        v_leaf = jax.lax.bitcast_convert_type(_u64(v_lo, v_hi), DATATYPE)
+        g_sel = _select8_xla(g_t, x_lo32_leaf)
+        acc = acc + v_leaf + jnp.where(t_e32 != zero32, g_sel, jnp.int64(0))
+        res = jnp.where(pid_is_1, -acc, acc)
+        carry_sh = jnp.where(nb > jnp.int32(0), res, jnp.int64(0))
+        if trunc_mode == 0:
+            return carry_sh
+
+        x_hi = jnp.where(
+            nb_ge64,
+            jnp.int64(0),
+            jax.lax.bitcast_convert_type(x_u_t >> sh64, DATATYPE),
+        )
+        tr = jnp.where(pid_is_0, x_hi, jnp.int64(0)) - rhi_t - carry_sh
+        if trunc_mode == 1:
+            return tr
+
+        not_msb_mask = ((x_u_t >> jnp.uint64(63)) - jnp.uint64(1)).astype(
+            DATATYPE
+        )
+        wrap_term = (msb_t & not_msb_mask) << sh_gap_shift
+        out_t = tr + wrap_term
+        return jnp.where(pid_is_0, out_t - gap_const, out_t)
+
+    tile_n = _fss_eval_lanes()
+    if n <= tile_n:
+        out_flat = _eval_tile(
+            x_u_flat, s_flat, gcw_flat, rhi_flat, msb_flat, None, n
+        )
+    else:
+        out_flat = jnp.zeros((n,), dtype=DATATYPE)
+        full_steps = n // tile_n
+        rem = n % tile_n
+
+        def tile_step(k, o_buf):
+            off = k * jnp.int32(tile_n)
+            xt = jax.lax.dynamic_slice(x_u_flat, (off,), (tile_n,))
+            st = jax.lax.dynamic_slice(s_flat, (0, off), (2, tile_n))
+            gt = jax.lax.dynamic_slice(
+                gcw_flat, (0, off), (_DCF_ARITH_N_LEAVES, tile_n)
+            )
+            rht = (
+                jax.lax.dynamic_slice(rhi_flat, (off,), (tile_n,))
+                if trunc_mode >= 1
+                else None
+            )
+            msbt = (
+                jax.lax.dynamic_slice(msb_flat, (off,), (tile_n,))
+                if trunc_mode == 2
+                else None
+            )
+            yt = _eval_tile(xt, st, gt, rht, msbt, off, tile_n)
+            return jax.lax.dynamic_update_slice(o_buf, yt, (off,))
+
+        if full_steps > 0:
+            out_flat = jax.lax.fori_loop(0, full_steps, tile_step, out_flat)
+        if rem > 0:
+            tail_off = full_steps * tile_n
+            yt = _eval_tile(
+                x_u_flat[tail_off:],
+                s_flat[:, tail_off:],
+                gcw_flat[:, tail_off:],
+                rhi_flat[tail_off:] if trunc_mode >= 1 else None,
+                msb_flat[tail_off:] if trunc_mode == 2 else None,
+                jnp.int32(tail_off),
+                rem,
+            )
+            out_flat = jax.lax.dynamic_update_slice(out_flat, yt, (tail_off,))
+
+    return out_flat.reshape(orig_shape)
+
+
 @_fss_jit(eager_aes=False)
 def _dcf_eval_arith_xla_jit(
     x: jnp.ndarray,
@@ -232,84 +559,9 @@ def _dcf_eval_arith_xla_jit(
     party_id: int,
     nbits_i32: jnp.ndarray,
 ):
-    pid = jnp.asarray(party_id, dtype=jnp.int32)
-    nb = jnp.asarray(nbits_i32, dtype=jnp.int32)
-    nb_u = nb.astype(jnp.uint32)
-    rounds = _chacha_rounds()
-    zero = jnp.uint64(0)
-    one32 = jnp.uint32(1)
-    zero32 = jnp.uint32(0)
-
-    s0_lo = jnp.broadcast_to(s_init[0] & _SEED_MASK, x.shape)
-    s0_hi = jnp.broadcast_to(s_init[1], x.shape)
-    t0_32 = jnp.full(x.shape, pid.astype(jnp.uint32) & one32, dtype=jnp.uint32)
-    acc = jnp.zeros(x.shape, dtype=DATATYPE)
-    x_lo32, x_hi32 = _u64_to_u32_pair(x)
-
-    def body(i, carry):
-        s_lo, s_hi, t32, acc = carry
-        t_mask = zero - t32.astype(jnp.uint64)
-        shift32 = (nb_u - one32 - i.astype(jnp.uint32)) & jnp.uint32(63)
-        x_i32 = _bit_at_u32(x_lo32, x_hi32, shift32)
-        r_m32 = zero32 - x_i32
-        l_m32 = ~r_m32
-
-        w = _chacha_block_split(
-            s_lo,
-            s_hi,
-            0x50524734,
-            rounds,
-            barrier=True,
-            word_slice=slice(0, 14),
-        )
-        w_s_lo = (w[0] & l_m32) | (w[4] & r_m32)
-        w_s_hi = (w[1] & l_m32) | (w[5] & r_m32)
-        w_s2_lo = (w[2] & l_m32) | (w[6] & r_m32)
-        w_s2_hi = (w[3] & l_m32) | (w[7] & r_m32)
-        w_t = (w[8] & l_m32) | (w[9] & r_m32)
-        w_v_lo = (w[10] & l_m32) | (w[12] & r_m32)
-        w_v_hi = (w[11] & l_m32) | (w[13] & r_m32)
-
-        s_nr_lo = _u64(w_s_lo, w_s_hi) & _SEED_MASK
-        s_nr_hi = _u64(w_s2_lo, w_s2_hi)
-        t_nr32 = w_t & one32
-        v_raw = jax.lax.bitcast_convert_type(_u64(w_v_lo, w_v_hi), DATATYPE)
-
-        cw_lo = cw_pad[i, 0]
-        cw_hi = cw_pad[i, 1]
-        t_cw32 = (cw_lo.astype(jnp.uint32) >> x_i32) & one32
-        v_cw = v_cw_pad[i]
-
-        acc = acc + (v_raw + jnp.where(t32 == one32, v_cw, jnp.int64(0)))
-        s_next_lo = s_nr_lo ^ ((cw_lo & _SEED_MASK) & t_mask)
-        s_next_hi = s_nr_hi ^ (cw_hi & t_mask)
-        t_next32 = t_nr32 ^ (t32 & t_cw32)
-        return s_next_lo, s_next_hi, t_next32, acc
-
-    d_lvls = jnp.maximum(jnp.int32(0), nb - jnp.int32(_DCF_ARITH_LEAF_BITS))
-    s_end_lo, s_end_hi, t_end32, acc = jax.lax.fori_loop(
-        jnp.int32(0), d_lvls, body, (s0_lo, s0_hi, t0_32, acc)
+    return _dcf_eval_arith_xla_impl(
+        x, s_init, cw_pad, v_cw_pad, g_cw, party_id, nbits_i32, trunc_mode=0
     )
-    w_leaf = _chacha_block_split(
-        s_end_lo, s_end_hi, _DCF_ARITH_LEAF_NONCE, rounds, barrier=True
-    )
-    v_leaf_all = jnp.stack(
-        [
-            jax.lax.bitcast_convert_type(
-                _u64(w_leaf[2 * b], w_leaf[2 * b + 1]), DATATYPE
-            )
-            for b in range(_DCF_ARITH_N_LEAVES)
-        ],
-        axis=0,
-    )
-    rem32 = (nb - d_lvls).astype(jnp.uint32)
-    leaf_mask32 = (one32 << rem32) - one32
-    x_lo32_leaf = x_lo32 & leaf_mask32
-    v_leaf = _select8_xla(v_leaf_all, x_lo32_leaf)
-    g_sel = _select8_xla(g_cw, x_lo32_leaf)
-    acc = acc + v_leaf + jnp.where(t_end32 == one32, g_sel, jnp.int64(0))
-    res = jnp.where(pid == 1, -acc, acc)
-    return jnp.where(nb > jnp.int32(0), res, jnp.int64(0))
 
 
 def dcf_eval_arith_jit(
@@ -491,7 +743,7 @@ def _sim_sigma_tr_key_jit(
     )
 
 
-@_fss_jit(static_argnames=("party_id", "j_depth"))
+@_fss_jit(static_argnames=("j_depth",), eager_aes=False)
 def _sigma_tr_eval_aes_jit(
     x_hat: jnp.ndarray,
     r_hi_sh: jnp.ndarray,
@@ -502,18 +754,16 @@ def _sigma_tr_eval_aes_jit(
     party_id: int,
     j_depth: int,
 ):
-    x_hat_u = jax.lax.bitcast_convert_type(x_hat, jnp.uint64)
-    two_j_mask = jnp.uint64((1 << j_depth) - 1)
-    x_hat_lo = x_hat_u & two_j_mask
-    x_hat_hi = jax.lax.bitcast_convert_type(
-        x_hat_u >> jnp.uint64(j_depth), DATATYPE
+    return _aes128_sigma_tr_eval_jax(
+        x_hat,
+        r_hi_sh,
+        s_dcf,
+        cw_dcf,
+        v_cw_dcf,
+        g_cw_dcf,
+        party_id,
+        j_depth,
     )
-    carry_sh = _dcf_eval_arith_aes_jit(
-        x_hat_lo, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id, j_depth
-    )
-    if party_id == 0:
-        return x_hat_hi - r_hi_sh - carry_sh
-    return -r_hi_sh - carry_sh
 
 
 @_fss_jit(eager_aes=False)
@@ -527,31 +777,16 @@ def _sigma_tr_eval_xla_jit(
     party_id: int,
     j_depth_i32: jnp.ndarray,
 ):
-    x_hat_u = jax.lax.bitcast_convert_type(x_hat, jnp.uint64)
-    jd_u = jnp.asarray(j_depth_i32, dtype=jnp.uint64)
-    sh = jnp.minimum(jd_u, jnp.uint64(63))
-    two_j_mask = jnp.where(
-        jd_u >= jnp.uint64(64),
-        ~jnp.uint64(0),
-        (jnp.uint64(1) << sh) - jnp.uint64(1),
-    )
-    x_hat_lo = x_hat_u & two_j_mask
-    x_hat_hi = jnp.where(
-        jd_u >= jnp.uint64(64),
-        jnp.int64(0),
-        jax.lax.bitcast_convert_type(x_hat_u >> sh, DATATYPE),
-    )
-    carry_sh = _dcf_eval_arith_xla_jit(
-        x_hat_lo, s_dcf, cw_pad, v_cw_pad, g_cw_dcf, party_id, j_depth_i32
-    )
-    return (
-        jnp.where(
-            jnp.asarray(party_id, dtype=jnp.int32) == 0,
-            x_hat_hi,
-            jnp.int64(0),
-        )
-        - r_hi_sh
-        - carry_sh
+    return _dcf_eval_arith_xla_impl(
+        x_hat,
+        s_dcf,
+        cw_pad,
+        v_cw_pad,
+        g_cw_dcf,
+        party_id,
+        j_depth_i32,
+        r_hi=r_hi_sh,
+        trunc_mode=1,
     )
 
 
@@ -565,8 +800,21 @@ def _sigma_tr_eval_jit(
     party_id: int,
     j_depth: int,
 ):
+    if int(j_depth) <= 0:
+        return (x_hat - r_hi_sh) if int(party_id) == 0 else -r_hi_sh
     if _use_aes_fss():
         return _sigma_tr_eval_aes_jit(
+            x_hat,
+            r_hi_sh,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            int(party_id),
+            int(j_depth),
+        )
+    if _use_metal_fss() and x_hat.size >= metal_min_elems():
+        return _metal_chacha_sigma_tr_eval_jax(
             x_hat,
             r_hi_sh,
             s_dcf,
@@ -629,7 +877,9 @@ def sigma_tr_trunc(x, truncation: int):
             device=x.device,
             ptype=Ptype.arithmetic,
         )
-    x_hat = comm.get().all_reduce(x_flat + r_sh.reshape(-1), op="sum")
+    x_hat = comm.get().all_reduce(
+        _sigma_r1_mask_jit(x_flat, r_sh.reshape(-1), np.int64(0)), op="sum"
+    )
     msb_sh = _sigma_tr_eval_jit(
         x_hat,
         r_hi_sh.reshape(-1),
@@ -653,7 +903,7 @@ def sigma_tr_trunc(x, truncation: int):
 _ARS_GAP_BITS = 62
 
 
-@_fss_jit(static_argnames=("party_id", "f"))
+@_fss_jit(static_argnames=("f",), eager_aes=False)
 def _sigma_ars_eval_aes_jit(
     x_hat,
     r_hi_sh,
@@ -665,15 +915,17 @@ def _sigma_ars_eval_aes_jit(
     party_id: int,
     f: int,
 ):
-    tr = _sigma_tr_eval_aes_jit(
-        x_hat, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, party_id, f
+    return _aes128_sigma_ars_eval_jax(
+        x_hat,
+        r_hi_sh,
+        msb_r_sh,
+        s_dcf,
+        cw_dcf,
+        v_cw_dcf,
+        g_cw_dcf,
+        party_id,
+        f,
     )
-    x_hat_u = jax.lax.bitcast_convert_type(x_hat, jnp.uint64)
-    not_msb = (jnp.uint64(1) - (x_hat_u >> jnp.uint64(63))).astype(DATATYPE)
-    out = tr + (jnp.int64(1) << jnp.int64(64 - f)) * msb_r_sh * not_msb
-    if party_id == 0:
-        out = out - (jnp.int64(1) << jnp.int64(_ARS_GAP_BITS - f))
-    return out
 
 
 @_fss_jit(eager_aes=False)
@@ -688,19 +940,17 @@ def _sigma_ars_eval_xla_jit(
     party_id: int,
     f_i32: jnp.ndarray,
 ):
-    tr = _sigma_tr_eval_xla_jit(
-        x_hat, r_hi_sh, s_dcf, cw_pad, v_cw_pad, g_cw_dcf, party_id, f_i32
-    )
-    x_hat_u = jax.lax.bitcast_convert_type(x_hat, jnp.uint64)
-    not_msb = (jnp.uint64(1) - (x_hat_u >> jnp.uint64(63))).astype(DATATYPE)
-    f_i64 = jnp.asarray(f_i32, dtype=DATATYPE)
-    sh64 = jnp.clip(jnp.int64(64) - f_i64, 0, 63)
-    out = tr + (jnp.int64(1) << sh64) * msb_r_sh * not_msb
-    sh_gap = jnp.clip(jnp.int64(_ARS_GAP_BITS) - f_i64, 0, 62)
-    return jnp.where(
-        jnp.asarray(party_id, dtype=jnp.int32) == 0,
-        out - (jnp.int64(1) << sh_gap),
-        out,
+    return _dcf_eval_arith_xla_impl(
+        x_hat,
+        s_dcf,
+        cw_pad,
+        v_cw_pad,
+        g_cw_dcf,
+        party_id,
+        f_i32,
+        r_hi=r_hi_sh,
+        msb_r=msb_r_sh,
+        trunc_mode=2,
     )
 
 
@@ -726,6 +976,18 @@ def _sigma_ars_eval_jit(
     """
     if _use_aes_fss():
         return _sigma_ars_eval_aes_jit(
+            x_hat,
+            r_hi_sh,
+            msb_r_sh,
+            s_dcf,
+            cw_dcf,
+            v_cw_dcf,
+            g_cw_dcf,
+            int(party_id),
+            int(f),
+        )
+    if _use_metal_fss() and x_hat.size >= metal_min_elems():
+        return _metal_chacha_sigma_ars_eval_jax(
             x_hat,
             r_hi_sh,
             msb_r_sh,
@@ -803,9 +1065,15 @@ def sigma_ars_trunc(x, truncation: int, *, round_nearest: bool = True):
             device=x.device,
             ptype=Ptype.arithmetic,
         )
-    offset = (1 << _ARS_GAP_BITS) + ((1 << (f - 1)) if round_nearest else 0)
-    shifted = x_flat + jnp.int64(offset) if party_id == 0 else x_flat
-    x_hat = comm.get().all_reduce(shifted + r_sh.reshape(-1), op="sum")
+    offset = (
+        (1 << _ARS_GAP_BITS) + ((1 << (f - 1)) if round_nearest else 0)
+        if party_id == 0
+        else 0
+    )
+    x_hat = comm.get().all_reduce(
+        _sigma_r1_mask_jit(x_flat, r_sh.reshape(-1), np.int64(offset)),
+        op="sum",
+    )
     y = _sigma_ars_eval_jit(
         x_hat,
         r_hi_sh.reshape(-1),

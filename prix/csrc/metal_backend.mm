@@ -128,6 +128,7 @@ struct DcfParams {
     uint32_t nbits;
     uint32_t party_id;
     uint32_t rounds;
+    uint32_t trunc_mode;
 };
 
 struct VdcfParams {
@@ -1061,7 +1062,7 @@ int prix_metal_chacha_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in
         id<MTLBuffer> bGCW = c.get_scratch("fss_gcw", gcw_bytes);
         if (!bA || !bK0 || !bK1 || !bCW || !bVCW || !bGCW) return -3;
 
-        DcfParams dp{uint32_t(n), uint32_t(nbits), 0u, uint32_t(rounds)};
+        DcfParams dp{uint32_t(n), uint32_t(nbits), 0u, uint32_t(rounds), 0u};
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
@@ -1087,15 +1088,19 @@ int prix_metal_chacha_dcf_gen_arith(const uint64_t* alpha, const uint64_t* k0_in
     }
 }
 
-int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
+static int metal_dcf_eval_arith_impl(const uint64_t* x, const int64_t* r_hi,
+                                     const int64_t* msb_r, const uint64_t* s_init,
                                      const uint64_t* cw_all, const int64_t* v_cw_all,
                                      const int64_t* g_cw, int64_t* out,
-                                     size_t n_elems, int party_id, int nbits, int rounds) {
+                                     size_t n_elems, int party_id, int nbits,
+                                     int rounds, int trunc_mode) {
     if (nbits < 1 || nbits > 64 || (rounds != 12 && rounds != 20)) return -1;
     if (n_elems == 0) return 0;
     const size_t cw_lvls = (nbits > 3) ? size_t(nbits - 3) : 0;
     if (!x || !s_init || !g_cw || !out) return -2;
     if (cw_lvls > 0 && (!cw_all || !v_cw_all)) return -2;
+    if (trunc_mode >= 1 && !r_hi) return -2;
+    if (trunc_mode == 2 && !msb_r) return -2;
     size_t out_bytes = 0, s_bytes = 0, cw_bytes = 0, vcw_bytes = 0, gcw_bytes = 0;
     if (!fits_u32(n_elems) ||
         !checked_mul(n_elems, sizeof(int64_t), out_bytes) ||
@@ -1110,7 +1115,9 @@ int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
         MetalContext& c = ctx();
         std::lock_guard<std::mutex> lk(c.mu);
         if (!c.ok) return -4;
-        id<MTLComputePipelineState> pso = c.pipeline("dcf_eval_arith_chacha");
+        const char* kname = (trunc_mode == 0) ? "dcf_eval_arith_chacha"
+                                              : "sigma_trunc_eval_chacha";
+        id<MTLComputePipelineState> pso = c.pipeline(kname);
         if (!pso) return -5;
 
         id<MTLBuffer> bX = c.upload("fss_x", x, out_bytes);
@@ -1120,20 +1127,43 @@ int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
         id<MTLBuffer> bVCW = c.upload("fss_vcw", v_cw_all, vcw_bytes);
         id<MTLBuffer> bGCW = c.upload("fss_gcw", g_cw, gcw_bytes);
         id<MTLBuffer> bOut = c.get_scratch("fss_out", out_bytes);
+        id<MTLBuffer> bRhi = nil;
+        id<MTLBuffer> bMsb = nil;
         if (!bX || !bS || !bCW || !bVCW || !bGCW || !bOut) return -3;
+        if (trunc_mode >= 1) {
+            const size_t msb_bytes = (trunc_mode == 2) ? out_bytes : 0;
+            bRhi = c.upload("fss_rhi", r_hi, out_bytes);
+            bMsb = c.upload("fss_msb", msb_r, msb_bytes);
+            if (!bRhi || !bMsb) return -3;
+        }
 
-        DcfParams dp{uint32_t(n_elems), uint32_t(nbits), uint32_t(party_id), uint32_t(rounds)};
+        DcfParams dp{
+            uint32_t(n_elems), uint32_t(nbits), uint32_t(party_id),
+            uint32_t(rounds), uint32_t(trunc_mode),
+        };
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return -6;
-        [enc setBuffer:bX offset:0 atIndex:0];
-        [enc setBuffer:bS offset:0 atIndex:1];
-        [enc setBuffer:bCW offset:0 atIndex:2];
-        [enc setBuffer:bVCW offset:0 atIndex:3];
-        [enc setBuffer:bGCW offset:0 atIndex:4];
-        [enc setBuffer:bOut offset:0 atIndex:5];
-        [enc setBytes:&dp length:sizeof(dp) atIndex:6];
+        if (trunc_mode == 0) {
+            [enc setBuffer:bX offset:0 atIndex:0];
+            [enc setBuffer:bS offset:0 atIndex:1];
+            [enc setBuffer:bCW offset:0 atIndex:2];
+            [enc setBuffer:bVCW offset:0 atIndex:3];
+            [enc setBuffer:bGCW offset:0 atIndex:4];
+            [enc setBuffer:bOut offset:0 atIndex:5];
+            [enc setBytes:&dp length:sizeof(dp) atIndex:6];
+        } else {
+            [enc setBuffer:bX offset:0 atIndex:0];
+            [enc setBuffer:bRhi offset:0 atIndex:1];
+            [enc setBuffer:bMsb offset:0 atIndex:2];
+            [enc setBuffer:bS offset:0 atIndex:3];
+            [enc setBuffer:bCW offset:0 atIndex:4];
+            [enc setBuffer:bVCW offset:0 atIndex:5];
+            [enc setBuffer:bGCW offset:0 atIndex:6];
+            [enc setBuffer:bOut offset:0 atIndex:7];
+            [enc setBytes:&dp length:sizeof(dp) atIndex:8];
+        }
         dispatch_1d(enc, pso, n_elems);
         [enc endEncoding];
         int rc = commit_and_wait(cmd);
@@ -1144,6 +1174,38 @@ int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
     } catch (...) {
         return -3;
     }
+}
+
+int prix_metal_chacha_dcf_eval_arith(const uint64_t* x, const uint64_t* s_init,
+                                     const uint64_t* cw_all, const int64_t* v_cw_all,
+                                     const int64_t* g_cw, int64_t* out,
+                                     size_t n_elems, int party_id, int nbits, int rounds) {
+    return metal_dcf_eval_arith_impl(x, nullptr, nullptr, s_init, cw_all,
+                                     v_cw_all, g_cw, out, n_elems, party_id,
+                                     nbits, rounds, 0);
+}
+
+int prix_metal_chacha_sigma_tr_eval(const int64_t* x_hat, const int64_t* r_hi,
+                                    const uint64_t* s_init, const uint64_t* cw_all,
+                                    const int64_t* v_cw_all, const int64_t* g_cw,
+                                    int64_t* out, size_t n_elems, int party_id,
+                                    int nbits, int rounds) {
+    return metal_dcf_eval_arith_impl(reinterpret_cast<const uint64_t*>(x_hat),
+                                     r_hi, nullptr, s_init, cw_all, v_cw_all,
+                                     g_cw, out, n_elems, party_id, nbits,
+                                     rounds, 1);
+}
+
+int prix_metal_chacha_sigma_ars_eval(const int64_t* x_hat, const int64_t* r_hi,
+                                     const int64_t* msb_r, const uint64_t* s_init,
+                                     const uint64_t* cw_all, const int64_t* v_cw_all,
+                                     const int64_t* g_cw, int64_t* out,
+                                     size_t n_elems, int party_id, int nbits,
+                                     int rounds) {
+    return metal_dcf_eval_arith_impl(reinterpret_cast<const uint64_t*>(x_hat),
+                                     r_hi, msb_r, s_init, cw_all, v_cw_all,
+                                     g_cw, out, n_elems, party_id, nbits,
+                                     rounds, 2);
 }
 
 int prix_metal_chacha_vdcf_gen(const uint64_t* alpha, const int64_t* beta,

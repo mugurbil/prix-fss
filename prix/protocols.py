@@ -778,6 +778,7 @@ def _trunc_pr_batch(items, ring_bits=62):
         from prix.diagnostics.cost_model import is_symbolic_mode
         from prix.fss.truncation import _ARS_GAP_BITS
         from prix.fss.truncation import _sigma_ars_eval_jit
+        from prix.fss.truncation import _sigma_r1_mask_jit
 
         if is_symbolic_mode():
             total_n = 0
@@ -824,16 +825,17 @@ def _trunc_pr_batch(items, ring_bits=62):
                 x.size(), j_depth=f_i, device=x.device, with_msb=True
             )
             r_sh = key[0]
-            offset = (1 << _ARS_GAP_BITS) + (
-                (1 << (f_i - 1)) if round_nearest else 0
+            half = (1 << (f_i - 1)) if round_nearest else 0
+            offset = ((1 << _ARS_GAP_BITS) + half) if is_rank0 else 0
+            msgs.append(
+                _sigma_r1_mask_jit(x_flat, r_sh.reshape(-1), np.int64(offset))
             )
-            shifted = x_flat + jnp.int64(offset) if is_rank0 else x_flat
-            msgs.append(shifted + r_sh.reshape(-1))
             meta.append(("sigma", x, (f_i, int(x_flat.size), key)))
         if msgs:
-            opened_cat = comm.get().all_reduce(
-                jnp.concatenate(msgs, axis=0), op="sum"
+            r1_msg = (
+                msgs[0] if len(msgs) == 1 else jnp.concatenate(msgs, axis=0)
             )
+            opened_cat = comm.get().all_reduce(r1_msg, op="sum")
         else:
             opened_cat = None
         outs = []
@@ -847,7 +849,11 @@ def _trunc_pr_batch(items, ring_bits=62):
                 n_i,
                 (_, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh),
             ) = info
-            x_hat = opened_cat[offset : offset + n_i]
+            x_hat = (
+                opened_cat
+                if (offset == 0 and n_i == int(opened_cat.size))
+                else opened_cat[offset : offset + n_i]
+            )
             offset += n_i
             y_flat = _sigma_ars_eval_jit(
                 x_hat,

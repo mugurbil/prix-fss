@@ -28,6 +28,8 @@ from prix.fss.fusefss import vdcf_gen_jit
 from prix.fss.spline import spline_eval_jit
 from prix.fss.spline import spline_wrap_tables
 from prix.fss.spline import vdcf_eval_jit as spline_vdcf_eval_jit
+from prix.fss.truncation import _sigma_ars_eval_jit
+from prix.fss.truncation import _sigma_tr_eval_jit
 from prix.fss.truncation import dcf_eval_arith_jit
 from prix.fss.truncation import dcf_gen_arith_jit
 from prix.fss.wave import grotto_segment_parities_jit
@@ -540,6 +542,64 @@ class TestMetalGpuKernels(unittest.TestCase):
                     np.asarray(dgcw_m), np.asarray(dgcw_c)
                 )
                 np.testing.assert_array_equal(dev_m, dev_c)
+
+                # 2b. Fused sigma_tr and sigma_ars Metal kernels vs XLA
+                rhi_t = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+                )
+                msb_t = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+                )
+                xh_t = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n,), dtype=np.int64)
+                )
+                for f_sh in (1, 3, 16, 30):
+                    mask_f = np.uint64((1 << f_sh) - 1)
+                    rand.set_session_device("cpu")
+                    tcw, tvcw, tgcw = dcf_gen_arith_jit(
+                        alpha & mask_f, k0, k1, f_sh
+                    )
+                    for pid in (0, 1):
+                        rand.set_session_device("metal")
+                        tr_m = np.asarray(
+                            _sigma_tr_eval_jit(
+                                xh_t, rhi_t, k0, tcw, tvcw, tgcw, pid, f_sh
+                            )
+                        )
+                        ars_m = np.asarray(
+                            _sigma_ars_eval_jit(
+                                xh_t,
+                                rhi_t,
+                                msb_t,
+                                k0,
+                                tcw,
+                                tvcw,
+                                tgcw,
+                                pid,
+                                f_sh,
+                            )
+                        )
+                        rand.set_session_device("cpu")
+                        tr_c = np.asarray(
+                            _sigma_tr_eval_jit(
+                                xh_t, rhi_t, k0, tcw, tvcw, tgcw, pid, f_sh
+                            )
+                        )
+                        ars_c = np.asarray(
+                            _sigma_ars_eval_jit(
+                                xh_t,
+                                rhi_t,
+                                msb_t,
+                                k0,
+                                tcw,
+                                tvcw,
+                                tgcw,
+                                pid,
+                                f_sh,
+                            )
+                        )
+                        np.testing.assert_array_equal(tr_m, tr_c)
+                        np.testing.assert_array_equal(ars_m, ars_c)
 
                 # 3. Vector DCF gen & eval (p = 1, 2, 3; leaf_bits = 2, 4)
                 for p_w in (1, 2, 3):
