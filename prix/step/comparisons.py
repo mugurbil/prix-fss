@@ -311,7 +311,9 @@ def step_cmp(
     )
 
 
-def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
+def step_relu(
+    x, return_ltz: bool = False, f2_monos=None, sum_mode=None, nbits=None
+):
     """Compute Beaver-free fused ReLU via Step."""
     from prix.array import Array
     from prix.array import Ptype
@@ -320,7 +322,7 @@ def step_relu(x, return_ltz: bool = False, f2_monos=None, sum_mode=None):
 
     ringprobe.record("cmp", x.share)
     lay, chunk_bits, use_f2, use_sum, shape, n = _step_setup(
-        x, "ltz", f2_monos=f2_monos, sum_mode=sum_mode, mode="relu"
+        x, "ltz", nbits=nbits, f2_monos=f2_monos, sum_mode=sum_mode, mode="relu"
     )
     if n == 0:
         relu_arr = Array.from_shares(

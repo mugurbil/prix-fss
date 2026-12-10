@@ -81,9 +81,8 @@ class Attention(nn.Module):
         )
         if is_private:
             attn = query.matmul(key, scale=scale)
-            attn = attn.softmax(dim=-1, mask=keep)
             y = (
-                attn.matmul(value)
+                prix.approximations.softmax_matmul(attn, value, mask=keep)
                 .transpose(1, 2)
                 .reshape(batch_size, seq_len, self.embed_dim)
             )

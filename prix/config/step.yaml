@@ -31,9 +31,12 @@ functions:
     bior_size_bits: 8
     lut_max_bits: 6
   reciprocal:
-    method: "bior"
+    method: "bior_scaled"
     all_pos: True
-    bior_size_bits: 10
+    range_scales: [12, 10, 8, 6, 4, 2, 0]
+    saturate: True
+    window_endpoint_tables: True
+    bior_size_bits: 6
     lut_max_bits: 6
   sqrt:
     method: "bior"
@@ -41,14 +44,14 @@ functions:
     lut_max_bits: 6
   inv_sqrt:
     method: "bior_scaled"
-    range_scales: [20, 12, 6, 0]  # windows [2^-16, 2^-4), [2^-4, 16), [16, 1024), [1024, 2^16)
+    range_scales: [24, 20, 16, 12, 8, 4, 0]  # 7x256 windows covering [2^-16, 2^16)
     saturate: True
     window_endpoint_tables: True
-    bior_size_bits: 12
+    bior_size_bits: 8
     lut_max_bits: 16
   sigmoid_tanh:
     method: "bior"
-    bior_size_bits: 9
+    bior_size_bits: 6
     sigmoid_lut_max_bits: 4
     tanh_lut_max_bits: 3
   trigonometry:
@@ -56,8 +59,8 @@ functions:
     bior_size_bits: 8
   erf:
     method: "bior"
-    bior_size_bits: 8
-    lut_max_bits: 5
+    bior_size_bits: 6
+    lut_max_bits: 2
   gelu:
     method: "bior"
     bior_size_bits: 5

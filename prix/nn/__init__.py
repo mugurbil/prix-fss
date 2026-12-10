@@ -66,6 +66,7 @@ from prix.nn.norm import BatchNorm2d
 from prix.nn.norm import LayerNorm
 from prix.nn.norm import RMSNorm
 from prix.nn.norm import calibrate_norm_prescale
+from prix.nn.norm import linear_residual_layernorm
 from prix.nn.sharded import ColumnParallelLinear
 from prix.nn.sharded import ParallelFFN
 from prix.nn.sharded import ParallelMultiheadAttention
@@ -135,6 +136,7 @@ __all__ = [
     "from_pytorch",
     "from_torch_export",
     "generate_cached",
+    "linear_residual_layernorm",
     "observe_activation_input",
     "rope_inv_freq",
     "shard_model_tp",

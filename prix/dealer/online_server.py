@@ -46,6 +46,8 @@ class OnlineDealerServer:
             "trig_triple",
             "weight_mask",
             "masked_linear",
+            "square_and_masked_linear",
+            "square_and_mul",
             "dcf_key",
             "radix4_max_key",
             "wave_key",
@@ -208,6 +210,17 @@ class OnlineDealerServer:
         r = self._get_additive_prss(size)
         r2 = r * r
         return r2 - self._get_additive_prss(size, remove_rank=True)
+
+    def square_and_mul(self, size0, size1):
+        """Generate party 0's shares `(r^2_0, (r * b)_0)` sharing mask `r`."""
+        r = self._get_additive_prss(tuple(size0))
+        b = self._get_additive_prss(tuple(size1))
+        r2 = r * r
+        c = r * b
+        return (
+            r2 - self._get_additive_prss(r2.shape, remove_rank=True),
+            c - self._get_additive_prss(c.shape, remove_rank=True),
+        )
 
     def binary(self, size0, size1):
         """Generate party 0's share of a binary Beaver triple."""
@@ -442,6 +455,17 @@ class OnlineDealerServer:
         b = resolve_wview(wid, chain, lambda w: self._weight_masks[str(w)])
         c = _eval_ring_op(op, a, b, *args, **kwargs)
         return c - self._get_additive_prss(c.shape, remove_rank=True)
+
+    def square_and_masked_linear(self, size0, wid, chain):
+        """Generate party 0's shares `(r^2_0, (r * view(b))_0)` for mask `r`."""
+        r = self._get_additive_prss(tuple(size0))
+        b = resolve_wview(wid, chain, lambda w: self._weight_masks[str(w)])
+        r2 = r * r
+        c = r * b
+        return (
+            r2 - self._get_additive_prss(r2.shape, remove_rank=True),
+            c - self._get_additive_prss(c.shape, remove_rank=True),
+        )
 
     def dcf_key(self, shape, nbits, mode):
         """Generate DPF comparison CWs and party 0/1 key material."""

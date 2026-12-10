@@ -162,9 +162,8 @@ class ModernBertAttention(nn.Module):
 
         if is_private:
             attn = query.matmul(key.transpose(2, 3), scale=scale)
-            attn = attn.softmax(dim=-1, mask=keep)
             emb_rich = (
-                attn.matmul(value)
+                prix.approximations.softmax_matmul(attn, value, mask=keep)
                 .transpose(1, 2)
                 .reshape(batch_size, seq_len, self.hidden_size)
             )

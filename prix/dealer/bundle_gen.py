@@ -219,12 +219,12 @@ def _gen_items(dealer, tr, rank, masks):
         name, args, kw = sig
         args = list(_rebuild(args))
         kw = {k: _rebuild(v) for k, v in kw}
-        if name == "generate_linear_triple":
+        if name in ("generate_linear_triple", "generate_square_and_linear_mul"):
             wid, chain = kw["_wview"]
             w = resolve_wview(wid, chain, lambda w_id: masks[w_id])
             # The masks play the weight; `_w_src` (default 0) plays its holder.
             holder = int(dict(kw).get("_w_src", 0) or 0)
-            out = dealer.generate_linear_triple(
+            out = getattr(dealer, name)(
                 *args, _w_plain=w if rank == holder else None, **kw
             )
             item = ("masked", _snapshot(out))

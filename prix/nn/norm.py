@@ -284,3 +284,176 @@ class BatchNorm1d(_BatchNorm):
 
 class BatchNorm2d(_BatchNorm):
     """2D batch normalization module."""
+
+
+def linear_residual_layernorm(linear, x, residual, norm):
+    """Compute `norm(linear(x) + residual)`, batching `mean` with linear.
+
+    Before truncating `raw_y = x @ W^T + b + residual` back to precision `f`,
+    this computes `raw_sum = sum(raw_y, dim=-1, keepdim=True)` locally and
+    truncates `(raw_y, raw_sum)` together via `_trunc_pr_batch`, saving
+    LayerNorm's separate mean truncation round(s) (2 rounds under Step-ARS,
+    1 round under TruncPr / SIGMA ARS).
+    """
+    import numpy as np
+
+    from prix import protocols
+    from prix.approximations.activations import _has_named_sharding
+    from prix.approximations.activations import layernorm
+    from prix.approximations.registry import get_approximation
+    from prix.array import Array
+    from prix.array import _defer_gemm_shift
+    from prix.config import cfg
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+    from prix.distributed.pipeline import get_active_pipeline
+    from prix.distributed.pipeline import in_staggered_lane
+    from prix.encoder import encode
+    from prix.ring import _eval_ring_op
+
+    def _fallback():
+        return norm(linear(x) + residual)
+
+    if not isinstance(x, Array) or not isinstance(residual, Array):
+        return _fallback()
+    if cfg.mpc.get("he_linear", False) or getattr(
+        cfg.mpc, "active_security", False
+    ):
+        return _fallback()
+    ln_cfg = getattr(cfg.functions, "layernorm", None)
+    method = ln_cfg.method if ln_cfg is not None else "composite"
+    if (
+        method != "composite"
+        or get_approximation("layernorm", "composite") is not None
+    ):
+        return _fallback()
+
+    linear_b = (
+        linear.bias
+        if ("bias" in linear._parameters and linear.bias is not None)
+        else None
+    )
+    norm_b = (
+        norm.bias
+        if ("bias" in norm._parameters and norm.bias is not None)
+        else None
+    )
+    if prix.is_grad_enabled() and any(
+        isinstance(t, Array) and t.requires_grad
+        for t in (x, residual, linear.weight, linear_b, norm.weight, norm_b)
+    ):
+        return _fallback()
+    if any(
+        isinstance(t, Array) and _has_named_sharding(t)
+        for t in (x, residual, linear.weight, linear_b)
+    ):
+        return _fallback()
+    if not in_staggered_lane():
+        pipe = get_active_pipeline()
+        if (
+            pipe is not None
+            and pipe.num_microbatches > 1
+            and x.ndim > 0
+            and x.shape[pipe.active_dim % x.ndim] >= pipe.num_microbatches
+        ):
+            return _fallback()
+
+    f = int(cfg.encoder.precision_bits)
+    d = int(linear.out_features)
+    if f <= 0 or x.dim() < 2 or int(x.nelement()) == 0 or d <= 1:
+        return _fallback()
+    y_shape = tuple(x.shape[:-1]) + (d,)
+    if tuple(residual.shape) != y_shape:
+        return _fallback()
+
+    w_t = (
+        linear.weight.t()
+        if isinstance(linear.weight, Array)
+        else jnp.swapaxes(linear.weight, -1, -2)
+    )
+    p_x = int(x.precision)
+    p_w = int(w_t.precision) if isinstance(w_t, Array) else f
+    p_raw = p_x + p_w
+    shift_y = p_raw - f
+    p_res = int(residual.precision)
+    p_b = (
+        (int(linear_b.precision) if isinstance(linear_b, Array) else f)
+        if linear_b is not None
+        else 0
+    )
+    if (
+        shift_y <= 0
+        or (p_x > f and p_w > f)
+        or p_raw > 52
+        or _defer_gemm_shift("matmul", p_raw)
+        or p_res > p_raw
+        or (linear_b is not None and p_b > p_raw)
+    ):
+        return _fallback()
+
+    p2 = (d & -d).bit_length() - 1
+    d_odd = d >> p2
+    if d_odd == 1:
+        k_odd = 0
+        c_odd = 1
+        if p_raw + p2 > 54 or shift_y + p2 > 61:
+            return _fallback()
+    else:
+        k_odd = min(12, 54 - p_raw - p2)
+        if k_odd < 8 or shift_y + p2 + k_odd > 61:
+            return _fallback()
+        c_odd = int(round((1 << k_odd) / float(d_odd)))
+    shift_m = shift_y + p2 + k_odd
+
+    sym = is_symbolic_mode() or isinstance(x.share, _MetaShare)
+    if isinstance(w_t, Array):
+        raw_mm = protocols._beaver_protocol("matmul", x, w_t)
+        raw_mm_sh = raw_mm.share
+    elif sym:
+        raw_mm_sh = _MetaShare(y_shape, np.int64)
+    else:
+        w_enc = encode(w_t, precision=f, device=x.device)
+        raw_mm_sh = _eval_ring_op("matmul", x.share, w_enc)
+
+    if sym or isinstance(raw_mm_sh, _MetaShare):
+        raw_y_sh = _MetaShare(y_shape, np.int64)
+        raw_sum_sh = _MetaShare(y_shape[:-1] + (1,), np.int64)
+    else:
+        res_sh = (
+            residual.share * jnp.int64(1 << (p_raw - p_res))
+            if p_res < p_raw
+            else residual.share
+        )
+        raw_y_sh = raw_mm_sh + res_sh
+        if linear_b is not None:
+            if isinstance(linear_b, Array):
+                b_sh = (
+                    linear_b.share * jnp.int64(1 << (p_raw - p_b))
+                    if p_b < p_raw
+                    else linear_b.share
+                )
+                raw_y_sh = raw_y_sh + b_sh
+            elif x.rank == 0:
+                b_enc = encode(linear_b, precision=f, device=x.device)
+                if p_raw > f:
+                    b_enc = b_enc * jnp.int64(1 << (p_raw - f))
+                raw_y_sh = raw_y_sh + b_enc
+        raw_sum_sh = raw_y_sh.sum(axis=-1, keepdims=True)
+        if c_odd != 1:
+            raw_sum_sh = raw_sum_sh * jnp.int64(c_odd)
+
+    raw_y = Array.from_shares(raw_y_sh, precision=p_raw, device=x.device)
+    raw_sum = Array.from_shares(
+        raw_sum_sh, precision=p_raw + p2 + k_odd, device=x.device
+    )
+    y, mean = protocols._trunc_pr_batch([(raw_y, shift_y), (raw_sum, shift_m)])
+    y.precision = f
+    mean.precision = f
+    return layernorm(
+        y,
+        weight=norm.weight,
+        bias=norm_b,
+        eps=norm.eps,
+        prescale_bits=norm.prescale_bits,
+        _precomputed_mean=mean,
+    )

@@ -608,8 +608,8 @@ def _ledger_consume(bundle):
 
 
 def masked_to_linear(sig, payload):
-    """Convert `([a], [a.view(b)])` from dealer to `([a], [a.view(W)])`."""
-    _, args, kw = sig
+    """Convert masked-weight tuple `([a], ..., [c(b)])` to `c(W)`."""
+    name, args, kw = sig
     kw = dict(kw)
     wid, chain = kw["_wview"]
 
@@ -627,6 +627,11 @@ def masked_to_linear(sig, payload):
         return ent["delta"]
 
     delta_view = resolve_wview(wid, chain, _get_delta)
+    if name == "generate_square_and_linear_mul":
+        r, r2, c = payload
+        c = copy.copy(c)
+        c.share = c.share + r.share * delta_view
+        return r, r2, c
     a, c = payload
     op = args[2] if len(args) > 2 else kw.get("op", "matmul")
     extra_args = args[3:] if len(args) > 3 else ()

@@ -211,6 +211,26 @@ def gate_cmp_bits(x):
     return b + int(x.precision) + 2
 
 
+def max_cmp_bits(x):
+    """Comparison width for Softmax pairwise max differences, or None.
+
+    When `mpc.gate_input_bits = b` is set under Step, pairs `(x_i - x_j)` stay
+    within `2^(b+1)` plus the attention causal mask (`-1024`); adding 4 bits of
+    headroom (`b + precision + 4`, i.e., 32 bits at `b=12, f=16`) covers
+    `|x_i - x_j| < 2^15`.
+    """
+    b = getattr(cfg.mpc, "gate_input_bits", None)
+    if b is None:
+        return None
+    b = int(b)
+    if b < 1:
+        raise ValueError(f"mpc.gate_input_bits must be >= 1, got {b}")
+    from prix.diagnostics import ringprobe
+
+    ringprobe.record_range("softmax.max", x, -(2.0**b), 2.0**b)
+    return b + int(x.precision) + 4
+
+
 def ltz_and_abs_lt(x, width, return_neg_part: bool = False):
     """Return `(x < 0, |x| < width[, x * (x < 0)])` in one batched pass.
 
@@ -326,7 +346,7 @@ def lt_multi(
         )
 
 
-def max_pairwise(x, y):
+def max_pairwise(x, y, nbits=None):
     """Return elementwise `max(x, y)`."""
     from prix.protocol_registry import get_comparison
 
@@ -346,6 +366,7 @@ def max_pairwise(x, y):
 
             return y + step.step_relu(
                 x - y,
+                nbits=nbits,
                 f2_monos=(backend == "step_3r"),
                 sum_mode=(backend == "step_sum"),
             )

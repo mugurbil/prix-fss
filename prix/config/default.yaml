@@ -60,6 +60,9 @@ functions:
     spu_max_bits: 30
     all_pos: True
     initial: null
+    saturate: True                # *_scaled: saturate outside [2^-f, 2^(lut_max_bits - min(range_scales))) in the same comparison batch
+    window_endpoint_tables: True  # *_scaled: windows whose inputs all lie on knots use exact endpoint tables
+    range_scales: [12, 10, 8, 6, 4, 2, 0]  # *_scaled: 2-bit geometric windows over [2^-12, 2^6)
     haar_size_bits: 10
     bior_size_bits: 10
     lut_size_bits: 10      # spline_lut: 2^bits knots of the first-order Chebyshev-node table
@@ -214,7 +217,7 @@ mpc:
   cmp: "step_sum"          # non-FSS comparison protocol (>= 2 parties): step_sum (default: 2-round weighted chunk-sum Pi^sum, 537.875 B ltz / 809.75 B relu / 224.5 B eqz at 48b) | step_2r (2-round ring-monomial Pi_Cmp, 840 B key at 48b) | step_3r (3-round Pi_Cmp^(3) F2+daBit, 120.125 B key at 48b) | gmw (Kogge-Stone A2B/B2A, 8 rounds at N = 2)
   cmp_bits: 48             # effective signed bit-width for mpc.cmp: step_sum / step_2r / step_3r (exact for |x| < 2^(cmp_bits-1), i.e. |x| < 2^31 at f=16)
   cmp_chunk_bits: 0        # chunk width for mpc.cmp: step_sum / step_2r / step_3r (0 = DP-balanced optimum; 1..16 = fixed width)
-  gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w) under mpc.cmp: step_sum / step_2r / step_3r: comparisons exact only for |x| < 2^gate_input_bits (width gate_input_bits + precision + 2, capped at cmp_bits); null = cmp_bits
+  gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w), negative exp (max(gate_input_bits, lut_max_bits) + precision + 2), and Softmax/LogSoftmax max reductions (gate_input_bits + precision + 4) under mpc.cmp: step_sum / step_2r / step_3r; null = cmp_bits
   masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
   fss_bits: 48             # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic

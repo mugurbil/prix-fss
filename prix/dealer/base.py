@@ -268,6 +268,8 @@ BUILTIN_RANDOMNESS_METHODS = frozenset(
     [
         "generate_additive_triple",
         "generate_linear_triple",
+        "generate_square_and_linear_mul",
+        "generate_square_and_mul",
         "square",
         "generate_binary_triple",
         "generate_spk_triples",

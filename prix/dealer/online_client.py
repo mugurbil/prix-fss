@@ -108,6 +108,48 @@ class OnlineDealer(Dealer):
         c = Array.from_shares(c, precision=0, device=dev_c)
         return a, b, c
 
+    def generate_square_and_mul(self, size0, size1, device=None):
+        """Generate `(r, r^2, b, r * b)` via online dealer, sharing mask `r`."""
+        from prix.array import Array
+
+        if device is None:
+            device = self.device
+        if isinstance(device, (tuple, list)):
+            dev_a = device[0] if len(device) > 0 else None
+            dev_b = device[1] if len(device) > 1 else dev_a
+            dev_c = device[2] if len(device) > 2 else dev_a
+        else:
+            dev_a = dev_b = dev_c = device
+
+        s0, s1 = tuple(size0), tuple(size1)
+        c_shape = jnp.broadcast_shapes(s0, s1)
+        generator = OnlineDealerClient.get().get_generator(device=dev_a)
+        r = generate_random_ring_element(s0, generator=generator, device=dev_a)
+        b = generate_random_ring_element(s1, generator=generator, device=dev_b)
+        if comm.get().get_rank() == 0:
+            r2, c = OnlineDealerClient.get().request(
+                "square_and_mul", dev_c, s0, s1
+            )
+            r2 = to_jax(r2, device=dev_a, dtype=DATATYPE)
+            c = to_jax(c, device=dev_c, dtype=DATATYPE)
+        else:
+            r2 = generate_random_ring_element(
+                s0, generator=generator, device=dev_a
+            )
+            c = generate_random_ring_element(
+                c_shape, generator=generator, device=dev_c
+            )
+        _acct_preproc(
+            64
+            * (2 * int(np.prod(s0)) + int(np.prod(s1)) + int(np.prod(c_shape)))
+        )
+        return (
+            Array.from_shares(r, precision=0, device=dev_a),
+            Array.from_shares(r2, precision=0, device=dev_a),
+            Array.from_shares(b, precision=0, device=dev_b),
+            Array.from_shares(c, precision=0, device=dev_c),
+        )
+
     def square(self, size, device=None):
         """Generate a Beaver square tuple `(r, r^2)` via the online dealer."""
         from prix.array import Array
@@ -519,6 +561,62 @@ class OnlineDealer(Dealer):
         c = c + _eval_ring_op(op, a, delta_view, *args, **kwargs)
         return (
             Array.from_shares(a, precision=0, device=dev_a),
+            Array.from_shares(c, precision=0, device=dev_c),
+        )
+
+    def generate_square_and_linear_mul(
+        self,
+        size0,
+        size1,
+        device=None,
+        _w_plain=None,
+        _wview=None,
+        **kwargs,
+    ):
+        """Generate `(r, r^2, r * W)` via online dealer, sharing mask `r`."""
+        from prix.array import Array
+
+        if _wview is None:
+            raise RuntimeError(
+                "online dealer static-weight triples need a weight view "
+                "(_wview); use generate_square_and_mul"
+            )
+        if device is None:
+            device = self.device
+        dev_b = kwargs.pop("_dev_b", None)
+        kwargs.pop("_w_src", None)
+        if isinstance(device, (tuple, list)):
+            dev_a = device[0] if len(device) > 0 else None
+            dev_c = device[1] if len(device) > 1 else dev_a
+        else:
+            dev_a = dev_c = device
+        wid, chain = _wview
+        delta_view = resolve_wview(
+            wid, chain, lambda w: self._weight_delta(w, dev_b)
+        )
+        s0 = tuple(size0)
+        d_shape = tuple(delta_view.shape)
+        c_shape = jnp.broadcast_shapes(s0, d_shape)
+        generator = OnlineDealerClient.get().get_generator(device=dev_a)
+        r = generate_random_ring_element(s0, generator=generator, device=dev_a)
+        if comm.get().get_rank() == 0:
+            r2, c = OnlineDealerClient.get().request(
+                "square_and_masked_linear", dev_c, s0, wid, chain
+            )
+            r2 = to_jax(r2, device=dev_a, dtype=DATATYPE)
+            c = to_jax(c, device=dev_c, dtype=DATATYPE)
+        else:
+            r2 = generate_random_ring_element(
+                s0, generator=generator, device=dev_a
+            )
+            c = generate_random_ring_element(
+                c_shape, generator=generator, device=dev_c
+            )
+        _acct_preproc(64 * (2 * int(np.prod(s0)) + int(np.prod(c_shape))))
+        c = c + r * delta_view
+        return (
+            Array.from_shares(r, precision=0, device=dev_a),
+            Array.from_shares(r2, precision=0, device=dev_a),
             Array.from_shares(c, precision=0, device=dev_c),
         )
 

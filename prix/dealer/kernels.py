@@ -100,6 +100,48 @@ def _sim_linear_mul_jit(
     return diff_a, diff_c
 
 
+@prng_jit(static_argnames=("s0_shape", "c_shape", "is_rank0"))
+def _sim_square_and_linear_mul_jit(
+    w_plain, c_loc, c0, c1, s_loc, s0, s1, s0_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = 2 * n0 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_r = diff_all[:n0].reshape(s0_shape)
+    diff_r2 = diff_all[n0 : 2 * n0].reshape(s0_shape)
+    diff_c = diff_all[2 * n0 :].reshape(c_shape)
+    if is_rank0:
+        r = _prg_raw(s_loc, c_loc, s0_shape)
+        r2 = r * r
+        c = r * w_plain
+        return diff_r + r, diff_r2 + r2, diff_c + c
+    return diff_r, diff_r2, diff_c
+
+
+@prng_jit(static_argnames=("s0_shape", "s1_shape", "c_shape", "is_rank0"))
+def _sim_square_and_mul_jit(
+    c_loc, c0, c1, s_loc, s0, s1, s0_shape, s1_shape, c_shape, is_rank0
+):
+    n0 = int(np.prod(s0_shape)) if len(s0_shape) > 0 else 1
+    n1 = int(np.prod(s1_shape)) if len(s1_shape) > 0 else 1
+    n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+    tot = 2 * n0 + n1 + n2
+    diff_all = _prg_raw(s0, c0, (tot,)) - _prg_raw(s1, c1, (tot,))
+    diff_r = diff_all[:n0].reshape(s0_shape)
+    diff_r2 = diff_all[n0 : 2 * n0].reshape(s0_shape)
+    diff_b = diff_all[2 * n0 : 2 * n0 + n1].reshape(s1_shape)
+    diff_c = diff_all[2 * n0 + n1 :].reshape(c_shape)
+    if is_rank0:
+        rb = _prg_raw(s_loc, c_loc, (n0 + n1,))
+        r = rb[:n0].reshape(s0_shape)
+        b = rb[n0:].reshape(s1_shape)
+        r2 = r * r
+        c = r * b
+        return diff_r + r, diff_r2 + r2, diff_b + b, diff_c + c
+    return diff_r, diff_r2, diff_b, diff_c
+
+
 @prng_jit(static_argnames=("shape", "is_rank0"))
 def _sim_mul_triple_and_pre_jit(
     x_share, y_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0

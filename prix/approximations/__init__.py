@@ -21,6 +21,7 @@ from prix.approximations.activations import relu
 from prix.approximations.activations import sigmoid
 from prix.approximations.activations import silu
 from prix.approximations.activations import softmax
+from prix.approximations.activations import softmax_matmul  # noqa: F401
 from prix.approximations.activations import tanh
 from prix.approximations.dispatch import _cached_fourier_coeffs  # noqa: F401
 from prix.approximations.dispatch import _eval_bior_lut  # noqa: F401

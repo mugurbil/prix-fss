@@ -90,7 +90,7 @@ class MultiheadAttention(Module):
                 am = jnp.asarray(attn_mask, dtype=jnp.float32)
                 keep = am > -1e3
                 scores = scores + jnp.where(keep, am, 0.0)
-            ctx = scores.softmax(dim=-1, mask=keep).matmul(v)
+            ctx = prix.approximations.softmax_matmul(scores, v, mask=keep)
             ctx = ctx.transpose(1, 2).reshape(b, t, self.embed_dim)
         else:
             scores = jnp.matmul(q, jnp.swapaxes(k, -2, -1)) * scale
@@ -282,8 +282,9 @@ class MLAttention(Module):
             scores = (q_n @ _tp(k_n, 2, 3) + q_r @ _tp(k_r, 2, 3)) * self.scale
         keep = jnp.tril(jnp.ones((t, t), dtype=bool))
         if _is_private(scores):
-            p = scores.softmax(dim=-1, mask=keep)
+            ctx = prix.approximations.softmax_matmul(scores, v, mask=keep)
         else:
             p = jax.nn.softmax(jnp.where(keep, scores, -jnp.inf), axis=-1)
-        out = _rs(_tp(p @ v, 1, 2), b, t, h * dv)
+            ctx = p @ v
+        out = _rs(_tp(ctx, 1, 2), b, t, h * dv)
         return self.o_proj(out)

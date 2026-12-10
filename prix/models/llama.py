@@ -198,8 +198,9 @@ class Attention(nn.Module):
             keep = jnp.arange(k_len)[None, :] <= (
                 jnp.arange(q_len)[:, None] + (k_len - q_len)
             )
-            scores = scores.softmax(dim=-1, mask=keep)
-            output = scores.matmul(values)
+            output = prix.approximations.softmax_matmul(
+                scores, values, mask=keep
+            )
             output = output.transpose(1, 2).reshape(batch_size, seq_len, -1)
         else:
             xq = jnp.swapaxes(xq, 1, 2)

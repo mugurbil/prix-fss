@@ -180,8 +180,13 @@ class DecoderAttention(nn.Module):
                 if isinstance(q, prix.Array)
                 else (q @ kt) * q_scale
             )
-        p = _causal_softmax(scores)
-        out = _reshape(_swap(p @ v, 1, 2), b, t, c.n_heads * c.head_dim)
+        if _private(scores):
+            keep = jnp.tril(jnp.ones((t, t), dtype=bool))
+            ctx = prix.approximations.softmax_matmul(scores, v, mask=keep)
+        else:
+            p = _causal_softmax(scores)
+            ctx = p @ v
+        out = _reshape(_swap(ctx, 1, 2), b, t, c.n_heads * c.head_dim)
         return self.wo(out)
 
 

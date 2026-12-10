@@ -94,7 +94,14 @@ def argmin(self, dim=None, keepdim=False, one_hot=True):
 
 
 @scoped("max")
-def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
+def max(
+    self,
+    dim=None,
+    keepdim=False,
+    one_hot=True,
+    return_argmax=True,
+    _cmp_nbits=None,
+):
     """Returns the maximum value of all elements in the input tensor."""
     method = cfg.functions.max.method
     custom = get_approximation("max", method)
@@ -108,7 +115,9 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
         )
     if dim is None:
         if method in ["tree", "radix4_tree", "log_reduction"]:
-            max_result = _max_helper_all_tree_reductions(self, method=method)
+            max_result = _max_helper_all_tree_reductions(
+                self, method=method, nbits=_cmp_nbits
+            )
         else:
             with cfg.temp_override({"functions.max.method": method}):
                 argmax_result = self.argmax(one_hot=True)
@@ -121,7 +130,7 @@ def max(self, dim=None, keepdim=False, one_hot=True, return_argmax=True):
             "log_reduction",
         ]:
             max_result = _max_helper_all_tree_reductions(
-                self, dim=dim, method=method
+                self, dim=dim, method=method, nbits=_cmp_nbits
             )
             if keepdim:
                 max_result = (
@@ -179,7 +188,9 @@ def _argmax_helper_pairwise(enc_tensor, dim=None):
     return result, None
 
 
-def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
+def _compute_pairwise_comparisons_for_steps(
+    input_tensor, dim, steps, nbits=None
+):
     enc_tensor_reduced = input_tensor.clone()
     for _ in range(steps):
         m = enc_tensor_reduced.size(dim)
@@ -188,12 +199,12 @@ def _compute_pairwise_comparisons_for_steps(input_tensor, dim, steps):
         x, y, remainder = enc_tensor_reduced.split(
             [m // 2, m // 2, m % 2], dim=dim
         )
-        pairwise_max = comparisons.max_pairwise(x, y)
+        pairwise_max = comparisons.max_pairwise(x, y, nbits=nbits)
         enc_tensor_reduced = prix.cat([pairwise_max, remainder], dim=dim)
     return enc_tensor_reduced
 
 
-def _max_helper_tree_reduction(enc_tensor, dim=None):
+def _max_helper_tree_reduction(enc_tensor, dim=None, nbits=None):
     if enc_tensor.dim() == 0:
         return enc_tensor
     inp, dim_used = enc_tensor, dim
@@ -203,15 +214,15 @@ def _max_helper_tree_reduction(enc_tensor, dim=None):
     n = inp.size(dim_used)
     steps = int(math.ceil(math.log2(builtins.max(n, 1))))
     enc_tensor_reduced = _compute_pairwise_comparisons_for_steps(
-        inp, dim_used, steps
+        inp, dim_used, steps, nbits=nbits
     )
     return enc_tensor_reduced.squeeze(dim_used)
 
 
-def _max_helper_radix4_tree_reduction(enc_tensor, dim=None):
+def _max_helper_radix4_tree_reduction(enc_tensor, dim=None, nbits=None):
     use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
     if not use_fss:
-        return _max_helper_tree_reduction(enc_tensor, dim)
+        return _max_helper_tree_reduction(enc_tensor, dim, nbits=nbits)
     if enc_tensor.dim() == 0:
         return enc_tensor
     from prix import fss
@@ -264,7 +275,7 @@ def _max_helper_radix4_tree_reduction(enc_tensor, dim=None):
     return cur.squeeze(dim_used)
 
 
-def _max_helper_log_reduction(enc_tensor, dim=None):
+def _max_helper_log_reduction(enc_tensor, dim=None, nbits=None):
     if enc_tensor.dim() == 0:
         return enc_tensor
     inp, dim_used = enc_tensor, dim
@@ -274,7 +285,7 @@ def _max_helper_log_reduction(enc_tensor, dim=None):
     n = inp.size(dim_used)
     steps = int(math.log(builtins.max(n, 1)))
     enc_tensor_reduced = _compute_pairwise_comparisons_for_steps(
-        inp, dim_used, steps
+        inp, dim_used, steps, nbits=nbits
     )
     with cfg.temp_override({"functions.max.method": "pairwise"}):
         enc_max_vec, _ = enc_tensor_reduced.max(dim=dim_used)
@@ -282,14 +293,14 @@ def _max_helper_log_reduction(enc_tensor, dim=None):
 
 
 def _max_helper_all_tree_reductions(
-    enc_tensor, dim=None, method="log_reduction"
+    enc_tensor, dim=None, method="log_reduction", nbits=None
 ):
     if method == "tree":
-        return _max_helper_tree_reduction(enc_tensor, dim)
+        return _max_helper_tree_reduction(enc_tensor, dim, nbits=nbits)
     elif method == "radix4_tree":
-        return _max_helper_radix4_tree_reduction(enc_tensor, dim)
+        return _max_helper_radix4_tree_reduction(enc_tensor, dim, nbits=nbits)
     elif method == "log_reduction":
-        return _max_helper_log_reduction(enc_tensor, dim)
+        return _max_helper_log_reduction(enc_tensor, dim, nbits=nbits)
     else:
         raise RuntimeError(f"Unknown max method: {method}")
 

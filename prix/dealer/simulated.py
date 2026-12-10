@@ -39,6 +39,8 @@ from prix.dealer.kernels import _sim_prob_trunc_rng_and_pre_jit
 from prix.dealer.kernels import _sim_prob_trunc_rng_jit
 from prix.dealer.kernels import _sim_spk_triples_jit
 from prix.dealer.kernels import _sim_spline_key_jit
+from prix.dealer.kernels import _sim_square_and_linear_mul_jit
+from prix.dealer.kernels import _sim_square_and_mul_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_step_jit
@@ -642,6 +644,83 @@ class SimulatedDealer(Dealer):
                 device=device,
                 src=int(_w_src or 0),
             )
+        )
+
+    def generate_square_and_linear_mul(
+        self,
+        size0,
+        size1,
+        device=None,
+        _w_plain=None,
+        _wview=None,
+        _dev_b=None,
+        _w_src=0,
+    ):
+        """Generate `(r, r^2, r * W)` sharing mask `r` for static `W`."""
+        if device is None:
+            device = self.device
+        s0, s1 = tuple(size0), tuple(size1)
+        c_shape = jnp.broadcast_shapes(s0, s1)
+        n0 = int(np.prod(s0)) if len(s0) > 0 else 1
+        n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+        _acct_preproc(64 * (2 * n0 + n2))
+        is_rank0 = self.rank == int(_w_src or 0)
+        dev_a = device[0] if isinstance(device, (tuple, list)) else device
+        dev_b = _dev_b if _dev_b is not None else dev_a
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            2 * n0 + n2, n0 if is_rank0 else 0
+        )
+        w_arg = (
+            (
+                _w_plain
+                if _w_plain is not None
+                else to_jax(
+                    jnp.zeros(s1, dtype=DATATYPE), device=dev_b, dtype=DATATYPE
+                )
+            )
+            if is_rank0
+            else jnp.zeros((1,), dtype=DATATYPE)
+        )
+        shares = _sim_square_and_linear_mul_jit(
+            w_arg, c_loc, c0, c1, s_loc, sd0, sd1, s0, c_shape, is_rank0
+        )
+        dev_out = (
+            (dev_a, dev_a, device[1] if len(device) > 1 else dev_a)
+            if isinstance(device, (tuple, list))
+            else device
+        )
+        return _wrap_shares(
+            shares, ("arithmetic", "arithmetic", "arithmetic"), device=dev_out
+        )
+
+    def generate_square_and_mul(self, size0, size1, device=None):
+        """Generate `(r, r^2, b, r * b)` sharing mask `r` for private `w`."""
+        if device is None:
+            device = self.device
+        s0, s1 = tuple(size0), tuple(size1)
+        c_shape = jnp.broadcast_shapes(s0, s1)
+        n0 = int(np.prod(s0)) if len(s0) > 0 else 1
+        n1 = int(np.prod(s1)) if len(s1) > 0 else 1
+        n2 = int(np.prod(c_shape)) if len(c_shape) > 0 else 1
+        _acct_preproc(64 * (2 * n0 + n1 + n2))
+        is_rank0 = self.rank == 0
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            2 * n0 + n1 + n2, n0 + n1 if is_rank0 else 0
+        )
+        shares = _sim_square_and_mul_jit(
+            c_loc, c0, c1, s_loc, sd0, sd1, s0, s1, c_shape, is_rank0
+        )
+        if isinstance(device, (tuple, list)):
+            dev_a = device[0] if len(device) > 0 else None
+            dev_b = device[1] if len(device) > 1 else dev_a
+            dev_c = device[2] if len(device) > 2 else dev_a
+            dev_out = (dev_a, dev_a, dev_b, dev_c)
+        else:
+            dev_out = device
+        return _wrap_shares(
+            shares,
+            ("arithmetic", "arithmetic", "arithmetic", "arithmetic"),
+            device=dev_out,
         )
 
     def generate_dcf_key(self, size, nbits=63, mode="ltz", device=None):

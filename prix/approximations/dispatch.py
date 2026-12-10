@@ -224,6 +224,37 @@ def _bior_lut_finish_state(state, truncation):
     return result
 
 
+def _bior_lut_prob_gen(x, lut_table, truncation):
+    """Round generator: TruncPr index then one-hot opening of a bior LUT."""
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.protocols import _bior_lut_open_gen
+    from prix.protocols import _bior_lut_scaled_tables
+    from prix.protocols import _prob_trunc_gen
+
+    t_i = int(truncation)
+    if t_i > 0:
+        msb = yield from _prob_trunc_gen(x, 62, t_i)
+        lsb = x.clone()
+        lsb.share = (
+            _MetaShare(x.shape, np.int64)
+            if isinstance(x.share, _MetaShare)
+            else x.share - msb.share * jnp.int64(1 << t_i)
+        )
+    else:
+        msb = x
+        lsb = x.clone()
+        lsb.share = (
+            _MetaShare(x.shape, np.int64)
+            if isinstance(x.share, _MetaShare)
+            else jnp.zeros_like(x.share)
+        )
+    luts_scaled, defer, s_out = _bior_lut_scaled_tables(
+        msb, lut_table, truncation
+    )
+    lut0, dlut = yield from _bior_lut_open_gen(msb, luts_scaled)
+    return msb, lsb, lut0, dlut, defer, s_out
+
+
 @functools.partial(jax.jit, static_argnames=("j_depths", "scales", "act_ks"))
 def _multi_window_assemble_jit(
     x_sh,
@@ -239,6 +270,8 @@ def _multi_window_assemble_jit(
     for k, (j_k, e_k) in enumerate(zip(j_depths, scales, strict=True)):
         if j_k == 0:
             msb_list.append(x_sh)
+        elif j_k < 0:
+            msb_list.append(x_sh * jnp.int64(1 << (-j_k)))
         else:
             q_k = q_by_k[k]
             msb_list.append(q_k)
@@ -345,6 +378,9 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
     for k, (j_k, e_k) in enumerate(zip(j_depths, scales, strict=True)):
         if j_k == 0:
             msb_list.append(x)
+            lsb_list.append(None)
+        elif j_k < 0:
+            msb_list.append(_shl(x, -j_k))
             lsb_list.append(None)
         else:
             q_k = q_by_k[k]
@@ -497,7 +533,6 @@ def multi_window_bior_lut_and_lt_multi(
         and backend in ("step_sum", "step_2r", "step_3r")
         and get_comparison(backend) is None
         and _step_exact_index_active()
-        and all(int(truncation) >= int(e) for e in scales)
     ):
         from prix.communicator.lockstep import run_concurrently
         from prix.diagnostics.breakdown import cost_scope
@@ -532,19 +567,29 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
     from prix.protocol_registry import get_comparison
 
     backend = comparisons.active_backend()
+    step_exact = (
+        cfg.encoder.lut_indexing == "exact" and _step_exact_index_active()
+    )
+    step_prob = (
+        cfg.encoder.lut_indexing == "prob" and cfg.encoder.truncation == "prob"
+    )
     if (
-        cfg.encoder.lut_indexing == "exact"
+        (step_exact or step_prob)
         and backend in ("step_sum", "step_2r", "step_3r")
         and get_comparison(backend) is None
-        and _step_exact_index_active()
     ):
         from prix.communicator.lockstep import run_concurrently
         from prix.diagnostics.breakdown import cost_scope
         from prix.step import comparisons as step_comparisons
 
+        lut_gen = (
+            _bior_lut_gen(x_lut, lut_table, truncation)
+            if step_exact
+            else _bior_lut_prob_gen(x_lut, lut_table, truncation)
+        )
         with cost_scope(f"lut+cmp.{backend}"):
             state, lt = run_concurrently(
-                _bior_lut_gen(x_lut, lut_table, truncation),
+                lut_gen,
                 step_comparisons.step_lt_multi_gen(
                     x_cmp,
                     thresholds,
@@ -996,6 +1041,21 @@ def _on_sum_of_exps(x, fn_name, upper):
                 override[f"functions.{fn_name}.haar_size_bits"] = (
                     int(fcfg.haar_size_bits) + extra
                 )
+        with cfg.temp_override(override):
+            return fn(x)
+    if fn_name == "reciprocal" and method in (
+        "haar_scaled",
+        "bior_scaled",
+        "spline_lut_scaled",
+    ):
+        nb = max(2, int(math.ceil(math.log2(upper + 1))))
+        scales = sorted(
+            set(list(range(0, max(0, nb - 2) + 1, 2)) + [nb - 2]),
+            reverse=True,
+        )
+        override["functions.reciprocal.lut_max_bits"] = nb
+        override["functions.reciprocal.range_scales"] = scales
+        override["functions.reciprocal.saturate"] = False
         with cfg.temp_override(override):
             return fn(x)
     if method in ("iter", "NR") and upper > 128:

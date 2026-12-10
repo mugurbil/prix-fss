@@ -131,13 +131,27 @@ def _nexp_lut(self, method):
             else _eval_haar_lut
         )
         table = luts.get_lut(f"nexp_{method}", self.device)
+        nbits = (
+            comparisons.gate_cmp_bits(self)
+            if comparisons.step_active()
+            else None
+        )
+        if nbits is not None:
+            nbits = max(
+                nbits,
+                int(cfg.functions.exp.lut_max_bits) + int(self.precision) + 2,
+            )
         if lut_fn is _eval_bior_lut:
             lut, lt = lut_and_lt_multi(
-                self, table, truncation, self, [width], None
+                self, table, truncation, self, [width], nbits
             )
             check = lt[0]
         else:
-            check = self < width
+            check = (
+                comparisons.lt_multi(self, [width], nbits=nbits)[0]
+                if nbits is not None
+                else (self < width)
+            )
             lut = lut_fn(self, table, truncation)
         return check * lut
     else:
@@ -404,6 +418,10 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
             luts.get_lut(f"reciprocal_{method}{ge1}", self.device),
             reciprocal_truncation,
         )
+    elif method in ("bior_scaled", "spline_lut_scaled", "haar_scaled"):
+        return _range_ext_reciprocal(
+            self, method[: -len("_scaled")], at_least_one=at_least_one
+        )
     elif method == "spline":
         from prix.fss import spline
 
@@ -474,58 +492,98 @@ def _range_ext_inv_sqrt_finish_jit(y0_sh, prod_sh):
     return y0_sh + jnp.sum(prod_sh, axis=0)
 
 
-def _range_ext_inv_sqrt(self, kind):
-    """Compute range-extended 1/sqrt(x) from scaled window tables."""
-    icfg = cfg.functions.inv_sqrt
-    f = int(cfg.encoder.precision_bits)
-    luts = LookupTables(self.device)
-    if getattr(icfg, "range_scales", None) is None:
-        raise ValueError(
-            "functions.inv_sqrt.range_scales must be set for range-extended "
-            "inv_sqrt"
+def _range_ext_select_output(
+    x, ys, lt, x_hi_val: float, x_lo_val: float, saturate: bool
+):
+    """Select active range-extended window output `ys` using `lt`."""
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+
+    k_wins = int(ys.size(0))
+    if (
+        not isinstance(lt.share, _MetaShare)
+        and not isinstance(ys.share, _MetaShare)
+        and lt.precision == 0
+        and not (
+            prix.is_grad_enabled() and (lt.requires_grad or ys.requires_grad)
         )
-    scales = sorted(set(int(e) for e in icfg.range_scales))
-    max_bits = int(icfg.lut_max_bits)
-    size_bits = _lut_size_bits(icfg, kind)
+    ):
+        out_prec = int(ys.precision)
+        is_rank0 = comm.get().get_rank() == 0
+        scale_out = float(1 << out_prec)
+        x_hi_enc = jnp.int64(LookupTables._to_int64_np(x_hi_val * scale_out))
+        x_lo_enc = jnp.int64(LookupTables._to_int64_np(x_lo_val * scale_out))
+        sel_sh, val_sh = _range_ext_inv_sqrt_prep_jit(
+            lt.share, ys.share, x_hi_enc, x_lo_enc, is_rank0, saturate
+        )
+        sel_arr = Array.from_shares(sel_sh, precision=0, device=x.device)
+        val_arr = Array.from_shares(val_sh, precision=out_prec, device=x.device)
+        prod = sel_arr * val_arr
+        return Array.from_shares(
+            _range_ext_inv_sqrt_finish_jit(ys.share[0], prod.share),
+            precision=int(prod.precision),
+            device=x.device,
+        )
+
+    sel = [lt[k] for k in range(k_wins - 1)]
+    vals = [ys[k + 1] - ys[k] for k in range(k_wins - 1)]
+    if saturate:
+        sel += [1 - lt[k_wins - 1], lt[k_wins]]
+        vals += [float(x_hi_val) - ys[0], float(x_lo_val) - ys[k_wins - 1]]
+    return ys[0] + (prix.stack(sel) * prix.stack(vals)).sum(0)
+
+
+def _range_ext_eval_windows(
+    x,
+    kind,
+    fcfg,
+    prefix: str,
+    x_lo_val: float,
+    x_hi_out: float,
+    x_lo_out: float,
+    probe_name: str,
+):
+    """Evaluate scaled window tables and select the active window."""
+    f = int(cfg.encoder.precision_bits)
+    luts = LookupTables(x.device)
+    if getattr(fcfg, "range_scales", None) is None:
+        raise ValueError(
+            f"range_scales must be set for range-extended {prefix!r}"
+        )
+    scales = sorted(set(int(e) for e in fcfg.range_scales))
+    max_bits = int(fcfg.lut_max_bits)
+    size_bits = _lut_size_bits(fcfg, kind)
     truncation = max_bits + f - size_bits
     evaluate = (
         _eval_bior_lut if kind in _FIRST_ORDER_LUT_METHODS else _eval_haar_lut
     )
-    prefix = f"inv_sqrt_{kind}_s"
-    saturate = bool(getattr(icfg, "saturate", True))
-    ringprobe.record_range(
-        f"inv_sqrt.{kind}_scaled",
-        self,
-        2.0 ** (-f),
-        float(2 ** (max_bits - scales[0])),
-    )
+    saturate = bool(getattr(fcfg, "saturate", True))
+    x_hi = float(2 ** (max_bits - scales[0]))
+    ringprobe.record_range(probe_name, x, float(x_lo_val), x_hi)
 
     if len(scales) == 1 and not saturate:
         e = scales[0]
         return evaluate(
-            _shl(self, e), luts.get_lut(f"{prefix}{e}", self.device), truncation
+            _shl(x, e), luts.get_lut(f"{prefix}{e}", x.device), truncation
         )
-    # One batched LUT call with one table per window, under FSS and one-hot
-    # LUTs alike.
-    tables = luts.get_stacked_luts(
-        [f"{prefix}{e}" for e in scales], device=self.device
-    )
 
-    K = len(scales)
+    tables = luts.get_stacked_luts(
+        [f"{prefix}{e}" for e in scales], device=x.device
+    )
+    k_wins = len(scales)
     cmp_thresholds = [
-        float(2 ** (max_bits - scales[k + 1])) for k in range(K - 1)
+        float(2 ** (max_bits - scales[k + 1])) for k in range(k_wins - 1)
     ]
-    x_hi = float(2 ** (max_bits - scales[0]))
     if saturate:
-        cmp_thresholds += [x_hi, 2.0 ** (-f)]
+        cmp_thresholds += [x_hi, float(x_lo_val)]
 
     if _fss_gated_wave_active(kind) and all(
         int(truncation) >= int(e) for e in scales
     ):
         j_depths = [int(truncation) - int(e) for e in scales]
         ys, lt = fss.fss_multi_lut_and_lt(
-            self,
-            self,
+            x,
+            x,
             tables,
             truncation,
             cmp_thresholds,
@@ -537,55 +595,57 @@ def _range_ext_inv_sqrt(self, kind):
         cfg.encoder.lut_indexing == "wave"
         and getattr(cfg.mpc, "protocol", "beaver") == "fss"
     ):
-        xs = prix.stack([_shl(self, e) for e in scales])
+        xs = prix.stack([_shl(x, e) for e in scales])
         ys, lt = fss.fss_multi_lut_and_lt(
-            self, xs, tables, truncation, cmp_thresholds, kind=kind
+            x, xs, tables, truncation, cmp_thresholds, kind=kind
         )
     elif evaluate is _eval_bior_lut:
-        # Window lookups (unshifted per-window depths) and comparisons in
-        # lockstep.
         ys, lt = multi_window_bior_lut_and_lt_multi(
-            self, scales, tables, truncation, cmp_thresholds, None
+            x, scales, tables, truncation, cmp_thresholds, None
         )
     else:
-        xs = prix.stack([_shl(self, e) for e in scales])
+        xs = prix.stack([_shl(x, e) for e in scales])
         ys = evaluate(xs, tables, truncation)
-        lt = comparisons.lt_multi(self, cmp_thresholds)
-    from prix.array import Array
-    from prix.diagnostics.cost_model import _MetaShare
+        lt = comparisons.lt_multi(x, cmp_thresholds)
+    return _range_ext_select_output(x, ys, lt, x_hi_out, x_lo_out, saturate)
 
-    if (
-        not isinstance(lt.share, _MetaShare)
-        and not isinstance(ys.share, _MetaShare)
-        and lt.precision == 0
-        and not (
-            prix.is_grad_enabled() and (lt.requires_grad or ys.requires_grad)
-        )
-    ):
-        out_prec = int(ys.precision)
-        is_rank0 = comm.get().get_rank() == 0
-        x_hi_enc = jnp.int64(int(np.rint((x_hi**-0.5) * (1 << out_prec))))
-        x_lo_enc = jnp.int64(int(np.rint((2.0 ** (f / 2.0)) * (1 << out_prec))))
-        sel_sh, val_sh = _range_ext_inv_sqrt_prep_jit(
-            lt.share, ys.share, x_hi_enc, x_lo_enc, is_rank0, saturate
-        )
-        sel_arr = Array.from_shares(sel_sh, precision=0, device=self.device)
-        val_arr = Array.from_shares(
-            val_sh, precision=out_prec, device=self.device
-        )
-        prod = sel_arr * val_arr
-        return Array.from_shares(
-            _range_ext_inv_sqrt_finish_jit(ys.share[0], prod.share),
-            precision=int(prod.precision),
-            device=self.device,
-        )
 
-    sel = [lt[k] for k in range(K - 1)]
-    vals = [ys[k + 1] - ys[k] for k in range(K - 1)]
-    if saturate:
-        sel += [1 - lt[K - 1], lt[K]]
-        vals += [x_hi**-0.5 - ys[0], 2.0 ** (f / 2.0) - ys[K - 1]]
-    return ys[0] + (prix.stack(sel) * prix.stack(vals)).sum(0)
+def _range_ext_reciprocal(self, kind, at_least_one=False):
+    """Compute range-extended 1/x from scaled window tables."""
+    rcfg = cfg.functions.reciprocal
+    f = int(cfg.encoder.precision_bits)
+    scales = sorted(set(int(e) for e in rcfg.range_scales))
+    x_hi = float(2 ** (int(rcfg.lut_max_bits) - scales[0]))
+    x_lo_val = 1.0 if at_least_one else 2.0 ** (-f)
+    ge1 = "_ge1" if at_least_one else ""
+    return _range_ext_eval_windows(
+        self,
+        kind,
+        rcfg,
+        f"reciprocal_{kind}{ge1}_s",
+        x_lo_val,
+        1.0 / x_hi,
+        1.0 if at_least_one else float(1 << f),
+        f"reciprocal.{kind}_scaled",
+    )
+
+
+def _range_ext_inv_sqrt(self, kind):
+    """Compute range-extended 1/sqrt(x) from scaled window tables."""
+    icfg = cfg.functions.inv_sqrt
+    f = int(cfg.encoder.precision_bits)
+    scales = sorted(set(int(e) for e in icfg.range_scales))
+    x_hi = float(2 ** (int(icfg.lut_max_bits) - scales[0]))
+    return _range_ext_eval_windows(
+        self,
+        kind,
+        icfg,
+        f"inv_sqrt_{kind}_s",
+        2.0 ** (-f),
+        x_hi**-0.5,
+        2.0 ** (f / 2.0),
+        f"inv_sqrt.{kind}_scaled",
+    )
 
 
 def _float_lut_inv_sqrt(self):

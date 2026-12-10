@@ -810,6 +810,36 @@ class _SymbolicDealer(Dealer):
         _acct_preproc(64 * (_prod(s0) + _prod(c_shape)))
         return meta_array(s0, precision=0), meta_array(c_shape, precision=0)
 
+    def generate_square_and_linear_mul(
+        self, size0, w_shape_or_arr, device=None, *args, **kwargs
+    ):
+        s0 = _norm_shape(size0)
+        s1 = (
+            _norm_shape(w_shape_or_arr.shape)
+            if hasattr(w_shape_or_arr, "shape")
+            else _norm_shape(w_shape_or_arr)
+        )
+        c_shape = tuple(np.broadcast_shapes(s0, s1))
+        _acct_compute(elem_ops=3 * _prod(s0) + 2 * _prod(c_shape))
+        _acct_preproc(64 * (2 * _prod(s0) + _prod(c_shape)))
+        return (
+            meta_array(s0, precision=0),
+            meta_array(s0, precision=0),
+            meta_array(c_shape, precision=0),
+        )
+
+    def generate_square_and_mul(self, size0, size1, device=None):
+        s0, s1 = _norm_shape(size0), _norm_shape(size1)
+        c_shape = tuple(np.broadcast_shapes(s0, s1))
+        _acct_compute(elem_ops=3 * _prod(s0) + 4 * _prod(c_shape))
+        _acct_preproc(64 * (2 * _prod(s0) + _prod(s1) + _prod(c_shape)))
+        return (
+            meta_array(s0, precision=0),
+            meta_array(s0, precision=0),
+            meta_array(s1, precision=0),
+            meta_array(c_shape, precision=0),
+        )
+
     def square(self, size, device=None):
         s = _norm_shape(size)
         _acct_compute(elem_ops=3 * _prod(s))

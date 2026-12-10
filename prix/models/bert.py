@@ -88,8 +88,7 @@ class BertSelfAttention(nn.Module):
 
         if isinstance(q, prix.Array):
             weights = q.matmul(k.transpose(-2, -1), scale=scale)
-            weights = weights.softmax(dim=-1, mask=keep)
-            emb_rich = weights @ v
+            emb_rich = prix.approximations.softmax_matmul(weights, v, mask=keep)
             emb_rich = emb_rich.transpose(1, 2).reshape(B, T, C)
         else:
             weights = jnp.matmul(q, jnp.swapaxes(k, -2, -1)) * scale
@@ -111,6 +110,10 @@ class BertSelfOutput(nn.Module):
 
     def forward(self, emb_rich, emb):
         """Project attention output and apply residual LayerNorm."""
+        if isinstance(emb_rich, prix.Array):
+            return nn.linear_residual_layernorm(
+                self.dense, emb_rich, emb, self.LayerNorm
+            )
         x = self.dense(emb_rich)
         x = x + emb
         out = self.LayerNorm(x)
@@ -157,6 +160,10 @@ class BertOutput(nn.Module):
 
     def forward(self, intermediate_out, att_out):
         """Project intermediate states and apply residual LayerNorm."""
+        if isinstance(intermediate_out, prix.Array):
+            return nn.linear_residual_layernorm(
+                self.dense, intermediate_out, att_out, self.LayerNorm
+            )
         x = self.dense(intermediate_out)
         x = x + att_out
         out = self.LayerNorm(x)

@@ -624,29 +624,40 @@ class LookupTables:
         )
 
     @classmethod
-    def _inv_sqrt_window_endpoint(cls, e, size_bits=None):
-        """Return True if every input of range window `e` lies on a table knot.
+    def _window_endpoint(cls, fcfg, e, size_bits=None):
+        """Return True if every input of window `e` lies on a table knot.
 
         v = x * 2^e has resolution 2^(e - f), a multiple of the knot spacing
-        h = 2^(lut_max_bits - size_bits) (the e = 20 window of `default`:
-        2^4 = h = 16). The interpolation offset is then always 0, so a
-        first-order table returns its left coefficient c0; an endpoint table
-        (c0 = f(x_k)) is exact there, while a Chebyshev-node line has error
-        f''h^2/16 (4.7 %/k^2 at v = 16k for 1/sqrt).
-        `inv_sqrt.window_endpoint_tables: False` disables it.
+        h = 2^(lut_max_bits - size_bits). The interpolation offset is then
+        always 0, so a first-order table returns its left coefficient c0; an
+        endpoint table (c0 = f(x_k)) is exact there, while a Chebyshev-node
+        line has error f''h^2/16. `window_endpoint_tables: False` disables it.
         """
-        icfg = cfg.functions.inv_sqrt
-        if not bool(getattr(icfg, "window_endpoint_tables", True)):
+        if not bool(getattr(fcfg, "window_endpoint_tables", True)):
             return False
         if size_bits is None:
             size_bits = (
-                icfg.lut_size_bits
-                if str(getattr(icfg, "method", "")).startswith("spline_lut")
-                else icfg.bior_size_bits
+                fcfg.lut_size_bits
+                if str(getattr(fcfg, "method", "")).startswith("spline_lut")
+                else fcfg.bior_size_bits
             )
         f = int(cfg.encoder.precision_bits)
-        h_bits = int(icfg.lut_max_bits) - int(size_bits)
+        h_bits = int(fcfg.lut_max_bits) - int(size_bits)
         return int(e) - f >= h_bits
+
+    @classmethod
+    def _inv_sqrt_window_endpoint(cls, e, size_bits=None):
+        """Return True if every input of range window `e` lies on a knot."""
+        return cls._window_endpoint(
+            cfg.functions.inv_sqrt, e, size_bits=size_bits
+        )
+
+    @classmethod
+    def _reciprocal_window_endpoint(cls, e, size_bits=None):
+        """Return True if every input of reciprocal window `e` is a knot."""
+        return cls._window_endpoint(
+            cfg.functions.reciprocal, e, size_bits=size_bits
+        )
 
     @classmethod
     def _generate_float_lut(cls, function, mantissa_bits, name, device=None):
@@ -669,6 +680,18 @@ class LookupTables:
             cls._mem_cache[mem_key] = cls._to_jax_lut(arr, device=device)
         dict.__setitem__(cls.LUTs, name, cls._mem_cache[mem_key])
 
+    _WINDOW_PREFIXES = (
+        "inv_sqrt_bior_s",
+        "inv_sqrt_spline_lut_s",
+        "inv_sqrt_haar_s",
+        "reciprocal_bior_s",
+        "reciprocal_bior_ge1_s",
+        "reciprocal_spline_lut_s",
+        "reciprocal_spline_lut_ge1_s",
+        "reciprocal_haar_s",
+        "reciprocal_haar_ge1_s",
+    )
+
     @classmethod
     def _is_builtin(cls, name):
         """Return True if `name` is a built-in LUT name.
@@ -677,11 +700,8 @@ class LookupTables:
         their current config), so a `cfg.temp_override` of their range or size
         takes effect.
         """
-        return (
-            name in cls._BUILTIN_LUT_NAMES
-            or name.startswith("inv_sqrt_bior_s")
-            or name.startswith("inv_sqrt_spline_lut_s")
-            or name.startswith("inv_sqrt_haar_s")
+        return name in cls._BUILTIN_LUT_NAMES or name.startswith(
+            cls._WINDOW_PREFIXES
         )
 
     @classmethod
@@ -860,6 +880,61 @@ class LookupTables:
                 name,
                 device=device,
             )
+        elif name.startswith(
+            (
+                "reciprocal_bior_s",
+                "reciprocal_bior_ge1_s",
+                "reciprocal_spline_lut_s",
+                "reciprocal_spline_lut_ge1_s",
+                "reciprocal_haar_s",
+                "reciprocal_haar_ge1_s",
+            )
+        ):
+            base_part, e_str = name.rsplit("_s", 1)
+            e = int(e_str)
+            ge1 = base_part.endswith("_ge1")
+            kind = (
+                "spline_lut"
+                if "spline_lut" in base_part
+                else ("bior" if "bior" in base_part else "haar")
+            )
+            rcfg = cfg.functions.reciprocal
+            scale_e = float(2**e)
+
+            def _fn_e(x):
+                val = scale_e * np.reciprocal(x)
+                return np.minimum(val, 1.0) if ge1 else val
+
+            if kind == "bior":
+                cls.generate_bior(
+                    rcfg.lut_max_bits,
+                    rcfg.bior_size_bits,
+                    _fn_e,
+                    name,
+                    device=device,
+                    endpoint=cls._reciprocal_window_endpoint(
+                        e, rcfg.bior_size_bits
+                    ),
+                )
+            elif kind == "spline_lut":
+                cls.generate_spline_lut(
+                    rcfg.lut_max_bits,
+                    rcfg.lut_size_bits,
+                    _fn_e,
+                    name,
+                    device=device,
+                    endpoint=cls._reciprocal_window_endpoint(
+                        e, rcfg.lut_size_bits
+                    ),
+                )
+            else:
+                cls.generate_haar(
+                    rcfg.lut_max_bits,
+                    rcfg.haar_size_bits,
+                    _fn_e,
+                    name,
+                    device=device,
+                )
         elif name == "sqrt_haar":
             cls.generate_haar(
                 cfg.functions.sqrt.lut_max_bits,

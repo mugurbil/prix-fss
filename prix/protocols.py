@@ -449,7 +449,7 @@ def _square(x):
 
 @scoped("square_and_mul")
 def _square_and_mul_untruncated(x, w):
-    """Compute untruncated `(x * x, x * w)` in a single communication round."""
+    """Compute untruncated `(x * x, x * w)` with one shared mask `r` for `x`."""
     from prix.array import Array
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode
@@ -459,12 +459,6 @@ def _square_and_mul_untruncated(x, w):
     dealer = get_dealer()
     is_rank0 = comm.get().get_rank() == 0
     sym = is_symbolic_mode()
-    if not sym and use_fused_kernels() and hasattr(dealer, "square_and_pre"):
-        eps_sq_sh, r_sh, r2_sh = dealer.square_and_pre(x.share)
-    else:
-        r, r2 = dealer.square(x.size(), device=x.device)
-        eps_sq_sh = (x.share - r.share) if sym else _sub_jit(x.share, r.share)
-        r_sh, r2_sh = r.share, r2.share
 
     use_masked_w = (
         masked_weights_active()
@@ -475,10 +469,9 @@ def _square_and_mul_untruncated(x, w):
         )
     )
     if use_masked_w:
-        a_w, c_w = dealer.generate_linear_triple(
+        r, r2, c_w = dealer.generate_square_and_linear_mul(
             x.size(),
             w.size(),
-            "mul",
             device=(x.device, x.device),
             _w_plain=getattr(w, "_plain_encoded", None),
             _wview=getattr(w, "_wview", None),
@@ -486,47 +479,41 @@ def _square_and_mul_untruncated(x, w):
             **_w_src_kw(w),
         )
         if sym:
-            comm.get().all_reduce(
-                _MetaShare((2,) + x.size(), np.int64), op="sum"
-            )
+            comm.get().all_reduce(_MetaShare(x.size(), np.int64), op="sum")
             return r2, c_w
-        eps_w_sh = _sub_jit(x.share, a_w.share)
-        opened = comm.get().all_reduce(
-            jnp.stack([eps_sq_sh, eps_w_sh], axis=0), op="sum"
-        )
-        sq_sh = _square_combine_jit(r_sh, r2_sh, opened[0], is_rank0)
-        xw_sh = _linear_mul_combine(c_w.share, opened[1], w.share)
+        eps = comm.get().all_reduce(_sub_jit(x.share, r.share), op="sum")
+        sq_sh = _square_combine_jit(r.share, r2.share, eps, is_rank0)
+        xw_sh = _linear_mul_combine(c_w.share, eps, w.share)
     else:
-        a_w, b_w, c_w = dealer.generate_additive_triple(
+        r, r2, b_w, c_w = dealer.generate_square_and_mul(
             x.size(),
             w.size(),
-            "mul",
             device=(x.device, w.device, x.device),
         )
         if sym:
             if x.size() == w.size() and x.device == w.device:
                 comm.get().all_reduce(
-                    _MetaShare((3,) + x.size(), np.int64), op="sum"
+                    _MetaShare((2,) + x.size(), np.int64), op="sum"
                 )
             else:
                 comm.get().all_reduce(
-                    [eps_sq_sh, x.share, w.share], op="sum", batched=True
+                    [x.share, w.share], op="sum", batched=True
                 )
             return r2, c_w
-        eps_w_sh = _sub_jit(x.share, a_w.share)
-        delta_w_sh = _sub_jit(w.share, b_w.share)
+        eps_sh = _sub_jit(x.share, r.share)
+        delta_sh = _sub_jit(w.share, b_w.share)
         if x.size() == w.size() and x.device == w.device:
             opened = comm.get().all_reduce(
-                jnp.stack([eps_sq_sh, eps_w_sh, delta_w_sh], axis=0), op="sum"
+                jnp.stack([eps_sh, delta_sh], axis=0), op="sum"
             )
-            eps_sq, eps_w, delta_w = opened[0], opened[1], opened[2]
+            eps, delta = opened[0], opened[1]
         else:
-            eps_sq, eps_w, delta_w = comm.get().all_reduce(
-                [eps_sq_sh, eps_w_sh, delta_w_sh], op="sum", batched=True
+            eps, delta = comm.get().all_reduce(
+                [eps_sh, delta_sh], op="sum", batched=True
             )
-        sq_sh = _square_combine_jit(r_sh, r2_sh, eps_sq, is_rank0)
+        sq_sh = _square_combine_jit(r.share, r2.share, eps, is_rank0)
         xw_sh = _beaver_mul_combine(
-            c_w.share, eps_w, delta_w, a_w.share, b_w.share, is_rank0
+            c_w.share, eps, delta, r.share, b_w.share, is_rank0
         )
     return (
         Array.from_shares(sq_sh, precision=0, device=x.device),
@@ -980,6 +967,178 @@ def _trunc_pr_batch(items, ring_bits=62):
     return tuple(outs)
 
 
+def _prob_trunc_gen(x, ring_bits: int, m: int):
+    """Round generator for 1-round probabilistic TruncPr (live and symbolic)."""
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    m_i = int(m)
+    n_i = int(x.nelement())
+    if m_i <= 0 or n_i == 0:
+        return x
+    dealer = get_dealer()
+    is_rank0 = comm.get().get_rank() == 0
+    if is_symbolic_mode():
+        dealer.prob_trunc_rng(x.size(), ring_bits, m_i, device=x.device)
+        yield comm.get().all_reduce(
+            _MetaShare((n_i,), np.int64), op="sum", async_op=True
+        )
+        return Array.from_shares(
+            _MetaShare(x.size(), np.int64),
+            precision=x.precision,
+            device=x.device,
+        )
+    rb = int(ring_bits)
+    if not (0 < m_i < rb <= 62):
+        raise ValueError(
+            f"TruncPr requires 0 < m < ring_bits <= 62, got m={m_i}, "
+            f"ring_bits={rb}"
+        )
+    if use_fused_kernels() and hasattr(dealer, "prob_trunc_rng_and_pre"):
+        enc_c_sh, r_sh, b_sh = dealer.prob_trunc_rng_and_pre(
+            x.share, ring_bits, m_i
+        )
+    else:
+        r, r_p, b = dealer.prob_trunc_rng(
+            x.size(), ring_bits, m_i, device=x.device
+        )
+        enc_c_sh = _prob_trunc_pre_reveal(
+            x.share, r.share, r_p.share, b.share, rb, m_i, is_rank0
+        )
+        r_sh, b_sh = r.share, b.share
+    c = yield comm.get().all_reduce(
+        enc_c_sh.reshape(-1), op="sum", async_op=True
+    )
+    y_sh = _prob_trunc_post_reveal(
+        c.reshape(x.size()), r_sh, b_sh, rb, m_i, is_rank0
+    )
+    return Array.from_shares(y_sh, precision=x.precision, device=x.device)
+
+
+def _sigma_ars_gen(x, m: int, round_nearest: bool = True):
+    """Round generator for 1-round SIGMA ARS (live and symbolic)."""
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+    from prix.fss.truncation import _ARS_GAP_BITS
+    from prix.fss.truncation import _sigma_ars_eval_jit
+    from prix.fss.truncation import _sigma_r1_mask_jit
+
+    f_i = int(m)
+    n_i = int(x.nelement())
+    if f_i <= 0 or n_i == 0:
+        return x
+    dealer = get_dealer()
+    if is_symbolic_mode():
+        dealer.generate_sigma_tr_key(
+            x.size(), j_depth=f_i, device=x.device, with_msb=True
+        )
+        yield comm.get().all_reduce(
+            _MetaShare((n_i,), np.int64), op="sum", async_op=True
+        )
+        return Array.from_shares(
+            _MetaShare(x.size(), np.int64),
+            precision=x.precision,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+    party_id = comm.get().get_rank()
+    is_rank0 = party_id == 0
+    key = dealer.generate_sigma_tr_key(
+        x.size(), j_depth=f_i, device=x.device, with_msb=True
+    )
+    r_sh, r_hi_sh, s_dcf, cw_dcf, v_cw_dcf, g_cw_dcf, msb_sh = key
+    half = (1 << (f_i - 1)) if round_nearest else 0
+    offset = ((1 << _ARS_GAP_BITS) + half) if is_rank0 else 0
+    r1_msg = _sigma_r1_mask_jit(
+        x.share.reshape(-1), r_sh.reshape(-1), np.int64(offset)
+    )
+    x_hat = yield comm.get().all_reduce(r1_msg, op="sum", async_op=True)
+    y_flat = _sigma_ars_eval_jit(
+        x_hat,
+        r_hi_sh.reshape(-1),
+        msb_sh.reshape(-1),
+        s_dcf,
+        cw_dcf,
+        v_cw_dcf,
+        g_cw_dcf,
+        party_id,
+        f_i,
+    )
+    return Array.from_shares(
+        y_flat.reshape(x.size()),
+        precision=x.precision,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+
+
+def _beaver_matmul_trunc_gen(a, b, out_precision: int):
+    """Round generator: Beaver `a @ b` followed by active truncation.
+
+    Concatenates `(a - A, b - B)` into one 1D `int64` collective so
+    `prix.communicator.lockstep` coalesces it with peer generators' Round-1
+    openings.
+    """
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    dealer = get_dealer()
+    is_rank0 = comm.get().get_rank() == 0
+    dev_a, dev_b, dev_c = infer_triple_devices("matmul", a, b)
+    aa, bb, cc = dealer.generate_additive_triple(
+        a.size(), b.size(), "matmul", device=(dev_a, dev_b, dev_c)
+    )
+    n_a = int(a.nelement())
+    n_b = int(b.nelement())
+    p_prod = int(a.precision) + int(b.precision)
+    if is_symbolic_mode():
+        yield comm.get().all_reduce(
+            _MetaShare((n_a + n_b,), np.int64), op="sum", async_op=True
+        )
+        prod = Array.from_shares(
+            _MetaShare(cc.shape, np.int64),
+            precision=p_prod,
+            device=dev_c,
+        )
+    else:
+        eps_s, delta_s = _beaver_pre_diff(a.share, b.share, aa.share, bb.share)
+        ed_cat = jnp.concatenate(
+            [eps_s.reshape(-1), delta_s.reshape(-1)], axis=0
+        )
+        opened_cat = yield comm.get().all_reduce(
+            ed_cat, op="sum", async_op=True
+        )
+        epsilon = opened_cat[:n_a].reshape(a.size())
+        delta = opened_cat[n_a:].reshape(b.size())
+        c_sh = _beaver_matmul_combine(
+            cc.share, epsilon, delta, aa.share, bb.share, is_rank0
+        )
+        prod = Array.from_shares(c_sh, precision=p_prod, device=dev_c)
+
+    shift = p_prod - int(out_precision)
+    if shift <= 0:
+        return prod
+    trunc_mode = cfg.encoder.truncation
+    if trunc_mode in STEP_ARS_MODES:
+        from prix.step import truncation as step_truncation
+
+        (out,) = yield from step_truncation.step_ars_batch_gen(
+            [(prod, shift)], **STEP_ARS_MODES[trunc_mode]
+        )
+    elif comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
+        out = yield from _sigma_ars_gen(
+            prod, shift, round_nearest=(trunc_mode == "sigma_ars")
+        )
+    else:
+        out = yield from _prob_trunc_gen(prod, 62, shift)
+    out.precision = int(out_precision)
+    return out
+
+
 _LUT_DOT_CHUNK_ELEMS = 1 << 22
 _LUT_DOT_CHUNK_ELEMS_GPU = 1 << 25
 # 256K int64 elems = 2 MiB tile (keeps oh_t + idx + u32 table gathers well
@@ -1246,6 +1405,56 @@ def _check_stacked_tables(x, luts, table_ndim):
         )
 
 
+def _reveal_mod_size(z, size: int, async_op: bool = False):
+    """Reveal ``z mod size``, packing power-of-two tables into uint8/16/32."""
+    from prix.communicator import AsyncCommHandle
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    sz = int(size)
+    if z.share is None or z.share.size < 1:
+        return z.reveal(async_op=async_op)
+    if sz == 1:
+        if is_symbolic_mode() or isinstance(z.share, _MetaShare):
+            res = _MetaShare(z.share.shape, np.int64)
+        else:
+            res = jnp.zeros(z.share.shape, dtype=DATATYPE)
+        if async_op:
+            return AsyncCommHandle(lambda: res, lambda: True)
+        return res
+    if sz > 1 and (sz & (sz - 1)) == 0 and len(z.share.shape) > 0:
+        b = sz.bit_length() - 1
+        if b <= 32:
+            if b <= 8:
+                dt, np_dt = jnp.uint8, np.uint8
+            elif b <= 16:
+                dt, np_dt = jnp.uint16, np.uint16
+            else:
+                dt, np_dt = jnp.uint32, np.uint32
+            if is_symbolic_mode() or isinstance(z.share, _MetaShare):
+                h = comm.get().all_reduce(
+                    _MetaShare(z.share.shape, np_dt),
+                    op="sum",
+                    async_op=async_op,
+                )
+                if async_op:
+                    return AsyncCommHandle(
+                        lambda: (h.wait(), _MetaShare(z.share.shape, np.int64))[
+                            1
+                        ],
+                        h.is_completed,
+                    )
+                return _MetaShare(z.share.shape, np.int64)
+            msg = z.share.astype(dt)
+            h = comm.get().all_reduce(msg, op="sum", async_op=async_op)
+            if async_op:
+                return AsyncCommHandle(
+                    lambda: to_jax(h.wait(), dtype=DATATYPE), h.is_completed
+                )
+            return to_jax(h, dtype=DATATYPE)
+    return z.reveal(async_op=async_op)
+
+
 @scoped("lut")
 def _evaluate_lut(x, lut):
     """Evaluate a 1D Wavelet Look-Up Table (Haar) on secret-shared Array x."""
@@ -1271,7 +1480,7 @@ def _evaluate_lut(x, lut):
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
-        z_revealed = z.reveal()
+        z_revealed = _reveal_mod_size(z, size)
 
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode
@@ -1384,7 +1593,7 @@ def _bior_lut_open_gen(x, luts_scaled):
 
     with IgnoreEncodings([x_flat, r]):
         z = x_flat - r
-    z_revealed = yield z.reveal(async_op=True)
+    z_revealed = yield _reveal_mod_size(z, size, async_op=True)
 
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode

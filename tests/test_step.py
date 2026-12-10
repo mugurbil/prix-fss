@@ -3304,5 +3304,609 @@ class TestNonFssOptimizations(unittest.TestCase):
             np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
 
 
+def _party_reveal_mod_size():
+    from prix import protocols
+
+    c = comm.get()
+    rng = np.random.default_rng(101)
+    x_np = rng.integers(0, 1000, size=(32,), dtype=np.int64)
+    a = prix.array(x_np, precision=0, src=0)
+    results = {}
+    for sz in (1, 16, 256, 512, 65536, 1 << 20):
+        z = a.clone()
+        z.precision = 0
+        c.reset_communication_stats()
+        rev = protocols._reveal_mod_size(z, sz)
+        rds, nbytes = int(c.comm_rounds), int(c.comm_bytes)
+        got = np.asarray(rev, dtype=np.int64) & (sz - 1)
+        results[sz] = (got, x_np & (sz - 1), rds, nbytes)
+    return results
+
+
+def _party_shared_mask_square_mul(
+    w_src: int = 0, replay_mode: str = "live", bundle_dir=None
+):
+    from prix import nn
+    from prix import protocols
+    import prix.dealer as dealer
+
+    c = comm.get()
+    rng = np.random.default_rng(202)
+    x_np = rng.uniform(-3.0, 3.0, size=(4, 16)).astype(np.float32)
+    w_np = rng.uniform(-2.0, 2.0, size=(16,)).astype(np.float32)
+
+    def _run_ops(ln, x, w_priv):
+        # Warm up one-time masked-weight delta opening before counting rounds.
+        protocols._square_and_mul_untruncated(x, ln.weight)
+        c.reset_communication_stats()
+        sq_m, xw_m = protocols._square_and_mul_untruncated(x, ln.weight)
+        m_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+        c.reset_communication_stats()
+        sq_u, xw_u = protocols._square_and_mul_untruncated(x, w_priv)
+        u_stats = (int(c.comm_rounds), int(c.comm_bytes))
+        return sq_m, xw_m, m_stats, sq_u, xw_u, u_stats
+
+    x = prix.array(x_np, src=0)
+    w_priv = prix.array(w_np, src=0)
+    ln = nn.LayerNorm(16)
+    ln.weight = w_np.astype(np.float32)
+    ln.make_private(src=w_src)
+
+    if replay_mode == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            sq_m, xw_m, m_stats, sq_u, xw_u, u_stats = _run_ops(ln, x, w_priv)
+    elif replay_mode == "files":
+        r = c.get_rank()
+        setup = bundle_gen.load(f"{bundle_dir}/setup_party{r}.prixpre")
+        dealer.bind_setup(setup)
+        pre = bundle_gen.prepare(
+            bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+        )
+        with bundle_replay.replay(pre):
+            sq_m, xw_m, m_stats, sq_u, xw_u, u_stats = _run_ops(ln, x, w_priv)
+    else:
+        sq_m, xw_m, m_stats, sq_u, xw_u, u_stats = _run_ops(ln, x, w_priv)
+
+    # Compare decoded values (at precision 2f).
+    sq_m.precision = 2 * x.precision
+    xw_m.precision = 2 * x.precision
+    sq_u.precision = 2 * x.precision
+    xw_u.precision = 2 * x.precision
+    return {
+        "x": x_np,
+        "w": w_np,
+        "sq_m": np.asarray(sq_m.reconstruct()),
+        "xw_m": np.asarray(xw_m.reconstruct()),
+        "m_stats": m_stats,
+        "sq_u": np.asarray(sq_u.reconstruct()),
+        "xw_u": np.asarray(xw_u.reconstruct()),
+        "u_stats": u_stats,
+    }
+
+
+def _trace_shared_mask_square_mul():
+    from prix import nn
+    from prix import protocols
+
+    ln = nn.LayerNorm(16)
+    ln.weight = np.ones((16,), dtype=np.float32)
+    ln.make_private(src=0)
+    x = prix.array(np.zeros((4, 16), dtype=np.float32), src=0)
+    w_priv = prix.array(np.zeros((16,), dtype=np.float32), src=0)
+    protocols._square_and_mul_untruncated(x, ln.weight)
+    protocols._square_and_mul_untruncated(x, ln.weight)
+    protocols._square_and_mul_untruncated(x, w_priv)
+
+
+def _party_stage1_nonlinearities():
+    c = comm.get()
+    rng = np.random.default_rng(303)
+    x_act_np = np.concatenate(
+        [
+            np.asarray([-20.0, -9.0, -4.0, -1.5, 0.0, 1.5, 4.0, 9.0, 20.0]),
+            rng.uniform(-6.0, 6.0, size=(23,)),
+        ]
+    ).astype(np.float32)
+    x_neg_np = np.concatenate(
+        [
+            np.asarray([-80.0, -12.0, -3.5, -0.5, 0.0]),
+            rng.uniform(-10.0, 0.0, size=(27,)),
+        ]
+    ).astype(np.float32)
+    x_rec_np = np.asarray(
+        [0.01, 0.05, 0.25, 0.75, 1.0, 2.5, 12.0, 60.0], dtype=np.float32
+    )
+    x_isq_np = np.asarray(
+        [0.005, 0.05, 0.25, 1.0, 8.0, 120.0, 2000.0, 16000.0], dtype=np.float32
+    )
+
+    x_act = prix.array(x_act_np, src=0)
+    x_neg = prix.array(x_neg_np, src=0)
+    x_rec = prix.array(x_rec_np, src=0)
+    x_isq = prix.array(x_isq_np, src=0)
+
+    out = {
+        "x_act": x_act_np,
+        "x_neg": x_neg_np,
+        "x_rec": x_rec_np,
+        "x_isq": x_isq_np,
+        "rounds": {},
+        "bytes": {},
+    }
+    for name, fn in (
+        ("sigmoid", lambda: x_act.sigmoid()),
+        ("tanh", lambda: x_act.tanh()),
+        ("erf", lambda: x_act.erf()),
+        ("gelu", lambda: x_act.gelu()),
+        ("silu", lambda: x_act.silu()),
+        ("exp", lambda: x_neg.exp()),
+        ("reciprocal", lambda: x_rec.reciprocal()),
+        ("inv_sqrt", lambda: x_isq.inv_sqrt()),
+    ):
+        c.reset_communication_stats()
+        y = fn()
+        out["rounds"][name] = int(c.comm_rounds)
+        out["bytes"][name] = int(c.comm_bytes)
+        out[name] = np.asarray(y.reconstruct())
+    return out
+
+
+def _party_stage1_softmax_matmul():
+    c = comm.get()
+    rng = np.random.default_rng(404)
+    s_np = rng.uniform(-3.0, 3.0, size=(1, 2, 128, 128)).astype(np.float32)
+    v_np = rng.uniform(-1.5, 1.5, size=(1, 2, 128, 16)).astype(np.float32)
+    s = prix.array(s_np, src=0)
+    v = prix.array(v_np, src=0)
+
+    c.reset_communication_stats()
+    fused = prix.approximations.softmax_matmul(s, v)
+    fused_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    c.reset_communication_stats()
+    s.softmax(dim=-1).matmul(v)
+    plain_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Causal mask and zero-row mask edge case, plus small L=4 single-window.
+    sm_np = rng.uniform(-2.0, 2.0, size=(1, 2, 16, 16)).astype(np.float32)
+    vm_np = rng.uniform(-1.0, 1.0, size=(1, 2, 16, 8)).astype(np.float32)
+    sm = prix.array(sm_np, src=0)
+    vm = prix.array(vm_np, src=0)
+    causal = jnp.tril(jnp.ones((16, 16), dtype=bool))
+    c.reset_communication_stats()
+    masked_out = prix.approximations.softmax_matmul(sm, vm, mask=causal)
+    masked_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Padding mask with row 0 completely False -> 0 output, row_sum + 1 guard.
+    pad_mask = np.ones((16, 16), dtype=bool)
+    pad_mask[0, :] = False
+    all_false_row_out = prix.approximations.softmax_matmul(
+        sm, vm, mask=jnp.asarray(pad_mask)
+    )
+
+    s4_np = rng.uniform(-2.0, 2.0, size=(2, 4, 4)).astype(np.float32)
+    v4_np = rng.uniform(-1.0, 1.0, size=(2, 4, 8)).astype(np.float32)
+    out4 = prix.approximations.softmax_matmul(
+        prix.array(s4_np, src=0), prix.array(v4_np, src=0)
+    )
+
+    return {
+        "s": s_np,
+        "v": v_np,
+        "fused": np.asarray(fused.reconstruct()),
+        "fused_stats": fused_stats,
+        "plain_stats": plain_stats,
+        "sm": sm_np,
+        "vm": vm_np,
+        "causal": np.asarray(causal),
+        "masked_out": np.asarray(masked_out.reconstruct()),
+        "masked_stats": masked_stats,
+        "pad_mask": pad_mask,
+        "pad_out": np.asarray(all_false_row_out.reconstruct()),
+        "s4": s4_np,
+        "v4": v4_np,
+        "out4": np.asarray(out4.reconstruct()),
+    }
+
+
+def _party_stage1_linear_residual_layernorm(dims=(768, 64, 12)):
+    from prix import nn
+
+    c = comm.get()
+    rng = np.random.default_rng(505)
+    res = {}
+    for d in dims:
+        x_np = rng.uniform(-1.0, 1.0, size=(2, d)).astype(np.float32)
+        r_np = rng.uniform(-1.0, 1.0, size=(2, d)).astype(np.float32)
+        lin = nn.Linear(d, d)
+        ln = nn.LayerNorm(d)
+        lin.make_private(src=0)
+        ln.make_private(src=0)
+
+        x = prix.array(x_np, src=0)
+        r = prix.array(r_np, src=0)
+        # Warm up one-time masked-weight delta openings before counting rounds.
+        _ = nn.linear_residual_layernorm(lin, x[:1], r[:1], ln)
+        c.reset_communication_stats()
+        out_fused = nn.linear_residual_layernorm(lin, x, r, ln)
+        fused_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+        c.reset_communication_stats()
+        out_plain = ln(lin(x) + r)
+        plain_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+        w_np = np.asarray(lin.weight.reconstruct())
+        b_np = np.asarray(lin.bias.reconstruct())
+        ln_w = np.asarray(ln.weight.reconstruct())
+        ln_b = np.asarray(ln.bias.reconstruct())
+        y_ref = x_np @ w_np.T + b_np + r_np
+        mu = y_ref.mean(axis=-1, keepdims=True)
+        var = y_ref.var(axis=-1, keepdims=True)
+        ref = (y_ref - mu) / np.sqrt(var + ln.eps) * ln_w + ln_b
+
+        res[d] = {
+            "fused": np.asarray(out_fused.reconstruct()),
+            "plain": np.asarray(out_plain.reconstruct()),
+            "ref": ref,
+            "fused_stats": fused_stats,
+            "plain_stats": plain_stats,
+        }
+
+    # Fallbacks: plaintext Linear weights + prescale_bits=2 + autograd.
+    lin_pt = nn.Linear(16, 16)
+    ln_ps = nn.LayerNorm(16, prescale_bits=2)
+    ln_ps.make_private(src=0)
+    xp = prix.array(
+        rng.uniform(-1.0, 1.0, size=(2, 16)).astype(np.float32), src=0
+    )
+    rp = prix.array(
+        rng.uniform(-1.0, 1.0, size=(2, 16)).astype(np.float32), src=0
+    )
+    pt_fused = nn.linear_residual_layernorm(lin_pt, xp, rp, ln_ps)
+    pt_plain = ln_ps(lin_pt(xp) + rp)
+
+    with prix.enable_grad():
+        xg = prix.array(
+            rng.uniform(-1.0, 1.0, size=(2, 16)).astype(np.float32),
+            src=0,
+            requires_grad=True,
+        )
+        rg = prix.array(
+            rng.uniform(-1.0, 1.0, size=(2, 16)).astype(np.float32), src=0
+        )
+        lin_g = nn.Linear(16, 16)
+        ln_g = nn.LayerNorm(16)
+        lin_g.make_private(src=0)
+        ln_g.make_private(src=0)
+        yg = nn.linear_residual_layernorm(lin_g, xg, rg, ln_g)
+        yg.sum().backward()
+        grad_norm = float(np.linalg.norm(np.asarray(xg.grad.reconstruct())))
+
+    res["pt_fused"] = np.asarray(pt_fused.reconstruct())
+    res["pt_plain"] = np.asarray(pt_plain.reconstruct())
+    res["grad_norm"] = grad_norm
+    return res
+
+
+class TestStage1StepOptimizations(unittest.TestCase):
+    """Regression tests for Stage 1 Step & Step-Prob optimizations."""
+
+    def test_reveal_mod_size_packing_and_symbolic_parity(self):
+        for ws in (2, 3):
+            res = _run_step(_party_reveal_mod_size, world_size=ws)
+            expected_bpw = {1: 0, 16: 1, 256: 1, 512: 2, 65536: 2, 1 << 20: 4}
+            for sz, (got, ref, rds, nbytes) in res.items():
+                np.testing.assert_array_equal(
+                    got, ref, err_msg=f"ws={ws} S={sz}"
+                )
+                self.assertEqual(rds, 0 if sz == 1 else 1)
+                self.assertEqual(
+                    nbytes,
+                    (ws - 1) * 32 * expected_bpw[sz],
+                    msg=f"ws={ws} S={sz}",
+                )
+        # Symbolic byte parity against live 2PC LUT opening.
+        est_lut = cost_model.estimate_cost(
+            lambda: prix.approximations.sigmoid(
+                cost_model.meta_array((32,), precision=16)
+            ),
+            mode="step",
+        )
+        live = _run_step(_party_stage1_nonlinearities, world_size=2)
+        self.assertEqual(est_lut.rounds, live["rounds"]["sigmoid"])
+        self.assertEqual(est_lut.online_bytes, live["bytes"]["sigmoid"])
+
+    def test_shared_mask_square_and_mul_across_dealers_and_parties(self):
+        for ws in (2, 3):
+            for w_src in (0, 1):
+                r = _run_step(
+                    _party_shared_mask_square_mul, w_src, world_size=ws
+                )
+                np.testing.assert_allclose(
+                    r["sq_m"], r["x"] * r["x"], atol=1e-3
+                )
+                np.testing.assert_allclose(
+                    r["xw_m"], r["x"] * r["w"], atol=1e-3
+                )
+                np.testing.assert_allclose(
+                    r["sq_u"], r["x"] * r["x"], atol=1e-3
+                )
+                np.testing.assert_allclose(
+                    r["xw_u"], r["x"] * r["w"], atol=1e-3
+                )
+                self.assertEqual(r["m_stats"][0], 1)
+                self.assertEqual(r["u_stats"][0], 1)
+                # 64 + 64 elements masked (shared mask -> 64*8 B),
+                # 64 + 16 unmasked (shared mask -> 80*8 B) per peer.
+                self.assertEqual(r["m_stats"][1], 64 * 8 * (ws - 1))
+                self.assertEqual(r["u_stats"][1], 80 * 8 * (ws - 1))
+
+        # Symbolic == live + simulated + offline + files parity.
+        from prix import protocols
+
+        est = cost_model.estimate_cost(
+            lambda: protocols._square_and_mul_untruncated(
+                cost_model.meta_array((4, 16), precision=16),
+                cost_model.meta_array((16,), precision=16),
+            ),
+            mode="step",
+        )
+        r_on = _run_step(_party_shared_mask_square_mul, 0, world_size=2)
+        r_sim = _run_step(
+            _party_shared_mask_square_mul,
+            0,
+            world_size=2,
+            overrides={"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+        )
+        self.assertEqual(r_sim["u_stats"], r_on["u_stats"])
+        self.assertEqual(r_sim["m_stats"], r_on["m_stats"])
+        self.assertEqual(est.rounds, r_on["u_stats"][0])
+        self.assertEqual(est.online_bytes, r_on["u_stats"][1])
+
+        import prix.dealer as dealer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger")
+            try:
+                cfg.set_mode("step")
+                tr = dealer.trace(_trace_shared_mask_square_mul, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {"communicator.verbose": True, "mpc.dealer": "offline"}
+                ):
+                    r_off = prix.run(
+                        _party_shared_mask_square_mul,
+                        0,
+                        "offline",
+                        None,
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+        self.assertEqual(r_off["m_stats"], r_on["m_stats"])
+        self.assertEqual(r_off["u_stats"], r_on["u_stats"])
+        for k in ("sq_m", "xw_m", "sq_u", "xw_u"):
+            np.testing.assert_allclose(r_off[k], r_on[k], atol=1e-6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg.set_mode("step")
+            tr_b = bundle_gen.trace(_trace_shared_mask_square_mul, world_size=2)
+            setup, bundles = bundle_gen.generate(tr_b, n=1)
+            bundle_gen.write_bundles(setup, bundles, tmp)
+            r_files = _run_step(
+                _party_shared_mask_square_mul,
+                0,
+                "files",
+                tmp,
+                world_size=2,
+                overrides={"mpc.dealer": "files"},
+            )
+        self.assertEqual(r_files["m_stats"], r_on["m_stats"])
+        self.assertEqual(r_files["u_stats"], r_on["u_stats"])
+        for k in ("sq_m", "xw_m", "sq_u", "xw_u"):
+            np.testing.assert_allclose(r_files[k], r_on[k], atol=1e-6)
+
+    def test_step_nonlinearities_narrow_and_two_sided_gate(self):
+        for ov, expected_rds in (
+            ({}, {"sigmoid": 7, "tanh": 7, "erf": 7, "gelu": 7, "silu": 7}),
+            (
+                {"encoder.truncation": "prob"},
+                {"sigmoid": 6, "tanh": 6, "erf": 6, "gelu": 6, "silu": 6},
+            ),
+            (
+                {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"},
+                {"sigmoid": 5, "tanh": 5, "erf": 5, "gelu": 5, "silu": 5},
+            ),
+        ):
+            r = _run_step(
+                _party_stage1_nonlinearities, world_size=2, overrides=ov
+            )
+            for name, rds in expected_rds.items():
+                self.assertEqual(r["rounds"][name], rds, f"{ov}/{name}")
+            x = r["x_act"]
+            np.testing.assert_allclose(
+                r["sigmoid"], 1.0 / (1.0 + np.exp(-x)), atol=1e-2
+            )
+            np.testing.assert_allclose(r["tanh"], np.tanh(x), atol=1e-2)
+            np.testing.assert_allclose(
+                r["erf"], np.vectorize(math.erf)(x), atol=1e-2
+            )
+            np.testing.assert_allclose(r["exp"], np.exp(r["x_neg"]), atol=1e-2)
+            np.testing.assert_allclose(
+                r["reciprocal"],
+                1.0 / r["x_rec"],
+                rtol=2e-2,
+                atol=1e-3,
+            )
+            np.testing.assert_allclose(
+                r["inv_sqrt"],
+                1.0 / np.sqrt(r["x_isq"]),
+                rtol=1e-2,
+                atol=5e-3,
+            )
+
+            # Live == symbolic parity on every Stage 1 nonlinearity.
+            sym_checks = (
+                (
+                    "sigmoid",
+                    lambda: prix.approximations.sigmoid(
+                        cost_model.meta_array((32,), precision=16)
+                    ),
+                ),
+                (
+                    "tanh",
+                    lambda: prix.approximations.tanh(
+                        cost_model.meta_array((32,), precision=16)
+                    ),
+                ),
+                (
+                    "erf",
+                    lambda: prix.approximations.erf(
+                        cost_model.meta_array((32,), precision=16)
+                    ),
+                ),
+                (
+                    "exp",
+                    lambda: prix.approximations.exp(
+                        cost_model.meta_array((32,), precision=16)
+                    ),
+                ),
+                (
+                    "reciprocal",
+                    lambda: prix.approximations.reciprocal(
+                        cost_model.meta_array((8,), precision=16)
+                    ),
+                ),
+                (
+                    "inv_sqrt",
+                    lambda: prix.approximations.inv_sqrt(
+                        cost_model.meta_array((8,), precision=16)
+                    ),
+                ),
+            )
+            for name, fn in sym_checks:
+                est = cost_model.estimate_cost(fn, mode="step", overrides=ov)
+                self.assertEqual(est.rounds, r["rounds"][name], f"sym r/{name}")
+                self.assertEqual(
+                    est.online_bytes, r["bytes"][name], f"sym b/{name}"
+                )
+
+        # 3PC two-sided sigmoid/tanh/erf & negative-j inv_sqrt sweep.
+        r3 = _run_step(_party_stage1_nonlinearities, world_size=3)
+        self.assertEqual(r3["rounds"]["sigmoid"], 7)
+        np.testing.assert_allclose(
+            r3["sigmoid"], 1.0 / (1.0 + np.exp(-r3["x_act"])), atol=1e-2
+        )
+        # step+2-style: bior_size_bits=10 -> truncation=22 < e=24 (j_k < 0).
+        r_neg_j = _run_step(
+            _party_stage1_nonlinearities,
+            world_size=2,
+            overrides={"functions.inv_sqrt.bior_size_bits": 10},
+        )
+        np.testing.assert_allclose(
+            r_neg_j["inv_sqrt"],
+            1.0 / np.sqrt(r_neg_j["x_isq"]),
+            rtol=1e-2,
+            atol=5e-3,
+        )
+
+    def test_softmax_matmul_and_linear_residual_layernorm(self):
+        for ov, sm_save, ln_save in (
+            ({}, 3, 2),
+            ({"encoder.truncation": "prob"}, 2, 1),
+            (
+                {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"},
+                2,
+                1,
+            ),
+        ):
+            r_sm = _run_step(
+                _party_stage1_softmax_matmul, world_size=2, overrides=ov
+            )
+            self.assertEqual(
+                r_sm["fused_stats"][0],
+                r_sm["plain_stats"][0] - sm_save,
+                f"softmax_matmul rounds {ov}",
+            )
+            np.testing.assert_allclose(
+                r_sm["fused"],
+                np.matmul(_ref_softmax(r_sm["s"]), r_sm["v"]),
+                atol=5e-3,
+            )
+            # Causal mask accuracy check.
+            sm_masked = np.where(r_sm["causal"], r_sm["sm"], -1e9)
+            np.testing.assert_allclose(
+                r_sm["masked_out"],
+                np.matmul(_ref_softmax(sm_masked), r_sm["vm"]),
+                atol=5e-3,
+            )
+            # All-masked row 0 -> 0 output.
+            np.testing.assert_allclose(
+                r_sm["pad_out"][:, :, 0, :], 0.0, atol=1e-4
+            )
+            # Small L=4 single-window accuracy.
+            np.testing.assert_allclose(
+                r_sm["out4"],
+                np.matmul(_ref_softmax(r_sm["s4"]), r_sm["v4"]),
+                atol=5e-3,
+            )
+
+            est_sm = cost_model.estimate_cost(
+                lambda: prix.approximations.softmax_matmul(
+                    cost_model.meta_array((1, 2, 128, 128), precision=16),
+                    cost_model.meta_array((1, 2, 128, 16), precision=16),
+                ),
+                mode="step",
+                overrides=ov,
+            )
+            self.assertEqual(est_sm.rounds, r_sm["fused_stats"][0])
+            self.assertEqual(est_sm.online_bytes, r_sm["fused_stats"][1])
+            est_sm_mask = cost_model.estimate_cost(
+                lambda: prix.approximations.softmax_matmul(
+                    cost_model.meta_array((1, 2, 16, 16), precision=16),
+                    cost_model.meta_array((1, 2, 16, 8), precision=16),
+                    mask=jnp.tril(jnp.ones((16, 16), dtype=bool)),
+                ),
+                mode="step",
+                overrides=ov,
+            )
+            self.assertEqual(est_sm_mask.rounds, r_sm["masked_stats"][0])
+            self.assertEqual(est_sm_mask.online_bytes, r_sm["masked_stats"][1])
+
+            # Linear + residual + LayerNorm fusion.
+            r_ln = _run_step(
+                _party_stage1_linear_residual_layernorm,
+                world_size=2,
+                overrides=ov,
+            )
+            for d in (768, 64, 12):
+                self.assertEqual(
+                    r_ln[d]["fused_stats"][0],
+                    r_ln[d]["plain_stats"][0] - ln_save,
+                    f"lrl d={d} {ov}",
+                )
+                np.testing.assert_allclose(
+                    r_ln[d]["fused"],
+                    r_ln[d]["ref"],
+                    atol=5e-3,
+                    err_msg=f"d={d}",
+                )
+            np.testing.assert_allclose(
+                r_ln["pt_fused"], r_ln["pt_plain"], atol=5e-3
+            )
+            self.assertGreater(r_ln["grad_norm"], 0.0)
+
+
+def _ref_softmax(x):
+    ex = np.exp(x - np.max(x, axis=-1, keepdims=True))
+    return ex / np.sum(ex, axis=-1, keepdims=True)
+
+
 if __name__ == "__main__":
     unittest.main()
