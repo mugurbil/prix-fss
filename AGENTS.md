@@ -44,7 +44,7 @@ SMOKE=1 bash benchmarks/run_studies.sh <stage>               # study code path o
 | `benchmarks/` | Study drivers, `model_registry.py`, `provenance.py`, `make_tables.py`, committed `results/` |
 | `baselines/` | External comparisons (SIGMA, FuseFSS, SPU/PUMA, SHAFT); see its README |
 | `examples/` | Tutorial and Colab notebooks plus multi-party TCP example |
-| `paper/` | Companion LaTeX papers (`prix.tex`, `system.tex`, `spline.tex`, `comparison.tex`); `paper/tables/` is generated |
+| `paper/` | Active companion LaTeX papers for publication (`prix.tex`, `spline.tex`); `system.tex` and `comparison.tex` are unpublished drafts (do not cite as separate published papers or maintain as active targets); `paper/tables/` is generated |
 
 ## How a computation runs
 
