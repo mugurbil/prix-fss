@@ -42,6 +42,7 @@ NO_NETEM="${NO_NETEM:-0}"
 NETEM_LIMIT="${NETEM_LIMIT:-100000}"
 PRIX_VARIANTS="${PRIX_VARIANTS:-spline,spline_prob,step,step_prob}"
 PYTORCH_SYSTEMS="${PYTORCH_SYSTEMS:-curl,shaft,crypten}"
+PYTORCH_INLINE="${PYTORCH_INLINE:-0}"
 PROFILES="${PROFILES:-local lan wan}"
 REPEATS="${REPEATS:-3}"
 WARMUP="${WARMUP:-1}"
@@ -343,6 +344,9 @@ for prof in $PROFILES; do
     )
     if [[ "$SINGLE_GPU" == "1" ]]; then
       PT_ARGS+=(--single-gpu)
+    fi
+    if [[ "$PYTORCH_INLINE" == "1" ]]; then
+      PT_ARGS+=(--inline)
     fi
     if [[ "${SMOKE:-0}" == "1" ]]; then
       PT_ARGS+=(--smoke)

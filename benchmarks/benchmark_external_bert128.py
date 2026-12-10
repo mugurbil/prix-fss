@@ -22,6 +22,7 @@ Usage:
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import multiprocessing as mp
@@ -54,27 +55,21 @@ SYSTEMS = {
         "backend": "curl",
         "config": "default.yaml",
         "truncation": "prob",
-        "threat_model": (
-            "2PC semi-honest + inline TFP (cutoff-revealing TruncPr)"
-        ),
+        "truncation_note": "cutoff-revealing TruncPr",
     },
     "shaft": {
         "title": "Official SHAFT (PyTorch, andeskyl/SHAFT default.yaml)",
         "backend": "shaft",
         "config": "default.yaml",
         "truncation": "local",
-        "threat_model": (
-            "2PC semi-honest + inline TFP (0-round local truncation)"
-        ),
+        "truncation_note": "0-round local truncation",
     },
     "crypten": {
         "title": "Official CrypTen (PyTorch, approximations.yaml)",
         "backend": "curl",
         "config": "approximations.yaml",
         "truncation": "local",
-        "threat_model": (
-            "2PC semi-honest + inline TFP (0-round local truncation)"
-        ),
+        "truncation_note": "0-round local truncation",
     },
 }
 
@@ -149,6 +144,10 @@ def _build_model_row(
     nmae_all,
     p99_all,
     max_err_all,
+    *,
+    key_bytes_1p=None,
+    time_offline_s=None,
+    cache_info=None,
 ):
     """Build normalized model metrics row with 12L extrapolation if needed."""
     n_blocks = int(meta["layer_end"]) - int(meta["layer_start"])
@@ -158,6 +157,8 @@ def _build_model_row(
     comm_ms_med = float(np.median(comm_ms_samples))
     bytes_med = float(np.median(bytes_samples))
     comm_d = _normalize_comm_bytes(backend, bytes_med)
+    key_b = float(key_bytes_1p) if key_bytes_1p is not None else None
+    off_s = float(time_offline_s) if time_offline_s is not None else None
     row = {
         "model_name": model_name,
         "seq_len": seq_len,
@@ -176,7 +177,8 @@ def _build_model_row(
         "rounds": rounds_med,
         "block_rounds": float(rounds_med) / n_blocks,
         **comm_d,
-        "key_bytes_1p": None,
+        "key_bytes_1p": key_b,
+        "time_offline_s": off_s,
         "mae_all": mae_all,
         "nmae_all": nmae_all,
         "p99_abs_err_all": p99_all,
@@ -184,6 +186,8 @@ def _build_model_row(
         "p99_abs_err": float(np.nanmedian(p99_all)),
         "max_err": float(np.nanmax(max_err_all)),
     }
+    if cache_info:
+        row.update(cache_info)
     row.update(_summary(time_samples, "time_s"))
     row["block_time_s"] = row["time_s"] / n_blocks
     row.update(_summary(mae_all, "mae"))
@@ -194,8 +198,9 @@ def _build_model_row(
                 "total_rounds": rounds_med,
                 "total_online_gb_1p": comm_d["online_bytes_1p"] / 1e9,
                 "total_online_gb_2p": comm_d["online_bytes_bidir"] / 1e9,
-                "total_key_gb_1p": None,
+                "total_key_gb_1p": (key_b / 1e9 if key_b is not None else None),
                 "total_time_s": row["time_s"],
+                "total_time_offline_s": off_s,
             }
         )
     else:
@@ -209,8 +214,13 @@ def _build_model_row(
                 "total_online_gb_2p_extrapolated": (
                     comm_d["online_bytes_bidir"] * scale / 1e9
                 ),
-                "total_key_gb_1p_extrapolated": None,
+                "total_key_gb_1p_extrapolated": (
+                    key_b * scale / 1e9 if key_b is not None else None
+                ),
                 "total_time_s_extrapolated": row["time_s"] * scale,
+                "total_time_offline_s_extrapolated": (
+                    off_s * scale if off_s is not None else None
+                ),
             }
         )
     return row
@@ -380,11 +390,34 @@ def _worker_process(
         if is_cuda:
             torch.cuda.synchronize()
 
+    inline = bool(spec.get("inline", False))
+    provider = fw.mpc.get_default_provider()
+    cinfo = None
+    last_hits = None
+    last_misses = None
+
     with fw.no_grad():
+        if not inline:
+            cinfo = _pvc.trace_and_fill_tuple_cache(
+                provider,
+                lambda: model(x_enc),
+                barrier=c.barrier,
+                sync=lambda _: _sync(),
+                cache_dir=spec.get("cache_dir"),
+            )
+
         for _ in range(int(spec["warmup"])):
-            c.barrier()
-            _ = model(x_enc)
-            _sync()
+            ctx = (
+                contextlib.nullcontext()
+                if inline
+                else _pvc.cached_provider_context(
+                    provider, cinfo["tuples"], require_zero_misses=True
+                )
+            )
+            with ctx:
+                c.barrier()
+                _ = model(x_enc)
+                _sync()
 
         time_samples = []
         comm_ms_samples = []
@@ -399,15 +432,26 @@ def _worker_process(
         ref_mean = float(np.mean(np.abs(ref_flat)))
 
         for _ in range(int(spec["repeats"])):
-            c.barrier()
-            c.reset_communication_stats()
-            t0 = time.perf_counter()
-            y_enc = model(x_enc)
-            _sync()
-            dt = time.perf_counter() - t0
-            comm_ms = float(getattr(c, "comm_time", 0.0)) * 1000.0
-            n_rounds = int(getattr(c, "comm_rounds", 0))
-            n_bytes = float(getattr(c, "comm_bytes", 0.0))
+            ctx = (
+                contextlib.nullcontext()
+                if inline
+                else _pvc.cached_provider_context(
+                    provider, cinfo["tuples"], require_zero_misses=True
+                )
+            )
+            with ctx as cstats:
+                c.barrier()
+                c.reset_communication_stats()
+                t0 = time.perf_counter()
+                y_enc = model(x_enc)
+                _sync()
+                dt = time.perf_counter() - t0
+                comm_ms = float(getattr(c, "comm_time", 0.0)) * 1000.0
+                n_rounds = int(getattr(c, "comm_rounds", 0))
+                n_bytes = float(getattr(c, "comm_bytes", 0.0))
+            if cstats is not None:
+                last_hits = int(cstats["hits"])
+                last_misses = int(cstats["misses"])
 
             y_plain = y_enc.get_plain_text().detach().cpu().numpy()
             if rank == 0:
@@ -431,6 +475,17 @@ def _worker_process(
                 max_err_all.append(merr)
 
     if rank == 0:
+        if inline:
+            cache_info = {"cache_mode": "inline"}
+        else:
+            cache_info = {
+                "cache_mode": "cached_online",
+                "cache_requests": int(cinfo["n_requests"]),
+                "cache_unique_keys": int(cinfo["n_unique_keys"]),
+                "cache_unique_bytes_1p": int(cinfo["unique_bytes_1p"]),
+                "cache_hits_per_pass": last_hits,
+                "cache_misses_per_pass": last_misses,
+            }
         row = _build_model_row(
             spec["model_name"],
             seq_len,
@@ -444,6 +499,9 @@ def _worker_process(
             nmae_all,
             p99_all,
             max_err_all,
+            key_bytes_1p=(None if inline else cinfo["key_bytes_1p"]),
+            time_offline_s=(None if inline else cinfo["offline_s"]),
+            cache_info=cache_info,
         )
         with open(out_path, "w") as f:
             json.dump(row, f, indent=2)
@@ -502,6 +560,8 @@ def run_system(sys_name, args, cuda_devices):
             "threads": eff_threads,
             "cpu_sets": cpu_sets,
             "cuda_devices": cuda_devices,
+            "inline": bool(args.inline),
+            "cache_dir": os.path.join(tmp, "tuple_cache"),
         }
 
         ctx = mp.get_context("spawn")
@@ -531,23 +591,44 @@ def run_system(sys_name, args, cuda_devices):
         with open(out_path) as f:
             row = json.load(f)
 
+    trunc_note = info["truncation_note"]
+    if args.inline:
+        threat_model = f"2PC semi-honest + inline TFP ({trunc_note})"
+        provider_lbl = "TFP (inline, upstream default)"
+        cache_mode = "inline"
+        notes = (
+            f"Unmodified {root_dir} with shipped configs/{info['config']}; "
+            f"12L BERT-base weights from model_registry ({args.model})."
+        )
+    else:
+        threat_model = (
+            f"2PC semi-honest + cached TFP online replay ({trunc_note}; "
+            f"cost model)"
+        )
+        provider_lbl = "TFP (cached online, TupleProvider)"
+        cache_mode = "cached_online"
+        notes = (
+            f"Unmodified {root_dir} with shipped configs/{info['config']}; "
+            f"12L BERT-base weights from model_registry ({args.model}); "
+            "traced once and filled across all requests, replayed with "
+            "per-hit share cloning to prevent in-place corruption."
+        )
+
     meta = artifact.artifact_meta(
         info["title"],
         root_dir,
-        threat_model=info["threat_model"],
+        threat_model=threat_model,
         ring="Z_2^64",
         frac_bits=16,
-        provider="TFP (inline, upstream default)",
+        provider=provider_lbl,
         overrides=overrides,
-        notes=(
-            f"Unmodified {root_dir} with shipped configs/{info['config']}; "
-            f"12L BERT-base weights from model_registry ({args.model})."
-        ),
+        notes=notes,
     )
     meta.update(
         device=args.device,
         config_file=f"configs/{info['config']}",
         truncation=info["truncation"],
+        cache_mode=cache_mode,
         warmup=args.warmup,
         repeats=args.repeats,
         threads=eff_threads,
@@ -610,6 +691,14 @@ def parse_args(argv=None):
         help="path to unmodified andeskyl/SHAFT checkout",
     )
     ap.add_argument(
+        "--inline",
+        action="store_true",
+        help=(
+            "use inline TFP generation instead of CrypTen TupleProvider "
+            "cached online replay"
+        ),
+    )
+    ap.add_argument(
         "--smoke",
         action="store_true",
         help="quick sanity run (bert_base_16, warmup=0, repeats=1)",
@@ -662,9 +751,17 @@ def main(argv=None):
         variants[f"{sys_name}_official_{args.device}"] = res
         m = res["models"][args.model]
         sfx = "" if m.get("measured", True) else "_extrapolated"
+        kv = m.get("total_key_gb_1p" + sfx)
+        ov = m.get("total_time_offline_s" + sfx)
+        off_str = (
+            f"key {kv:5.2f} GB | off {ov:6.2f} s | "
+            if kv is not None and ov is not None
+            else ""
+        )
         print(
             f"[external-bert128] {sys_name:8s}: "
             f"{m['total_rounds' + sfx]:5d} rds | "
+            f"{off_str}"
             f"online {m['total_online_gb_1p' + sfx]:6.3f} GB | "
             f"{m['total_time_s' + sfx]:7.2f} s | "
             f"MAE {m['mae']:.2e} | MaxErr {m['max_err']:.2e}",
@@ -687,6 +784,7 @@ def main(argv=None):
                 else None
             ),
             "model": args.model,
+            "pytorch_inline": bool(args.inline),
             "PRIX_PIN_CORES": os.environ.get("PRIX_PIN_CORES"),
             "cuda_devices": cuda_devices,
             "prix_git": provenance.git_info(),

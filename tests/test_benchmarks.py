@@ -8760,3 +8760,345 @@ def test_step_paper_tables_and_plot(tmp_path, monkeypatch):
         is True
     )
     assert (fdir / "fig_step_external_tradeoff_wan.pdf").exists()
+
+
+def test_crypten_tuple_cache_helpers(tmp_path):
+    import benchmark_prix_vs_crypten as pvc
+    import torch
+
+    k1 = pvc._tuple_cache_key(
+        "generate_additive_triple",
+        ([1, 4], [4, 2], "mul"),
+        {"device": torch.device("cpu"), "meta": {"b": [2, 1], "a": {3, 1}}},
+    )
+    k2 = pvc._tuple_cache_key(
+        "generate_additive_triple",
+        ([1, 4], [4, 2], "mul"),
+        {"meta": {"a": {1, 3}, "b": [2, 1]}, "device": torch.device("cpu")},
+    )
+    assert k1 == k2
+    assert hash(k1) == hash(k2)
+
+    class _Inner:
+        def __init__(self, t):
+            self._tensor = t
+
+        @property
+        def device(self):
+            return self._tensor.device
+
+        def clone(self):
+            return _Inner(self._tensor.clone())
+
+    class _Outer:
+        def __init__(self, t):
+            self._tensor = _Inner(t)
+
+        @property
+        def device(self):
+            return self._tensor.device
+
+        def clone(self):
+            return _Outer(self._tensor._tensor.clone())
+
+    w = _Outer(torch.zeros((2, 3), dtype=torch.int64))
+    assert pvc._tuple_bytes((w, torch.ones((4,), dtype=torch.int64))) == 80
+
+    class _FakeProvider:
+        TRACEABLE_FUNCTIONS = ["generate_additive_triple"]
+        _DEFAULT_CACHE_PATH = ""
+
+        def __init__(self):
+            self.tracing = False
+            self.request_cache = []
+            self.tuple_cache = {}
+            self.calls = 0
+
+        def trace(self, tracing=True):
+            self.tracing = tracing
+
+        def __getattribute__(self, name):
+            is_traceable = name in _FakeProvider.TRACEABLE_FUNCTIONS
+            if is_traceable and object.__getattribute__(self, "tracing"):
+
+                def _traced(*args, **kwargs):
+                    object.__getattribute__(self, "request_cache").append(
+                        (name, args, kwargs)
+                    )
+                    return object.__getattribute__(self, name)(*args, **kwargs)
+
+                return _traced
+            return object.__getattribute__(self, name)
+
+        def generate_additive_triple(self, s0, s1, op, device=None):
+            self.calls += 1
+            return (
+                _Outer(torch.full(s0, 3, dtype=torch.int64)),
+                _Outer(torch.full(s1, 5, dtype=torch.int64)),
+                _Outer(torch.full(s0, 15, dtype=torch.int64)),
+            )
+
+    prov = _FakeProvider()
+
+    def _workload():
+        a1, b1, c1 = prov.generate_additive_triple((2, 2), (2, 2), "mul")
+        c1._tensor._tensor += 99
+        a2, b2, c2 = prov.generate_additive_triple((2, 2), (2, 2), "mul")
+        c2._tensor._tensor += 7
+        return int(c1._tensor._tensor[0, 0] + c2._tensor._tensor[0, 0])
+
+    cache_dir = str(tmp_path / "tcache")
+    cinfo = pvc.trace_and_fill_tuple_cache(prov, _workload, cache_dir=cache_dir)
+    assert prov._DEFAULT_CACHE_PATH == cache_dir
+    assert cinfo["n_requests"] == 2
+    assert cinfo["n_unique_keys"] == 1
+    assert cinfo["key_bytes_1p"] == 2 * (3 * 4 * 8)
+    assert cinfo["unique_bytes_1p"] == 3 * 4 * 8
+    assert prov.calls == 4  # 2 traced + 2 offline fill
+
+    # Multiple replay passes succeed and clones isolate in-place mutations.
+    for _ in range(3):
+        with pvc.cached_provider_context(
+            prov, cinfo["tuples"], require_zero_misses=True
+        ) as stats:
+            res = _workload()
+        assert res == (15 + 99) + (15 + 7)
+        assert stats == {"hits": 2, "misses": 0}
+    assert prov.calls == 4
+
+    with pytest.raises(RuntimeError, match="missed 1 request"):
+        with pvc.cached_provider_context(
+            prov, cinfo["tuples"], require_zero_misses=True
+        ):
+            prov.generate_additive_triple((3, 3), (3, 3), "mul")
+
+
+def test_external_bert128_build_model_row_cached_and_extrapolated():
+    import benchmark_external_bert128 as eb
+
+    meta_1l = {"repo": "test/bert", "layer_start": 6, "layer_end": 7}
+    row_1l = eb._build_model_row(
+        "bert_base_16",
+        16,
+        meta_1l,
+        "curl",
+        [1.2],
+        [100.0],
+        [137],
+        [1_000_000.0],
+        [0.01],
+        [0.02],
+        [0.05],
+        [0.1],
+        key_bytes_1p=500_000_000,
+        time_offline_s=2.5,
+        cache_info={"cache_mode": "cached_online", "cache_misses_per_pass": 0},
+    )
+    assert row_1l["cache_mode"] == "cached_online"
+    assert row_1l["key_bytes_1p"] == pytest.approx(500_000_000.0)
+    assert row_1l["time_offline_s"] == pytest.approx(2.5)
+    assert row_1l["total_key_gb_1p_extrapolated"] == pytest.approx(6.0)
+    assert row_1l["total_time_offline_s_extrapolated"] == pytest.approx(30.0)
+
+    meta_12l = {"repo": "test/bert", "layer_start": 0, "layer_end": 12}
+    row_12l = eb._build_model_row(
+        "bert_base_full",
+        128,
+        meta_12l,
+        "shaft",
+        [10.0],
+        [1000.0],
+        [1440],
+        [10_000_000_000.0],
+        [0.004],
+        [0.01],
+        [0.02],
+        [0.05],
+        key_bytes_1p=8_480_000_000,
+        time_offline_s=45.0,
+        cache_info={"cache_mode": "cached_online", "cache_misses_per_pass": 0},
+    )
+    assert row_12l["total_key_gb_1p"] == pytest.approx(8.48)
+    assert row_12l["total_time_offline_s"] == pytest.approx(45.0)
+
+
+def test_ext128_tables_and_plot_cached_vs_inline(tmp_path, monkeypatch):
+    import json
+
+    import make_tables as mt
+    import plot_paper as pp
+
+    rdir = tmp_path / "res"
+    tdir = tmp_path / "tables"
+    fdir = tmp_path / "figs"
+    rdir.mkdir()
+    tdir.mkdir()
+    fdir.mkdir()
+
+    net_lan = {
+        "name": "lan",
+        "latency_ms": 0.1,
+        "bandwidth_mbps": 10000.0,
+        "rtt_ms": 0.2,
+        "method": "Linux tc netem on lo",
+    }
+    ext_meta = {
+        "system": "Curl",
+        "commit": "deadbeef",
+        "tree_clean": True,
+        "lock_sha256": "lockhash",
+        "threat_model": "2PC semi-honest + cached TFP online replay",
+        "ring": "Z_2^64",
+        "frac_bits": 16,
+        "provider": "TFP (cached online, TupleProvider)",
+        "overrides": {"mpc.provider": "TFP"},
+        "host_cpu": "TestCPU",
+        "timestamp_utc": "2026-12-10T10:01:00Z",
+        "net_profile": net_lan,
+    }
+    plain_doc = {
+        "_meta": {"timestamp_utc": "2026-12-10T10:00:00Z"},
+        "variants": {
+            "plaintext_pytorch_cpu": {
+                "meta": {
+                    **ext_meta,
+                    "system": "Plaintext",
+                    "frac_bits": 0,
+                    "provider": "none",
+                    "overrides": {},
+                },
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 0,
+                        "total_online_gb_1p": 0.0,
+                        "total_time_s": 0.05,
+                        "nmae": 7e-7,
+                    }
+                },
+            }
+        },
+    }
+    pytorch_cached = {
+        "_meta": {"net_profile": net_lan, "pytorch_inline": False},
+        "variants": {
+            "curl_official_cpu": {
+                "meta": ext_meta,
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 1644,
+                        "total_online_gb_1p": 3.488,
+                        "total_key_gb_1p": 7.30,
+                        "total_time_s": 140.0,
+                        "total_time_offline_s": 60.0,
+                        "mae": 1e8,
+                        "nmae": 7e8,
+                        "max_err": 1e9,
+                    }
+                },
+            }
+        },
+    }
+    (rdir / "ext128_plaintext_cpu_test.json").write_text(json.dumps(plain_doc))
+    (rdir / "ext128_pytorch_lan_cpu_test.json").write_text(
+        json.dumps(pytorch_cached)
+    )
+
+    monkeypatch.setattr(mt, "RES", str(rdir))
+    monkeypatch.setattr(mt, "TABLES", str(tdir))
+    monkeypatch.setattr(mt, "WRITTEN", set())
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "CHECK_OUTPUTS", None)
+
+    assert mt.ext128_provenance_check() is True
+    assert mt.REFUSED == []
+    md_by_dev = mt.ext128_tables()
+    tex = (tdir / "ext128_cpu.tex").read_text()
+    assert "Curl &" in tex
+    assert r"Curl$^\ast$" not in tex
+    assert "7.30" in tex
+    assert "60.00" in tex
+    assert mt.MACROS["ExtBertCpuCurlKeyGB"] == "7.30"
+    assert mt.MACROS["ExtBertCpuCurlOffS"] == "60.00"
+    assert "Curl*" not in md_by_dev["cpu"]
+
+    monkeypatch.setattr(pp, "FIGS", str(fdir))
+    assert (
+        pp.plot_fig_external_tradeoff(
+            results_dir=str(rdir), filename="fig_ext_cached_test.pdf"
+        )
+        is True
+    )
+    assert (fdir / "fig_ext_cached_test.pdf").exists()
+
+
+def test_pytorch_times_cached_vs_inline():
+    import tables_fidelity as tf
+
+    lbl = tf.PYTORCH_LABEL
+    doc_cached = {
+        "crypten": {
+            "curl": {
+                "llm": {lbl: 7000.0},
+                "offline": {"llm": {lbl: 5000.0}},
+                "comm": {
+                    "llm": {
+                        lbl: {
+                            "rounds": 137,
+                            "bytes": 2.9e8,
+                            "key_bytes_1p": 6.08e8,
+                        }
+                    }
+                },
+                "accuracy": {"llm": {lbl: {"mae": 3.0}}},
+            }
+        },
+        "prix": {
+            "curl": {
+                "llm": {lbl: 400.0},
+                "comm": {
+                    "llm": {
+                        lbl: {"rounds": 50, "bytes": 1e8, "key_bytes_1p": 2e8}
+                    }
+                },
+            }
+        },
+        "prix_online": {
+            "curl": {
+                "llm": {lbl: 250.0},
+                "comm": {
+                    "llm": {
+                        lbl: {"rounds": 50, "bytes": 1e8, "key_bytes_1p": 2e8}
+                    }
+                },
+            }
+        },
+    }
+    res_cached = tf._pytorch_times(doc_cached, "curl", artifact=True)
+    assert res_cached == {
+        "time": pytest.approx(7.0),
+        "total": pytest.approx(12.0),
+    }
+
+    doc_inline = {
+        "crypten": {
+            "curl": {
+                "llm": {lbl: 12300.0},
+                "comm": {"llm": {lbl: {"rounds": 137, "bytes": 2.9e8}}},
+            }
+        }
+    }
+    res_inline = tf._pytorch_times(doc_inline, "curl", artifact=True)
+    assert res_inline == {
+        "time": pytest.approx(12.3),
+        "total": pytest.approx(12.3),
+    }
+
+    res_prix = tf._pytorch_times(doc_cached, "curl", artifact=False)
+    assert res_prix == {
+        "time": pytest.approx(0.25),
+        "total": pytest.approx(0.4),
+    }

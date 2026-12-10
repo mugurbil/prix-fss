@@ -5333,8 +5333,11 @@ def ext128_tables():
                     tex_rows.append(r"\midrule")
                 last_group = norm_grp
 
-                tex_lbl = f"{lbl}$^\\ast$" if grp == "ext_pt" else lbl
-                md_lbl = f"{lbl}*" if grp == "ext_pt" else lbl
+                is_inline_pt = (
+                    grp == "ext_pt" and base_m.get("time_offline_s") is None
+                )
+                tex_lbl = f"{lbl}$^\\ast$" if is_inline_pt else lbl
+                md_lbl = f"{lbl}*" if is_inline_pt else lbl
 
                 if is_plain:
                     key_s = off_s = rds_s = comm_s = "--"

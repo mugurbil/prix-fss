@@ -293,7 +293,7 @@ A subset file (`baselines/subsets/<name>.json`, written by `baselines/make_subse
 
 ### 4.1 12-Layer BERT-base ($L = 128$): Plaintext, PriX, and Official External Artifacts
 
-`bash benchmarks/run_external_bert128.sh` evaluates full 12-layer `BERT-base` ($L = 128$, `textattack/bert-base-uncased-SST-2`) across PriX (`spline`, `spline_prob`, `step`, `step_prob`) and unmodified official external 2PC+dealer artifacts (`SIGMA`, `FuseFSS`, `Curl`, `SHAFT`, `CrypTen`) under matched Linux `tc netem` shaping (`local`, `lan` at 0.2 ms RTT / 10 Gbps per direction, `wan` at 40 ms RTT / 100 Mbps per direction), alongside FP32 plaintext baselines from `benchmarks/benchmark_plaintext_bert128.py` (PyTorch HuggingFace `BertEncoder` and JIT-compiled JAX PriX module on single-party core pinning).
+`bash benchmarks/run_external_bert128.sh` evaluates full 12-layer `BERT-base` ($L = 128$, `textattack/bert-base-uncased-SST-2`) across PriX (`spline`, `spline_prob`, `step`, `step_prob`) and unmodified official external 2PC+dealer artifacts (`SIGMA`, `FuseFSS`, `Curl`, `SHAFT`, `CrypTen`) under matched Linux `tc netem` shaping (`local`, `lan` at 0.2 ms RTT / 10 Gbps per direction, `wan` at 40 ms RTT / 100 Mbps per direction), alongside FP32 plaintext baselines from `benchmarks/benchmark_plaintext_bert128.py` (PyTorch HuggingFace `BertEncoder` and JIT-compiled JAX PriX module on single-party core pinning). PyTorch baselines (`benchmark_external_bert128.py` and `benchmark_prix_vs_crypten.py`) default to CrypTen `TupleProvider` offline trace/fill + cached online replay (pass `--inline` / `--crypten-inline` or `PYTORCH_INLINE=1` for inline `TFP`).
 
 <!-- generated:ext128_cpu:begin -->
 | System | Key (GB) | Off. (s) | Rounds | Comm (GB) | LAN (s) | vs. Plain | 12L NMAE |

@@ -2290,6 +2290,17 @@ def plot_fig_external_tradeoff(
                         if k == "sigma_official" and fld == "rounds":
                             sigma_has_gpu_rounds = True
 
+    pt_keys = ("curl_official", "shaft_official", "crypten_official")
+    present_pt = [k for k in pt_keys if k in merged]
+    pt_is_inline = bool(present_pt) and any(
+        merged[k].get("time_offline_s") is None for k in present_pt
+    )
+    if not pt_is_inline and present_pt:
+        style_list = [
+            (k, lbl.rstrip("*") if k in pt_keys else lbl, col, mk, ours, std)
+            for k, lbl, col, mk, ours, std in style_list
+        ]
+
     # Load optional paper-reported reference numbers for online traffic panel
     # when FuseFSS GPU has not yet been measured on this host.
     paper_path = os.path.join(HERE, "external_paper_numbers.json")
@@ -2578,9 +2589,14 @@ def plot_fig_external_tradeoff(
         and not sigma_has_gpu_rounds
     ):
         extra_notes.append("SIGMA CPU rounds unbatched.")
+    pt_note = (
+        "*PyTorch inline TFP (total time)."
+        if pt_is_inline
+        else ("PyTorch baselines: cached TFP online." if present_pt else "")
+    )
     footer = (
         "Filled = standard trunc. (ARS / Step-ARS); open/hatched = TruncPr /"
-        " local.  *PyTorch inline TFP (total time)."
+        " local." + (f"  {pt_note}" if pt_note else "")
     )
     if extra_notes:
         footer = footer + "\n" + "  ".join(extra_notes)

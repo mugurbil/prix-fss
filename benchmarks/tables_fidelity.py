@@ -885,11 +885,13 @@ def _pytorch_rec(doc, fw, mode):
         return None
     cm = ((body.get("comm") or {}).get("llm") or {}).get(PYTORCH_LABEL) or {}
     ac = ((body.get("accuracy") or {}).get("llm") or {}).get(PYTORCH_LABEL)
+    off_ms = ((body.get("offline") or {}).get("llm") or {}).get(PYTORCH_LABEL)
     return {
         "rounds": _first(cm.get("rounds")),
         "online": _first(cm.get("bytes")),
         "key": _first(cm.get("key_bytes_1p_l128"), cm.get("key_bytes_1p")),
         "time": _scaled(body["llm"][PYTORCH_LABEL], 1e-3),
+        "offline": _scaled(off_ms, 1e-3),
         "mae": _first(ac.get("mae")) if isinstance(ac, dict) else None,
     }
 
@@ -897,15 +899,18 @@ def _pytorch_rec(doc, fw, mode):
 def _pytorch_times(doc, mode, artifact):
     """Online and whole-run seconds of a PyTorch-study row, or None.
 
-    The artifacts generate randomness inline and have no online phase to
-    time alone, so their whole run stands in for it. PriX's whole run is the
-    inline run (`prix`) and its online phase the replay run (`prix_online`).
+    When an artifact ran with cached TupleProvider replay (`offline` present),
+    `time` is online replay and `total` adds the offline fill time; otherwise
+    (inline TFP), `whole` stands in for both. PriX's whole run is the inline
+    run (`prix`) and its online phase the replay run (`prix_online`).
     """
     whole = _pytorch_rec(doc, "crypten" if artifact else "prix", mode)
     if whole is None:
         return None
     if artifact:
-        return {"time": whole["time"], "total": whole["time"]}
+        off = whole.get("offline")
+        total = whole["time"] + off if off is not None else whole["time"]
+        return {"time": whole["time"], "total": total}
     online = _pytorch_rec(doc, "prix_online", mode)
     return {
         "time": online["time"] if online else None,

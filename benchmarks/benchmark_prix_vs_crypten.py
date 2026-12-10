@@ -35,16 +35,18 @@ preset itself.
 Both frameworks simulate the dealer locally (`mpc.dealer: simulated` with the
 explicit `mpc.simulated_dealer: true` opt-in for PriX; `mpc.provider: TFP` for
 PyTorch CrypTen/Curl/SHAFT), so these are cost measurements, NOT secure
-executions. Following standard MPC evaluation practice, PriX defaults to timing
-the **online phase** alone (`prix_online`): before each repeat,
-`prix.dealer.record` runs the dealer phase untimed and `prix.dealer.replay`
-executes the online phase. PyTorch CrypTen/Curl/SHAFT has no offline/online
-split and generates triples inline under `TFP`. Pass `--prix-inline` to also
-(or instead) time PriX with inline simulated-dealer randomness generation under
-`'prix'`.
+executions. Following standard MPC evaluation practice, both frameworks default
+to timing the **online phase** alone: PriX (`prix_online`) runs
+`prix.dealer.record` untimed before `prix.dealer.replay`, and PyTorch
+CrypTen/Curl/SHAFT traces/fills `TupleProvider` once per workload and replays
+from the cached tuples with per-hit share cloning. Pass `--prix-inline` to time
+PriX with inline simulated-dealer randomness generation under `'prix'`, and pass
+`--crypten-inline` to time PyTorch CrypTen/Curl/SHAFT with inline `TFP` triple
+generation.
 """
 
 import argparse
+import contextlib
 import datetime
 import gc
 import importlib.metadata
@@ -318,6 +320,7 @@ def _collect_metadata(args):
         "repeats": args.repeats,
         "llm_warmup": args.llm_warmup,
         "llm_repeats": args.llm_repeats,
+        "crypten_online_only": not getattr(args, "crypten_inline", False),
         "simulated_dealer": True,
         "notes": (
             {"shaft/crypten": SHAFT_BASELINE_LABEL}
@@ -528,6 +531,176 @@ def _merged_config(
     with open(path, "w") as f:
         yaml.safe_dump(merged, f)
     return path
+
+
+def _make_hashable(obj):
+    """Recursively convert mutable containers into hashable tuples."""
+    if isinstance(obj, list):
+        return tuple(_make_hashable(x) for x in obj)
+    if isinstance(obj, tuple):
+        return tuple(_make_hashable(x) for x in obj)
+    if isinstance(obj, dict):
+        return tuple(
+            sorted(
+                (
+                    (_make_hashable(k), _make_hashable(v))
+                    for k, v in obj.items()
+                ),
+                key=lambda kv: repr(kv[0]),
+            )
+        )
+    if isinstance(obj, (set, frozenset)):
+        items = [_make_hashable(x) for x in obj]
+        try:
+            return tuple(sorted(items))
+        except TypeError:
+            return tuple(sorted(items, key=repr))
+    return obj
+
+
+def _tuple_cache_key(func_name, args, kwargs):
+    """Build a hashable TupleProvider lookup key from call inputs."""
+    kw = tuple(
+        sorted(
+            ((k, _make_hashable(v)) for k, v in (kwargs or {}).items()),
+            key=lambda kv: kv[0],
+        )
+    )
+    return (func_name, _make_hashable(args), kw)
+
+
+def _tuple_bytes(obj):
+    """Return total tensor share bytes in a TupleProvider return value."""
+    import torch
+
+    if isinstance(obj, (tuple, list)):
+        return sum(_tuple_bytes(x) for x in obj)
+    cur = obj
+    while not isinstance(cur, torch.Tensor):
+        if hasattr(cur, "_tensor"):
+            cur = cur._tensor
+        elif hasattr(cur, "share"):
+            cur = cur.share
+        else:
+            return 0
+    return int(cur.numel() * cur.element_size())
+
+
+def _clone_tuple(obj, device=None):
+    """Clone cached TupleProvider outputs so in-place ops never mutate cache."""
+    import torch
+
+    if isinstance(obj, (tuple, list)):
+        return tuple(_clone_tuple(x, device=device) for x in obj)
+    cloned = obj.clone() if hasattr(obj, "clone") else obj
+    if device is not None and hasattr(cloned, "to"):
+        dev_obj = (
+            device if isinstance(device, torch.device) else torch.device(device)
+        )
+        cur_dev = getattr(cloned, "device", None)
+        if cur_dev is not None and (
+            cur_dev.type != dev_obj.type
+            or (dev_obj.index is not None and cur_dev.index != dev_obj.index)
+        ):
+            cloned = cloned.to(dev_obj)
+    return cloned
+
+
+def trace_and_fill_tuple_cache(
+    provider, fn, *, barrier=None, sync=None, cache_dir=None
+):
+    """Trace one pass of `fn`, then time full-pass offline tuple generation.
+
+    Both parties iterate over every traced request in order so PRZS counters
+    stay synchronized, while retaining only one cloned template per unique
+    request key to bound memory and avoid upstream's in-place mutation /
+    empty-pop bugs.
+    """
+    if cache_dir is not None:
+        provider._DEFAULT_CACHE_PATH = cache_dir
+    provider.request_cache = []
+    provider.tuple_cache = {}
+
+    if barrier is not None:
+        barrier()
+    provider.trace(True)
+    try:
+        out = fn()
+        if sync is not None:
+            sync(out)
+        del out
+    finally:
+        provider.trace(False)
+    reqs = list(provider.request_cache)
+    provider.request_cache = []
+
+    if barrier is not None:
+        barrier()
+    t0 = time.perf_counter()
+    cached_tuples = {}
+    key_bytes_1p = 0
+    unique_bytes_1p = 0
+    for fn_name, a_args, a_kw in reqs:
+        res = object.__getattribute__(provider, fn_name)(*a_args, **a_kw)
+        nb = _tuple_bytes(res)
+        key_bytes_1p += nb
+        k = _tuple_cache_key(fn_name, a_args, a_kw)
+        if k not in cached_tuples:
+            cached_tuples[k] = res
+            unique_bytes_1p += nb
+    if sync is not None:
+        sync(None)
+    if barrier is not None:
+        barrier()
+    offline_s = time.perf_counter() - t0
+    return {
+        "tuples": cached_tuples,
+        "offline_s": float(offline_s),
+        "key_bytes_1p": int(key_bytes_1p),
+        "unique_bytes_1p": int(unique_bytes_1p),
+        "n_requests": len(reqs),
+        "n_unique_keys": len(cached_tuples),
+    }
+
+
+@contextlib.contextmanager
+def cached_provider_context(
+    provider, cached_tuples, *, require_zero_misses=True
+):
+    """Temporarily serve TupleProvider requests via cloned cache hits."""
+    stats = {"hits": 0, "misses": 0}
+    provider_cls = type(provider)
+    orig_getattribute = provider_cls.__getattribute__
+    traceable = set(provider_cls.TRACEABLE_FUNCTIONS)
+
+    def _patched_getattribute(self, name):
+        if self is provider and name in traceable:
+
+            def _from_cache(*args, **kwargs):
+                k = _tuple_cache_key(name, args, kwargs)
+                if k in cached_tuples:
+                    stats["hits"] += 1
+                    return _clone_tuple(
+                        cached_tuples[k], device=kwargs.get("device")
+                    )
+                stats["misses"] += 1
+                return orig_getattribute(self, name)(*args, **kwargs)
+
+            return _from_cache
+        return orig_getattribute(self, name)
+
+    provider_cls.__getattribute__ = _patched_getattribute
+    clean_exit = False
+    try:
+        yield stats
+        clean_exit = True
+    finally:
+        provider_cls.__getattribute__ = orig_getattribute
+    if clean_exit and require_zero_misses and stats["misses"] > 0:
+        raise RuntimeError(
+            f"CrypTen tuple cache missed {stats['misses']} request(s) "
+            f"(hits={stats['hits']})"
+        )
 
 
 def _apply_baseline_runtime_shims(backend="curl"):
@@ -936,6 +1109,7 @@ def _run_workload(
     prepare_for=None,
     key_reset=None,
     key_stats=None,
+    offline_stats=None,
 ):
     """Run micro + LLM benchmarks inside one MPC party."""
     rank = comm.get().get_rank()
@@ -967,6 +1141,7 @@ def _run_workload(
         ms, stats, samples, last_out = (
             res if comm_get is not None else (res[0], None, res[1], res[2])
         )
+        off_ms = offline_stats() if offline_stats is not None else None
         if rank == 0:
             extra = ""
             if stats is not None:
@@ -976,6 +1151,11 @@ def _run_workload(
                     f"{stats['rounds']:.0f} rounds, "
                     f"{stats['bytes'] / 1e6:.2f} MB]"
                 )
+            if off_ms is not None:
+                out.setdefault("offline", {"micro": {}, "llm": {}})[section][
+                    name
+                ] = float(off_ms)
+                extra += f"  [offline {off_ms:.2f} ms]"
             print(f"{tag} {name}: {ms:.2f} ms{extra}", flush=True)
             out[section][name] = ms
             out["samples"][section][name] = samples
@@ -1568,6 +1748,43 @@ def _shim_baseline_llama():
     Llama._prix_shimmed = True
 
 
+def _baseline_cache_hooks(a, fw, comm, sync_fn):
+    """Return `(prepare_for, key_stats, offline_stats)` for cached CrypTen."""
+    if a.get("crypten_inline", False):
+        return None, None, None
+    provider = fw.mpc.get_default_provider()
+    last_ks = [None]
+    last_off_ms = [None]
+
+    def prepare_for(fn):
+        state = {"tuples": None}
+        last_ks[0] = None
+        last_off_ms[0] = None
+
+        def _prep():
+            if state["tuples"] is None:
+                info = trace_and_fill_tuple_cache(
+                    provider,
+                    fn,
+                    barrier=comm.get().barrier,
+                    sync=sync_fn,
+                    cache_dir=a.get("cache_dir"),
+                )
+                state["tuples"] = info["tuples"]
+                last_ks[0] = {
+                    "bytes": float(info["key_bytes_1p"]),
+                    "bytes_l128": float(info["key_bytes_1p"]),
+                }
+                last_off_ms[0] = float(info["offline_s"] * 1000.0)
+            return cached_provider_context(
+                provider, state["tuples"], require_zero_misses=True
+            )
+
+        return _prep
+
+    return prepare_for, (lambda: last_ks[0]), (lambda: last_off_ms[0])
+
+
 def _run_baseline_worker(a):
     backend = a.get("backend", "curl")
     _apply_baseline_runtime_shims(backend)
@@ -1577,6 +1794,8 @@ def _run_baseline_worker(a):
         ("cuda" + str(device)[4:]) if str(device).startswith("rocm") else device
     )
     import torch
+
+    sync_fn = (lambda _: torch.cuda.synchronize()) if cuda else None
 
     if backend == "shaft":
         import crypten
@@ -1607,6 +1826,9 @@ def _run_baseline_worker(a):
         sys.modules["curl.nn"] = crypten.nn
         _shim_baseline_llama()
 
+        prepare_for, key_stats, offline_stats = _baseline_cache_hooks(
+            a, crypten, comm, sync_fn
+        )
         _run_workload(
             a,
             "crypten",
@@ -1615,8 +1837,11 @@ def _run_baseline_worker(a):
             to_private=lambda v: crypten.cryptensor(
                 torch.from_numpy(v).to(torch_device), device=torch_device
             ),
-            sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
+            sync=sync_fn,
             no_grad=crypten.no_grad,
+            prepare_for=prepare_for,
+            key_stats=key_stats,
+            offline_stats=offline_stats,
         )
     else:
         import curl
@@ -1639,6 +1864,9 @@ def _run_baseline_worker(a):
                     gen_map[torch.device("cuda")] = gen
                     gen_map[torch.device("cuda", 0)] = gen
         _shim_baseline_llama()
+        prepare_for, key_stats, offline_stats = _baseline_cache_hooks(
+            a, curl, comm, sync_fn
+        )
         _run_workload(
             a,
             "crypten",
@@ -1647,8 +1875,11 @@ def _run_baseline_worker(a):
             to_private=lambda v: curl.cryptensor(
                 torch.from_numpy(v).to(torch_device), device=torch_device
             ),
-            sync=(lambda _: torch.cuda.synchronize()) if cuda else None,
+            sync=sync_fn,
             no_grad=curl.no_grad,
+            prepare_for=prepare_for,
+            key_stats=key_stats,
+            offline_stats=offline_stats,
         )
 
 
@@ -1755,6 +1986,7 @@ def run_baseline(
                 part=p,
                 backend=backend,
                 multi_gpu=False,
+                cache_dir=os.path.join(tmp_dir, f"_tcache_{key}_{p}"),
                 **bench_args,
             )
             try:
@@ -2035,6 +2267,12 @@ if __name__ == "__main__":
         "under 'prix' (default: online phase only under 'prix_online')",
     )
     parser.add_argument(
+        "--crypten-inline",
+        action="store_true",
+        help="Time PyTorch CrypTen/Curl/SHAFT with inline TFP triple "
+        "generation instead of cached TupleProvider online-only replay",
+    )
+    parser.add_argument(
         "--overwrite",
         action="store_true",
         help="Start with fresh output JSON instead of merging into --out",
@@ -2213,6 +2451,8 @@ if __name__ == "__main__":
             cmd_base.extend(["--llm-models", args.llm_models])
         if args.shaft_root:
             cmd_base.extend(["--shaft-root", args.shaft_root])
+        if args.crypten_inline:
+            cmd_base.append("--crypten-inline")
         if args.prix_inline and args.prix_online_only:
             runs = [
                 ["--framework", "prix", "--prix-inline"],
@@ -2320,6 +2560,8 @@ if __name__ == "__main__":
             cmd_base.extend(["--llm-models", args.llm_models])
         if args.comm_stats:
             cmd_base.append("--comm-stats")
+        if args.crypten_inline:
+            cmd_base.append("--crypten-inline")
         if args.prix_inline and args.prix_online_only:
             subprocess.run(
                 cmd_base
@@ -2386,6 +2628,7 @@ if __name__ == "__main__":
         comm_stats=args.comm_stats,
         skip_micro=args.skip_micro,
         llm_indices=llm_indices,
+        crypten_inline=args.crypten_inline,
         prix_mpc={
             k: v
             for k, v in (("prng", args.prng), ("fss_prg", args.fss_prg))
