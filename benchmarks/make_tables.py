@@ -331,6 +331,59 @@ def _ext128_find(results_dir, prefix, prof, dev_tag):
     return max(matches, key=_ext128_cand_rank)
 
 
+def _ext128_find_plaintext(results_dir, dev_tag):
+    """Return newest matching ext128 plaintext JSON path for `dev_tag`."""
+    pat = os.path.join(results_dir, f"ext128_plaintext_{dev_tag}_*.json")
+    matches = glob.glob(pat)
+    if not matches:
+        exact = os.path.join(results_dir, f"ext128_plaintext_{dev_tag}.json")
+        if os.path.isfile(exact):
+            matches = [exact]
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+    return max(matches, key=_ext128_cand_rank)
+
+
+def _extract_ext128_row(entry):
+    """Normalize a 12L BERT-base model dict from PriX or external runners."""
+    if not isinstance(entry, dict):
+        return None
+    mods = entry.get("models") or {}
+    m = (
+        mods.get("bert_base_full")
+        or mods.get("bert_base")
+        or mods.get("bert_base_16")
+    )
+    if not isinstance(m, dict):
+        return None
+    sfx = "" if m.get("measured", True) else "_extrapolated"
+    rounds = m.get("total_rounds" + sfx, m.get("rounds"))
+    online_gb = m.get("total_online_gb_1p" + sfx)
+    if online_gb is None and m.get("online_bytes_1p") is not None:
+        online_gb = float(m["online_bytes_1p"]) / 1e9
+    key_gb = m.get("total_key_gb_1p" + sfx)
+    if key_gb is None:
+        kb = m.get("key_bytes_1p_l128", m.get("key_bytes_1p"))
+        key_gb = float(kb) / 1e9 if kb is not None else None
+    time_s = m.get("total_time_s" + sfx, m.get("time_s"))
+    time_off_s = m.get("total_time_offline_s" + sfx, m.get("time_offline_s"))
+    return {
+        "rounds": float(rounds) if rounds is not None else None,
+        "online_gb_1p": float(online_gb) if online_gb is not None else None,
+        "key_gb_1p": float(key_gb) if key_gb is not None else None,
+        "time_s": float(time_s) if time_s is not None else None,
+        "time_offline_s": (
+            float(time_off_s) if time_off_s is not None else None
+        ),
+        "mae": m.get("mae"),
+        "nmae": m.get("nmae"),
+        "p99_abs_err": m.get("p99_abs_err"),
+        "max_err": m.get("max_err"),
+    }
+
+
 def resolve(name):
     """Return newest/provenance-bearing `<stem>[_<cpu>].json` if present."""
     p = os.path.join(RES, name)
@@ -3490,6 +3543,14 @@ def finetuning_tables(d, name="training_finetune_cpu.json"):
             os.path.join(TABLES, "prix_training_finetune.tex"),
             tabular(tables_training.FINETUNE_COLSPEC, prix_rows),
         )
+    step_rows = tables_training.render_finetune(
+        d, include_modes=("step",), omit_preset_col=True
+    )
+    if step_rows:
+        write(
+            os.path.join(TABLES, "step_training_finetune.tex"),
+            tabular(tables_training.FINETUNE_STEP_COLSPEC, step_rows),
+        )
     return md
 
 
@@ -3851,31 +3912,8 @@ def _hw_sort_key(item, prefix):
     return (rank, fn)
 
 
-def hardware_tables(docs=None):
-    """Write `hardware.tex` and `Hw*` macros from `hardware_*.json` files."""
-    items = docs if docs is not None else _load_prefix_files("hardware_")
-    if not items:
-        return None
-    items = sorted(items, key=lambda it: _hw_sort_key(it, "hardware_"))
-    item_ids = _hw_item_ids(items, "hardware_")
-    per_doc = []
-    ok = True
-    for (fn, d), (row_id, _) in zip(items, item_ids, strict=True):
-        blk = d.get("block") or {}
-        env = blk.get("_env") or env_of(d)
-        if not env:
-            continue
-        doc_entries = [(f"hw:{row_id}", env)]
-        tbl_lbl = (
-            f"tab:hardware ({row_id})" if len(items) > 1 else "tab:hardware"
-        )
-        if not guard(tbl_lbl, doc_entries):
-            ok = False
-        per_doc.append((tbl_lbl, fn, d, doc_entries))
-    if not per_doc or not ok:
-        return None
-
-    use_hw_nmae = _has_nmae([(d.get("block") or {}) for _, _, d, _ in per_doc])
+def _render_hardware_rows(items, item_ids, use_hw_nmae, macro_prefix="Hw"):
+    """Build hardware table rows and emit `<macro_prefix>*` macros."""
     rows = []
     for (fn, d), (_, tag) in zip(items, item_ids, strict=True):
         meta = d.get("_meta") or {}
@@ -3913,10 +3951,38 @@ def hardware_tables(docs=None):
             f"{bt_cell} & {mae_cell} & \\texttt{{{prg_cell}}} \\\\"
         )
         if bt is not None:
-            macro(f"Hw{tag}BlockS", f"{bt:.2f}")
+            macro(f"{macro_prefix}{tag}BlockS", f"{bt:.2f}")
         if ring_ms is not None:
-            macro(f"Hw{tag}MatmulMs", f"{ring_ms:.2f}")
+            macro(f"{macro_prefix}{tag}MatmulMs", f"{ring_ms:.2f}")
+    return rows
 
+
+def hardware_tables(docs=None):
+    """Write `hardware.tex`, `step_hardware.tex`, and hardware macros."""
+    items = docs if docs is not None else _load_prefix_files("hardware_")
+    if not items:
+        return None
+    items = sorted(items, key=lambda it: _hw_sort_key(it, "hardware_"))
+    item_ids = _hw_item_ids(items, "hardware_")
+    per_doc = []
+    ok = True
+    for (fn, d), (row_id, _) in zip(items, item_ids, strict=True):
+        blk = d.get("block") or {}
+        env = blk.get("_env") or env_of(d)
+        if not env:
+            continue
+        doc_entries = [(f"hw:{row_id}", env)]
+        tbl_lbl = (
+            f"tab:hardware ({row_id})" if len(items) > 1 else "tab:hardware"
+        )
+        if not guard(tbl_lbl, doc_entries):
+            ok = False
+        per_doc.append((tbl_lbl, fn, d, doc_entries))
+    if not per_doc or not ok:
+        return None
+
+    use_hw_nmae = _has_nmae([(d.get("block") or {}) for _, _, d, _ in per_doc])
+    rows = _render_hardware_rows(items, item_ids, use_hw_nmae, "Hw")
     if not rows:
         return None
     for tbl_lbl, fn, d, doc_entries in per_doc:
@@ -3948,6 +4014,31 @@ def hardware_tables(docs=None):
         os.path.join(TABLES, "hardware.tex"),
         tabular("@{}lllrrrr@{}", hdr + "\n".join(rows) + "\n"),
     )
+
+    step_pairs = [
+        (it, iid)
+        for it, iid in zip(items, item_ids, strict=True)
+        if (it[1].get("block") or {}).get("mode") == "step"
+    ]
+    if step_pairs:
+        step_items = [p[0] for p in step_pairs]
+        step_ids = [p[1] for p in step_pairs]
+        step_nmae = _has_nmae([(d.get("block") or {}) for _, d in step_items])
+        step_rows = _render_hardware_rows(
+            step_items, step_ids, step_nmae, "StepHw"
+        )
+        step_err_hdr = r"\textbf{NMAE}" if step_nmae else r"\textbf{MAE}"
+        step_hdr = (
+            r"\textbf{Backend} & \textbf{Ring GEMM} & \textbf{Bit-Exact} & "
+            r"\textbf{FFN MatMul ms ($\times$ fp32)} & "
+            r"\textbf{Block (PriX, s)} & "
+            f"{step_err_hdr} & \\textbf{{PRG}} \\\\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "step_hardware.tex"),
+            tabular("@{}lllrrrr@{}", step_hdr + "\n".join(step_rows) + "\n"),
+        )
     return True
 
 
@@ -4007,6 +4098,7 @@ def compile_tables(docs=None):
         )
     rows = []
     prix_rows = []
+    step_rows = []
     for idx, ((fn, d), (_, dev_tag)) in enumerate(
         zip(items, item_ids, strict=True)
     ):
@@ -4038,6 +4130,12 @@ def compile_tables(docs=None):
             rows.append(row_s)
             if r.get("mode") != "spline":
                 prix_rows.append(row_s)
+            if r.get("mode") == "step":
+                step_rows.append(
+                    f"{prefix}\\texttt{{{model}}} & "
+                    f"{cold:.2f} & {warm:.2f} & {steady:.2f} & "
+                    f"{sp:.1f}$\\times$ & {cmb:.1f} \\\\"
+                )
             tag = _dw(
                 "".join(
                     p.title()
@@ -4083,6 +4181,19 @@ def compile_tables(docs=None):
             os.path.join(TABLES, "prix_compile.tex"),
             tabular(colspec, hdr + "\n".join(prix_rows) + "\n"),
         )
+    if step_rows:
+        step_hdr = (
+            f"{be_hdr}\\textbf{{Model}} & "
+            r"\textbf{Cold (s)} & \textbf{Cached Start (s)} & "
+            r"\textbf{Steady (s)} & \textbf{Cache Speedup} & "
+            r"\textbf{Cache (MB)} \\"
+            "\n\\midrule\n"
+        )
+        step_spec = "@{}llrrrrr@{}" if multi else "@{}lrrrrr@{}"
+        write(
+            os.path.join(TABLES, "step_compile.tex"),
+            tabular(step_spec, step_hdr + "\n".join(step_rows) + "\n"),
+        )
     return True
 
 
@@ -4121,6 +4232,19 @@ def glue_tables():
                 if stem == "glue_full":
                     for mk, mv in tables_glue.macros(d).items():
                         macro(mk, mv)
+                    step_rows = tables_glue.render(
+                        d, variants=["step"], label_map={"step": "PriX"}
+                    )
+                    if step_rows.strip():
+                        step_hdr = (
+                            "Task & System & $n$ & Acc.\\ (\\%) [95\\% CI] & "
+                            "Agree (\\%) [95\\% CI] & McNemar $p$ & "
+                            "NMAE$_{L}$ \\\\\n\\midrule\n"
+                        )
+                        write(
+                            os.path.join(TABLES, "step_glue_full.tex"),
+                            tabular("llrrrrr", step_hdr + step_rows),
+                        )
         except _prov.ProvenanceError as e:
             REFUSED.append((f"tab:{stem}", str(e)))
             print(f"REFUSED [tab:{stem}] {e}", file=sys.stderr)
@@ -4227,6 +4351,132 @@ def llm_fidelity_tables():
             tabular("llrrrrrr", header + "\n".join(rows) + "\n"),
         )
     prov_row("tab:llm_fidelity", "llm_fidelity.py", d, entries=entries)
+
+
+def step_checkpoint_table():
+    """Write `step_checkpoints.tex` (Plaintext vs. PriX Step fidelity)."""
+    import tables_fidelity as tf
+
+    llm_d = load("llm_fidelity_cpu.json")
+    rw_d = load("real_weights_cpu.json")
+    llm_specs = (
+        ("smollm2_135m", "SmolLM2-135M (30L)", "RMSNorm / SiLU"),
+        ("qwen3_06b", "Qwen3-0.6B (28L)", "RMSNorm / SiLU"),
+    )
+    rw_specs = (
+        ("qwen3_06b", "Qwen3-0.6B", "RMSNorm / SiLU"),
+        ("smollm2_135m", "SmolLM2-135M", "RMSNorm / SiLU"),
+        ("gemma3_270m", "Gemma 3-270M", "RMSNorm / GeLU"),
+        ("gemma2_2b", "Gemma 2-2B", "RMSNorm / GeLU"),
+        ("vit_b16", "ViT-B/16", "LayerNorm / GeLU"),
+    )
+
+    llm_rows = []
+    llm_entries = []
+    if llm_d:
+        cand_entries = [
+            (f"{m}:step", r.get("_env") or env_of(llm_d))
+            for m, _, _ in llm_specs
+            for r in [(llm_d.get(m) or {}).get("variants", {}).get("step")]
+            if isinstance(r, dict)
+        ]
+        if cand_entries and guard("tab:step_checkpoints (llm)", cand_entries):
+            llm_entries = cand_entries
+            for m, lbl, na in llm_specs:
+                r = (llm_d.get(m) or {}).get("variants", {}).get("step")
+                if not isinstance(r, dict) or "error" in r:
+                    continue
+                ppl_p = tf._fmt_ppl(r.get("ppl_plain"))
+                ppl_m = tf._fmt_ppl(r.get("ppl_mpc"))
+                ppl_m_cell = f"${ppl_m}$" if ppl_m.startswith("\\") else ppl_m
+                agree = 100.0 * float(r["top1_agree"])
+                kl_s = tf._fmt_kl(r.get("kl_mean"))
+                last = texsci(r["layers"][-1]["nmae"])
+                llm_rows.append(
+                    f"{lbl} & {na} & {ppl_p} & {ppl_m_cell} & "
+                    f"{agree:.1f} / ${kl_s}$ & ${last}$ \\\\"
+                )
+            prov_row(
+                "tab:step_checkpoints (llm)",
+                "llm_fidelity.py",
+                llm_d,
+                entries=llm_entries,
+            )
+
+    rw_rows = []
+    rw_entries = []
+    rw_nmaes = []
+    if rw_d:
+        cand_entries = [
+            (f"{m}:step", r.get("_env") or env_of(rw_d))
+            for m, _, _ in rw_specs
+            for e in [(rw_d.get(m) or {}).get("6")]
+            if isinstance(e, dict)
+            for r in [(e.get("variants") or {}).get("step")]
+            if isinstance(r, dict)
+        ]
+        if cand_entries and guard("tab:step_checkpoints (rw)", cand_entries):
+            rw_entries = cand_entries
+            for m, lbl, na in rw_specs:
+                e = (rw_d.get(m) or {}).get("6")
+                if not isinstance(e, dict):
+                    continue
+                r = (e.get("variants") or {}).get("step")
+                if not isinstance(r, dict) or "mae" not in r:
+                    continue
+                xm = float(e["x_max_abs"])
+                rds = int(round(r["rounds"]))
+                mb = float(r["online_bytes_1p"]) / 1e6
+                nmae_v = float(r["nmae"])
+                rw_nmaes.append(nmae_v)
+                nmae_cell = _fmt_err_tex(nmae_v, is_nmae=True, bold_fail=True)
+                rw_rows.append(
+                    f"{lbl} & {na} & {xm:,.0f} & {rds:,} & {mb:.1f} & "
+                    f"{nmae_cell} \\\\"
+                )
+                if m == "gemma3_270m":
+                    macro("StepRwGemmaThreeMaxAbs", f"{xm:,.0f}")
+            if rw_nmaes:
+                macro("StepRwMinNmae", _fmt_err_macro(min(rw_nmaes), True))
+                macro("StepRwMaxNmae", _fmt_err_macro(max(rw_nmaes), True))
+            prov_row(
+                "tab:step_checkpoints (rw)",
+                "real_weights.py",
+                rw_d,
+                entries=rw_entries,
+            )
+
+    if not llm_rows and not rw_rows:
+        return False
+
+    parts = []
+    if llm_rows:
+        parts.extend(
+            [
+                r"\textbf{Checkpoint (whole LM)} & \textbf{Norm / Act.} & "
+                r"\textbf{Plain PPL} & \textbf{PriX PPL} & "
+                r"\textbf{Agr.\ (\%) / KL} & \textbf{NMAE$_L$} \\",
+                r"\midrule",
+                *llm_rows,
+            ]
+        )
+    if rw_rows:
+        if parts:
+            parts.append(r"\midrule")
+        parts.extend(
+            [
+                r"\textbf{Checkpoint (Layer 6)} & \textbf{Norm / Act.} & "
+                r"\textbf{$\max|x|$} & \textbf{Blk Rds} & "
+                r"\textbf{Online MB} & \textbf{Layer-6 NMAE} \\",
+                r"\midrule",
+                *rw_rows,
+            ]
+        )
+    write(
+        os.path.join(TABLES, "step_checkpoints.tex"),
+        tabular("@{}llrrrr@{}", "\n".join(parts) + "\n"),
+    )
+    return True
 
 
 def baseline_tables():
@@ -4536,6 +4786,116 @@ def _ext128_net_profile(d):
     return None
 
 
+def _ext128_check_meta_variants(tag, pfx, d, artifact_mod, record_refusals):
+    """Validate `meta` blocks on an external or plaintext ext128 JSON."""
+    vs = d.get("variants") if isinstance(d, dict) else None
+    checks = []
+    if isinstance(vs, dict) and vs:
+        for vk, vm in vs.items():
+            if isinstance(vm, dict):
+                checks.append((f"{pfx}:{vk}", vm.get("meta") or d.get("meta")))
+    else:
+        checks.append((pfx, d.get("meta") if isinstance(d, dict) else None))
+    ok = True
+    for lbl, meta_d in checks:
+        if not isinstance(meta_d, dict):
+            if record_refusals:
+                _refuse(tag, f"{lbl}: missing meta")
+            ok = False
+            continue
+        probs = artifact_mod.official_problems(meta_d)
+        if probs:
+            if record_refusals:
+                _refuse(tag, f"{lbl}: {'; '.join(probs)}")
+            ok = False
+    return ok
+
+
+def _ext128_inspect_plaintext(dev_tag, artifact_mod, record_refusals=False):
+    """Load and validate plaintext ext128 JSON for `dev_tag`."""
+    path = _ext128_find_plaintext(RES, dev_tag)
+    if not path:
+        return None, True
+    with open(path) as f:
+        d = json.load(f)
+    tag = f"tab:ext128_{dev_tag} (plaintext)"
+    ok = _ext128_check_meta_variants(
+        tag, "plaintext", d, artifact_mod, record_refusals
+    )
+    return d, ok
+
+
+def _ext128_inspect_profile(dev_tag, prof, artifact_mod, record_refusals=False):
+    """Load and validate ext128 MPC files for `(dev_tag, prof)`."""
+    docs = {}
+    paths = {}
+    ext_pfx = "sigma" if dev_tag == "cpu" else "fss_gpu"
+    for pfx in ("prix", "prix_inline", ext_pfx, "pytorch"):
+        path = _ext128_find(RES, pfx, prof, dev_tag)
+        if path:
+            with open(path) as f:
+                docs[pfx] = json.load(f)
+            paths[pfx] = path
+    if not docs:
+        return {}, {}, True
+
+    tag = f"fig:external_tradeoff ({dev_tag.upper()} {prof})"
+    ok = True
+    for pfx in ("prix", "prix_inline"):
+        if pfx not in docs:
+            continue
+        entries = variant_entries(docs[pfx])
+        if record_refusals:
+            if not guard(tag, entries):
+                ok = False
+        else:
+            try:
+                _prov.assert_consistent(entries, tag)
+            except _prov.ProvenanceError:
+                ok = False
+    for pfx in (ext_pfx, "pytorch"):
+        if pfx not in docs:
+            continue
+        if not _ext128_check_meta_variants(
+            tag, pfx, docs[pfx], artifact_mod, record_refusals
+        ):
+            ok = False
+
+    net_specs = {}
+    for pfx, d in docs.items():
+        np_d = _ext128_net_profile(d)
+        if not isinstance(np_d, dict):
+            continue
+        if np_d.get("name") != prof:
+            if record_refusals:
+                _refuse(
+                    tag,
+                    f"{pfx}: net_profile.name={np_d.get('name')!r} != {prof!r}",
+                )
+            ok = False
+        if (
+            prof in ("lan", "wan")
+            and "no shaping" in str(np_d.get("method", "")).lower()
+        ):
+            if record_refusals:
+                _refuse(
+                    tag,
+                    f"{pfx}: {prof} result ran without tc netem shaping",
+                )
+            ok = False
+        net_specs[pfx] = (
+            np_d.get("name"),
+            np_d.get("latency_ms"),
+            np_d.get("bandwidth_mbps"),
+            np_d.get("method"),
+        )
+    if len(set(net_specs.values())) > 1:
+        if record_refusals:
+            _refuse(tag, f"mismatched net_profile across systems: {net_specs}")
+        ok = False
+    return docs, paths, ok
+
+
 def ext128_provenance_check():
     """Validate provenance and net_profile consistency for ext128 results."""
     common_dir = os.path.join(ROOT, "baselines", "common")
@@ -4545,83 +4905,19 @@ def ext128_provenance_check():
 
     any_found = False
     for dev_tag in ("cpu", "gpu"):
+        plain_d, _plain_ok = _ext128_inspect_plaintext(
+            dev_tag, _artifact, record_refusals=True
+        )
+        if plain_d is not None:
+            any_found = True
         for prof in ("local", "lan", "wan"):
-            docs = {}
-            paths = {}
-            ext_pfx = "sigma" if dev_tag == "cpu" else "fss_gpu"
-            for pfx in ("prix", "prix_inline", ext_pfx, "pytorch"):
-                path = _ext128_find(RES, pfx, prof, dev_tag)
-                if path:
-                    with open(path) as f:
-                        docs[pfx] = json.load(f)
-                    paths[pfx] = path
+            docs, paths, ok = _ext128_inspect_profile(
+                dev_tag, prof, _artifact, record_refusals=True
+            )
             if not docs:
                 continue
             any_found = True
             tag = f"fig:external_tradeoff ({dev_tag.upper()} {prof})"
-            ok = True
-            for pfx in ("prix", "prix_inline"):
-                if pfx in docs and not guard(tag, variant_entries(docs[pfx])):
-                    ok = False
-            for pfx in (ext_pfx, "pytorch"):
-                if pfx not in docs:
-                    continue
-                d = docs[pfx]
-                vs = d.get("variants") if isinstance(d, dict) else None
-                checks = []
-                if isinstance(vs, dict) and vs:
-                    for vk, vm in vs.items():
-                        if isinstance(vm, dict):
-                            checks.append(
-                                (f"{pfx}:{vk}", vm.get("meta") or d.get("meta"))
-                            )
-                else:
-                    checks.append(
-                        (pfx, d.get("meta") if isinstance(d, dict) else None)
-                    )
-                for lbl, meta_d in checks:
-                    if not isinstance(meta_d, dict):
-                        _refuse(tag, f"{lbl}: missing meta")
-                        ok = False
-                        continue
-                    probs = _artifact.official_problems(meta_d)
-                    if probs:
-                        _refuse(tag, f"{lbl}: {'; '.join(probs)}")
-                        ok = False
-
-            net_specs = {}
-            for pfx, d in docs.items():
-                np_d = _ext128_net_profile(d)
-                if not isinstance(np_d, dict):
-                    continue
-                if np_d.get("name") != prof:
-                    _refuse(
-                        tag,
-                        f"{pfx}: net_profile.name={np_d.get('name')!r} "
-                        f"!= {prof!r}",
-                    )
-                    ok = False
-                if (
-                    prof in ("lan", "wan")
-                    and "no shaping" in str(np_d.get("method", "")).lower()
-                ):
-                    _refuse(
-                        tag,
-                        f"{pfx}: {prof} result ran without tc netem shaping",
-                    )
-                    ok = False
-                net_specs[pfx] = (
-                    np_d.get("name"),
-                    np_d.get("latency_ms"),
-                    np_d.get("bandwidth_mbps"),
-                    np_d.get("method"),
-                )
-            if len(set(net_specs.values())) > 1:
-                _refuse(
-                    tag, f"mismatched net_profile across systems: {net_specs}"
-                )
-                ok = False
-
             prix_key = (
                 "prix"
                 if "prix" in docs
@@ -4638,6 +4934,411 @@ def ext128_provenance_check():
                     fallback_file=rel,
                 )
     return any_found
+
+
+_EXT128_SYSTEMS = [
+    (
+        "plaintext_pytorch",
+        "Plaintext (PyTorch FP32)",
+        "PlaintextPytorch",
+        "plain",
+    ),
+    ("plaintext_jax", "Plaintext (JAX JIT FP32)", "PlaintextJax", "plain"),
+    ("spline", "SplineX", "Spline", "prix"),
+    ("spline_prob", "SplineX (prob)", "SplineProb", "prix"),
+    ("step", "PriX Step", "Step", "prix"),
+    ("step_prob", "PriX Step (prob)", "StepProb", "prix"),
+    ("sigma_official", "SIGMA (off.)", "Sigma", "ext"),
+    ("fusefss_official", "FuseFSS (off.)", "Fusefss", "ext"),
+    ("curl_official", "Curl (off.)", "Curl", "ext_pt"),
+    ("shaft_official", "SHAFT (off.)", "Shaft", "ext_pt"),
+    ("crypten_official", "CrypTen (off.)", "Crypten", "ext_pt"),
+]
+_STEP_EXT128_SYSTEMS = [
+    (
+        "step",
+        "PriX",
+        "Step",
+        "prix",
+    )
+    if k == "step"
+    else (
+        ("step_prob", "PriX-Prob", "StepProb", "prix")
+        if k == "step_prob"
+        else (k, lbl, msys, grp)
+    )
+    for k, lbl, msys, grp in _EXT128_SYSTEMS
+    if k not in ("spline", "spline_prob")
+]
+
+
+def _fmt_ext128_s(t):
+    """Format a latency/offline time in seconds cleanly across ms..100s+."""
+    t = float(t)
+    if t < 1.0:
+        return f"{t:.3f}"
+    if t < 100.0:
+        return f"{t:.2f}"
+    return f"{t:.1f}"
+
+
+def _fmt_ext128_ratio(r):
+    """Format slowdown ratio vs plaintext."""
+    r = float(r)
+    return f"{r:.1f}" if r < 10.0 else f"{r:,.0f}"
+
+
+def _fmt_ext128_ratio_macro(r):
+    """Format numeric slowdown ratio for LaTeX prose macros (no commas)."""
+    r = float(r)
+    return f"{r:.1f}" if r < 10.0 else f"{r:.0f}"
+
+
+def ext128_tables():
+    """Write `paper/tables/ext128_{cpu,gpu}.tex` and return Markdown tables."""
+    common_dir = os.path.join(ROOT, "baselines", "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    import artifact as _artifact
+
+    md_by_dev = {}
+    for dev_tag in ("cpu", "gpu"):
+        dev_macro = "Cpu" if dev_tag == "cpu" else "Gpu"
+        plain_d, plain_ok = _ext128_inspect_plaintext(
+            dev_tag, _artifact, record_refusals=False
+        )
+        plain_recs = {}
+        if plain_d and plain_ok:
+            vs = plain_d.get("variants") or {}
+            for base in ("pytorch", "jax"):
+                for cand in (
+                    f"plaintext_{base}_{dev_tag}",
+                    f"plaintext_{base}_cuda",
+                    f"plaintext_{base}_cpu",
+                ):
+                    if cand in vs:
+                        row = _extract_ext128_row(vs[cand])
+                        if row:
+                            plain_recs[f"plaintext_{base}"] = row
+                        break
+
+        by_prof = {}
+        for prof in ("local", "lan", "wan"):
+            docs, _paths, ok = _ext128_inspect_profile(
+                dev_tag, prof, _artifact, record_refusals=False
+            )
+            if not docs or not ok:
+                continue
+            rec = {}
+            prix_d = docs.get("prix") or docs.get("prix_inline")
+            if prix_d:
+                for k in ("spline", "spline_prob", "step", "step_prob"):
+                    row = _extract_ext128_row(prix_d.get(k))
+                    if row:
+                        rec[k] = row
+            if dev_tag == "cpu" and "sigma" in docs:
+                vs = docs["sigma"].get("variants") or {}
+                row = _extract_ext128_row(vs.get("sigma_official_cpu"))
+                if row:
+                    rec["sigma_official"] = row
+            elif dev_tag == "gpu" and "fss_gpu" in docs:
+                vs = docs["fss_gpu"].get("variants") or {}
+                for dst, src in (
+                    ("sigma_official", "sigma_official_gpu"),
+                    ("fusefss_official", "fusefss_official_gpu"),
+                ):
+                    row = _extract_ext128_row(vs.get(src))
+                    if row:
+                        rec[dst] = row
+            if "pytorch" in docs:
+                vs = docs["pytorch"].get("variants") or {}
+                for base in ("curl", "shaft", "crypten"):
+                    for cand in (
+                        f"{base}_official_{dev_tag}",
+                        f"{base}_official_cuda",
+                        f"{base}_official_cpu",
+                    ):
+                        if cand in vs:
+                            row = _extract_ext128_row(vs[cand])
+                            if row:
+                                rec[f"{base}_official"] = row
+                            break
+            if rec:
+                by_prof[prof] = rec
+
+        if not plain_recs and not by_prof:
+            continue
+
+        prof_cols = []
+        if "local" in by_prof or plain_recs:
+            prof_cols.append("local")
+        for p in ("lan", "wan"):
+            if p in by_prof:
+                prof_cols.append(p)
+
+        plain_ref = plain_recs.get("plaintext_pytorch") or plain_recs.get(
+            "plaintext_jax"
+        )
+        plain_t = (
+            float(plain_ref["time_s"])
+            if plain_ref and plain_ref.get("time_s")
+            else None
+        )
+        primary_prof = next(
+            (p for p in ("lan", "local", "wan") if p in by_prof),
+            "local",
+        )
+
+        # Merge protocol-level properties (prefer lan -> local -> wan).
+        merged_mpc = {}
+        for p in ("wan", "local", "lan"):
+            for k, m in (by_prof.get(p) or {}).items():
+                cur = merged_mpc.setdefault(k, {})
+                for fld, val in m.items():
+                    if val is not None:
+                        cur[fld] = val
+
+        # Emit plaintext macros.
+        for key, _lbl, macro_sys, _grp in _EXT128_SYSTEMS[:2]:
+            pm = plain_recs.get(key)
+            if pm and pm.get("time_s") is not None:
+                pt = float(pm["time_s"])
+                macro(f"ExtBert{dev_macro}{macro_sys}Ms", f"{pt * 1000.0:.1f}")
+                macro(f"ExtBert{dev_macro}{macro_sys}S", _fmt_ext128_s(pt))
+
+        prof_titles = {"local": "Local", "lan": "LAN", "wan": "WAN"}
+        prof_macro = {"local": "Local", "lan": "Lan", "wan": "Wan"}
+
+        def _render_ext128(
+            systems,
+            out_name,
+            emit_macros=False,
+            *,
+            dev_macro=dev_macro,
+            prof_cols=prof_cols,
+            prof_titles=prof_titles,
+            prof_macro=prof_macro,
+            primary_prof=primary_prof,
+            plain_t=plain_t,
+            plain_recs=plain_recs,
+            merged_mpc=merged_mpc,
+            by_prof=by_prof,
+        ):
+            tex_cols = ["l", "r", "r", "r", "r"]
+            tex_hdr = [
+                r"\textbf{System}",
+                r"\textbf{Key (GB)}",
+                r"\textbf{Off.\ (s)}",
+                r"\textbf{Rounds}",
+                r"\textbf{Comm (GB)}",
+            ]
+            md_hdr = ["System", "Key (GB)", "Off. (s)", "Rounds", "Comm (GB)"]
+            md_align = ["---", "---:", "---:", "---:", "---:"]
+            for p in prof_cols:
+                tex_cols.append("r")
+                tex_hdr.append(rf"\textbf{{{prof_titles[p]} (s)}}")
+                md_hdr.append(f"{prof_titles[p]} (s)")
+                md_align.append("---:")
+            if plain_t is not None:
+                tex_cols.append("r")
+                tex_hdr.append(r"\textbf{vs.\ Plain}")
+                md_hdr.append("vs. Plain")
+                md_align.append("---:")
+            tex_cols.append("r")
+            tex_hdr.append(r"\textbf{12L NMAE}")
+            md_hdr.append("12L NMAE")
+            md_align.append("---:")
+
+            tex_rows = []
+            md_rows = [
+                "| " + " | ".join(md_hdr) + " |",
+                "| " + " | ".join(md_align) + " |",
+            ]
+
+            last_group = None
+            for key, lbl, macro_sys, grp in systems:
+                is_plain = grp == "plain"
+                base_m = (
+                    plain_recs.get(key) if is_plain else merged_mpc.get(key)
+                )
+                if not base_m:
+                    continue
+
+                norm_grp = "ext" if grp == "ext_pt" else grp
+                if last_group is not None and norm_grp != last_group:
+                    tex_rows.append(r"\midrule")
+                last_group = norm_grp
+
+                tex_lbl = f"{lbl}$^\\ast$" if grp == "ext_pt" else lbl
+                md_lbl = f"{lbl}*" if grp == "ext_pt" else lbl
+
+                if is_plain:
+                    key_s = off_s = rds_s = comm_s = "--"
+                    key_md = off_md = rds_md = comm_md = "—"
+                else:
+                    kv = base_m.get("key_gb_1p")
+                    ov = base_m.get("time_offline_s")
+                    rv = base_m.get("rounds")
+                    cv = base_m.get("online_gb_1p")
+                    key_s = f"{kv:.2f}" if kv is not None else "--"
+                    key_md = f"{kv:.2f}" if kv is not None else "—"
+                    off_s = _fmt_ext128_s(ov) if ov is not None else "--"
+                    off_md = _fmt_ext128_s(ov) if ov is not None else "—"
+                    rds_s = f"{int(round(rv)):,}" if rv is not None else "--"
+                    rds_md = f"{int(round(rv)):,}" if rv is not None else "—"
+                    comm_s = f"{cv:.3f}" if cv is not None else "--"
+                    comm_md = f"{cv:.3f}" if cv is not None else "—"
+                    if emit_macros:
+                        pfx = f"ExtBert{dev_macro}{macro_sys}"
+                        if kv is not None:
+                            macro(f"{pfx}KeyGB", key_s)
+                        if ov is not None:
+                            macro(f"{pfx}OffS", off_s)
+                        if rv is not None:
+                            macro(f"{pfx}Rounds", rds_s)
+                        if cv is not None:
+                            macro(f"{pfx}CommGB", comm_s)
+
+                lat_tex = []
+                lat_md = []
+                for p in prof_cols:
+                    if is_plain:
+                        tv = base_m.get("time_s") if p == "local" else None
+                    else:
+                        pm = (by_prof.get(p) or {}).get(key)
+                        tv = pm.get("time_s") if pm else None
+                    if tv is not None:
+                        fs = _fmt_ext128_s(tv)
+                        lat_tex.append(fs)
+                        lat_md.append(fs)
+                        if not is_plain and emit_macros:
+                            macro(
+                                f"ExtBert{dev_macro}{macro_sys}"
+                                f"{prof_macro[p]}S",
+                                fs,
+                            )
+                            if plain_t is not None and plain_t > 0:
+                                macro(
+                                    f"ExtBert{dev_macro}{macro_sys}"
+                                    f"{prof_macro[p]}VsPlainX",
+                                    _fmt_ext128_ratio_macro(
+                                        float(tv) / plain_t
+                                    ),
+                                )
+                    else:
+                        lat_tex.append("--")
+                        lat_md.append("—")
+
+                ratio_tex = []
+                ratio_md = []
+                if plain_t is not None:
+                    if is_plain:
+                        rt = base_m.get("time_s")
+                    else:
+                        pm_prim = (by_prof.get(primary_prof) or {}).get(key)
+                        rt = pm_prim.get("time_s") if pm_prim else None
+                    if rt is not None and plain_t > 0:
+                        rs = _fmt_ext128_ratio(float(rt) / plain_t)
+                        ratio_tex.append(f"{rs}$\\times$")
+                        ratio_md.append(f"{rs}x")
+                    else:
+                        ratio_tex.append("--")
+                        ratio_md.append("—")
+
+                nmae = base_m.get("nmae")
+                if nmae is None:
+                    nmae_tex = "--"
+                    nmae_md = "—"
+                else:
+                    ns = sci(nmae)
+                    if emit_macros and not is_plain:
+                        macro(f"ExtBert{dev_macro}{macro_sys}Nmae", ns)
+                    if not math.isfinite(float(nmae)) or float(nmae) >= 0.05:
+                        nmae_tex = f"\\textbf{{{ns}}}"
+                        nmae_md = f"**{ns}**"
+                    else:
+                        nmae_tex = ns
+                        nmae_md = ns
+
+                tex_cells = (
+                    [tex_lbl, key_s, off_s, rds_s, comm_s]
+                    + lat_tex
+                    + ratio_tex
+                    + [nmae_tex]
+                )
+                md_cells = (
+                    [md_lbl, key_md, off_md, rds_md, comm_md]
+                    + lat_md
+                    + ratio_md
+                    + [nmae_md]
+                )
+                tex_rows.append(" & ".join(tex_cells) + r" \\")
+                md_rows.append("| " + " | ".join(md_cells) + " |")
+
+            colspec = "@{}" + "".join(tex_cols) + "@{}"
+            header = " & ".join(tex_hdr) + " \\\\\n\\midrule\n"
+            tex = tabular(colspec, header + "\n".join(tex_rows) + "\n")
+            write(os.path.join(TABLES, out_name), tex)
+            return "\n".join(md_rows)
+
+        md_by_dev[dev_tag] = _render_ext128(
+            _EXT128_SYSTEMS, f"ext128_{dev_tag}.tex", emit_macros=True
+        )
+        _render_ext128(
+            _STEP_EXT128_SYSTEMS,
+            f"step_ext128_{dev_tag}.tex",
+            emit_macros=False,
+        )
+
+        # Direct comparison ratios against PriX Step for prose macros.
+        step_m = merged_mpc.get("step") or {}
+        for ext_key, ext_macro in (
+            ("sigma_official", "Sigma"),
+            ("fusefss_official", "Fusefss"),
+            ("curl_official", "Curl"),
+            ("shaft_official", "Shaft"),
+            ("crypten_official", "Crypten"),
+        ):
+            ext_m = merged_mpc.get(ext_key) or {}
+            for p in prof_cols:
+                st = ((by_prof.get(p) or {}).get("step") or {}).get("time_s")
+                et = ((by_prof.get(p) or {}).get(ext_key) or {}).get("time_s")
+                r_s = _fmt_ratio_x(et, st)
+                if r_s is not None:
+                    macro(
+                        f"ExtBert{dev_macro}{ext_macro}VsStep{prof_macro[p]}X",
+                        r_s,
+                    )
+            if ext_key in (
+                "curl_official",
+                "shaft_official",
+                "crypten_official",
+            ):
+                r_c = _fmt_ratio_x(
+                    ext_m.get("online_gb_1p"), step_m.get("online_gb_1p")
+                )
+                if r_c is not None:
+                    macro(f"ExtBert{dev_macro}{ext_macro}VsStepCommX", r_c)
+        sig_m = merged_mpc.get("sigma_official") or {}
+        for name, num, den in (
+            (
+                "SigmaVsStepOffX",
+                sig_m.get("time_offline_s"),
+                step_m.get("time_offline_s"),
+            ),
+            ("SigmaVsStepRoundsX", sig_m.get("rounds"), step_m.get("rounds")),
+            ("SigmaVsStepNmaeX", sig_m.get("nmae"), step_m.get("nmae")),
+        ):
+            r_v = _fmt_ratio_x(num, den)
+            if r_v is not None:
+                macro(f"ExtBert{dev_macro}{name}", r_v)
+        if sig_m.get("key_gb_1p") and step_m.get("key_gb_1p"):
+            pct = 100.0 * (
+                1.0 - float(step_m["key_gb_1p"]) / float(sig_m["key_gb_1p"])
+            )
+            macro(f"ExtBert{dev_macro}StepVsSigmaKeyPct", f"{pct:.0f}")
+
+    return md_by_dev
 
 
 def main(argv=None):
@@ -4892,10 +5593,14 @@ def main(argv=None):
     glue_tables()
     range_study_tables()
     llm_fidelity_tables()
+    step_checkpoint_table()
     baseline_tables()
     fss_baseline_tables()
     decomp_external_table()
     ext128_provenance_check()
+    ext128_md = ext128_tables()
+    if ext128_md.get("cpu"):
+        replace_block(docs_bench, "ext128_cpu", ext128_md["cpu"])
     pareto_d = load("fss_pareto_cpu.json")
     if pareto_d and guard("fig:pareto", variant_entries(pareto_d)):
         prov_row(

@@ -172,7 +172,7 @@ Secure multi-party computation (MPC) offers a direct path to unlock this data, e
 Realizing fast, accurate private transformers over native machine rings $\Zring$, however, hits three protocol bottlenecks:
 \begin{enumerate}[leftmargin=1.6em]
     \item \textbf{Heavy FSS tree evaluation vs.\ round-heavy ring comparisons.} Two-party function secret sharing (FSS) protocols such as SIGMA~\cite{gupta2024sigma} and Grotto~\cite{storrier2023grotto} evaluate comparisons and gates in one or two rounds, but pay significant local PRG/AES tree-expansion compute and offline key storage. Without FSS, ring comparisons over $\Zring$ either require $O(\log \ell)$ online rounds via carry circuits~\cite{goldreich1987how,escudero2020improved,makri2021rabbit} or convert to prime fields~\cite{damgard2006unconditionally,malten2023comparisons}.
-    \item \textbf{Insecure or multi-round truncation.} Truncation is invoked after every fixed-point multiplication and inside lookup-table (LUT) indexing, dominating the protocol's online rounds. Local share truncation~\cite{mohassel2017secureml,knott2021crypten} leaks wrap errors upon reconstruction~\cite{gupta2024sigma}, while one-round probabilistic truncation $\TruncPr$~\cite{catrina2010secure,escudero2020improved} introduces a secret-mask-dependent rounding error that misses the standard truncation functionality~\cite{li2023efficient,ugurbil2023truncation} and realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl}. Faithful deterministic ring alternatives over $\Zring$ without two-party FSS instead cost $3$--$6$ online rounds~\cite{damgard2019new,escudero2020improved,keller2022secure}.
+    \item \textbf{Insecure or multi-round truncation.} Truncation is invoked after every fixed-point multiplication and inside lookup-table (LUT) indexing, dominating the protocol's online rounds. Local share truncation~\cite{mohassel2017secureml,knott2021crypten} is both incorrect and insecure: it incurs catastrophic $\pm 2^{\ell - s}$ wrap-around errors with probability $|x| / 2^\ell$ (e.g., $\approx 2^{-12}$ when fixed-point products reach $|x| \approx 2^{52}$ in $\mathbb{Z}_{2^{64}}$) and leaks input-dependent wrap and rounding bits upon reconstruction~\cite{gupta2024sigma,li2023efficient}. One-round probabilistic truncation $\TruncPr$~\cite{catrina2010secure,escudero2020improved} avoids wrap-around within the half-range, but introduces a secret-mask-dependent rounding error that misses the standard truncation functionality~\cite{li2023efficient,ugurbil2023truncation} and realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl}. Faithful deterministic ring alternatives over $\Zring$ without two-party FSS instead cost $3$--$6$ online rounds~\cite{damgard2019new,escudero2020improved,keller2022secure}.
     \item \textbf{Silent range failures on released checkpoints.} On released Hugging Face checkpoints, pre-activation magnitudes routinely reach $|x| \approx 277$ and LayerNorm/RMSNorm variances span $[2^{-16}, 10^4+]$, breaking prior non-FSS approximations across every family: Curl's bare one-hot LUTs~\cite{santos2024curl} ($[-4, 4)$ GeLU, $[0, 2)$ inverse square root) wrap modulo the table size; CrypTen's Taylor \texttt{erf}/GeLU~\cite{knott2021crypten} diverges beyond $|x| \approx 3$; SHAFT's periodic Fourier activations and clipped ODE softmax~\cite{kei2025shaft} distort out-of-window inputs; and piecewise-polynomial activations~\cite{dong2023puma,lu2025bumblebee} overflow $\Zring$ when evaluating powers before tail gating, while Newton--Raphson inverse square root shared by CrypTen, SHAFT, and polynomial stacks diverges on extreme variances.
 \end{enumerate}
 
@@ -383,6 +383,35 @@ Parties therefore pay only one Round-1 opening ($n$ bits/peer) and one set of st
 \protcost{\textbf{Cost:} $2$ rounds; at $\ell = 64$, $n = 48$ ($C = 7$, widths $(6, 6, 7, 7, 7, 7, 7)$, $T = (2, 2, 1, 1, 1)$, $L_{\max} = 3$): $7.75\text{ B}$/peer online, $553.8\text{ B}$ storage/party.}
 }
 
+Table~\ref{tab:cmp_cost} compares $\Pi_{\mathsf{Cmp}}$ analytically against ring and two-party FSS baselines: $\Pi_{\mathsf{Cmp}}$ achieves $2$-round ring communication ($7.75\text{ B}$ online) while reducing offline storage by $4.1\times$--$9.2\times$ over prior $2$-round ring protocols and even requiring less offline storage than two-party DPF/DCF keys with zero online PRGs.
+
+\begin{table}[htbp]
+\centering
+\caption{Analytical cost comparison for signed comparison ($\share{x} \mapsto \share{\ind{x < 0}}$ over $\mathbb{Z}_{2^{64}}$, $n = 48$, $\lambda = 128$), per element and per party (online traffic sent to one peer).}
+\label{tab:cmp_cost}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+\textbf{Protocol / Family} & \textbf{Rounds} & \textbf{Online / elem} & \textbf{Offline / elem} & \textbf{Online PRGs} & \textbf{Parties} \\
+\midrule
+CrypTen GMW carry circuit~\cite{knott2021crypten} & $8$ & $45.38\text{ B}^\dagger$ & $76.0\text{ B}^\dagger$ & $0$ & $N \ge 2$ \\
+edaBits / Rabbit carry tree~\cite{escudero2020improved,makri2021rabbit} & $8$ & $29.63\text{ B}$ & $56.4\text{ B}$ & $0$ & $N \ge 2$ \\
+Malten et al.\ ($\mathcal{P}^{\mathrm{logR},\nu=4}$)~\cite{malten2023comparisons} & $6$ & $12.63\text{ B}$ & $44.5\text{ B}$ & $0$ & $N \ge 2$ \\
+Malten et al.\ ($\mathcal{P}^{\mathrm{logR},\nu=8}$)~\cite{malten2023comparisons} & $5$ & $9.88\text{ B}$ & $194.1\text{ B}$ & $0$ & $N \ge 2$ \\
+Damg{\aa}rd et al.\ ($\Pi_{\mathsf{PrepCompare}}$, $g=4$)~\cite{damgard2026modulus} & $2$ & $25.50\text{ B}$ & $5{,}096\text{ B}^\ddagger$ & $0$ & $N \ge 2$ \\
+Zyskind et al.\ ($\mathrm{LTRand} + q$-fold)~\cite{zyskind2025high} & $2$ & $8.88\text{ B}$ & $2{,}273\text{ B}$ & $0$ & $N \ge 2$ \\
+\midrule
+2PC DCF ($\mathbb{Z}_{2^{64}}$ payload)~\cite{boyle2021fss} & $1$ & $8.00\text{ B}$ & $1{,}180\text{ B}$ & $47$ & 2PC only \\
+SIGMA / Grotto DPF + daBit ($\nu = 7$)~\cite{storrier2023grotto,gupta2024sigma,jawalkar2024orca} & $2$ & $8.13\text{ B}$ & $688.4\text{ B}$ & $41$ & 2PC only \\
+\midrule
+\textbf{PriX $\Pi_{\mathsf{Cmp}}$ (Protocol~\ref{prot:sum_cmp})} & $\mathbf{2}$ & $\mathbf{7.75\text{ B}}^\S$ & $\mathbf{553.8\text{ B}}$ & $\mathbf{0}$ & $\mathbf{N \ge 2}$ \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+{\footnotesize $^\dagger$\,CrypTen's 64-bit A2B Sklansky SPK adder + 1-bit B2A, bit-packed to its 181 active AND gates ($208.1\text{ B}$ online / $320.1\text{ B}$ offline in CrypTen's 64-bit word-aligned PyTorch tensors). $^\ddagger$\,Unsigned borrow of $\Pi_{\mathsf{PrepCompare}}$ ($5{,}242\text{ B}$ with $q$-folding). $^\S$\,Packed $n$-bit opening $c \bmod 2^{48}$ ($9.75\text{ B}$ with full 64-bit $c$; $544\text{ B}$ dealer-to-$P_0$ with seed compression). At full-ring $n = 64$, $\Pi_{\mathsf{Cmp}}$ takes $2$ rounds, $10.88\text{ B}$ online, and $986.9\text{ B}$ offline (vs.\ $1{,}596\text{ B}$ DCF, $944.4\text{ B}$ DPF, $8{,}008\text{ B}$ Damg{\aa}rd et al.).}
+\end{table}
+
 \FloatBarrier
 
 %----------------------------------------------------------------------
@@ -448,6 +477,32 @@ Finally, the same mask splitting evaluates $w \cdot z$ (and hence oblivious sele
 \protcost{\textbf{Cost:} $2$ rounds, $0$ Beaver triples; at $\ell = 64$, $n = 48$ ($C = 7$, $T = (2, 2, 1, 1, 1)$): $9.75\text{ B}$/peer online, $809.8\text{ B}$ storage/party.}
 }
 
+Table~\ref{tab:relu_cost} compares $\Pi_{\mathsf{ReLU}}$ against CrypTen, edaBits, black-box $\Pi_{\mathsf{Cmp}}$ with a Beaver product, LLAMA, and SIGMA: $\Pi_{\mathsf{ReLU}}$ eliminates both the Beaver round and the $+16\text{ B}$ online Beaver opening while running in $2$ rounds with zero online PRGs for any $N \ge 2$.
+
+\begin{table}[htbp]
+\centering
+\caption{Analytical cost comparison for $\operatorname{ReLU}$ ($\share{x} \mapsto \share{\operatorname{ReLU}(x)}$ over $\mathbb{Z}_{2^{64}}$, $n = 48$, $\lambda = 128$), per element and per party (online traffic sent to one peer).}
+\label{tab:relu_cost}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+\textbf{Protocol / System} & \textbf{Rounds} & \textbf{Online / elem} & \textbf{Offline / elem} & \textbf{Online PRGs} & \textbf{Parties} \\
+\midrule
+CrypTen (GMW SPK + Beaver mul)~\cite{knott2021crypten} & $9$ & $61.38\text{ B}^\dagger$ & $100.0\text{ B}^\dagger$ & $0$ & $N \ge 2$ \\
+edaBits carry tree + Beaver mul~\cite{escudero2020improved} & $9$ & $45.63\text{ B}$ & $80.4\text{ B}$ & $0$ & $N \ge 2$ \\
+Black-box $\Pi_{\mathsf{Cmp}}$ + Beaver mul & $3$ & $23.75\text{ B}$ & $577.8\text{ B}$ & $0$ & $N \ge 2$ \\
+\midrule
+LLAMA (1-round 2-DCF-eval)~\cite{gupta2022llama} & $1$ & $8.00\text{ B}$ & $1{,}608\text{ B}$ & $96$ & 2PC only \\
+SIGMA (2-round DPF + Select, $\nu = 7$)~\cite{gupta2024sigma,jawalkar2024orca} & $2$ & $8.13\text{ B}$ & $696.4\text{ B}^\ddagger$ & $41$ & 2PC only \\
+\midrule
+\textbf{PriX $\Pi_{\mathsf{ReLU}}$ (Protocol~\ref{prot:relu}, Beaver-free)} & $\mathbf{2}$ & $\mathbf{9.75\text{ B}}$ & $\mathbf{809.8\text{ B}}$ & $\mathbf{0}$ & $\mathbf{N \ge 2}$ \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+{\footnotesize $^\dagger$\,CrypTen's 64-bit A2B SPK + 1-bit B2A + precision-0 Beaver multiply ($61.38\text{ B}$ / $100.0\text{ B}$ bit-packed; $224.1\text{ B}$ online / $344.1\text{ B}$ offline in CrypTen's 64-bit word-aligned PyTorch implementation). $^\ddagger$\,SIGMA evaluates a 1-bit early-terminated $(n-1)$-bit DPF ($\nu = 7$, $672.25\text{ B}$) and fuses \texttt{Select} in Round~2 ($696.4\text{ B}$ minimal packed $(r_{\mathrm{in}}, r_A, r_A r_{\mathrm{in}}, r_B)$; $712.4\text{ B}$ with SIGMA's 5-word \texttt{GPUSelectKey}). $\Pi_{\mathsf{ReLU}}$ returns both $\share{\ind{x < 0}}$ and $\share{\operatorname{ReLU}(x)}$ with zero Beaver triples ($800\text{ B}$ dealer-to-$P_0$).}
+\end{table}
+
 \FloatBarrier
 
 %----------------------------------------------------------------------
@@ -456,6 +511,7 @@ Finally, the same mask splitting evaluates $w \cdot z$ (and hence oblivious sele
 %----------------------------------------------------------------------
 
 Given additive shares $\share{x} \in \Zring$ and a right-shift $s$ ($1 \le s \le \ell - 2$ for floor, $1 \le s \le \ell - 3$ for round-half-up), fixed-point rescaling and exact LUT indexing compute $\share{\lfloor (x + \delta_{\mathrm{rnd}}) / 2^s \rfloor}$ for either floor ($\delta_{\mathrm{rnd}} = 0$) or round-half-up ($\delta_{\mathrm{rnd}} = 2^{s-1}$), under the standard half-range promise $x + \delta_{\mathrm{rnd}} \in [-2^{\ell-2}, 2^{\ell-2})$.
+Local share truncation~\cite{mohassel2017secureml,knott2021crypten} shifts each party's share with zero communication and is both incorrect and insecure: it triggers catastrophic $\pm 2^{\ell - s}$ wrap-around errors with probability $|x| / 2^\ell$ (e.g., $\approx 2^{-12}$ when fixed-point products reach $|x| \approx 2^{52}$ in $\mathbb{Z}_{2^{64}}$) and leaks input-dependent wrap and rounding bits upon reconstruction~\cite{gupta2024sigma,li2023efficient}.
 One-round probabilistic truncation $\TruncPr$~\cite{escudero2020improved} opens a masked value and shifts locally, leaving an uncorrected $+1$ rounding error whenever the low $s$ bits borrow.
 Because that error depends on the secret mask $r$, $\TruncPr$ misses the standard hidden-coin truncation functionality~\cite{li2023efficient,ugurbil2023truncation} and realizes only Curl's weaker cutoff-revealing functionality~\cite{santos2024curl}.
 
@@ -532,6 +588,35 @@ Finally, when $\delta_{\mathrm{rnd}} = 0$ (floor mode), subtracting $2^s$ times 
 }
 \protcost{\textbf{Cost ($\ell = 64$, $s = 16$, widths $(5, 5, 6)$, $T = (2, 1)$, $L = (2, 2)$):} $2$ rounds; $8.5\text{ B}$/peer online; $104.5\text{ B}$ storage/party.}
 }
+
+As summarized in Table~\ref{tab:trunc_cost}, $\Pi_{\mathsf{Trunc}}$ uses $2.0\times$--$4.1\times$ less offline storage than two-party FSS truncation (SIGMA \texttt{TrWithSlack} and DCF ARS) and $2.1\times$--$9.1\times$ less than prior $2$-round ring protocols, with zero online PRGs and exact local remainders for LUT interpolation.
+
+\begin{table}[htbp]
+\centering
+\caption{Analytical cost comparison for fixed-point truncation ($\share{x} \mapsto \share{\lfloor (x + \delta_{\mathrm{rnd}})/2^{16} \rfloor}$ over $\mathbb{Z}_{2^{64}}$, $s = 16$, $\lambda = 128$), per element and per party (online traffic sent to one peer).}
+\label{tab:trunc_cost}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+\textbf{Protocol / System} & \textbf{Rounds} & \textbf{Online / elem} & \textbf{Offline / elem} & \textbf{Online PRGs} & \textbf{Security / Functionality} \\
+\midrule
+Local share truncation (SecureML / CrypTen)~\cite{mohassel2017secureml,knott2021crypten} & $0$ & $0\text{ B}$ & $0\text{ B}$ & $0$ & Insecure \& incorrect ($\pm 2^{\ell-s}$ wrap w.p.\ $|x|/2^\ell$) \\
+Probabilistic $\TruncPr$ (Curl / PriX-Prob)~\cite{catrina2010secure,escudero2020improved,santos2024curl} & $1$ & $8.00\text{ B}$ & $16.0\text{ B}$ & $0$ & Cutoff-revealing only ($N \ge 2$) \\
+\midrule
+edaBits carry circuit~\cite{damgard2019new,escudero2020improved} & $6$ & $14.63\text{ B}$ & $43.9\text{ B}$ & $0$ & Standard deterministic ($N \ge 2$) \\
+Damg{\aa}rd et al.\ (16-bit borrow, $g=3$)~\cite{damgard2026modulus} & $2$ & $12.13\text{ B}$ & $952.0\text{ B}$ & $0$ & Standard deterministic ($N \ge 2$) \\
+Zyskind et al.\ (16-bit borrow, $d=3$)~\cite{zyskind2025high} & $2$ & $8.50\text{ B}$ & $224.5\text{ B}$ & $0$ & Standard deterministic ($N \ge 2$) \\
+\midrule
+FSS DCF ARS~\cite{boyle2021fss,gupta2024sigma} & $1$ & $8.00\text{ B}$ & $432.0\text{ B}$ & $16$ & Standard deterministic (2PC only) \\
+SIGMA \texttt{TrWithSlack} (DPF, $\nu = 7$)~\cite{gupta2024sigma} & $2$ & $8.13\text{ B}$ & $208.4\text{ B}$ & $10$ & Standard deterministic (2PC only) \\
+\midrule
+\textbf{PriX $\Pi_{\mathsf{Trunc}}$ (Protocol~\ref{prot:trunc})} & $\mathbf{2}$ & $\mathbf{8.50\text{ B}}$ & $\mathbf{104.5\text{ B}}$ & $\mathbf{0}$ & \textbf{Standard deterministic ($N \ge 2$, exact rem.)} \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+{\footnotesize All faithful deterministic rows assume the half-range promise $x + \delta_{\mathrm{rnd}} \in [-2^{\ell-2}, 2^{\ell-2})$ and include $(r, r_{\mathrm{hi}}, r_{\mathrm{msb}})$ ($24\text{ B}$). edaBits evaluates a 4-round, 26-AND carry tree on the low 16 bits plus a 1-bit daBit. FSS DCF ARS uses a 16-bit $\mathbb{Z}_{2^{64}}$-payload DCF ($408\text{ B} + 24\text{ B}$); SIGMA's GPU \texttt{TrWithSlack} uses a 16-bit early-terminated 1-bit DPF ($176.25\text{ B}$, $10$ PRGs) plus a Round-2 1-bit borrow opening and 3 correction words ($208.4\text{ B}$). PriX $\Pi_{\mathsf{Trunc}}$ sends $96\text{ B}$ dealer-to-$P_0$ with seed compression and yields exact local remainders for LUT interpolation.}
+\end{table}
 
 \FloatBarrier
 
@@ -807,6 +892,107 @@ Under the documented input promises (half-range for truncation and $|x| < 2^{12}
 \section{Evaluation}
 \label{sec:eval}
 %======================================================================
+
+\paragraph{Experimental setup.}
+All experiments evaluate two computing parties plus a non-colluding dealer over $\Zring$ ($\ell = 64$, $f = 16$).
+CPU benchmarks run two party processes pinned to disjoint cores on a 64-vCPU AMD EPYC 7B13 host over loopback TCP using hardware-accelerated AES-128-NI PRGs, alongside Linux \texttt{tc netem} profiles for LAN ($0.2$~ms RTT, $10$~Gbit/s per direction) and WAN ($40$~ms RTT, $100$~Mbit/s per direction).
+Cross-hardware and compilation measurements also evaluate Apple M2 Pro (Accelerate and Metal) and Google TPU~v6e.
+Real-checkpoint evaluations load unmodified Hugging Face fp32 weights, calibrate per-layer normalization prescales on disjoint text/images (\S\ref{sec:step_rsqrt}), and measure normalized mean absolute error ($\text{NMAE} = \text{MAE}/\text{mean}|y|$) against fp32 plaintext.
+Every table, figure, and reported number is generated programmatically from provenance-checked JSON logs verifying code version, resolved configuration, and cryptographic PRG tags.
+
+\subsection{End-to-End Comparison Against External Baselines}
+\label{sec:eval_external}
+
+Table~\ref{tab:ext128} and Figure~\ref{fig:ext_tradeoff} benchmark 12-layer BERT-base ($d = 768$, $L = 128$, unmodified Hugging Face weights) for PriX and PriX-Prob (pre-recorded online replay) alongside fp32 plaintext (PyTorch and JAX JIT) and four unmodified external 2PC artifacts under identical loopback and LAN shaping: C++ SIGMA~\cite{gupta2024sigma} (official \texttt{EzPC} binary with its 3rd-party dealer), PyTorch Curl~\cite{santos2024curl}, PyTorch SHAFT~\cite{kei2025shaft}, and PyTorch CrypTen~\cite{knott2021crypten} (official FuseFSS~\cite{fusefss2026} requires CUDA and has no CPU transformer binary).
+
+\begin{table}[t]
+\centering
+\caption{End-to-end 12-layer BERT-base ($L = 128$, 2 parties + dealer on AMD EPYC 7B13 CPU) against unmodified external artifacts and fp32 plaintext. $^\ast$PyTorch baselines use CrypTen's inline \texttt{TFP} provider (Local/LAN columns report total time); SIGMA CPU rounds are unbatched across attention heads.}
+\label{tab:ext128}
+\restable{\textwidth}{step_ext128_cpu}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resfig{\textwidth}{fig_step_external_tradeoff}
+\caption{12-layer BERT-base ($L = 128$) accuracy--cost Pareto trade-off against unmodified external artifacts: (a)~12-layer NMAE (with max-error whisker) vs.\ total rounds; (c)~12-layer NMAE vs.\ per-party online traffic; and sorted runtime on (b)~Local loopback and (d)~10~Gbit/s LAN. Filled markers/bars denote standard truncation (SIGMA ARS / PriX Step-ARS); open/hatched denote $\TruncPr$ or local share truncation.}
+\label{fig:ext_tradeoff}
+\end{figure}
+
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+    \item \textbf{Latency and round efficiency.} PriX completes 12-layer BERT-base in \res{ExtBertCpuStepLocalS}~s locally and \res{ExtBertCpuStepLanS}~s on LAN (\res{ExtBertCpuStepLanVsPlainX}$\times$ fp32 PyTorch), running \textbf{\res{ExtBertCpuSigmaVsStepLocalX}$\times$ faster locally} and \textbf{\res{ExtBertCpuSigmaVsStepLanX}$\times$ faster on LAN} than official C++ SIGMA (\res{ExtBertCpuSigmaLocalS}~s / \res{ExtBertCpuSigmaLanS}~s), and \textbf{\res{ExtBertCpuCurlVsStepLanX}$\times$--\res{ExtBertCpuCryptenVsStepLanX}$\times$ faster on LAN} than PyTorch Curl (\res{ExtBertCpuCurlLanS}~s), SHAFT (\res{ExtBertCpuShaftLanS}~s), and CrypTen (\res{ExtBertCpuCryptenLanS}~s). PriX-Prob lowers LAN runtime further to \res{ExtBertCpuStepProbLanS}~s (\res{ExtBertCpuStepProbLanVsPlainX}$\times$ plaintext).
+    \item \textbf{Offline keys, generation time, and online traffic.} Replacing FSS tree expansion with compact step tables shrinks per-party offline storage by \textbf{\res{ExtBertCpuStepVsSigmaKeyPct}\%} vs.\ SIGMA (\res{ExtBertCpuStepKeyGB}~GB vs.\ \res{ExtBertCpuSigmaKeyGB}~GB, or \res{ExtBertCpuStepProbKeyGB}~GB under PriX-Prob) while accelerating offline generation by \textbf{\res{ExtBertCpuSigmaVsStepOffX}$\times$} (\res{ExtBertCpuStepOffS}~s vs.\ \res{ExtBertCpuSigmaOffS}~s). Online, PriX exchanges \res{ExtBertCpuStepCommGB}~GB/party in \res{ExtBertCpuStepRounds} rounds---\res{ExtBertCpuSigmaVsStepRoundsX}$\times$ fewer rounds than SIGMA's unbatched CPU execution (\res{ExtBertCpuSigmaRounds} rounds) and \res{ExtBertCpuCurlVsStepCommX}$\times$--\res{ExtBertCpuShaftVsStepCommX}$\times$ less online traffic than Curl (\res{ExtBertCpuCurlCommGB}~GB), CrypTen (\res{ExtBertCpuCryptenCommGB}~GB), and SHAFT (\res{ExtBertCpuShaftCommGB}~GB).
+    \item \textbf{12-layer numerical fidelity.} Exact-tail gates, four-window $x^{-1/2}$, and $\mathrm{bior}(5,3)$ LUTs keep PriX at \textbf{\res{ExtBertCpuStepNmae}} 12-layer NMAE (\res{ExtBertCpuSigmaVsStepNmaeX}$\times$ lower error than SIGMA's \res{ExtBertCpuSigmaNmae}), whereas Curl (\res{ExtBertCpuCurlNmae}), SHAFT (\res{ExtBertCpuShaftNmae}), and CrypTen (\res{ExtBertCpuCryptenNmae}) diverge catastrophically because real activations exceed their fixed LUT bounds and CrypTen/SHAFT rely on local share truncation.
+\end{itemize}
+
+\subsection{Real-Checkpoint Fidelity Across Architectures}
+\label{sec:eval_fidelity}
+
+To verify accuracy beyond BERT-base across full validation suites and modern RMSNorm/SiLU decoders with massive activations, Tables~\ref{tab:step_glue} and~\ref{tab:step_checkpoints} compare PriX directly against unmodified fp32 plaintext.
+
+\begin{table}[t]
+\centering
+\caption{Full GLUE validation accuracy, label agreement against fp32 plaintext (with 95\% Wilson confidence intervals and exact McNemar $p$-values), and final-layer $\text{NMAE}_L$ on BERT-base ($L = 128$).}
+\label{tab:step_glue}
+\restable{\textwidth}{step_glue_full}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Real-checkpoint fidelity of PriX against fp32 plaintext: whole-model autoregressive decoder evaluation (top: 8 WikiText-2 windows, $L = 128$, reporting perplexity, top-1 next-token agreement, KL divergence, and last-layer $\text{NMAE}_L$) and single-block Layer-6 evaluation across five modern checkpoints (bottom: observed $\max|x|$, block rounds, online traffic, and Layer-6 NMAE).}
+\label{tab:step_checkpoints}
+\restable{\textwidth}{step_checkpoints}
+\end{table}
+
+Across all \res{GlueFullTotalSamples} GLUE validation examples (Table~\ref{tab:step_glue}), PriX achieves \res{GlueSsttwoStepAgree}\% prediction agreement on SST-2 (\res{GlueSsttwoStepAcc}\% vs.\ \res{GlueSsttwoPlainAcc}\% fp32), \res{GlueMrpcStepAgree}\% on MRPC (\res{GlueMrpcStepAcc}\%), \res{GlueMnliStepAgree}\% on MNLI-m (\res{GlueMnliStepAcc}\%), and \res{GlueRteStepAgree}\% on RTE (\res{GlueRteStepAcc}\% vs.\ \res{GlueRtePlainAcc}\%, McNemar $p = 1.00$), with final-layer NMAE between $1.4\times 10^{-3}$ and $3.0\times 10^{-3}$.
+On whole-model autoregressive language models (Table~\ref{tab:step_checkpoints}, top), PriX preserves perplexity within $0.02$ PPL of fp32 plaintext on both 30-layer SmolLM2-135M (\res{LlmSmolStepPpl} vs.\ \res{LlmSmolPplPlain}, \res{LlmSmolStepAgree}\% next-token agreement, $\text{KL} = \res{LlmSmolStepKl}$) and 28-layer Qwen3-0.6B (\res{LlmQwenStepPpl} vs.\ \res{LlmQwenPplPlain}, \res{LlmQwenStepAgree}\% agreement, $\text{KL} = \res{LlmQwenStepKl}$).
+Across five diverse Layer-6 checkpoints spanning RMSNorm, LayerNorm, SiLU, and GeLU (Table~\ref{tab:step_checkpoints}, bottom), calibrated prescales and exact-tail gates hold Layer-6 NMAE between \res{StepRwMinNmae} and \res{StepRwMaxNmae} even with input magnitudes reaching \res{StepRwGemmaThreeMaxAbs} in Gemma~3-270M.
+
+\subsection{Cross-Hardware Portability and XLA Compilation Caching}
+\label{sec:eval_hardware}
+
+Because PriX compiles both its $\Zring$ linear algebra and its table-based ring primitives to standard XLA tensor operations, the same protocol code executes portably across CPUs, Apple Silicon GPUs, and Cloud TPUs without custom FSS kernels.
+Table~\ref{tab:hardware} reports bit-exact $\Zring$ FFN matrix-multiplication latency ($128 \times 768 \times 3072$ vs.\ fp32) alongside 2PC BERT-base block execution under PriX, and Table~\ref{tab:compile} measures cold XLA compilation against persistent compilation caching (\texttt{\textasciitilde/.cache/prix/jax}).
+Persistent caching cuts startup time by \res{CompileCpuStepBertBaseSpeedupX}$\times$ on CPU (\res{CompileCpuStepBertBaseColdS}~s $\to$ \res{CompileCpuStepBertBaseWarmS}~s), \res{CompileMetalStepBertBaseSpeedupX}$\times$ on Apple M2 Pro Metal (\res{CompileMetalStepBertBaseColdS}~s $\to$ \res{CompileMetalStepBertBaseWarmS}~s), and \res{CompileTpuStepBertBaseSpeedupX}$\times$ on Google TPU~v6e (\res{CompileTpuStepBertBaseColdS}~s $\to$ \res{CompileTpuStepBertBaseWarmS}~s).
+
+\begin{table}[t]
+\centering
+\caption{Cross-hardware $\Zring$ bit-exact ring matrix multiplication ($128 \times 768 \times 3072$ FFN projection vs.\ fp32 plaintext), 2PC BERT-base ($L = 128$) block latency under PriX, error vs.\ fp32 plaintext, and negotiated cryptographic PRG.}
+\label{tab:hardware}
+\restable{\textwidth}{step_hardware}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Cold XLA compilation vs.\ persistent compilation cache startup (\texttt{\textasciitilde/.cache/prix/jax}), steady-state 2PC block time, and cache footprint for PriX across CPU, Apple M2 Pro Metal, and Google TPU~v6e.}
+\label{tab:compile}
+\restable{\textwidth}{step_compile}
+\end{table}
+
+\subsection{Throughput Scaling, KV-Cached Decoding, and Private Fine-Tuning}
+\label{sec:eval_systems}
+
+Figure~\ref{fig:throughput} and Table~\ref{tab:training_finetune} evaluate full-lifecycle systems workloads with inline cryptographic dealer generation included:
+\begin{itemize}[leftmargin=1.6em, itemsep=2pt]
+    \item \textbf{Batched prefill and KV-cached autoregressive decode (Figure~\ref{fig:throughput}).} Batching ($B$) and micro-batch pipelining ($M > 1$) overlap XLA compute with asynchronous collectives, reaching \res{TputPreBertBaseStepLanPeakTokMin} / \res{TputPreBertBaseStepWanPeakTokMin}~tok/min on BERT-base prefill (LAN / WAN, \res{TputPreBertBaseStepWanPipeX}$\times$ WAN pipelining speedup) and \res{TputPreSmollmTwoOneThreeFivemStepLanPeakTokMin} / \res{TputPreSmollmTwoOneThreeFivemStepWanPeakTokMin}~tok/min on SmolLM2-135M prefill (\res{TputPreSmollmTwoOneThreeFivemStepWanPipeX}$\times$ WAN pipelining). On KV-cached autoregressive generation ($64 + 16$ tokens), batching to $B = 16$ scales single-block decode throughput by \res{TputDecSmollmTwoBlockStepLanBatchX}$\times$ on LAN (\res{TputDecSmollmTwoBlockStepLanPeakTokMin}~tok/min) and \res{TputDecSmollmTwoBlockStepWanBatchX}$\times$ on WAN (\res{TputDecSmollmTwoBlockStepWanPeakTokMin}~tok/min) for SmolLM2, and reaches \res{TputDecGptTwoBlockStepLanPeakTokMin} / \res{TputDecGptTwoBlockStepWanPeakTokMin}~tok/min for GPT-2.
+    \item \textbf{Private LoRA vs.\ full fine-tuning (Table~\ref{tab:training_finetune}).} Using PriX's reverse-mode autograd (\S\ref{sec:intro}, Figure~\ref{fig:api}), private training on \res{FtModel} over \res{FtNet} matches fp32 plaintext accuracy identically in both LoRA (\res{FtStepLoraAcc}\%, \res{FtStepLoraRounds} rounds, \res{FtStepLoraKeyGB}~GB/step, \res{FtStepLoraPipeX}$\times$ pipelining to \res{FtStepLoraTokMin}~tok/min) and full fine-tuning (\res{FtStepFullAcc}\%, \res{FtStepFullRounds} rounds, \res{FtStepFullKeyGB}~GB/step, \res{FtStepFullPipeX}$\times$ pipelining to \res{FtStepFullTokMin}~tok/min).
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\resfig{0.98\textwidth}{fig_prix_throughput}
+\caption{Sustained throughput scaling under PriX (2 parties, inline dealer generation): (a)~prefill throughput ($L = 64$) across batch sizes $B$ on LAN and WAN, highlighting micro-batch pipelining ($M > 1$) over unpipelined $M = 1$ WAN execution (dotted/shaded); (b)~KV-cached autoregressive decode throughput ($64 + 16$ tokens, log scale).}
+\label{fig:throughput}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Private 2PC Transformer fine-tuning (LoRA vs.\ full weights on \res{FtModel} over \res{FtNet} with inline dealer generation) under PriX, matching fp32 plaintext accuracy identically.}
+\label{tab:training_finetune}
+\restable{\textwidth}{step_training_finetune}
+\end{table}
+
+\FloatBarrier
 
 %======================================================================
 \section{Related Work}

@@ -14,9 +14,9 @@
     "models": {
       "bert_base_full": {
         "time_samples": [
-          6.617117128975224,
-          6.212957583018579,
-          6.0893677399726585
+          6.316839364997577,
+          6.184898470994085,
+          6.239904503978323
         ],
         "rounds_samples": [
           564,
@@ -59,23 +59,23 @@
           0.07575416564941406
         ],
         "time_offline_samples": [
-          13.706540931889322,
-          13.52289080619812,
-          12.860074939555489
+          17.46111013391055,
+          18.420078658498824,
+          19.47224334947532
         ],
         "preproc_held_samples": [
           20073037824,
           20073037824,
           20073037824
         ],
-        "time_s": 6.212957583018579,
-        "time_s_p25": 6.1511626614956185,
-        "time_s_p75": 6.415037355996901,
-        "time_s_iqr": 0.26387469450128265,
-        "time_s_p10": 6.114085708581842,
-        "time_s_p90": 6.5362852197838945,
-        "time_s_min": 6.0893677399726585,
-        "time_s_max": 6.617117128975224,
+        "time_s": 6.239904503978323,
+        "time_s_p25": 6.212401487486204,
+        "time_s_p75": 6.27837193448795,
+        "time_s_iqr": 0.06597044700174592,
+        "time_s_p10": 6.1958996775909325,
+        "time_s_p90": 6.301452392793726,
+        "time_s_min": 6.184898470994085,
+        "time_s_max": 6.316839364997577,
         "rounds": 564,
         "online_bytes_1p": 434968320.0,
         "key_bytes_1p": 19544649216.0,
@@ -92,14 +92,14 @@
         "nmae_p90": 0.005075625391170717,
         "nmae_p25": 0.005075625391170717,
         "nmae_p75": 0.005075625391170717,
-        "time_offline_s": 13.52289080619812,
-        "time_offline_s_p25": 13.191482872876804,
-        "time_offline_s_p75": 13.61471586904372,
-        "time_offline_s_iqr": 0.42323299616691656,
-        "time_offline_s_p10": 12.992638112884014,
-        "time_offline_s_p90": 13.669810906751081,
-        "time_offline_s_min": 12.860074939555489,
-        "time_offline_s_max": 13.706540931889322,
+        "time_offline_s": 18.420078658498824,
+        "time_offline_s_p25": 17.940594396204688,
+        "time_offline_s_p75": 18.946161003987072,
+        "time_offline_s_iqr": 1.0055666077823844,
+        "time_offline_s_p10": 17.652903838828205,
+        "time_offline_s_p90": 19.26181041128002,
+        "time_offline_s_min": 17.46111013391055,
+        "time_offline_s_max": 19.47224334947532,
         "preproc_held_bytes_1p": 20073037824.0,
         "n_samples": 3,
         "seq_len": 128,
@@ -116,14 +116,14 @@
         "measured": true,
         "measured_layers": 12,
         "block_rounds": 47.0,
-        "block_time_s": 0.5177464652515482,
+        "block_time_s": 0.5199920419981936,
         "total_rounds": 564,
         "total_online_gb_1p": 0.43496832,
         "total_online_gb_2p": 0.86993664,
         "total_key_gb_1p": 19.544649216,
         "total_key_gb_1p_l128": 19.544649216,
-        "total_time_s": 6.212957583018579,
-        "total_time_offline_s": 13.52289080619812,
+        "total_time_s": 6.239904503978323,
+        "total_time_offline_s": 18.420078658498824,
         "key_transfer_s": {
           "lan_10gbps": 15.6357193728,
           "lan_1gbps": 156.357193728,
@@ -142,8 +142,8 @@
     },
     "_env": {
       "git": {
-        "describe": "v0.3.0-449-gf56414cd907e",
-        "commit": "f56414cd907eb86321b8b2f3d4dea6df41aa3351",
+        "describe": "v0.3.0-459-g001acb2aad94",
+        "commit": "001acb2aad94c1b223e18bad61f2626dec0e306c",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -176,14 +176,15 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
             "arch": "x86_64",
             "vaes": false,
             "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
             "threads": 32,
-            "matmul_ffi": true
+            "matmul_ffi": true,
+            "aes_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -295,14 +296,15 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
           "arch": "x86_64",
           "vaes": false,
           "matmul_isa": 1,
           "openmp": true,
           "pthreads": false,
           "threads": 32,
-          "matmul_ffi": true
+          "matmul_ffi": true,
+          "aes_ffi": true
         },
         "metal": {},
         "runtime": {
@@ -468,9 +470,9 @@
       "cpu": "AMD EPYC 7B13",
       "nproc": 64,
       "loadavg": [
-        0.728515625,
-        2.69287109375,
-        8.693359375
+        0.38671875,
+        1.05224609375,
+        1.43896484375
       ],
       "affinity": [
         0,
@@ -515,7 +517,7 @@
       },
       "python": "3.13.18",
       "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-      "timestamp": "2026-12-09T20:57:44+00:00",
+      "timestamp": "2026-12-10T15:41:23+00:00",
       "jax": "0.12.0",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -778,7 +780,7 @@
         "lo_aggregate_rate": null,
         "netem_limit": null,
         "rtt_ms": 0.0,
-        "measured_rtt_ms": 0.042,
+        "measured_rtt_ms": 0.037,
         "method": "loopback (no shaping)"
       }
     }
@@ -798,9 +800,9 @@
     "models": {
       "bert_base_full": {
         "time_samples": [
-          4.246243164991029,
-          3.9709991139825433,
-          4.101155066047795
+          3.8341429000138305,
+          4.027865187032148,
+          3.7389106190530583
         ],
         "rounds_samples": [
           540,
@@ -823,67 +825,67 @@
           7506854016.0
         ],
         "mae_all": [
-          0.0025738305365390346,
-          0.0025600126505983902,
-          0.0025699616009552764
+          0.0025736904521173423,
+          0.002573655006295065,
+          0.002562780353474755
         ],
         "nmae_all": [
-          0.00601210472530637,
-          0.005979828094744204,
-          0.0060030674380511274
+          0.006011777507876301,
+          0.00601169471144018,
+          0.005986293057881836
         ],
         "p99_abs_err_all": [
-          0.009168768227100374,
-          0.009041934534907342,
-          0.009135178327560427
+          0.009150274097919464,
+          0.00918505132198334,
+          0.009106040000915527
         ],
         "max_err_all": [
-          0.08495521545410156,
-          0.07854652404785156,
-          0.08165931701660156
+          0.08316993713378906,
+          0.08649635314941406,
+          0.08231544494628906
         ],
         "time_offline_samples": [
-          4.017487467091996,
-          3.81944196409313,
-          4.052991023752838
+          3.2505756385507993,
+          3.3403368748840876,
+          3.3716578678577207
         ],
         "preproc_held_samples": [
           7923474432,
           7923474432,
           7923474432
         ],
-        "time_s": 4.101155066047795,
-        "time_s_p25": 4.036077090015169,
-        "time_s_p75": 4.173699115519412,
-        "time_s_iqr": 0.13762202550424263,
-        "time_s_p10": 3.9970303043955937,
-        "time_s_p90": 4.217225545202382,
-        "time_s_min": 3.9709991139825433,
-        "time_s_max": 4.246243164991029,
+        "time_s": 3.8341429000138305,
+        "time_s_p25": 3.7865267595334444,
+        "time_s_p75": 3.9310040435229894,
+        "time_s_iqr": 0.14447728398954496,
+        "time_s_p10": 3.757957075245213,
+        "time_s_p90": 3.9891207296284845,
+        "time_s_min": 3.7389106190530583,
+        "time_s_max": 4.027865187032148,
         "rounds": 540,
         "online_bytes_1p": 378197760.0,
         "key_bytes_1p": 7506854016.0,
         "key_bytes_1p_l128": 7506854016.0,
-        "mae": 0.0025699616009552764,
-        "mae_p10": 0.0025620024406697675,
-        "mae_p90": 0.002573056749422283,
-        "mae_p25": 0.0025649871257768333,
-        "mae_p75": 0.0025718960687471553,
-        "max_err": 0.08495521545410156,
-        "p99_abs_err": 0.009135178327560427,
-        "nmae": 0.0060030674380511274,
-        "nmae_p10": 0.005984475963405589,
-        "nmae_p90": 0.006010297267855322,
-        "nmae_p25": 0.005991447766397666,
-        "nmae_p75": 0.006007586081678749,
-        "time_offline_s": 4.017487467091996,
-        "time_offline_s_p25": 3.918464715592563,
-        "time_offline_s_p75": 4.035239245422417,
-        "time_offline_s_iqr": 0.11677452982985415,
-        "time_offline_s_p10": 3.8590510646929035,
-        "time_offline_s_p90": 4.04589031242067,
-        "time_offline_s_min": 3.81944196409313,
-        "time_offline_s_max": 4.052991023752838,
+        "mae": 0.002573655006295065,
+        "mae_p10": 0.002564955284038817,
+        "mae_p90": 0.0025736833629528867,
+        "mae_p25": 0.00256821767988491,
+        "mae_p75": 0.0025736727292062036,
+        "max_err": 0.08649635314941406,
+        "p99_abs_err": 0.009150274097919464,
+        "nmae": 0.00601169471144018,
+        "nmae_p10": 0.005991373388593505,
+        "nmae_p90": 0.006011760948589077,
+        "nmae_p25": 0.005998993884661008,
+        "nmae_p75": 0.006011736109658241,
+        "time_offline_s": 3.3403368748840876,
+        "time_offline_s_p25": 3.2954562567174435,
+        "time_offline_s_p75": 3.355997371370904,
+        "time_offline_s_iqr": 0.06054111465346068,
+        "time_offline_s_p10": 3.268527885817457,
+        "time_offline_s_p90": 3.365393669262994,
+        "time_offline_s_min": 3.2505756385507993,
+        "time_offline_s_max": 3.3716578678577207,
         "preproc_held_bytes_1p": 7923474432.0,
         "n_samples": 3,
         "seq_len": 128,
@@ -900,14 +902,14 @@
         "measured": true,
         "measured_layers": 12,
         "block_rounds": 45.0,
-        "block_time_s": 0.3417629221706496,
+        "block_time_s": 0.3195119083344859,
         "total_rounds": 540,
         "total_online_gb_1p": 0.37819776,
         "total_online_gb_2p": 0.75639552,
         "total_key_gb_1p": 7.506854016,
         "total_key_gb_1p_l128": 7.506854016,
-        "total_time_s": 4.101155066047795,
-        "total_time_offline_s": 4.017487467091996,
+        "total_time_s": 3.8341429000138305,
+        "total_time_offline_s": 3.3403368748840876,
         "key_transfer_s": {
           "lan_10gbps": 6.0054832128,
           "lan_1gbps": 60.054832128,
@@ -926,8 +928,8 @@
     },
     "_env": {
       "git": {
-        "describe": "v0.3.0-449-gf56414cd907e",
-        "commit": "f56414cd907eb86321b8b2f3d4dea6df41aa3351",
+        "describe": "v0.3.0-459-g001acb2aad94",
+        "commit": "001acb2aad94c1b223e18bad61f2626dec0e306c",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -960,14 +962,15 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
             "arch": "x86_64",
             "vaes": false,
             "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
             "threads": 32,
-            "matmul_ffi": true
+            "matmul_ffi": true,
+            "aes_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -1079,14 +1082,15 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
           "arch": "x86_64",
           "vaes": false,
           "matmul_isa": 1,
           "openmp": true,
           "pthreads": false,
           "threads": 32,
-          "matmul_ffi": true
+          "matmul_ffi": true,
+          "aes_ffi": true
         },
         "metal": {},
         "runtime": {
@@ -1252,9 +1256,9 @@
       "cpu": "AMD EPYC 7B13",
       "nproc": 64,
       "loadavg": [
-        7.02783203125,
-        6.57373046875,
-        9.1484375
+        15.9267578125,
+        9.83203125,
+        4.8857421875
       ],
       "affinity": [
         0,
@@ -1299,7 +1303,7 @@
       },
       "python": "3.13.18",
       "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-      "timestamp": "2026-12-09T21:01:12+00:00",
+      "timestamp": "2026-12-10T15:44:20+00:00",
       "jax": "0.12.0",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -1562,7 +1566,7 @@
         "lo_aggregate_rate": null,
         "netem_limit": null,
         "rtt_ms": 0.0,
-        "measured_rtt_ms": 0.042,
+        "measured_rtt_ms": 0.037,
         "method": "loopback (no shaping)"
       }
     }
@@ -1582,9 +1586,9 @@
     "models": {
       "bert_base_full": {
         "time_samples": [
-          4.606255887018051,
-          4.733704901998863,
-          4.97550914704334
+          4.515531099983491,
+          4.497600902977865,
+          4.6773035419755615
         ],
         "rounds_samples": [
           1020,
@@ -1592,19 +1596,19 @@
           1020
         ],
         "online_bytes_1p_samples": [
-          944031360,
-          944031360,
-          944031360
+          917182848,
+          917182848,
+          917182848
         ],
         "key_bytes_1p_samples": [
-          14630971008.0,
-          14630971008.0,
-          14630971008.0
+          14400958848.0,
+          14400958848.0,
+          14400958848.0
         ],
         "key_bytes_1p_l128_samples": [
-          14630971008.0,
-          14630971008.0,
-          14630971008.0
+          14400958848.0,
+          14400958848.0,
+          14400958848.0
         ],
         "mae_all": [
           0.0015145513085771019,
@@ -1627,27 +1631,27 @@
           0.049386024475097656
         ],
         "time_offline_samples": [
-          11.549745887808967,
-          11.584766056737863,
-          12.326194031978957
+          5.839982044126373,
+          5.24937039706856,
+          5.472251383471303
         ],
         "preproc_held_samples": [
-          14991212544,
-          14991212544,
-          14991212544
+          14421940224,
+          14421940224,
+          14421940224
         ],
-        "time_s": 4.733704901998863,
-        "time_s_p25": 4.669980394508457,
-        "time_s_p75": 4.854607024521101,
-        "time_s_iqr": 0.18462663001264445,
-        "time_s_p10": 4.631745690014213,
-        "time_s_p90": 4.927148298034444,
-        "time_s_min": 4.606255887018051,
-        "time_s_max": 4.97550914704334,
+        "time_s": 4.515531099983491,
+        "time_s_p25": 4.506566001480678,
+        "time_s_p75": 4.596417320979526,
+        "time_s_iqr": 0.08985131949884817,
+        "time_s_p10": 4.5011869423789905,
+        "time_s_p90": 4.644949053577148,
+        "time_s_min": 4.497600902977865,
+        "time_s_max": 4.6773035419755615,
         "rounds": 1020,
-        "online_bytes_1p": 944031360.0,
-        "key_bytes_1p": 14630971008.0,
-        "key_bytes_1p_l128": 14630971008.0,
+        "online_bytes_1p": 917182848.0,
+        "key_bytes_1p": 14400958848.0,
+        "key_bytes_1p_l128": 14400958848.0,
         "mae": 0.0015145513085771019,
         "mae_p10": 0.0015145513085771019,
         "mae_p90": 0.0015145513085771019,
@@ -1660,15 +1664,15 @@
         "nmae_p90": 0.0035377780120906745,
         "nmae_p25": 0.0035377780120906745,
         "nmae_p75": 0.0035377780120906745,
-        "time_offline_s": 11.584766056737863,
-        "time_offline_s_p25": 11.567255972273415,
-        "time_offline_s_p75": 11.95548004435841,
-        "time_offline_s_iqr": 0.388224072084995,
-        "time_offline_s_p10": 11.556749921594747,
-        "time_offline_s_p90": 12.177908436930739,
-        "time_offline_s_min": 11.549745887808967,
-        "time_offline_s_max": 12.326194031978957,
-        "preproc_held_bytes_1p": 14991212544.0,
+        "time_offline_s": 5.472251383471303,
+        "time_offline_s_p25": 5.360810890269931,
+        "time_offline_s_p75": 5.656116713798838,
+        "time_offline_s_iqr": 0.29530582352890633,
+        "time_offline_s_p10": 5.293946594349109,
+        "time_offline_s_p90": 5.766435911995359,
+        "time_offline_s_min": 5.24937039706856,
+        "time_offline_s_max": 5.839982044126373,
+        "preproc_held_bytes_1p": 14421940224.0,
         "n_samples": 3,
         "seq_len": 128,
         "d_model": 768,
@@ -1684,23 +1688,23 @@
         "measured": true,
         "measured_layers": 12,
         "block_rounds": 85.0,
-        "block_time_s": 0.3944754084999052,
+        "block_time_s": 0.37629425833195757,
         "total_rounds": 1020,
-        "total_online_gb_1p": 0.94403136,
-        "total_online_gb_2p": 1.88806272,
-        "total_key_gb_1p": 14.630971008,
-        "total_key_gb_1p_l128": 14.630971008,
-        "total_time_s": 4.733704901998863,
-        "total_time_offline_s": 11.584766056737863,
+        "total_online_gb_1p": 0.917182848,
+        "total_online_gb_2p": 1.834365696,
+        "total_key_gb_1p": 14.400958848,
+        "total_key_gb_1p_l128": 14.400958848,
+        "total_time_s": 4.515531099983491,
+        "total_time_offline_s": 5.472251383471303,
         "key_transfer_s": {
-          "lan_10gbps": 11.7047768064,
-          "lan_1gbps": 117.047768064,
-          "wan_100mbps": 1170.47768064
+          "lan_10gbps": 11.5207670784,
+          "lan_1gbps": 115.207670784,
+          "wan_100mbps": 1152.07670784
         },
         "block_key_transfer_s": {
-          "lan_10gbps": 0.9753980672,
-          "lan_1gbps": 9.753980672,
-          "wan_100mbps": 97.53980672
+          "lan_10gbps": 0.9600639232,
+          "lan_1gbps": 9.600639232,
+          "wan_100mbps": 96.00639232
         },
         "latency_floor_s": {
           "lan": 0.20400000000000001,
@@ -1710,8 +1714,8 @@
     },
     "_env": {
       "git": {
-        "describe": "v0.3.0-449-gf56414cd907e",
-        "commit": "f56414cd907eb86321b8b2f3d4dea6df41aa3351",
+        "describe": "v0.3.0-459-g001acb2aad94",
+        "commit": "001acb2aad94c1b223e18bad61f2626dec0e306c",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -1744,14 +1748,15 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
             "arch": "x86_64",
             "vaes": false,
             "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
             "threads": 32,
-            "matmul_ffi": true
+            "matmul_ffi": true,
+            "aes_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -1863,14 +1868,15 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
           "arch": "x86_64",
           "vaes": false,
           "matmul_isa": 1,
           "openmp": true,
           "pthreads": false,
           "threads": 32,
-          "matmul_ffi": true
+          "matmul_ffi": true,
+          "aes_ffi": true
         },
         "metal": {},
         "runtime": {
@@ -2036,9 +2042,9 @@
       "cpu": "AMD EPYC 7B13",
       "nproc": 64,
       "loadavg": [
-        14.96142578125,
-        9.208984375,
-        9.8515625
+        21.3994140625,
+        12.67626953125,
+        6.287109375
       ],
       "affinity": [
         0,
@@ -2083,7 +2089,7 @@
       },
       "python": "3.13.18",
       "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-      "timestamp": "2026-12-09T21:02:39+00:00",
+      "timestamp": "2026-12-10T15:45:41+00:00",
       "jax": "0.12.0",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -2346,7 +2352,7 @@
         "lo_aggregate_rate": null,
         "netem_limit": null,
         "rtt_ms": 0.0,
-        "measured_rtt_ms": 0.042,
+        "measured_rtt_ms": 0.037,
         "method": "loopback (no shaping)"
       }
     }
@@ -2366,9 +2372,9 @@
     "models": {
       "bert_base_full": {
         "time_samples": [
-          4.299967172963079,
-          4.298883048002608,
-          4.532358022988774
+          4.448004962003324,
+          4.384048002015334,
+          4.238824266009033
         ],
         "rounds_samples": [
           804,
@@ -2376,83 +2382,83 @@
           804
         ],
         "online_bytes_1p_samples": [
-          928680576,
-          928680576,
-          928680576
+          901832064,
+          901832064,
+          901832064
         ],
         "key_bytes_1p_samples": [
-          11512502784.0,
-          11512502784.0,
-          11512502784.0
+          11282613504.0,
+          11282613504.0,
+          11282613504.0
         ],
         "key_bytes_1p_l128_samples": [
-          11512502784.0,
-          11512502784.0,
-          11512502784.0
+          11282613504.0,
+          11282613504.0,
+          11282613504.0
         ],
         "mae_all": [
-          0.0015148917841572758,
-          0.0015149782270006777,
-          0.001515570754073418
+          0.0015115953551857093,
+          0.0015142256369511387,
+          0.0015125415124999837
         ],
         "nmae_all": [
-          0.0035385733149730344,
-          0.003538775233250057,
-          0.0035401592928310283
+          0.00353087332232968,
+          0.0035370172891551295,
+          0.0035330834122245963
         ],
         "p99_abs_err_all": [
-          0.005888256430625917,
-          0.005909880399703981,
-          0.005873621925711633
+          0.0058630272001028065,
+          0.005903770476579671,
+          0.005882252454757691
         ],
         "max_err_all": [
-          0.047356605529785156,
-          0.048348426818847656,
-          0.049416542053222656
+          0.047600746154785156,
+          0.049553871154785156,
+          0.04888060688972473
         ],
         "time_offline_samples": [
-          10.123563202447258,
-          10.385650348092895,
-          9.55963581596734
+          5.173720415506978,
+          5.3156280852272175,
+          5.374080142995808
         ],
         "preproc_held_samples": [
-          12118401024,
-          12118401024,
-          12118401024
+          11747668992,
+          11747668992,
+          11747668992
         ],
-        "time_s": 4.299967172963079,
-        "time_s_p25": 4.299425110482844,
-        "time_s_p75": 4.4161625979759265,
-        "time_s_iqr": 0.11673748749308288,
-        "time_s_p10": 4.299099872994702,
-        "time_s_p90": 4.485879852983635,
-        "time_s_min": 4.298883048002608,
-        "time_s_max": 4.532358022988774,
+        "time_s": 4.384048002015334,
+        "time_s_p25": 4.311436134012183,
+        "time_s_p75": 4.416026482009329,
+        "time_s_iqr": 0.10459034799714573,
+        "time_s_p10": 4.2678690132102926,
+        "time_s_p90": 4.435213570005726,
+        "time_s_min": 4.238824266009033,
+        "time_s_max": 4.448004962003324,
         "rounds": 804,
-        "online_bytes_1p": 928680576.0,
-        "key_bytes_1p": 11512502784.0,
-        "key_bytes_1p_l128": 11512502784.0,
-        "mae": 0.0015149782270006777,
-        "mae_p10": 0.0015149090727259562,
-        "mae_p90": 0.00151545224865887,
-        "mae_p25": 0.0015149350055789768,
-        "mae_p75": 0.0015152744905370479,
-        "max_err": 0.049416542053222656,
-        "p99_abs_err": 0.005888256430625917,
-        "nmae": 0.003538775233250057,
-        "nmae_p10": 0.003538613698628439,
-        "nmae_p90": 0.003539882480914834,
-        "nmae_p25": 0.0035386742741115454,
-        "nmae_p75": 0.0035394672630405426,
-        "time_offline_s": 10.123563202447258,
-        "time_offline_s_p25": 9.841599509207299,
-        "time_offline_s_p75": 10.254606775270076,
-        "time_offline_s_iqr": 0.4130072660627775,
-        "time_offline_s_p10": 9.672421293263323,
-        "time_offline_s_p90": 10.333232918963768,
-        "time_offline_s_min": 9.55963581596734,
-        "time_offline_s_max": 10.385650348092895,
-        "preproc_held_bytes_1p": 12118401024.0,
+        "online_bytes_1p": 901832064.0,
+        "key_bytes_1p": 11282613504.0,
+        "key_bytes_1p_l128": 11282613504.0,
+        "mae": 0.0015125415124999837,
+        "mae_p10": 0.001511784586648564,
+        "mae_p90": 0.0015138888120609076,
+        "mae_p25": 0.0015120684338428465,
+        "mae_p75": 0.001513383574725561,
+        "max_err": 0.049553871154785156,
+        "p99_abs_err": 0.005882252454757691,
+        "nmae": 0.0035330834122245963,
+        "nmae_p10": 0.003531315340308663,
+        "nmae_p90": 0.003536230513769023,
+        "nmae_p25": 0.0035319783672771382,
+        "nmae_p75": 0.003535050350689863,
+        "time_offline_s": 5.3156280852272175,
+        "time_offline_s_p25": 5.244674250367098,
+        "time_offline_s_p75": 5.344854114111513,
+        "time_offline_s_iqr": 0.10017986374441534,
+        "time_offline_s_p10": 5.202101949451025,
+        "time_offline_s_p90": 5.36238973144209,
+        "time_offline_s_min": 5.173720415506978,
+        "time_offline_s_max": 5.374080142995808,
+        "preproc_held_bytes_1p": 11747668992.0,
         "n_samples": 3,
         "seq_len": 128,
         "d_model": 768,
@@ -2468,23 +2474,23 @@
         "measured": true,
         "measured_layers": 12,
         "block_rounds": 67.0,
-        "block_time_s": 0.3583305977469233,
+        "block_time_s": 0.3653373335012778,
         "total_rounds": 804,
-        "total_online_gb_1p": 0.928680576,
-        "total_online_gb_2p": 1.857361152,
-        "total_key_gb_1p": 11.512502784,
-        "total_key_gb_1p_l128": 11.512502784,
-        "total_time_s": 4.299967172963079,
-        "total_time_offline_s": 10.123563202447258,
+        "total_online_gb_1p": 0.901832064,
+        "total_online_gb_2p": 1.803664128,
+        "total_key_gb_1p": 11.282613504,
+        "total_key_gb_1p_l128": 11.282613504,
+        "total_time_s": 4.384048002015334,
+        "total_time_offline_s": 5.3156280852272175,
         "key_transfer_s": {
-          "lan_10gbps": 9.2100022272,
-          "lan_1gbps": 92.100022272,
-          "wan_100mbps": 921.00022272
+          "lan_10gbps": 9.0260908032,
+          "lan_1gbps": 90.260908032,
+          "wan_100mbps": 902.60908032
         },
         "block_key_transfer_s": {
-          "lan_10gbps": 0.7675001856,
-          "lan_1gbps": 7.675001856,
-          "wan_100mbps": 76.75001856
+          "lan_10gbps": 0.7521742336,
+          "lan_1gbps": 7.521742336,
+          "wan_100mbps": 75.21742336
         },
         "latency_floor_s": {
           "lan": 0.1608,
@@ -2494,8 +2500,8 @@
     },
     "_env": {
       "git": {
-        "describe": "v0.3.0-449-gf56414cd907e",
-        "commit": "f56414cd907eb86321b8b2f3d4dea6df41aa3351",
+        "describe": "v0.3.0-459-g001acb2aad94",
+        "commit": "001acb2aad94c1b223e18bad61f2626dec0e306c",
         "dirty": false,
         "diff_sha256": null,
         "untracked_py": []
@@ -2528,14 +2534,15 @@
           "seed_bits": 128,
           "world_size": 2,
           "aes": {
-            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+            "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
             "arch": "x86_64",
             "vaes": false,
             "matmul_isa": 1,
             "openmp": true,
             "pthreads": false,
             "threads": 32,
-            "matmul_ffi": true
+            "matmul_ffi": true,
+            "aes_ffi": true
           },
           "metal": {},
           "runtime": {
@@ -2647,14 +2654,15 @@
         "seed_bits": 128,
         "world_size": 2,
         "aes": {
-          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-794041b2216f0d1f.so",
+          "path": "/usr/local/google/home/ugurbil/.cache/prix/libprix_aes-linux-x86_64-88c1804c82ac3a15.so",
           "arch": "x86_64",
           "vaes": false,
           "matmul_isa": 1,
           "openmp": true,
           "pthreads": false,
           "threads": 32,
-          "matmul_ffi": true
+          "matmul_ffi": true,
+          "aes_ffi": true
         },
         "metal": {},
         "runtime": {
@@ -2820,9 +2828,9 @@
       "cpu": "AMD EPYC 7B13",
       "nproc": 64,
       "loadavg": [
-        5.4326171875,
-        7.5830078125,
-        9.1162109375
+        14.58837890625,
+        12.46728515625,
+        6.86962890625
       ],
       "affinity": [
         0,
@@ -2867,7 +2875,7 @@
       },
       "python": "3.13.18",
       "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-      "timestamp": "2026-12-09T21:05:39+00:00",
+      "timestamp": "2026-12-10T15:47:29+00:00",
       "jax": "0.12.0",
       "backend": "cpu",
       "prix_version": "0.4.0",
@@ -3130,7 +3138,7 @@
         "lo_aggregate_rate": null,
         "netem_limit": null,
         "rtt_ms": 0.0,
-        "measured_rtt_ms": 0.042,
+        "measured_rtt_ms": 0.037,
         "method": "loopback (no shaping)"
       }
     }
@@ -3140,9 +3148,9 @@
     "cpu": "AMD EPYC 7B13",
     "nproc": 64,
     "loadavg": [
-      22.29541015625,
-      12.86376953125,
-      10.79248046875
+      13.66064453125,
+      12.85986328125,
+      7.587890625
     ],
     "affinity": [
       0,
@@ -3187,13 +3195,13 @@
     },
     "python": "3.13.18",
     "platform": "Linux-7.1.6-1rodete1-amd64-x86_64-with-glibc2.43",
-    "timestamp": "2026-12-09T21:08:08+00:00",
+    "timestamp": "2026-12-10T15:49:06+00:00",
     "jax": "0.12.0",
     "backend": "cpu",
     "prix_version": "0.4.0",
     "git": {
-      "describe": "v0.3.0-449-gf56414cd907e",
-      "commit": "f56414cd907eb86321b8b2f3d4dea6df41aa3351",
+      "describe": "v0.3.0-459-g001acb2aad94",
+      "commit": "001acb2aad94c1b223e18bad61f2626dec0e306c",
       "dirty": false,
       "diff_sha256": null,
       "untracked_py": []
@@ -3238,7 +3246,7 @@
     "devices": [
       "cpu:0"
     ],
-    "loadavg_start": 0.728515625,
+    "loadavg_start": 0.38671875,
     "ignore_load": false,
     "multihost": false,
     "peers": null,
@@ -3251,7 +3259,7 @@
       "lo_aggregate_rate": null,
       "netem_limit": null,
       "rtt_ms": 0.0,
-      "measured_rtt_ms": 0.042,
+      "measured_rtt_ms": 0.037,
       "method": "loopback (no shaping)"
     }
   }

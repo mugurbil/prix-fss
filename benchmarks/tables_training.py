@@ -342,10 +342,23 @@ FINETUNE_MODE_NAMES = {
     "crypten": "CrypTen",
 }
 FINETUNE_COLSPEC = "lllrrrrrrrr"
+FINETUNE_STEP_COLSPEC = "llrrrrrrrr"
 FINETUNE_HEADER = (
     "Model",
     "Regime",
     "Preset",
+    "MPC acc (\\%)",
+    "Plain acc (\\%)",
+    "Rounds",
+    "Online MB",
+    "Key GB",
+    "s/step",
+    "Peak tok/min",
+    "Pipe $\\times$",
+)
+FINETUNE_STEP_HEADER = (
+    "Model",
+    "Regime",
     "MPC acc (\\%)",
     "Plain acc (\\%)",
     "Rounds",
@@ -399,18 +412,22 @@ def check_finetune(d):
     return provenance.assert_consistent(entries, "tab:training_finetune")
 
 
-def _finetune_rows(d, exclude_modes=()):
+def _finetune_rows(d, exclude_modes=(), include_modes=None):
     excl = set(exclude_modes or ())
+    incl = set(include_modes) if include_modes is not None else None
     prix_d = (d or {}).get("prix") or {}
     plain_d = (d or {}).get("plaintext") or {}
     modes = [
-        m for m in FINETUNE_MODE_ORDER if m in prix_d and m not in excl
+        m
+        for m in FINETUNE_MODE_ORDER
+        if m in prix_d and m not in excl and (incl is None or m in incl)
     ] + [
         m
         for m in prix_d
         if not m.startswith("_")
         and m not in FINETUNE_MODE_ORDER
         and m not in excl
+        and (incl is None or m in incl)
     ]
     models_seen = []
     for m in modes:
@@ -434,14 +451,19 @@ def _finetune_rows(d, exclude_modes=()):
     return rows
 
 
-def render_finetune(results, exclude_modes=()):
+def render_finetune(
+    results, exclude_modes=(), include_modes=None, omit_preset_col=False
+):
     """Render LaTeX rows for `training_finetune.tex`."""
     d = _load(results)
     check_finetune(d)
-    rows = _finetune_rows(d, exclude_modes=exclude_modes)
+    rows = _finetune_rows(
+        d, exclude_modes=exclude_modes, include_modes=include_modes
+    )
     if not rows:
         return ""
-    lines = [" & ".join(FINETUNE_HEADER) + " \\\\", "\\midrule"]
+    hdr = FINETUNE_STEP_HEADER if omit_preset_col else FINETUNE_HEADER
+    lines = [" & ".join(hdr) + " \\\\", "\\midrule"]
     for m_name, regime, mode, r, plain_acc in rows:
         m_tex = m_name.replace("_", "\\_")
         reg_lbl = "LoRA" if regime == "lora" else "Full"
@@ -466,24 +488,22 @@ def render_finetune(results, exclude_modes=()):
             if r.get("pipeline_speedup")
             else "--"
         )
-        lines.append(
-            " & ".join(
-                [
-                    f"\\texttt{{{m_tex}}}",
-                    reg_lbl,
-                    FINETUNE_MODE_NAMES.get(mode, mode),
-                    _f_acc(r.get("test_acc")),
-                    _f_acc(plain_acc),
-                    rds,
-                    mb,
-                    kgb,
-                    _f_s(r.get("time_s")),
-                    tpm,
-                    px,
-                ]
-            )
-            + " \\\\"
+        cells = [f"\\texttt{{{m_tex}}}", reg_lbl]
+        if not omit_preset_col:
+            cells.append(FINETUNE_MODE_NAMES.get(mode, mode))
+        cells.extend(
+            [
+                _f_acc(r.get("test_acc")),
+                _f_acc(plain_acc),
+                rds,
+                mb,
+                kgb,
+                _f_s(r.get("time_s")),
+                tpm,
+                px,
+            ]
         )
+        lines.append(" & ".join(cells) + " \\\\")
     return "\n".join(lines) + "\n"
 
 

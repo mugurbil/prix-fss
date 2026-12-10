@@ -18,6 +18,7 @@
 #   SMOKE=1 bash benchmarks/run_external_bert128.sh             # fast sanity check
 #
 # Outputs into $OUT (default: benchmarks/results):
+#   ext128_plaintext_<dev>_<hw>.json               (PyTorch + JAX FP32 plaintext)
 #   ext128_prix_<profile>_<dev>_<hw>.json
 #   ext128_prix_inline_<profile>_<dev>_<hw>.json  (when INCLUDE_PRIX_INLINE=1)
 #   ext128_sigma_<profile>_cpu_<hw>.json          (DEVICE=cpu)
@@ -51,9 +52,11 @@ GPU_SEQ_LEN="${GPU_SEQ_LEN:-128}"
 GPU_MODEL="${GPU_MODEL:-bert-base}"
 SINGLE_GPU="${SINGLE_GPU:-0}"
 INCLUDE_PRIX_INLINE="${INCLUDE_PRIX_INLINE:-0}"
+SKIP_PLAINTEXT="${SKIP_PLAINTEXT:-0}"
 SKIP_PRIX="${SKIP_PRIX:-0}"
 SKIP_FSS="${SKIP_FSS:-0}"
 SKIP_PYTORCH="${SKIP_PYTORCH:-0}"
+PLAINTEXT_BACKENDS="${PLAINTEXT_BACKENDS:-pytorch,jax}"
 IGNORE_LOAD="${IGNORE_LOAD:-}"
 EXTRA="${EXTRA:-}"
 
@@ -70,9 +73,13 @@ if [[ "${SMOKE:-0}" == "1" ]]; then
   IGNORE_LOAD="${IGNORE_LOAD:-1}"
   SIGMA_THREADS="${SIGMA_THREADS:-2}"
   PYTORCH_THREADS="${PYTORCH_THREADS:-2}"
+  PLAINTEXT_WARMUP="${PLAINTEXT_WARMUP:-1}"
+  PLAINTEXT_REPEATS="${PLAINTEXT_REPEATS:-3}"
 else
   IGNORE_LOAD="${IGNORE_LOAD:-0}"
   export PRIX_LOAD_WAIT_S="${PRIX_LOAD_WAIT_S:-900}"
+  PLAINTEXT_WARMUP="${PLAINTEXT_WARMUP:-5}"
+  PLAINTEXT_REPEATS="${PLAINTEXT_REPEATS:-20}"
   if [[ "$DEVICE" == "cpu" && "$(uname -s)" == "Linux" ]]; then
     export PRIX_PIN_CORES="${PRIX_PIN_CORES:-1}"
     _nproc=$(nproc 2>/dev/null || echo 4)
@@ -85,6 +92,7 @@ else
     PYTORCH_THREADS="${PYTORCH_THREADS:-0}"
   fi
 fi
+PLAINTEXT_THREADS="${PLAINTEXT_THREADS:-$PYTORCH_THREADS}"
 
 MAX_LOAD="${PRIX_MAX_LOAD:-2.0}"
 if [[ "$IGNORE_LOAD" == "1" ]]; then
@@ -218,6 +226,29 @@ fi
 # downloads / local cache builds are never delayed by WAN shaping).
 PYTHONPATH=. "$PY" -c "import sys; sys.path.insert(0, 'benchmarks'); import model_registry as r; r.ensure_benchmark_checkpoints(['$PRIX_MODEL'])"
 
+# 0. Plaintext FP32 baselines (PyTorch + JAX) — independent of network profile.
+if [[ "$SKIP_PLAINTEXT" != "1" ]]; then
+  PLAIN_OUT="$OUT/ext128_plaintext_${DEV_TAG}_${HW_SLUG}.json"
+  PLAIN_ARGS=(
+    --backends "$PLAINTEXT_BACKENDS"
+    --model "$PRIX_MODEL"
+    --device "$DEVICE"
+    --warmup "$PLAINTEXT_WARMUP"
+    --repeats "$PLAINTEXT_REPEATS"
+    --threads "$PLAINTEXT_THREADS"
+    --out "$PLAIN_OUT"
+  )
+  if [[ "${SMOKE:-0}" == "1" ]]; then
+    PLAIN_ARGS+=(--smoke)
+  fi
+  if [[ "$IGNORE_LOAD" == "1" ]]; then
+    PLAIN_ARGS+=(--ignore-load)
+  else
+    PLAIN_ARGS+=(--max-load "$MAX_LOAD")
+  fi
+  PYTHONPATH=. "$PY" benchmarks/benchmark_plaintext_bert128.py "${PLAIN_ARGS[@]}"
+fi
+
 for prof in $PROFILES; do
   echo "================================================================"
   echo "[ext128] profile=$prof device=$DEVICE ($DEV_TAG/$HW_SLUG) model=$PRIX_MODEL"
@@ -327,5 +358,6 @@ for prof in $PROFILES; do
 done
 
 clear_netem
-echo "[ext128] done! Generate figure with:"
+echo "[ext128] done! Generate tables and figure with:"
+echo "  PYTHONPATH=. $PY benchmarks/make_tables.py"
 echo "  $PY benchmarks/plot_paper.py"

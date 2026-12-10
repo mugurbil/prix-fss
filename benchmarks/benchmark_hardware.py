@@ -12,7 +12,7 @@ Two sub-benchmarks share this driver (selectable via `--bench`):
 1. `hardware` (default): measures bit-exactness and latency of PriX's mod-2^64
    ring matmuls (`prix.ring._int64_matmul`) against float32 plaintext on the
    active backend (`cpu`, `cuda`, `rocm`, `tpu`, `metal`), followed by a 2PC
-   Transformer block under `mode=sigma` (plus an optional heterogeneous
+   Transformer block under `mode=step` (plus an optional heterogeneous
    `[device, "cpu"]` parity/latency check when `--hetero-cpu` is passed).
    Drop one JSON per hardware target (`hardware_<dev>_<slug>.json`) into
    `benchmarks/results/` and `make_tables.py` merges them into `hardware.tex`.
@@ -574,7 +574,7 @@ def main():
     )
     p.add_argument("--device", default="cpu")
     p.add_argument("--label", default="")
-    p.add_argument("--mode", default="sigma")
+    p.add_argument("--mode", default="step")
     p.add_argument("--model", default="bert_base")
     p.add_argument("--compile-models", default="bert_base_16,bert_base")
     p.add_argument("--compile-modes", default="sigma,step")

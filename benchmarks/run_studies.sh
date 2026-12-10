@@ -405,12 +405,12 @@ stage_hardware() {
   local run_dev="$DEVICE"
   [[ "$DEVICE" == "accelerate" ]] && run_dev="cpu"
   if [[ "$SMOKE" == "1" ]]; then
-    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" --smoke \
+    "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" --mode "${HARDWARE_MODE:-step}" --smoke \
       --repeats 2 --matmul-repeats 3 --online-only ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
       --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
     return
   fi
-  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" \
+  "$PY" benchmarks/benchmark_hardware.py --bench hardware --device "$run_dev" --label "$lbl" --mode "${HARDWARE_MODE:-step}" \
     --repeats 5 --matmul-repeats 10 --online-only ${PRIX_MAX_LOAD:+--max-load "$PRIX_MAX_LOAD"} $PRG_FLAGS $LOADF \
     --out "$OUT/hardware_${DEV_TAG}_${HW_SLUG}.json"
 }

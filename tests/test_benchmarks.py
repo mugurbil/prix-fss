@@ -1275,6 +1275,11 @@ def test_finetuning_table_and_provenance_guard(tmp_path):
         and "PriX Step" in prix_ft_tex
         and "SplineX" not in prix_ft_tex
     )
+    step_ft_tex = (td / "step_training_finetune.tex").read_text()
+    assert r"\texttt{tiny\_bert} & LoRA" in step_ft_tex
+    assert "Preset" not in step_ft_tex
+    assert "SIGMA" not in step_ft_tex
+    assert "SplineX" not in step_ft_tex
 
     bad = {
         **d,
@@ -5135,6 +5140,7 @@ def test_hardware_tables_apple_silicon_metal_and_accelerate(
     assert r"\resdef{HwMetalBlockS}{0.95}" in nums
     assert r"\resdef{CompileSigmaBertBaseSpeedupX}{2.0}" in nums
     assert r"\resdef{CompileMetalSigmaBertBaseSpeedupX}{3.0}" in nums
+    assert not (td / "step_hardware.tex").exists()
 
 
 def test_benchmark_hardware_run_hardware_isolates_matmuls(monkeypatch):
@@ -8115,3 +8121,519 @@ def test_ext128_provenance_check_and_plot(tmp_path, monkeypatch):
         is True
     )
     assert (fdir / "fig_external_tradeoff_test.pdf").exists()
+
+
+def test_ext128_plaintext_schema_and_provenance_and_table(
+    tmp_path, monkeypatch
+):
+    import json
+
+    import benchmark_plaintext_bert128 as pb
+    import make_tables as mt
+    import plot_paper as pp
+
+    meta_12 = {
+        "repo": "textattack/bert-base-uncased-SST-2",
+        "layer_start": 0,
+        "layer_end": 12,
+    }
+    row_12 = pb._build_model_row(
+        "bert_base_full",
+        128,
+        768,
+        meta_12,
+        [0.050, 0.052, 0.048],
+        [3e-7],
+        [7e-7],
+        [1e-6],
+        [5e-6],
+    )
+    assert row_12["measured"] is True
+    assert row_12["total_rounds"] == 0
+    assert row_12["total_online_gb_1p"] == 0.0
+    assert row_12["total_key_gb_1p"] is None
+    assert row_12["total_time_s"] == pytest.approx(0.050)
+
+    meta_1 = {
+        "repo": "textattack/bert-base-uncased-SST-2",
+        "layer_start": 6,
+        "layer_end": 7,
+    }
+    row_1 = pb._build_model_row(
+        "bert_base_16",
+        16,
+        768,
+        meta_1,
+        [0.004, 0.005, 0.006],
+        [2e-7],
+        [5e-7],
+        [1e-6],
+        [3e-6],
+    )
+    assert row_1["measured"] is False
+    assert row_1["total_rounds_extrapolated"] == 0
+    assert row_1["total_time_s_extrapolated"] == pytest.approx(0.005 * 12)
+
+    rdir = tmp_path / "res"
+    tdir = tmp_path / "tables"
+    fdir = tmp_path / "figs"
+    rdir.mkdir()
+    tdir.mkdir()
+    fdir.mkdir()
+
+    net_lan = {
+        "name": "lan",
+        "latency_ms": 0.1,
+        "bandwidth_mbps": 10000.0,
+        "rtt_ms": 0.2,
+        "method": "Linux tc netem on lo",
+    }
+    prix_env = {
+        "git": {"commit": "abc1234", "diff_sha256": None},
+        "cfg_hash": "0123456789abcdef",
+        "prg": {
+            "fss_prg_effective": "aes128-ni",
+            "prng_effective": "aes128-ni",
+            "secure": True,
+        },
+        "timestamp": "2026-12-10T10:00:00Z",
+        "cpu": "TestCPU",
+        "net_profile": net_lan,
+    }
+
+    def _prix_entry(rds, gb, ts, toff, mae, nmae):
+        return {
+            "_env": dict(prix_env),
+            "models": {
+                "bert_base_full": {
+                    "measured": True,
+                    "total_rounds": rds,
+                    "total_online_gb_1p": gb,
+                    "total_key_gb_1p": gb * 2,
+                    "total_time_s": ts,
+                    "total_time_offline_s": toff,
+                    "mae": mae,
+                    "nmae": nmae,
+                    "max_err": mae * 10,
+                }
+            },
+        }
+
+    prix_doc = {
+        "_env": dict(prix_env),
+        "spline": _prix_entry(564, 0.435, 6.0, 12.0, 0.001, 0.002),
+        "step": _prix_entry(1020, 0.917, 3.2, 5.0, 0.0012, 0.0024),
+    }
+
+    def _ext_meta(sys_name, clean=True, frac_bits=12):
+        return {
+            "system": sys_name,
+            "commit": "deadbeef",
+            "tree_clean": clean,
+            "lock_sha256": "lockhash",
+            "threat_model": "2PC semi-honest",
+            "ring": "Z_2^64",
+            "frac_bits": frac_bits,
+            "provider": "none" if frac_bits == 0 else "TFP",
+            "overrides": {},
+            "host_cpu": "TestCPU",
+            "timestamp_utc": "2026-12-10T10:01:00Z",
+        }
+
+    sigma_doc = {
+        "meta": {**_ext_meta("SIGMA CPU"), "net_profile": net_lan},
+        "variants": {
+            "sigma_official_cpu": {
+                "meta": {**_ext_meta("SIGMA CPU"), "net_profile": net_lan},
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 7056,
+                        "total_online_gb_1p": 0.825,
+                        "total_key_gb_1p": 23.29,
+                        "total_time_s": 150.0,
+                        "total_time_offline_s": 180.0,
+                        "mae": 0.01,
+                        "nmae": 0.038,
+                        "max_err": 0.6,
+                    }
+                },
+            }
+        },
+    }
+    pytorch_doc = {
+        "_meta": {"net_profile": net_lan},
+        "variants": {
+            "curl_official_cpu": {
+                "meta": {**_ext_meta("Curl"), "net_profile": net_lan},
+                "models": {
+                    "bert_base_full": {
+                        "measured": True,
+                        "total_rounds": 1644,
+                        "total_online_gb_1p": 3.488,
+                        "total_time_s": 250.0,
+                        "mae": 1e8,
+                        "nmae": 7e8,
+                        "max_err": 1e9,
+                    }
+                },
+            }
+        },
+    }
+    plain_doc = {
+        "_meta": {"timestamp_utc": "2026-12-10T10:02:00Z"},
+        "variants": {
+            "plaintext_pytorch_cpu": {
+                "meta": _ext_meta("Plaintext PyTorch", frac_bits=0),
+                "models": {"bert_base_full": row_12},
+            },
+            "plaintext_jax_cpu": {
+                "meta": _ext_meta("Plaintext JAX", frac_bits=0),
+                "models": {
+                    "bert_base_full": {
+                        **row_12,
+                        "time_s": 0.055,
+                        "total_time_s": 0.055,
+                    }
+                },
+            },
+        },
+    }
+
+    (rdir / "ext128_prix_lan_cpu_test.json").write_text(json.dumps(prix_doc))
+    (rdir / "ext128_sigma_lan_cpu_test.json").write_text(json.dumps(sigma_doc))
+    (rdir / "ext128_pytorch_lan_cpu_test.json").write_text(
+        json.dumps(pytorch_doc)
+    )
+    plain_path = rdir / "ext128_plaintext_cpu_test.json"
+    plain_path.write_text(json.dumps(plain_doc))
+
+    monkeypatch.setattr(mt, "RES", str(rdir))
+    monkeypatch.setattr(mt, "TABLES", str(tdir))
+    monkeypatch.setattr(mt, "WRITTEN", set())
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "CHECK_OUTPUTS", None)
+
+    assert mt.ext128_provenance_check() is True
+    assert mt.REFUSED == []
+
+    md_by_dev = mt.ext128_tables()
+    tex_path = tdir / "ext128_cpu.tex"
+    assert tex_path.exists()
+    tex = tex_path.read_text()
+    assert "Plaintext (PyTorch FP32)" in tex
+    assert "Plaintext (JAX JIT FP32)" in tex
+    assert r"vs.\ Plain" in tex
+    assert r"64$\times$" in tex
+    assert mt.MACROS["ExtBertCpuPlaintextPytorchMs"] == "50.0"
+    assert mt.MACROS["ExtBertCpuStepLanVsPlainX"] == "64"
+    step_tex_path = tdir / "step_ext128_cpu.tex"
+    assert step_tex_path.exists()
+    step_tex = step_tex_path.read_text()
+    assert "PriX &" in step_tex
+    assert "SplineX" not in step_tex
+    assert "ExtBertCpuSigmaVsStepLanX" in mt.MACROS
+    assert "ExtBertCpuStepVsSigmaKeyPct" in mt.MACROS
+    assert "vs. Plain" in md_by_dev["cpu"]
+    assert "64x" in md_by_dev["cpu"]
+
+    # Dirty or missing-meta plaintext triggers refusal in provenance check.
+    dirty_plain = json.loads(json.dumps(plain_doc))
+    dirty_plain["variants"]["plaintext_pytorch_cpu"]["meta"]["tree_clean"] = (
+        False
+    )
+    plain_path.write_text(json.dumps(dirty_plain))
+    monkeypatch.setattr(mt, "REFUSED", [])
+    mt.ext128_provenance_check()
+    assert any("tree was modified" in r for _, r in mt.REFUSED)
+
+    missing_meta_plain = json.loads(json.dumps(plain_doc))
+    del missing_meta_plain["variants"]["plaintext_jax_cpu"]["meta"]
+    plain_path.write_text(json.dumps(missing_meta_plain))
+    monkeypatch.setattr(mt, "REFUSED", [])
+    mt.ext128_provenance_check()
+    assert any("missing meta" in r for _, r in mt.REFUSED)
+
+    # Without plaintext file, ext128_tables() omits vs. Plain cleanly.
+    plain_path.unlink()
+    md_no_plain = mt.ext128_tables()
+    tex_no_plain = tex_path.read_text()
+    assert r"vs.\ Plain" not in tex_no_plain
+    assert "vs. Plain" not in md_no_plain["cpu"]
+
+    # Restore clean plaintext and verify figure renders cleanly.
+    plain_path.write_text(json.dumps(plain_doc))
+    monkeypatch.setattr(pp, "FIGS", str(fdir))
+    assert (
+        pp.plot_fig_external_tradeoff(
+            results_dir=str(rdir), filename="fig_external_tradeoff_plain.pdf"
+        )
+        is True
+    )
+    assert (fdir / "fig_external_tradeoff_plain.pdf").exists()
+    assert (
+        pp.plot_fig_step_external_tradeoff(
+            results_dir=str(rdir),
+            filename="fig_step_external_tradeoff_plain.pdf",
+        )
+        is True
+    )
+    assert (fdir / "fig_step_external_tradeoff_plain.pdf").exists()
+
+
+def test_step_paper_tables_and_plot(tmp_path, monkeypatch):
+    """Step-only paper tables, hardware/compile, and WAN+LAN plot."""
+    import json
+
+    import make_tables as mt
+    import plot_paper as pp
+
+    env = {
+        "git": {"commit": "abc1234", "diff_sha256": None},
+        "cfg_hash": "0123456789abcdef",
+        "prg": {
+            "fss_prg_effective": "aes128-ni",
+            "prng_effective": "aes128-ni",
+            "secure": True,
+        },
+        "timestamp": "2026-12-10T10:00:00Z",
+        "cpu": "AMD EPYC 7B13",
+    }
+    hw_doc = {
+        "_meta": {
+            "bench": "hardware",
+            "device": "cpu",
+            "label": "cpu",
+            "matmul_impl": "f64",
+            "all_bit_exact": True,
+        },
+        "matmuls": {
+            "ffn_up": {
+                "ring_ms": 2.0,
+                "f32_ms": 0.5,
+                "overhead_x": 4.0,
+                "bit_exact": True,
+                "impl": "f64",
+            }
+        },
+        "block": {
+            "mode": "step",
+            "block_time_s": 0.42,
+            "mae": 1e-4,
+            "_env": env,
+        },
+        "_env": env,
+    }
+    comp_doc = {
+        "_meta": {"bench": "compile", "device": "cpu", "label": "cpu"},
+        "runs": {
+            "step/bert_base": {
+                "mode": "step",
+                "model": "bert_base",
+                "cold_s": 12.0,
+                "warm_cache_s": 4.0,
+                "steady_s": 0.5,
+                "cache_speedup_x": 3.0,
+                "cache_mb": 2.0,
+                "_env": env,
+            }
+        },
+        "_env": env,
+    }
+    glue_doc = {
+        "runs": {
+            "bert_base_mnli_full_s128": {
+                "model": "bert_base_mnli",
+                "sample_tag": "full",
+                "seq_len": 128,
+                "n_samples": 9815,
+                "meta": {"task": "mnli"},
+                "plaintext": {"acc": 0.846, "acc_ci95": [0.838, 0.853]},
+                "variants": {
+                    "step": {
+                        "_env": env,
+                        "n_samples": 9815,
+                        "agreement": 0.998,
+                        "agreement_k": 9795,
+                        "agreement_ci95": [0.997, 0.999],
+                        "plaintext_acc": 0.846,
+                        "task_acc": 0.845,
+                        "task_acc_ci95": [0.837, 0.852],
+                        "acc_delta": -0.001,
+                        "mcnemar_p": 1.0,
+                        "logit_mae": 0.008,
+                        "logit_nmae": 0.003,
+                    }
+                },
+            }
+        }
+    }
+    llm_doc = {
+        "_env": env,
+        "smollm2_135m": {
+            "variants": {
+                "step": {
+                    "_env": env,
+                    "ppl_plain": 18.2,
+                    "ppl_mpc": 18.4,
+                    "top1_agree": 0.97,
+                    "kl_mean": 0.002,
+                    "layers": [{"nmae": 0.004}],
+                }
+            }
+        },
+    }
+    rw_doc = {
+        "_env": env,
+        "gemma3_270m": {
+            "6": {
+                "x_max_abs": 2500.0,
+                "variants": {
+                    "step": {
+                        "_env": env,
+                        "rounds": 12,
+                        "online_bytes_1p": 45_000_000,
+                        "nmae": 0.006,
+                        "mae": 0.003,
+                    }
+                },
+            }
+        },
+    }
+
+    rdir = tmp_path / "results"
+    tdir = tmp_path / "tables"
+    fdir = tmp_path / "figures"
+    for d in (rdir, tdir, fdir):
+        d.mkdir()
+    (rdir / "hardware_cpu_amd.json").write_text(json.dumps(hw_doc))
+    (rdir / "compile_cpu_amd.json").write_text(json.dumps(comp_doc))
+    (rdir / "glue_full_cpu_test.json").write_text(json.dumps(glue_doc))
+    (rdir / "llm_fidelity_cpu.json").write_text(json.dumps(llm_doc))
+    (rdir / "real_weights_cpu.json").write_text(json.dumps(rw_doc))
+
+    def _prix_entry(rds, gb, ts, toff, nmae):
+        return {
+            "_env": env,
+            "models": {
+                "bert_base_full": {
+                    "measured": True,
+                    "total_rounds": rds,
+                    "total_online_gb_1p": gb,
+                    "total_key_gb_1p": gb * 2,
+                    "total_time_s": ts,
+                    "total_time_offline_s": toff,
+                    "mae": nmae / 2,
+                    "nmae": nmae,
+                    "max_err": nmae * 5,
+                }
+            },
+        }
+
+    ext_meta = {
+        "system": "SIGMA CPU",
+        "commit": "deadbeef",
+        "tree_clean": True,
+        "lock_sha256": "lockhash",
+        "threat_model": "2PC semi-honest",
+        "ring": "Z_2^64",
+        "frac_bits": 12,
+        "provider": "TFP",
+        "overrides": {},
+        "host_cpu": "AMD EPYC 7B13",
+        "timestamp_utc": "2026-12-10T10:01:00Z",
+    }
+    for prof, scale in (("lan", 1.0), ("wan", 8.0)):
+        net_prof = {
+            "name": prof,
+            "latency_ms": 0.1 if prof == "lan" else 40.0,
+            "bandwidth_mbps": 10000.0 if prof == "lan" else 100.0,
+            "rtt_ms": 0.2 if prof == "lan" else 80.0,
+            "method": "Linux tc netem on lo",
+        }
+        (rdir / f"ext128_prix_{prof}_cpu_test.json").write_text(
+            json.dumps(
+                {
+                    "_env": {**env, "net_profile": net_prof},
+                    "step": _prix_entry(
+                        1020, 0.917, 3.2 * scale, 5.0 * scale, 0.0024
+                    ),
+                    "step_prob": _prix_entry(
+                        1010, 0.450, 2.5 * scale, 4.0 * scale, 0.0040
+                    ),
+                }
+            )
+        )
+        (rdir / f"ext128_sigma_{prof}_cpu_test.json").write_text(
+            json.dumps(
+                {
+                    "meta": {**ext_meta, "net_profile": net_prof},
+                    "variants": {
+                        "sigma_official_cpu": {
+                            "meta": {**ext_meta, "net_profile": net_prof},
+                            "models": {
+                                "bert_base_full": {
+                                    "measured": True,
+                                    "total_rounds": 7056,
+                                    "total_online_gb_1p": 0.825,
+                                    "total_key_gb_1p": 23.29,
+                                    "total_time_s": 150.0 * scale,
+                                    "total_time_offline_s": 180.0 * scale,
+                                    "mae": 0.01,
+                                    "nmae": 0.038,
+                                    "max_err": 0.6,
+                                }
+                            },
+                        }
+                    },
+                }
+            )
+        )
+
+    monkeypatch.setattr(mt, "RES", str(rdir))
+    monkeypatch.setattr(mt, "TABLES", str(tdir))
+    monkeypatch.setattr(mt, "WRITTEN", set())
+    monkeypatch.setattr(mt, "REFUSED", [])
+    monkeypatch.setattr(mt, "PROVENANCE", [])
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "CHECK_OUTPUTS", None)
+
+    assert mt.hardware_tables() is True
+    assert mt.compile_tables() is True
+    mt.glue_tables()
+    assert mt.step_checkpoint_table() is True
+    mt.ext128_tables()
+    assert mt.REFUSED == []
+
+    step_hw = (tdir / "step_hardware.tex").read_text()
+    assert "Block (PriX, s)" in step_hw
+    assert mt.MACROS["StepHwCpuBlockS"] == "0.42"
+    step_comp = (tdir / "step_compile.tex").read_text()
+    assert "Preset" not in step_comp
+    assert r"\texttt{bert\_base}" in step_comp
+    step_glue = (tdir / "step_glue_full.tex").read_text()
+    assert "PriX" in step_glue
+    assert mt.MACROS["GlueMnliPlainAcc"] == "84.6"
+    assert mt.MACROS["GlueFullTotalSamples"] == "9,815"
+    step_ckpt = (tdir / "step_checkpoints.tex").read_text()
+    assert "SmolLM2-135M (30L)" in step_ckpt
+    assert "Gemma 3-270M" in step_ckpt
+    assert mt.MACROS["StepRwGemmaThreeMaxAbs"] == "2,500"
+    assert "StepRwMinNmae" in mt.MACROS
+    assert "StepRwMaxNmae" in mt.MACROS
+    step_ext = (tdir / "step_ext128_cpu.tex").read_text()
+    assert "PriX &" in step_ext
+    assert "PriX-Prob" in step_ext
+    assert "SplineX" not in step_ext
+
+    monkeypatch.setattr(pp, "FIGS", str(fdir))
+    assert (
+        pp.plot_fig_step_external_tradeoff(
+            results_dir=str(rdir),
+            filename="fig_step_external_tradeoff_wan.pdf",
+        )
+        is True
+    )
+    assert (fdir / "fig_step_external_tradeoff_wan.pdf").exists()

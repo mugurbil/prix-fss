@@ -85,7 +85,7 @@
     "system": "SIGMA (sytorch/LLAMA CPU)",
     "threads": 32,
     "threat_model": "2PC semi-honest + trusted dealer (FSS keys)",
-    "timestamp_utc": "2026-12-09T21:31:43Z",
+    "timestamp_utc": "2026-12-10T16:11:10Z",
     "tree_clean": true,
     "net_profile": {
       "name": "local",
@@ -95,7 +95,7 @@
       "lo_aggregate_rate": null,
       "netem_limit": null,
       "rtt_ms": 0.0,
-      "measured_rtt_ms": 0.042,
+      "measured_rtt_ms": 0.037,
       "method": "loopback (no shaping)"
     }
   },
@@ -187,13 +187,13 @@
         "system": "SIGMA (sytorch/LLAMA CPU)",
         "threads": 32,
         "threat_model": "2PC semi-honest + trusted dealer (FSS keys)",
-        "timestamp_utc": "2026-12-09T21:31:43Z",
+        "timestamp_utc": "2026-12-10T16:11:10Z",
         "tree_clean": true
       },
       "models": {
         "bert_base_full": {
           "block_rounds": 588.0,
-          "block_time_s": 7.971724999999999,
+          "block_time_s": 8.4475,
           "bw": 50,
           "checkpoint": "textattack/bert-base-uncased-SST-2",
           "checkpoint_layer": 0,
@@ -262,38 +262,38 @@
           "scale": 12,
           "seq_len": 128,
           "server_key_bytes": 22380478496.0,
-          "time_offline_s": 172.63951334002195,
-          "time_offline_s_iqr": 11.566906687512528,
-          "time_offline_s_max": 181.90208997699665,
-          "time_offline_s_min": 158.7682766019716,
-          "time_offline_s_p10": 161.54252394958166,
-          "time_offline_s_p25": 165.70389497099677,
-          "time_offline_s_p75": 177.2708016585093,
-          "time_offline_s_p90": 180.0495746496017,
+          "time_offline_s": 165.94576880300883,
+          "time_offline_s_iqr": 6.882057598500978,
+          "time_offline_s_max": 176.17131990101188,
+          "time_offline_s_min": 162.40720470400993,
+          "time_offline_s_p10": 163.1149175238097,
+          "time_offline_s_p25": 164.17648675350938,
+          "time_offline_s_p75": 171.05854435201036,
+          "time_offline_s_p90": 174.12620968141127,
           "time_offline_samples": [
-            181.90208997699665,
-            172.63951334002195,
-            158.7682766019716
+            162.40720470400993,
+            176.17131990101188,
+            165.94576880300883
           ],
-          "time_s": 95.66069999999999,
-          "time_s_iqr": 7.810900000000004,
-          "time_s_max": 104.447,
-          "time_s_min": 88.8252,
-          "time_s_p10": 90.19229999999999,
-          "time_s_p25": 92.24295,
-          "time_s_p75": 100.05385,
-          "time_s_p90": 102.68974,
+          "time_s": 101.37,
+          "time_s_iqr": 19.99175000000001,
+          "time_s_max": 109.73,
+          "time_s_min": 69.7465,
+          "time_s_p10": 76.0712,
+          "time_s_p25": 85.55825,
+          "time_s_p75": 105.55000000000001,
+          "time_s_p90": 108.058,
           "time_samples": [
-            88.8252,
-            95.66069999999999,
-            104.447
+            109.73,
+            101.37,
+            69.7465
           ],
           "total_key_gb_1p": 23.287234576,
           "total_online_gb_1p": 0.824958444,
           "total_online_gb_2p": 1.649916888,
           "total_rounds": 7056,
-          "total_time_offline_s": 172.63951334002195,
-          "total_time_s": 95.66069999999999
+          "total_time_offline_s": 165.94576880300883,
+          "total_time_s": 101.37
         }
       },
       "primitives": {},

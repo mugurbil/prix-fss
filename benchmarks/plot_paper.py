@@ -1547,6 +1547,8 @@ def plot_fig_tradeoff_prob():
 
 _EXT128_STYLES = [
     # (key, label, color, marker, is_ours, is_standard_trunc)
+    ("plaintext_pytorch", "Plaintext (PyTorch)", "#555555", "x", False, True),
+    ("plaintext_jax", "Plaintext (JAX)", "#7f7f7f", "+", False, True),
     ("spline", "SplineX", "#2a78d6", "o", True, True),
     ("spline_prob", "SplineX (prob)", "#2a78d6", "o", True, False),
     ("step", "PriX Step", "#b8860b", "d", True, True),
@@ -1556,6 +1558,17 @@ _EXT128_STYLES = [
     ("curl_official", "Curl (off.)*", "#e87ba4", "D", False, False),
     ("shaft_official", "SHAFT (off.)*", "#008300", "P", False, False),
     ("crypten_official", "CrypTen (off.)*", "#e34948", "*", False, False),
+]
+_STEP_EXT128_STYLES = [
+    ("step", "PriX", "#b8860b", "d", True, True)
+    if k == "step"
+    else (
+        ("step_prob", "PriX-Prob", "#b8860b", "d", True, False)
+        if k == "step_prob"
+        else (k, lab, col, mk, ours, std)
+    )
+    for k, lab, col, mk, ours, std in _EXT128_STYLES
+    if k not in ("spline", "spline_prob")
 ]
 
 
@@ -1570,46 +1583,42 @@ def _load_ext128_glob(results_dir, prefix, prof, dev_tag):
         return json.load(f)
 
 
+def _load_ext128_plaintext(results_dir, dev_tag):
+    """Load highest-ranked ext128_plaintext_<dev_tag>[_*.json]."""
+    import make_tables
+
+    path = make_tables._ext128_find_plaintext(results_dir, dev_tag)
+    if not path:
+        return None
+    with open(path) as f:
+        return json.load(f)
+
+
 def _extract_ext128_model(entry):
     """Normalize a 12L BERT-base model dict from PriX/SIGMA/FuseFSS/PyTorch."""
-    if not isinstance(entry, dict):
-        return None
-    mods = entry.get("models") or {}
-    m = (
-        mods.get("bert_base_full")
-        or mods.get("bert_base")
-        or mods.get("bert_base_16")
-    )
-    if not isinstance(m, dict):
-        return None
-    sfx = "" if m.get("measured", True) else "_extrapolated"
-    rounds = m.get("total_rounds" + sfx, m.get("rounds"))
-    online_gb = m.get("total_online_gb_1p" + sfx)
-    if online_gb is None and m.get("online_bytes_1p") is not None:
-        online_gb = float(m["online_bytes_1p"]) / 1e9
-    key_gb = m.get("total_key_gb_1p" + sfx)
-    if key_gb is None:
-        kb = m.get("key_bytes_1p_l128", m.get("key_bytes_1p"))
-        key_gb = float(kb) / 1e9 if kb is not None else None
-    time_s = m.get("total_time_s" + sfx, m.get("time_s"))
-    time_off_s = m.get("total_time_offline_s" + sfx, m.get("time_offline_s"))
-    return {
-        "rounds": float(rounds) if rounds is not None else None,
-        "online_gb_1p": float(online_gb) if online_gb is not None else None,
-        "key_gb_1p": float(key_gb) if key_gb is not None else None,
-        "time_s": float(time_s) if time_s is not None else None,
-        "time_offline_s": (
-            float(time_off_s) if time_off_s is not None else None
-        ),
-        "mae": m.get("mae"),
-        "nmae": m.get("nmae"),
-        "p99_abs_err": m.get("p99_abs_err"),
-        "max_err": m.get("max_err"),
-    }
+    import make_tables
+
+    return make_tables._extract_ext128_row(entry)
 
 
 def _load_ext128_backend(results_dir, dev_tag):
     """Collect measured local/lan/wan records per system for one backend."""
+    plain_rec = {}
+    plain_d = _load_ext128_plaintext(results_dir, dev_tag)
+    if plain_d:
+        vs = plain_d.get("variants") or {}
+        for base in ("pytorch", "jax"):
+            for cand in (
+                f"plaintext_{base}_{dev_tag}",
+                f"plaintext_{base}_cuda",
+                f"plaintext_{base}_cpu",
+            ):
+                if cand in vs:
+                    m = _extract_ext128_model(vs[cand])
+                    if m:
+                        plain_rec[f"plaintext_{base}"] = m
+                    break
+
     by_prof = {}
     for prof in ("local", "lan", "wan"):
         rec = {}
@@ -1652,14 +1661,19 @@ def _load_ext128_backend(results_dir, dev_tag):
                             rec[f"{base}_official"] = m
                         break
         if rec:
+            for pk, pm in plain_rec.items():
+                rec[pk] = pm
             by_prof[prof] = rec
     return by_prof
 
 
-def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
+def _draw_ext128_err_scatter(
+    ax, records, x_key, xticks_cand, xlabel, title, styles=None
+):
     """Draw log-log NMAE (or MAE fallback) + Max-Error whisker scatter."""
+    style_list = styles if styles is not None else _EXT128_STYLES
     cands = []
-    for k, *_ in _EXT128_STYLES:
+    for k, *_ in style_list:
         m = records.get(k)
         if not m:
             continue
@@ -1674,7 +1688,7 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
     y_cap = 5.0 if use_nmae else 1e2
 
     valid = []
-    for k, lab, col, mk, is_ours, is_std in _EXT128_STYLES:
+    for k, lab, col, mk, is_ours, is_std in style_list:
         m = records.get(k)
         if not m:
             continue
@@ -1891,10 +1905,11 @@ def _draw_ext128_err_scatter(ax, records, x_key, xticks_cand, xlabel, title):
     _style(ax)
 
 
-def _draw_ext128_bars(ax, rec, title):
+def _draw_ext128_bars(ax, rec, title, styles=None):
     """Draw sorted 12L BERT-base latency bars (fastest-first)."""
+    style_list = styles if styles is not None else _EXT128_STYLES
     items = []
-    for k, lab, col, _mk, is_ours, is_std in _EXT128_STYLES:
+    for k, lab, col, _mk, is_ours, is_std in style_list:
         m = rec.get(k)
         if m and m.get("time_s") is not None:
             items.append((float(m["time_s"]), k, lab, col, is_ours, is_std))
@@ -1958,7 +1973,12 @@ def _draw_ext128_bars(ax, rec, title):
                     linewidth=0.8,
                     zorder=6,
                 )
-        lbl = f"{val:.1f}s" if val >= 100 else f"{val:.2f}s"
+        if val < 0.2:
+            lbl = f"{val * 1000:.0f}ms"
+        elif val >= 100:
+            lbl = f"{val:.1f}s"
+        else:
+            lbl = f"{val:.2f}s"
         ax.text(
             pv + max_v * 0.03,
             by + bh / 2,
@@ -1988,9 +2008,13 @@ def _draw_ext128_bars(ax, rec, title):
 
 
 def plot_fig_external_tradeoff(
-    results_dir=None, filename="fig_external_tradeoff.pdf"
+    results_dir=None,
+    filename="fig_external_tradeoff.pdf",
+    styles=None,
+    prefer_local_when_no_wan=False,
 ):
-    """12L BERT-base (L=128): spline/step (+_prob) vs official artifacts."""
+    """12L BERT-base (L=128): PriX (+_prob) vs official artifacts."""
+    style_list = styles if styles is not None else _EXT128_STYLES
     rdir = results_dir or RESULTS
     cpu_by_prof = _load_ext128_backend(rdir, "cpu")
     gpu_by_prof = _load_ext128_backend(rdir, "gpu")
@@ -2031,8 +2055,32 @@ def plot_fig_external_tradeoff(
         with open(paper_path) as f:
             paper_refs = (json.load(f) or {}).get("systems") or {}
 
+    def _slot_bars(bp, hw_lbl, lbl_a, lbl_b):
+        if (
+            prefer_local_when_no_wan
+            and not bp.get("wan")
+            and bp.get("local")
+            and bp.get("lan")
+        ):
+            return (
+                (bp["local"], f"{lbl_a} Local ({hw_lbl})"),
+                (bp["lan"], f"{lbl_b} Online LAN ({hw_lbl})"),
+            )
+        rec_a = bp.get("lan") or bp.get("local") or {}
+        title_a = (
+            f"{lbl_a} Online LAN ({hw_lbl})"
+            if bp.get("lan")
+            else f"{lbl_a} Local ({hw_lbl})"
+        )
+        return (rec_a, title_a), (
+            bp.get("wan") or {},
+            f"{lbl_b} Online WAN ({hw_lbl})",
+        )
+
     if len(backends) >= 2:
         (hw0, bp0), (hw1, bp1) = backends[0], backends[1]
+        (r0a, t0a), (r0b, t0b) = _slot_bars(bp0, hw0, "(b)", "(c)")
+        (r1a, t1a), (r1b, t1b) = _slot_bars(bp1, hw1, "(e)", "(f)")
         fig, axes = plt.subplots(
             2,
             3,
@@ -2047,19 +2095,10 @@ def plot_fig_external_tradeoff(
             (250, 500, 1000, 2000, 4000, 8000),
             "Total rounds (12L, log)",
             "(a) Error vs. rounds",
+            styles=style_list,
         )
-        _draw_ext128_bars(
-            axes[0, 1],
-            bp0.get("lan") or bp0.get("local") or {},
-            f"(b) Online LAN ({hw0})"
-            if bp0.get("lan")
-            else f"(b) Local ({hw0})",
-        )
-        _draw_ext128_bars(
-            axes[0, 2],
-            bp0.get("wan") or {},
-            f"(c) Online WAN ({hw0})",
-        )
+        _draw_ext128_bars(axes[0, 1], r0a, t0a, styles=style_list)
+        _draw_ext128_bars(axes[0, 2], r0b, t0b, styles=style_list)
         _draw_ext128_err_scatter(
             axes[1, 0],
             merged,
@@ -2067,22 +2106,14 @@ def plot_fig_external_tradeoff(
             (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
             "Online traffic / party (GB, log)",
             "(d) Error vs. online traffic",
+            styles=style_list,
         )
-        _draw_ext128_bars(
-            axes[1, 1],
-            bp1.get("lan") or bp1.get("local") or {},
-            f"(e) Online LAN ({hw1})"
-            if bp1.get("lan")
-            else f"(e) Local ({hw1})",
-        )
-        _draw_ext128_bars(
-            axes[1, 2],
-            bp1.get("wan") or {},
-            f"(f) Online WAN ({hw1})",
-        )
+        _draw_ext128_bars(axes[1, 1], r1a, t1a, styles=style_list)
+        _draw_ext128_bars(axes[1, 2], r1b, t1b, styles=style_list)
         fig.tight_layout(w_pad=0.9, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0])
     else:
         hw0, bp0 = backends[0]
+        (r0a, t0a), (r0b, t0b) = _slot_bars(bp0, hw0, "(b)", "(d)")
         fig, axes = plt.subplots(
             2,
             2,
@@ -2097,14 +2128,9 @@ def plot_fig_external_tradeoff(
             (250, 500, 1000, 2000, 4000, 8000),
             "Total rounds (12L, log)",
             "(a) Error vs. rounds",
+            styles=style_list,
         )
-        _draw_ext128_bars(
-            axes[0, 1],
-            bp0.get("lan") or bp0.get("local") or {},
-            f"(b) Online LAN ({hw0})"
-            if bp0.get("lan")
-            else f"(b) Local ({hw0})",
-        )
+        _draw_ext128_bars(axes[0, 1], r0a, t0a, styles=style_list)
         _draw_ext128_err_scatter(
             axes[1, 0],
             merged,
@@ -2112,12 +2138,9 @@ def plot_fig_external_tradeoff(
             (0.03, 0.05, 0.1, 0.25, 0.5, 1, 2, 4, 8, 16),
             "Online traffic / party (GB, log)",
             "(c) Error vs. online traffic",
+            styles=style_list,
         )
-        _draw_ext128_bars(
-            axes[1, 1],
-            bp0.get("wan") or {},
-            f"(d) Online WAN ({hw0})",
-        )
+        _draw_ext128_bars(axes[1, 1], r0b, t0b, styles=style_list)
         fig.tight_layout(w_pad=1.1, h_pad=1.05, rect=[0.0, 0.065, 0.99, 1.0])
 
     # Annotate FuseFSS accuracy/paper reference and SIGMA CPU batching note.
@@ -2157,6 +2180,18 @@ def plot_fig_external_tradeoff(
     )
     _save(fig, filename)
     return True
+
+
+def plot_fig_step_external_tradeoff(
+    results_dir=None, filename="fig_step_external_tradeoff.pdf"
+):
+    """12L BERT-base (L=128): PriX Step (+_prob) vs official artifacts."""
+    return plot_fig_external_tradeoff(
+        results_dir=results_dir,
+        filename=filename,
+        styles=_STEP_EXT128_STYLES,
+        prefer_local_when_no_wan=True,
+    )
 
 
 PARETO_FSS = ("spline", "grotto", "fusefss", "sigma", "wave")
@@ -3645,6 +3680,7 @@ FIGURES = {
     "fig_prix_tradeoff.pdf": plot_fig_prix_tradeoff,
     "fig_tradeoff_prob.pdf": plot_fig_tradeoff_prob,
     "fig_external_tradeoff.pdf": plot_fig_external_tradeoff,
+    "fig_step_external_tradeoff.pdf": plot_fig_step_external_tradeoff,
     "fig_pareto.pdf": plot_fig_pareto,
     "fig_trunc_prob.pdf": plot_fig_trunc_prob,
     "fig_prix_trunc_prob.pdf": plot_fig_prix_trunc_prob,

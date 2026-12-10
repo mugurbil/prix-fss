@@ -1,0 +1,16 @@
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Checkpoint (whole LM)} & \textbf{Norm / Act.} & \textbf{Plain PPL} & \textbf{PriX PPL} & \textbf{Agr.\ (\%) / KL} & \textbf{NMAE$_L$} \\
+\midrule
+SmolLM2-135M (30L) & RMSNorm / SiLU & 36.66 & 36.64 & 99.9 / $2.0\times10^{-5}$ & $2.76\text{e}-3$ \\
+Qwen3-0.6B (28L) & RMSNorm / SiLU & 52.65 & 52.63 & 99.3 / $5.8\times10^{-5}$ & $4.62\text{e}-3$ \\
+\midrule
+\textbf{Checkpoint (Layer 6)} & \textbf{Norm / Act.} & \textbf{$\max|x|$} & \textbf{Blk Rds} & \textbf{Online MB} & \textbf{Layer-6 NMAE} \\
+\midrule
+Qwen3-0.6B & RMSNorm / SiLU & 6,616 & 141 & 131.5 & 0.0010 \\
+SmolLM2-135M & RMSNorm / SiLU & 747 & 109 & 52.5 & 0.0008 \\
+Gemma 3-270M & RMSNorm / GeLU & 42,175 & 165 & 75.4 & 0.0010 \\
+Gemma 2-2B & RMSNorm / GeLU & 834 & 149 & 264.9 & 0.0027 \\
+ViT-B/16 & LayerNorm / GeLU & 990 & 87 & 138.3 & 0.0006 \\
+\bottomrule
+\end{tabular}

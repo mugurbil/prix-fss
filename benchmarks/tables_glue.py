@@ -329,10 +329,15 @@ def macros(results) -> dict:
     """Return letters-only LaTeX macro dict for merged `glue_full` results."""
     doc = _load(results)
     out = {}
+    total_n = 0
     for _tag, e in sorted(doc.get("runs", {}).items()):
         t_key = TASK_MACRO_KEYS.get(
             e.get("model", ""), _macro_word(e.get("model", ""))
         )
+        total_n += int(e.get("n_samples") or 0)
+        pt = e.get("plaintext") or {}
+        if pt.get("acc") is not None:
+            out[f"Glue{t_key}PlainAcc"] = _pct(pt["acc"])
         for v, r in (e.get("variants") or {}).items():
             if not isinstance(r, dict) or "error" in r:
                 continue
@@ -342,6 +347,8 @@ def macros(results) -> dict:
                 out[f"{prefix}Acc"] = _pct(r["task_acc"])
             if r.get("agreement") is not None:
                 out[f"{prefix}Agree"] = _pct(r["agreement"])
+    if total_n > 0:
+        out["GlueFullTotalSamples"] = f"{total_n:,}"
     return out
 
 
