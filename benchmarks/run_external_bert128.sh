@@ -11,7 +11,7 @@
 #   wan     delay 20ms  rate 200mbit (40 ms RTT, 100 Mbit/s per direction)
 #
 # Usage:
-#   bash benchmarks/run_external_bert128.sh                     # CPU: local/lan/wan
+#   bash benchmarks/run_external_bert128.sh                     # CPU: local/lan/wan (PRIX_REPEATS=10, REPEATS=3)
 #   DEVICE=cuda bash benchmarks/run_external_bert128.sh         # GPU: local/lan/wan
 #   PROFILES="lan wan" bash benchmarks/run_external_bert128.sh
 #   SIGMA_TMP_DIR=/scratch/tmp bash benchmarks/run_external_bert128.sh
@@ -45,6 +45,7 @@ PYTORCH_SYSTEMS="${PYTORCH_SYSTEMS:-curl,shaft,crypten}"
 PYTORCH_INLINE="${PYTORCH_INLINE:-0}"
 PROFILES="${PROFILES:-local lan wan}"
 REPEATS="${REPEATS:-3}"
+PRIX_REPEATS="${PRIX_REPEATS:-10}"
 WARMUP="${WARMUP:-1}"
 SIGMA_TMP_DIR="${SIGMA_TMP_DIR:-}"
 PRG="${PRG:---fss-prg auto --prng auto}"
@@ -68,6 +69,7 @@ if [[ "${SMOKE:-0}" == "1" ]]; then
   PROFILES="${SMOKE_PROFILES:-local}"
   NO_NETEM=1
   REPEATS=1
+  PRIX_REPEATS=1
   WARMUP=0
   PRIX_MODEL="bert_base_16"
   GPU_SEQ_LEN="16"
@@ -120,12 +122,20 @@ fi
 NETEM_ACTIVE=0
 clear_netem() {
   if [[ "$NETEM_ACTIVE" == "1" ]]; then
-    echo "[ext128] clearing tc netem on $IFACE"
-    sudo tc qdisc del dev "$IFACE" root 2>/dev/null || true
     NETEM_ACTIVE=0
+    echo "[ext128] clearing tc netem on $IFACE"
+    if sudo -n tc qdisc del dev "$IFACE" root 2>/dev/null; then
+      return 0
+    elif [[ -t 0 ]] && sudo tc qdisc del dev "$IFACE" root 2>/dev/null; then
+      return 0
+    else
+      echo "[ext128] WARNING: failed to clear tc netem on $IFACE (sudo expired or non-interactive); run manually: sudo tc qdisc del dev $IFACE root" >&2
+    fi
   fi
 }
 trap clear_netem EXIT
+trap 'clear_netem; exit 130' INT
+trap 'clear_netem; exit 143' TERM
 
 apply_netem() {
   local prof="$1"
@@ -267,7 +277,7 @@ for prof in $PROFILES; do
         --modes "$PRIX_VARIANTS" \
         --models "$PRIX_MODEL" \
         --skip-primitives --skip-sublayers \
-        --repeats "$REPEATS" \
+        --repeats "$PRIX_REPEATS" \
         --online-only \
         "${PRIX_LOAD_ARGS[@]}" \
         $PRG $EXTRA \
@@ -281,7 +291,7 @@ for prof in $PROFILES; do
           --modes "$PRIX_VARIANTS" \
           --models "$PRIX_MODEL" \
           --skip-primitives --skip-sublayers \
-          --repeats "$REPEATS" \
+          --repeats "$PRIX_REPEATS" \
           "${PRIX_LOAD_ARGS[@]}" \
           $PRG $EXTRA \
           --out "$PRIX_IN_OUT"

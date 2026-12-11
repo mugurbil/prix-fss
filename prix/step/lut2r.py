@@ -177,6 +177,34 @@ def _get_bior2r_tables(
     return c0_all, act_tbls, act_indices, defer_eff, s_out, extra_bits
 
 
+@functools.partial(jax.jit, static_argnames=("j_act", "s_sz"))
+def _bior2r_c_hi_jit(c_lut_u, j_act: tuple[int, ...], s_sz: int):
+    """Extract concatenated `(n_act * n,)` int64 LUT window indices."""
+    mask = jnp.uint64(s_sz - 1)
+    if len(j_act) == 1:
+        return ((c_lut_u >> jnp.uint64(j_act[0])) & mask).astype(DATATYPE)
+    return jnp.concatenate(
+        [
+            ((c_lut_u >> jnp.uint64(j_k)) & mask).astype(DATATYPE)
+            for j_k in j_act
+        ],
+        axis=0,
+    )
+
+
+def _slice_bior2r_e_act_np(
+    e_np: np.ndarray, act_indices: tuple[int, ...], n: int, s_sz: int
+) -> np.ndarray:
+    """Slice active rows from 3D `(K, n, S)`, zero-copy when contiguous."""
+    if len(act_indices) == 1:
+        return e_np[act_indices[0]]
+    start = act_indices[0]
+    stop = act_indices[-1] + 1
+    if act_indices == tuple(range(start, stop)):
+        return e_np[start:stop].reshape(len(act_indices) * n, s_sz)
+    return np.concatenate([e_np[k] for k in act_indices], axis=0)
+
+
 def _lut_dot_4_windows(e_share, c_hi, tbls_3d):
     """Evaluate `m_tables == 4` dot products across `k_wins` windows."""
     if jax.default_backend() == "cpu" and not any(
@@ -443,26 +471,41 @@ def step_bior2r_gen(
 
     win_results: list = [None] * k_wins
     zero_ks = [k for k in range(k_wins) if jd[k] == 0]
+    use_cpu_np = (
+        jax.default_backend() == "cpu"
+        and not isinstance(x.device, jax.sharding.NamedSharding)
+        and not any(
+            isinstance(a, jax.core.Tracer)
+            for a in (e_all.share, c_lut_u, c0_all, act_tbls)
+        )
+    )
+    e_np = (
+        np.asarray(e_all.share, dtype=np.int64)
+        if use_cpu_np and (zero_ks or n_act > 0)
+        else None
+    )
     for k in zero_ks:
         c_hi_k = (c_lut_u & jnp.uint64(s_sz - 1)).astype(DATATYPE)
-        win_results[k] = protocols.lut_dot(e_all.share[k], c_hi_k, c0_all[k])
+        e_k = e_np[k] if e_np is not None else e_all.share[k]
+        win_results[k] = protocols.lut_dot(e_k, c_hi_k, c0_all[k])
 
     if need_r2:
         wire_segs = []
         seg_lens = []
         a0_list = []
         if n_act > 0:
-            e_act = jnp.concatenate(
-                [e_all.share[k] for k in act_indices], axis=0
-            )
-            c_hi_act = jnp.concatenate(
-                [
-                    (
-                        (c_lut_u >> jnp.uint64(jd[k])) & jnp.uint64(s_sz - 1)
-                    ).astype(DATATYPE)
-                    for k in act_indices
-                ],
-                axis=0,
+            if e_np is not None:
+                e_act = _slice_bior2r_e_act_np(e_np, act_indices, n, s_sz)
+            elif act_indices == tuple(range(k_wins)):
+                e_act = e_all.share.reshape(n_act * n, s_sz)
+            elif len(act_indices) == 1:
+                e_act = e_all.share[act_indices[0]]
+            else:
+                e_act = jnp.concatenate(
+                    [e_all.share[k] for k in act_indices], axis=0
+                )
+            c_hi_act = _bior2r_c_hi_jit(
+                c_lut_u, tuple(jd[k] for k in act_indices), s_sz
             )
             dot4_all = _lut_dot_4_windows(e_act, c_hi_act, act_tbls).reshape(
                 4, n_act, n

@@ -4600,6 +4600,22 @@ def _party_stage3_bior2r():
     }
 
 
+def _party_bior2r_noncontig_zero_win():
+    from prix.approximations.luts import LookupTables
+    from prix.step import lut2r
+
+    luts = LookupTables()
+    x_np = np.array([0.5, 1.25, 2.5, 16.0, 32.0], dtype=np.float32)
+    x = prix.array(x_np, src=0)
+    scales = (4, 16, 0)
+    tbls = luts.get_stacked_luts(
+        [f"reciprocal_bior_ge1_s{e}" for e in scales], device=x.device
+    )
+    # truncation=16 yields jd=(12, 0, 16) -> act_indices=(0, 2), zero_ks=[1].
+    ys = lut2r.step_bior2r(x, tbls, truncation=16, scales=scales)
+    return np.asarray(ys.reconstruct(), dtype=np.float64)
+
+
 def _party_stage3_y0_gates(lin=None, lin_ref=None, x_in=None, warmup=True):
     from prix import nn
 
@@ -5333,6 +5349,36 @@ class TestStage3StepProtocols(unittest.TestCase):
                     c6, s6, lut6, lay_f, r0
                 )
                 np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+    def test_bior2r_slice_zero_copy_and_noncontig_windows(self):
+        """Zero-copy NumPy view and non-contiguous window correctness."""
+        from prix.step import lut2r
+
+        arr = np.arange(3 * 5 * 8, dtype=np.int64).reshape(3, 5, 8)
+        v_single = lut2r._slice_bior2r_e_act_np(arr, (1,), 5, 8)
+        self.assertEqual(v_single.shape, (5, 8))
+        self.assertTrue(v_single.flags.c_contiguous)
+        self.assertTrue(np.shares_memory(v_single, arr))
+        np.testing.assert_array_equal(v_single, arr[1])
+
+        v_contig = lut2r._slice_bior2r_e_act_np(arr, (0, 1, 2), 5, 8)
+        self.assertEqual(v_contig.shape, (15, 8))
+        self.assertTrue(v_contig.flags.c_contiguous)
+        self.assertTrue(np.shares_memory(v_contig, arr))
+        np.testing.assert_array_equal(v_contig, arr.reshape(15, 8))
+
+        v_noncontig = lut2r._slice_bior2r_e_act_np(arr, (0, 2), 5, 8)
+        self.assertEqual(v_noncontig.shape, (10, 8))
+        np.testing.assert_array_equal(
+            v_noncontig, np.concatenate([arr[0], arr[2]], axis=0)
+        )
+
+        # 2PC online-dealer run with middle j==0 window: jd=(12, 0, 16).
+        ys = _run_step(_party_bior2r_noncontig_zero_win, world_size=2)
+        self.assertEqual(ys.shape, (3, 5))
+        x_np = np.array([0.5, 1.25, 2.5, 16.0, 32.0], dtype=np.float64)
+        np.testing.assert_allclose(ys[2, 3:], 1.0 / x_np[3:], atol=1e-2)
+        np.testing.assert_allclose(ys[0, 1:3], 1.0 / x_np[1:3], atol=1e-2)
 
 
 if __name__ == "__main__":
