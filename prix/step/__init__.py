@@ -10,15 +10,29 @@
 from prix.step.comparisons import step_cmp
 from prix.step.comparisons import step_lt_multi
 from prix.step.comparisons import step_ltz_and_abs_lt
+from prix.step.comparisons import step_max_radix4
 from prix.step.comparisons import step_relu
+from prix.step.lut2r import step_bior2r
+from prix.step.lut2r import step_bior2r_active
+from prix.step.lut2r import step_bior2r_gen
+from prix.step.lut2r import step_y0_accepts_precision
+from prix.step.lut2r import step_y0_gate
+from prix.step.lut2r import step_y0_gate_active
 from prix.step.truncation import step_ars
 from prix.step.truncation import step_ars_batch
 
 __all__ = [
     "step_ars",
     "step_ars_batch",
+    "step_bior2r",
+    "step_bior2r_active",
+    "step_bior2r_gen",
     "step_cmp",
     "step_lt_multi",
     "step_ltz_and_abs_lt",
+    "step_max_radix4",
     "step_relu",
+    "step_y0_accepts_precision",
+    "step_y0_gate",
+    "step_y0_gate_active",
 ]

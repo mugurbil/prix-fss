@@ -428,6 +428,119 @@ def _square_combine_jit(r_share, r2_share, eps, is_rank0: bool):
     return res + jnp.where(is_rank0, eps * eps, jnp.int64(0))
 
 
+@locked_jit
+def _bit_mul_pre_jit(x_share, b_share, rx_share, rb_share):
+    from prix.communicator.bits import _pack_bits_1d_jit
+
+    d = (x_share - rx_share).reshape(-1)
+    u_bits = (
+        jax.lax.bitcast_convert_type(b_share ^ rb_share, jnp.uint64)
+        & jnp.uint64(1)
+    ).reshape(-1)
+    n = u_bits.shape[0]
+    rem = n % 64
+    if rem != 0:
+        u_bits = jnp.pad(u_bits, (0, 64 - rem))
+    return jnp.concatenate([d, _pack_bits_1d_jit(u_bits)], axis=0)
+
+
+@functools.partial(jax.jit, static_argnames=("shape", "n", "is_rank0"))
+def _bit_mul_post_jit(
+    gathered, rx_share, rb_share, w_share, shape, n, is_rank0
+):
+    from prix.communicator.bits import _unpack_bits_1d_jit
+
+    d = gathered[0][:n]
+    u_packed = gathered[0][n:]
+    for g in gathered[1:]:
+        d = d + g[:n]
+        u_packed = u_packed ^ g[n:]
+    u = _unpack_bits_1d_jit(u_packed, n)
+    rx = rx_share.reshape(-1)
+    rb = rb_share.reshape(-1)
+    w = w_share.reshape(-1)
+    out = u * rx + (jnp.int64(1) - jnp.int64(2) * u) * (d * rb + w)
+    if is_rank0:
+        out = out + u * d
+    return out.reshape(shape)
+
+
+def _can_bit_mul(x, b) -> bool:
+    import prix
+    from prix.array import Array
+    from prix.array import Ptype
+
+    return (
+        isinstance(x, Array)
+        and isinstance(b, Array)
+        and x.ptype == Ptype.arithmetic
+        and b.ptype == Ptype.arithmetic
+        and b.precision == 0
+        and x.size() == b.size()
+        and x.device == b.device
+        and not isinstance(x.device, jax.sharding.NamedSharding)
+        and not getattr(cfg.mpc, "active_security", False)
+        and not (
+            prix.is_grad_enabled() and (x.requires_grad or b.requires_grad)
+        )
+        and comm.get().get_world_size() >= 2
+    )
+
+
+def bit_mul_gen(x, b):
+    """Round generator: 1-round `8.125 B/elem` multiply with binary `b`."""
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    if not _can_bit_mul(x, b):
+        if isinstance(x.share, _MetaShare) or isinstance(b.share, _MetaShare):
+            # Symbolic fallback mirrors standard Beaver when precondition fails.
+            return x * b
+        return x * b
+
+    shape = x.size()
+    n = int(x.nelement())
+    if n == 0:
+        return x.clone()
+
+    dealer = get_dealer()
+    r_b, r_x, w = dealer.generate_bit_mul_triple(shape, device=x.device)
+    n_words = (n + 63) // 64
+    if is_symbolic_mode() or isinstance(x.share, _MetaShare):
+        yield comm.get().all_gather(
+            _MetaShare((n + n_words,), np.int64), async_op=True
+        )
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x.precision,
+            device=x.device,
+        )
+
+    payload = _bit_mul_pre_jit(x.share, b.share, r_x.share, r_b.share)
+    gathered = yield comm.get().all_gather(payload, async_op=True)
+    out_sh = _bit_mul_post_jit(
+        tuple(gathered),
+        r_x.share,
+        r_b.share,
+        w.share,
+        shape,
+        n,
+        comm.get().get_rank() == 0,
+    )
+    return Array.from_shares(out_sh, precision=x.precision, device=x.device)
+
+
+@scoped("bit_mul")
+def bit_mul(x, b):
+    """Multiply `x` by an exact `{0, 1}` arithmetic indicator `b` (8.125 B)."""
+    if not _can_bit_mul(x, b):
+        return x * b
+    from prix.communicator.lockstep import drive
+
+    return drive(bit_mul_gen(x, b))
+
+
 @scoped("square")
 def _square(x):
     from prix.array import Array
@@ -1090,6 +1203,82 @@ def _sigma_ars_gen(x, m: int, round_nearest: bool = True):
     )
 
 
+def _trunc_shift_gen(x, shift: int, out_precision: int | None = None):
+    """Round generator: active truncation by `shift` bits."""
+    s_i = int(shift)
+    if s_i <= 0:
+        return x
+    trunc_mode = cfg.encoder.truncation
+    if trunc_mode in STEP_ARS_MODES:
+        from prix.step import truncation as step_truncation
+
+        (out,) = yield from step_truncation.step_ars_batch_gen(
+            [(x, s_i)], **STEP_ARS_MODES[trunc_mode]
+        )
+    elif comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
+        out = yield from _sigma_ars_gen(
+            x, s_i, round_nearest=(trunc_mode == "sigma_ars")
+        )
+    else:
+        out = yield from _prob_trunc_gen(x, 62, s_i)
+    if out_precision is not None:
+        out.precision = int(out_precision)
+    return out
+
+
+def _to_base_precision_gen(x):
+    """Round-generator variant of `prix.array._to_base_precision`."""
+    from prix.array import Array
+    from prix.array import Ptype
+
+    f = int(cfg.encoder.precision_bits)
+    if not (
+        isinstance(x, Array) and x.ptype == Ptype.arithmetic and x.precision > f
+    ):
+        return x
+    return (
+        yield from _trunc_shift_gen(x, int(x.precision) - f, out_precision=f)
+    )
+
+
+def _beaver_mul_gen(a, b):
+    """Round generator: same-shape non-parameter Beaver elementwise multiply."""
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    dealer = get_dealer()
+    is_rank0 = comm.get().get_rank() == 0
+    shp = a.size()
+    dev_a, dev_b, dev_c = infer_triple_devices("mul", a, b)
+    aa, bb, cc = dealer.generate_additive_triple(
+        shp, shp, "mul", device=(dev_a, dev_b, dev_c)
+    )
+    if is_symbolic_mode() or isinstance(a.share, _MetaShare):
+        yield comm.get().all_reduce(
+            _MetaShare((2,) + shp, np.int64), op="sum", async_op=True
+        )
+        return Array.from_shares(
+            _MetaShare(shp, np.int64), precision=0, device=dev_c
+        )
+    a_sh = (
+        to_jax(a.share, device=dev_a, dtype=DATATYPE)
+        if isinstance(dev_a, jax.sharding.NamedSharding)
+        else a.share
+    )
+    b_sh = (
+        to_jax(b.share, device=dev_b, dtype=DATATYPE)
+        if isinstance(dev_b, jax.sharding.NamedSharding)
+        else b.share
+    )
+    ed_share = _beaver_pre_same_shape(a_sh, b_sh, aa.share, bb.share)
+    ed = yield comm.get().all_reduce(ed_share, op="sum", async_op=True)
+    out_sh = _beaver_mul_combine_ed(cc.share, ed, aa.share, bb.share, is_rank0)
+    if isinstance(dev_c, jax.sharding.NamedSharding):
+        out_sh = to_jax(out_sh, device=dev_c, dtype=DATATYPE)
+    return Array.from_shares(out_sh, precision=0, device=dev_c)
+
+
 def _beaver_matmul_trunc_gen(a, b, out_precision: int):
     """Round generator: Beaver `a @ b` followed by active truncation.
 
@@ -1134,24 +1323,11 @@ def _beaver_matmul_trunc_gen(a, b, out_precision: int):
         )
         prod = Array.from_shares(c_sh, precision=p_prod, device=dev_c)
 
-    shift = p_prod - int(out_precision)
-    if shift <= 0:
-        return prod
-    trunc_mode = cfg.encoder.truncation
-    if trunc_mode in STEP_ARS_MODES:
-        from prix.step import truncation as step_truncation
-
-        (out,) = yield from step_truncation.step_ars_batch_gen(
-            [(prod, shift)], **STEP_ARS_MODES[trunc_mode]
+    return (
+        yield from _trunc_shift_gen(
+            prod, p_prod - int(out_precision), out_precision=out_precision
         )
-    elif comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
-        out = yield from _sigma_ars_gen(
-            prod, shift, round_nearest=(trunc_mode == "sigma_ars")
-        )
-    else:
-        out = yield from _prob_trunc_gen(prod, 62, shift)
-    out.precision = int(out_precision)
-    return out
+    )
 
 
 _LUT_DOT_CHUNK_ELEMS = 1 << 22
@@ -1564,7 +1740,7 @@ def _bior_scale_tables_jit(luts, bias: int, defer: bool, s_out: int):
     return jnp.stack([c0s, ds], axis=-2)
 
 
-def _bior_lut_scaled_tables(x, luts, bias):
+def _bior_lut_scaled_tables(x, luts, bias, s_out_cap: int | None = None):
     """Return `(luts_scaled, defer, s_out)` for `_evaluate_bior_lut`."""
     dev = replicated_device(x.device)
     bias = int(bias)
@@ -1574,6 +1750,8 @@ def _bior_lut_scaled_tables(x, luts, bias):
         from prix.fss.wave import _lut_scale_bits
 
         s_out = _lut_scale_bits(bias) if bias > 0 else 0
+        if s_out_cap is not None:
+            s_out = min(s_out, max(0, int(s_out_cap)))
     use_cache = isinstance(luts, jax.Array)
     cache_key = (id(luts), bias, defer, s_out, dev)
     if use_cache:
@@ -1653,6 +1831,56 @@ def _bior_lut_open_gen(x, luts_scaled):
     return lut0, dlut
 
 
+def _bior_lut_finish_gen(x, lut0, dlut, scale, bias, defer, s_out):
+    """Non-blocking round generator for `_bior_lut_finish`."""
+    from prix.array import Array
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    shape = x.size()
+    bias_i = int(bias)
+    scaling = (
+        Array.from_shares(
+            _MetaShare((int(scale.nelement()),), np.int64),
+            precision=scale.precision,
+            device=scale.device,
+        )
+        if isinstance(scale.share, _MetaShare)
+        else scale.flatten()
+    )
+    prod = yield from _beaver_mul_gen(dlut, scaling)
+    if is_symbolic_mode() or isinstance(prod.share, _MetaShare):
+        lut_flat = Array.from_shares(
+            _MetaShare(shape, np.int64), precision=0, device=x.device
+        )
+    elif defer:
+        lut_flat = Array.from_shares(
+            (prod.share + lut0.share).reshape(shape),
+            precision=0,
+            device=x.device,
+        )
+    else:
+        lut_flat = Array.from_shares(
+            (prod.share + (jnp.int64(1) << jnp.int64(bias_i)) * lut0.share),
+            precision=0,
+            device=x.device,
+        )
+    if defer:
+        lut_flat.precision = int(cfg.encoder.precision_bits) + int(s_out)
+        return lut_flat
+    if bias_i > 0:
+        lut_flat = yield from _trunc_shift_gen(lut_flat, bias_i)
+    if not isinstance(lut_flat.share, _MetaShare):
+        lut_flat = Array.from_shares(
+            lut_flat.share.reshape(shape),
+            precision=x.precision,
+            device=x.device,
+        )
+    else:
+        lut_flat.precision = x.precision
+    return lut_flat
+
+
 def _bior_lut_finish(x, lut0, dlut, scale, bias, defer, s_out):
     """Interpolate `lut0 + dlut * scale` after `_bior_lut_open_gen`.
 
@@ -1677,11 +1905,13 @@ def _bior_lut_finish(x, lut0, dlut, scale, bias, defer, s_out):
 
 
 @scoped("lut")
-def _evaluate_bior_lut(x, luts, scale, bias):
+def _evaluate_bior_lut(x, luts, scale, bias, s_out_cap: int | None = None):
     """Evaluate a Bior2.2 Wavelet Look-Up Table on secret-shared Array x."""
     from prix.communicator.lockstep import drive
 
-    luts_scaled, defer, s_out = _bior_lut_scaled_tables(x, luts, bias)
+    luts_scaled, defer, s_out = _bior_lut_scaled_tables(
+        x, luts, bias, s_out_cap=s_out_cap
+    )
     lut0, dlut = drive(_bior_lut_open_gen(x, luts_scaled))
     return _bior_lut_finish(x, lut0, dlut, scale, bias, defer, s_out)
 

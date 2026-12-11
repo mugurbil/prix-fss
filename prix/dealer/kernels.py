@@ -144,6 +144,18 @@ def _sim_square_and_mul_jit(
 
 
 @prng_jit(static_argnames=("shape", "is_rank0"))
+def _sim_bit_mul_triple_jit(c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0):
+    diff = _prg_raw(s0, c0, (3, *shape)) - _prg_raw(s1, c1, (3, *shape))
+    if is_rank0:
+        loc = _prg_raw(s_loc, c_loc, (2, *shape))
+        r_b = loc[0] & jnp.int64(1)
+        r_x = loc[1]
+        w = r_b * r_x
+        return diff[0] + r_b, diff[1] + r_x, diff[2] + w
+    return diff[0], diff[1], diff[2]
+
+
+@prng_jit(static_argnames=("shape", "is_rank0"))
 def _sim_mul_triple_and_pre_jit(
     x_share, y_share, c_loc, c0, c1, s_loc, s0, s1, shape, is_rank0
 ):
@@ -1155,3 +1167,694 @@ def _sim_fusefss_chunk_jit(
         v_cw_all,
         g_cw,
     )
+
+
+@prng_jit(static_argnames=("shape", "nbits", "chunk_bits", "is_rank0"))
+def _sim_step_radix4_max_jit(
+    c_loc, c0, c1, s_loc, s0, s1, shape, nbits, chunk_bits, is_rank0
+):
+    """Fused PRZS Step-sum F2 radix-4 max correlated randomness kernel."""
+    from prix.fss.comparisons import _radix4_e7_re7_jit
+    from prix.step import sum_kernels
+
+    lay = sum_kernels.resolve_sum_f2_layout(nbits, chunk_bits)
+    f2_w = sum_kernels.f2_lut_words(lay)
+    n = int(np.prod(shape)) if len(shape) > 0 else 1
+    if n == 0:
+        return (
+            jnp.zeros((3,) + shape, dtype=DATATYPE),
+            jnp.zeros((1, lay.rho_words, 0), dtype=DATATYPE),
+            jnp.zeros((lay.cdf_words, 0), dtype=DATATYPE),
+            jnp.zeros((6, f2_w, 0), dtype=DATATYPE),
+            jnp.zeros((3, 7, 0), dtype=DATATYPE),
+            jnp.zeros((3, 7, 0), dtype=DATATYPE),
+        )
+    n6 = 6 * n
+    packed_6n = sum_kernels.rho_packed_len(lay, n6)
+    n_rho = lay.rho_words * packed_6n
+    n_cdf = lay.cdf_words * n6
+    n_f2 = 6 * f2_w * n
+    n_e7 = 21 * n
+    n_re7 = 21 * n
+    tot = 3 * n + n_rho + n_cdf + n_f2 + n_e7 + n_re7
+
+    u0 = _prg_raw_chunked(s0, c0, tot)
+    u1 = _prg_raw_chunked(s1, c1, tot)
+    off = 0
+    d_r = (u0[off : off + 3 * n] - u1[off : off + 3 * n]).reshape(3, n)
+    off += 3 * n
+    u0_rho = u0[off : off + n_rho].reshape(1, lay.rho_words, packed_6n)
+    u1_rho = u1[off : off + n_rho].reshape(1, lay.rho_words, packed_6n)
+    off += n_rho
+    u0_cdf = jax.lax.bitcast_convert_type(
+        u0[off : off + n_cdf].reshape(lay.cdf_words, n6), jnp.uint64
+    )
+    u1_cdf = jax.lax.bitcast_convert_type(
+        u1[off : off + n_cdf].reshape(lay.cdf_words, n6), jnp.uint64
+    )
+    d_cdf = sum_kernels.sub_blocks_mod2l_jax(u0_cdf, u1_cdf, lay)
+    off += n_cdf
+    d_f2 = jax.lax.bitcast_convert_type(
+        (u0[off : off + n_f2] ^ u1[off : off + n_f2]).reshape(6, f2_w, n),
+        jnp.uint64,
+    )
+    off += n_f2
+    d_e7 = (u0[off : off + n_e7] - u1[off : off + n_e7]).reshape(3, 7, n)
+    off += n_e7
+    d_re7 = (u0[off : off + n_re7] - u1[off : off + n_re7]).reshape(3, 7, n)
+
+    slot_masks = jnp.asarray(
+        [(1 << lk) - 1 for lk in lay.l_ks], dtype=jnp.uint64
+    )[None, :, None]
+    rho_slots_diff = (
+        sum_kernels.unpack_rho_jax(u0_rho, lay, n=n6)
+        - sum_kernels.unpack_rho_jax(u1_rho, lay, n=n6)
+    ) & slot_masks
+
+    if not is_rank0:
+        d_rho = sum_kernels.pack_rho_jax(rho_slots_diff, lay)
+        return (
+            d_r.reshape((3,) + shape),
+            d_rho,
+            jax.lax.bitcast_convert_type(d_cdf, DATATYPE),
+            jax.lax.bitcast_convert_type(d_f2, DATATYPE),
+            d_e7,
+            d_re7,
+        )
+
+    loc_raw = _prg_raw_chunked(s_loc, c_loc, 3 * n + n_rho + n6)
+    r_loc = loc_raw[: 3 * n].reshape(3, n)
+    rho_loc = loc_raw[3 * n : 3 * n + n_rho].reshape(
+        1, lay.rho_words, packed_6n
+    )
+    m6_loc = jax.lax.bitcast_convert_type(
+        loc_raw[3 * n + n_rho :] & jnp.int64(1), jnp.uint64
+    )
+
+    rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay, n=n6)
+    d_rho = sum_kernels.pack_rho_jax(
+        (rho_slots_diff + rho_slots_loc) & slot_masks, lay
+    )
+
+    r6 = jnp.concatenate(
+        [
+            r_loc[0],
+            r_loc[1],
+            r_loc[2],
+            r_loc[0] - r_loc[1],
+            r_loc[0] - r_loc[2],
+            r_loc[1] - r_loc[2],
+        ],
+        axis=0,
+    )
+    r6_u = jax.lax.bitcast_convert_type(r6, jnp.uint64)
+    plane0 = sum_kernels._build_plane0_words(r6_u, lay)
+    d_cdf = sum_kernels.half_add_plane0_blocks_mod2l_jax(d_cdf, plane0, lay)
+
+    f2_full = (
+        sum_kernels.dealer_f2_lut_words_from_slots(
+            r6_u, m6_loc, rho_slots_loc[0], lay
+        )
+        .reshape(f2_w, 6, n)
+        .swapaxes(0, 1)
+    )
+    d_f2 = d_f2 ^ f2_full
+
+    e7_loc, re7_loc = _radix4_e7_re7_jit(
+        jax.lax.bitcast_convert_type(m6_loc, DATATYPE), r_loc
+    )
+    return (
+        (d_r + r_loc).reshape((3,) + shape),
+        d_rho,
+        jax.lax.bitcast_convert_type(d_cdf, DATATYPE),
+        jax.lax.bitcast_convert_type(d_f2, DATATYPE),
+        d_e7 + e7_loc,
+        d_re7 + re7_loc,
+    )
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "j_depths",
+        "lut_size",
+        "cmp_nbits",
+        "k_cmp",
+        "chunk_bits",
+        "is_rank0",
+    )
+)
+def _sim_step_bior2r_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    n,
+    j_depths,
+    lut_size,
+    cmp_nbits,
+    k_cmp,
+    chunk_bits,
+    is_rank0,
+):
+    """Fused PRZS 2-round NO-F Step bior LUT correlated randomness kernel."""
+    from prix.step import sum_kernels
+
+    jd = tuple(int(j) for j in j_depths)
+    k_wins = len(jd)
+    s_sz = int(lut_size)
+    act_j = [j for j in jd if j > 0]
+    n_act = len(act_j)
+    lays_b = [
+        sum_kernels.resolve_sum_layout_custom(
+            j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=chunk_bits
+        )
+        for j_k in act_j
+    ]
+    lay_cmp = (
+        sum_kernels.resolve_sum_layout(
+            int(cmp_nbits), int(chunk_bits), kind="ltz", mode=f"multi_{k_cmp}"
+        )
+        if k_cmp > 0
+        else None
+    )
+    cmp_mode = f"multi_{k_cmp}" if k_cmp > 0 else ""
+
+    if n == 0:
+        return (
+            jnp.zeros((0,), dtype=DATATYPE),
+            jnp.zeros((k_wins, 0, s_sz), dtype=DATATYPE),
+            jnp.zeros((n_act, 3, 0), dtype=DATATYPE),
+            tuple(
+                jnp.zeros((1, lb.rho_words, 0), dtype=DATATYPE) for lb in lays_b
+            ),
+            tuple(
+                jnp.zeros(
+                    (lb.cdf_words + 3 * lb.lut_words + 3, 0), dtype=DATATYPE
+                )
+                for lb in lays_b
+            ),
+            (
+                jnp.zeros((k_cmp, lay_cmp.rho_words, 0), dtype=DATATYPE)
+                if lay_cmp is not None
+                else None
+            ),
+            (
+                jnp.zeros(
+                    (sum_kernels.block_width(lay_cmp, cmp_mode), 0),
+                    dtype=DATATYPE,
+                )
+                if lay_cmp is not None
+                else None
+            ),
+        )
+
+    c0_base = _offset_jax(c0)
+    c1_base = _offset_jax(c1)
+    c_loc_base = _offset_jax(c_loc)
+
+    # Stream layout (shared):
+    # [r (n), E_all (K*n*S), u_pqr_all (n_act*3*n),
+    #  for b: (rho_b, blk_b), cmp: (rho_c, blk_c)]
+    off = 0
+    d_r = _przs_diff_chunked(s0, c0_base, s1, c1_base, 0, n)
+    off += n
+
+    if is_rank0:
+        loc_off = 0
+        r_loc = _prg_raw_chunked(s_loc, c_loc_base + jnp.uint64(loc_off), n)
+        loc_off += n
+        r_u = jax.lax.bitcast_convert_type(r_loc, jnp.uint64)
+        r_out = d_r + r_loc
+    else:
+        r_loc = None
+        r_u = None
+        r_out = d_r
+
+    # E_all: (K, n, S)
+    lut_arange = jnp.arange(s_sz, dtype=jnp.int32)[None, :]
+    e_wins = []
+    for k_idx, j_k in enumerate(jd):
+        e_off_k = off + k_idx * n * s_sz
+        d_e = _przs_diff_chunked(
+            s0,
+            c0_base + jnp.uint64(e_off_k),
+            s1,
+            c1_base + jnp.uint64(e_off_k),
+            0,
+            n * s_sz,
+        ).reshape(n, s_sz)
+        if is_rank0:
+            r_hi = (r_u >> jnp.uint64(j_k)) if j_k < 64 else jnp.zeros_like(r_u)
+            rc = ((jnp.uint64(0) - r_hi) & jnp.uint64(s_sz - 1)).astype(
+                jnp.int32
+            )
+            if s_sz <= 128:
+                d_e = d_e + (lut_arange == rc[:, None]).astype(DATATYPE)
+            else:
+                d_e = d_e.at[jnp.arange(n), rc].add(jnp.int64(1))
+        e_wins.append(d_e)
+    e_out = jnp.stack(e_wins, axis=0)
+    off += k_wins * n * s_sz
+
+    # u_pqr_all: (n_act, 3, n)
+    if n_act > 0:
+        n_u = n_act * 3 * n
+        d_u = _przs_diff_chunked(
+            s0, c0_base + jnp.uint64(off), s1, c1_base + jnp.uint64(off), 0, n_u
+        ).reshape(n_act, 3, n)
+        off += n_u
+        if is_rank0:
+            u_loc = _prg_raw_chunked(
+                s_loc, c_loc_base + jnp.uint64(loc_off), n_u
+            ).reshape(n_act, 3, n)
+            loc_off += n_u
+            u_out = d_u + u_loc
+        else:
+            u_loc = None
+            u_out = d_u
+    else:
+        u_out = jnp.zeros((0, 3, n), dtype=DATATYPE)
+        u_loc = None
+
+    rho_b_list = []
+    bb_list = []
+    for idx, (j_k, lay_b) in enumerate(zip(act_j, lays_b, strict=True)):
+        packed_n = sum_kernels.rho_packed_len(lay_b, n)
+        n_rho_b = lay_b.rho_words * packed_n
+        u0_rho = _prg_raw_chunked(
+            s0, c0_base + jnp.uint64(off), n_rho_b
+        ).reshape(1, lay_b.rho_words, packed_n)
+        u1_rho = _prg_raw_chunked(
+            s1, c1_base + jnp.uint64(off), n_rho_b
+        ).reshape(1, lay_b.rho_words, packed_n)
+        off += n_rho_b
+        slot_masks = jnp.asarray(
+            [(1 << lk) - 1 for lk in lay_b.l_ks], dtype=jnp.uint64
+        )[None, :, None]
+        rho_slots_diff = (
+            sum_kernels.unpack_rho_jax(u0_rho, lay_b, n=n)
+            - sum_kernels.unpack_rho_jax(u1_rho, lay_b, n=n)
+        ) & slot_masks
+        if is_rank0:
+            rho_loc_raw = _prg_raw_chunked(
+                s_loc, c_loc_base + jnp.uint64(loc_off), n_rho_b
+            ).reshape(1, lay_b.rho_words, packed_n)
+            loc_off += n_rho_b
+            rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc_raw, lay_b, n=n)
+            rho_b = sum_kernels.pack_rho_jax(
+                (rho_slots_diff + rho_slots_loc) & slot_masks, lay_b
+            )
+            plane0_b = sum_kernels._build_plane0_words(r_u, lay_b)
+            r_lo = jax.lax.bitcast_convert_type(
+                r_u & jnp.uint64((1 << j_k) - 1), DATATYPE
+            )
+            up = u_loc[idx, 0]
+            uq = u_loc[idx, 1]
+            ur = u_loc[idx, 2]
+            v = uq - ur * r_lo
+            u_pr = up * r_lo
+            t0, t1, t2 = [], [], []
+            for kb, (lk, theta_k) in enumerate(
+                zip(lay_b.l_ks, lay_b.theta_ks, strict=True)
+            ):
+                t0.append(
+                    sum_kernels._build_lut_rows(
+                        rho_slots_loc[0, kb], lk, theta_k, False
+                    )
+                )
+                t1.append(
+                    sum_kernels._build_lut_rows(
+                        rho_slots_loc[0, kb], lk, theta_k, False, scale=r_lo
+                    )
+                )
+                t2.append(
+                    sum_kernels._build_lut_rows(
+                        rho_slots_loc[0, kb], lk, theta_k, False, scale=v
+                    )
+                )
+            arith_b_loc = jnp.concatenate(
+                t0 + t1 + t2 + [r_lo[None, :], v[None, :], u_pr[None, :]],
+                axis=0,
+            )
+        else:
+            rho_b = sum_kernels.pack_rho_jax(rho_slots_diff, lay_b)
+        rho_b_list.append(rho_b)
+
+        cdf_w = lay_b.cdf_words
+        arith_w = 3 * lay_b.lut_words + 3
+        width_b = cdf_w + arith_w
+        u0_cdf = jax.lax.bitcast_convert_type(
+            _prg_raw_chunked(s0, c0_base + jnp.uint64(off), cdf_w * n).reshape(
+                cdf_w, n
+            ),
+            jnp.uint64,
+        )
+        u1_cdf = jax.lax.bitcast_convert_type(
+            _prg_raw_chunked(s1, c1_base + jnp.uint64(off), cdf_w * n).reshape(
+                cdf_w, n
+            ),
+            jnp.uint64,
+        )
+        d_cdf = sum_kernels.sub_blocks_mod2l_jax(u0_cdf, u1_cdf, lay_b)
+        if is_rank0:
+            d_cdf = sum_kernels.half_add_plane0_blocks_mod2l_jax(
+                d_cdf, plane0_b, lay_b
+            )
+        d_arith = _przs_diff_chunked(
+            s0,
+            c0_base + jnp.uint64(off + cdf_w * n),
+            s1,
+            c1_base + jnp.uint64(off + cdf_w * n),
+            0,
+            arith_w * n,
+        ).reshape(arith_w, n)
+        if is_rank0:
+            d_arith = d_arith + arith_b_loc
+        off += width_b * n
+        bb_list.append(
+            jnp.concatenate(
+                [jax.lax.bitcast_convert_type(d_cdf, DATATYPE), d_arith],
+                axis=0,
+            )
+        )
+
+    cmp_rho_out = None
+    cmp_blk_out = None
+    if lay_cmp is not None:
+        packed_nc = sum_kernels.rho_packed_len(lay_cmp, n)
+        n_rho_c = k_cmp * lay_cmp.rho_words * packed_nc
+        width_c = sum_kernels.block_width(lay_cmp, cmp_mode)
+        u0_rc = _prg_raw_chunked(
+            s0, c0_base + jnp.uint64(off), n_rho_c
+        ).reshape(k_cmp, lay_cmp.rho_words, packed_nc)
+        u1_rc = _prg_raw_chunked(
+            s1, c1_base + jnp.uint64(off), n_rho_c
+        ).reshape(k_cmp, lay_cmp.rho_words, packed_nc)
+        off += n_rho_c
+        slot_masks_c = jnp.asarray(
+            [(1 << lk) - 1 for lk in lay_cmp.l_ks], dtype=jnp.uint64
+        )[None, :, None]
+        rho_slots_c_diff = (
+            sum_kernels.unpack_rho_jax(u0_rc, lay_cmp, n=n)
+            - sum_kernels.unpack_rho_jax(u1_rc, lay_cmp, n=n)
+        ) & slot_masks_c
+        if is_rank0:
+            rc_loc = _prg_raw_chunked(
+                s_loc, c_loc_base + jnp.uint64(loc_off), n_rho_c
+            ).reshape(k_cmp, lay_cmp.rho_words, packed_nc)
+            rho_slots_c_loc = sum_kernels.unpack_rho_jax(rc_loc, lay_cmp, n=n)
+            cmp_rho_out = sum_kernels.pack_rho_jax(
+                (rho_slots_c_diff + rho_slots_c_loc) & slot_masks_c, lay_cmp
+            )
+
+            def _cmp_parts(row0, rows):
+                return sum_kernels.dealer_material_parts_from_slots(
+                    jax.lax.dynamic_slice_in_dim(r_loc, row0, rows),
+                    jax.lax.dynamic_slice_in_dim(
+                        rho_slots_c_loc, row0, rows, axis=-1
+                    ),
+                    lay_cmp,
+                    cmp_mode,
+                )
+
+        else:
+            cmp_rho_out = sum_kernels.pack_rho_jax(rho_slots_c_diff, lay_cmp)
+            _cmp_parts = None
+
+        cmp_blk_out = _przs_sum_block_chunked(
+            s0,
+            c0_base,
+            s1,
+            c1_base,
+            off,
+            n,
+            width_c,
+            lay_cmp,
+            _cmp_parts,
+        )
+
+    return (
+        r_out,
+        e_out,
+        u_out,
+        tuple(rho_b_list),
+        tuple(bb_list),
+        cmp_rho_out,
+        cmp_blk_out,
+    )
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "lut_size",
+        "j_bits",
+        "cmp_nbits",
+        "k_cmp",
+        "s_in",
+        "with_x_mask",
+        "chunk_bits",
+        "is_rank0",
+    )
+)
+def _sim_step_y0_gate_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    n,
+    lut_size,
+    j_bits,
+    cmp_nbits,
+    k_cmp,
+    s_in,
+    with_x_mask,
+    chunk_bits,
+    is_rank0,
+):
+    """Fused PRZS 2-round step_prob Y0 gate correlated randomness kernel."""
+    from prix.step import sum_kernels
+
+    n_i = int(n)
+    s_sz = int(lut_size)
+    j_i = int(j_bits)
+    c_nb = int(cmp_nbits)
+    k_c = int(k_cmp)
+    s_in_i = int(s_in)
+    wx = bool(with_x_mask)
+    cb = int(chunk_bits)
+    n_u = 3 if wx else 2
+    n_sc = 7 if wx else 5
+    base_words = 9 if wx else 7
+    lay_cmp = sum_kernels.resolve_sum_layout_custom(
+        c_nb,
+        "ltz",
+        k_masks=k_c,
+        k_lut=3 * k_c,
+        base_words=base_words,
+        chunk_bits=cb,
+    )
+    width_c = lay_cmp.cdf_words + n_sc + 3 * k_c * lay_cmp.lut_words
+    packed_n = sum_kernels.rho_packed_len(lay_cmp, n_i)
+    n_rho = k_c * lay_cmp.rho_words * packed_n
+
+    if n_i == 0:
+        r_z = jnp.zeros((0,), dtype=DATATYPE)
+        e_z = jnp.zeros((0, s_sz), dtype=DATATYPE)
+        u_z = jnp.zeros((n_u, 0), dtype=DATATYPE)
+        rho_z = jnp.zeros((k_c, lay_cmp.rho_words, 0), dtype=DATATYPE)
+        blk_z = jnp.zeros((width_c, 0), dtype=DATATYPE)
+        return (
+            r_z,
+            e_z,
+            u_z,
+            rho_z,
+            blk_z,
+            (r_z if s_in_i > 0 else None),
+            (r_z if s_in_i > 0 else None),
+        )
+
+    c0_b = _offset_jax(c0)
+    c1_b = _offset_jax(c1)
+    cl_b = _offset_jax(c_loc)
+
+    # Stream layout (shared):
+    # [r (n), E (n*S), u_mask (n_u*n), cmp_rho (n_rho), cmp_blk (width_c*n),
+    #  extra (2*n if s_in > 0)]
+    d_r = _przs_diff_chunked(s0, c0_b, s1, c1_b, 0, n_i)
+    e_off = n_i
+    u_off = e_off + n_i * s_sz
+    rho_off = u_off + n_u * n_i
+    blk_off = rho_off + n_rho
+    extra_off = blk_off + width_c * n_i
+
+    if is_rank0:
+        r_loc_raw = _prg_raw_chunked(s_loc, cl_b, n_i)
+        r_u = jax.lax.bitcast_convert_type(r_loc_raw, jnp.uint64)
+        if s_in_i > 0:
+            r_u = r_u & jnp.uint64((1 << (62 - s_in_i)) - 1)
+        r_loc = jax.lax.bitcast_convert_type(r_u, DATATYPE)
+        r_out = d_r + r_loc
+        u_loc = _prg_raw_chunked(
+            s_loc, cl_b + jnp.uint64(n_i), n_u * n_i
+        ).reshape(n_u, n_i)
+        rho_loc_raw = _prg_raw_chunked(
+            s_loc, cl_b + jnp.uint64(n_i + n_u * n_i), n_rho
+        ).reshape(k_c, lay_cmp.rho_words, packed_n)
+    else:
+        r_u = None
+        r_loc = None
+        r_out = d_r
+        u_loc = None
+
+    d_e = _przs_diff_chunked(
+        s0,
+        c0_b + jnp.uint64(e_off),
+        s1,
+        c1_b + jnp.uint64(e_off),
+        0,
+        n_i * s_sz,
+    ).reshape(n_i, s_sz)
+    if is_rank0:
+        r_hi = r_u >> jnp.uint64(j_i)
+        rc = ((jnp.uint64(0) - r_hi) & jnp.uint64(s_sz - 1)).astype(jnp.int32)
+        if s_sz <= 128:
+            lut_arange = jnp.arange(s_sz, dtype=jnp.int32)[None, :]
+            e_out = d_e + (lut_arange == rc[:, None]).astype(DATATYPE)
+        else:
+            e_out = d_e.at[jnp.arange(n_i), rc].add(jnp.int64(1))
+    else:
+        e_out = d_e
+
+    d_u = _przs_diff_chunked(
+        s0,
+        c0_b + jnp.uint64(u_off),
+        s1,
+        c1_b + jnp.uint64(u_off),
+        0,
+        n_u * n_i,
+    ).reshape(n_u, n_i)
+    u_out = (d_u + u_loc) if is_rank0 else d_u
+
+    u0_rc = _prg_raw_chunked(s0, c0_b + jnp.uint64(rho_off), n_rho).reshape(
+        k_c, lay_cmp.rho_words, packed_n
+    )
+    u1_rc = _prg_raw_chunked(s1, c1_b + jnp.uint64(rho_off), n_rho).reshape(
+        k_c, lay_cmp.rho_words, packed_n
+    )
+    slot_masks = jnp.asarray(
+        [(1 << lk) - 1 for lk in lay_cmp.l_ks], dtype=jnp.uint64
+    )[None, :, None]
+    rho_diff = (
+        sum_kernels.unpack_rho_jax(u0_rc, lay_cmp, n=n_i)
+        - sum_kernels.unpack_rho_jax(u1_rc, lay_cmp, n=n_i)
+    ) & slot_masks
+    if is_rank0:
+        rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc_raw, lay_cmp, n=n_i)
+        cmp_rho = sum_kernels.pack_rho_jax(
+            (rho_diff + rho_slots_loc) & slot_masks, lay_cmp
+        )
+        plane0 = sum_kernels._build_plane0_words(r_u, lay_cmp)
+        q = ((r_u >> jnp.uint64(c_nb - 1)) & jnp.uint64(1)).astype(DATATYPE)
+        sign_q = 1 - 2 * q
+        r_lo = jax.lax.bitcast_convert_type(
+            r_u & jnp.uint64((1 << j_i) - 1), DATATYPE
+        )
+        ua = u_loc[0]
+        ub = u_loc[1]
+        v0 = ua - ub * r_lo
+        sc_rows = [q, r_lo, r_lo * q, v0, v0 * q]
+        if wx:
+            ux = u_loc[2]
+            v1 = v0 - ux
+            sc_rows.extend([v1, v1 * q])
+        a_rows = [row[None, :] for row in sc_rows]
+        for t in range(k_c):
+            vt = v1 if (wx and t == 1) else v0
+            for sc in (sign_q, r_lo * sign_q, vt * sign_q):
+                for kb, (lk, theta_k) in enumerate(
+                    zip(lay_cmp.l_ks, lay_cmp.theta_ks, strict=True)
+                ):
+                    a_rows.append(
+                        sum_kernels._build_lut_rows(
+                            rho_slots_loc[t, kb], lk, theta_k, False, scale=sc
+                        )
+                    )
+        arith_loc = jnp.concatenate(a_rows, axis=0)
+    else:
+        cmp_rho = sum_kernels.pack_rho_jax(rho_diff, lay_cmp)
+
+    cdf_w = lay_cmp.cdf_words
+    arith_w = width_c - cdf_w
+    u0_cdf = jax.lax.bitcast_convert_type(
+        _prg_raw_chunked(s0, c0_b + jnp.uint64(blk_off), cdf_w * n_i).reshape(
+            cdf_w, n_i
+        ),
+        jnp.uint64,
+    )
+    u1_cdf = jax.lax.bitcast_convert_type(
+        _prg_raw_chunked(s1, c1_b + jnp.uint64(blk_off), cdf_w * n_i).reshape(
+            cdf_w, n_i
+        ),
+        jnp.uint64,
+    )
+    d_cdf = sum_kernels.sub_blocks_mod2l_jax(u0_cdf, u1_cdf, lay_cmp)
+    if is_rank0:
+        d_cdf = sum_kernels.half_add_plane0_blocks_mod2l_jax(
+            d_cdf, plane0, lay_cmp
+        )
+    d_arith = _przs_diff_chunked(
+        s0,
+        c0_b + jnp.uint64(blk_off + cdf_w * n_i),
+        s1,
+        c1_b + jnp.uint64(blk_off + cdf_w * n_i),
+        0,
+        arith_w * n_i,
+    ).reshape(arith_w, n_i)
+    if is_rank0:
+        d_arith = d_arith + arith_loc
+    cmp_blk = jnp.concatenate(
+        [jax.lax.bitcast_convert_type(d_cdf, DATATYPE), d_arith], axis=0
+    )
+
+    if s_in_i > 0:
+        d_ex = _przs_diff_chunked(
+            s0,
+            c0_b + jnp.uint64(extra_off),
+            s1,
+            c1_b + jnp.uint64(extra_off),
+            0,
+            2 * n_i,
+        ).reshape(2, n_i)
+        if is_rank0:
+            ex_loc_off = cl_b + jnp.uint64(n_i + n_u * n_i + n_rho)
+            ex_loc = jax.lax.bitcast_convert_type(
+                _prg_raw_chunked(s_loc, ex_loc_off, 2 * n_i).reshape(2, n_i),
+                jnp.uint64,
+            )
+            b_wrap_u = ex_loc[0] & jnp.uint64(1)
+            r_lo_in_u = ex_loc[1] & jnp.uint64((1 << s_in_i) - 1)
+            rmask_u = (
+                (b_wrap_u << jnp.uint64(62))
+                + (r_u << jnp.uint64(s_in_i))
+                + r_lo_in_u
+            )
+            r_mask_out = d_ex[0] + jax.lax.bitcast_convert_type(
+                rmask_u, DATATYPE
+            )
+            b_wrap_out = d_ex[1] + jax.lax.bitcast_convert_type(
+                b_wrap_u, DATATYPE
+            )
+        else:
+            r_mask_out = d_ex[0]
+            b_wrap_out = d_ex[1]
+    else:
+        r_mask_out = None
+        b_wrap_out = None
+
+    return r_out, e_out, u_out, cmp_rho, cmp_blk, r_mask_out, b_wrap_out

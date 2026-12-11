@@ -174,6 +174,34 @@ class OnlineDealer(Dealer):
         r2 = Array.from_shares(r2, precision=0, device=device)
         return r, r2
 
+    def generate_bit_mul_triple(self, size, device=None):
+        """Generate `(r_b in {0,1}, r_x, r_b * r_x)` via the online dealer."""
+        from prix.array import Array
+
+        if device is None:
+            device = self.device
+        shape = tuple(size)
+        n = int(np.prod(shape)) if len(shape) > 0 else 1
+        _acct_preproc(64 * 3 * n)
+        generator = OnlineDealerClient.get().get_generator(device=device)
+        r_x = generate_random_ring_element(
+            shape, generator=generator, device=device
+        )
+        if comm.get().get_rank() == 0:
+            r_b, w = OnlineDealerClient.get().request("bit_mul", device, shape)
+        else:
+            r_b = generate_random_ring_element(
+                shape, generator=generator, device=device
+            )
+            w = generate_random_ring_element(
+                shape, generator=generator, device=device
+            )
+        return (
+            Array.from_shares(r_b, precision=0, device=device),
+            Array.from_shares(r_x, precision=0, device=device),
+            Array.from_shares(w, precision=0, device=device),
+        )
+
     def generate_binary_triple(self, size0, size1, device=None):
         """Generate a binary Beaver triple `(a, b, a & b)` via dealer."""
         from prix.array import Array
@@ -381,6 +409,407 @@ class OnlineDealer(Dealer):
             Array.from_shares(r, precision=0, device=device),
             Array.from_shares(rho, precision=0, device=device),
             Array.from_shares(blk, precision=0, device=device),
+        )
+
+    def generate_step_radix4_max(self, shape, nbits, chunk_bits=0, device=None):
+        """Generate 3-round Step F2 radix-4 max material via online dealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        shape_t = tuple(shape)
+        n = int(np.prod(shape_t)) if len(shape_t) > 0 else 1
+        lay = sum_kernels.resolve_sum_f2_layout(int(nbits), int(chunk_bits))
+        f2_w = sum_kernels.f2_lut_words(lay)
+        n6 = 6 * n
+        packed_6n = sum_kernels.rho_packed_len(lay, n6)
+        _acct_preproc(
+            n * (64 * (45 + 6 * (lay.cdf_words + f2_w)) + 6 * lay.r2_bits)
+        )
+        generator = OnlineDealerClient.get().get_generator(device=device)
+        r_in = generate_random_ring_element(
+            (3,) + shape_t, generator=generator, device=device
+        )
+        rho = generate_random_ring_element(
+            (1, lay.rho_words, packed_6n), generator=generator, device=device
+        )
+        if comm.get().get_rank() == 0:
+            cdf, f2_lut, e7, re7 = OnlineDealerClient.get().request(
+                "step_radix4_max",
+                device,
+                shape_t,
+                int(nbits),
+                int(chunk_bits),
+            )
+        else:
+            cdf = generate_random_ring_element(
+                (lay.cdf_words, n6), generator=generator, device=device
+            )
+            f2_lut = generate_random_ring_element(
+                (6, f2_w, n), generator=generator, device=device
+            )
+            e7 = generate_random_ring_element(
+                (3, 7, n), generator=generator, device=device
+            )
+            re7 = generate_random_ring_element(
+                (3, 7, n), generator=generator, device=device
+            )
+        return (
+            Array.from_shares(
+                r_in, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                rho, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cdf, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                f2_lut, precision=0, device=device, ptype=Ptype.binary
+            ),
+            Array.from_shares(
+                e7, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                re7, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+        )
+
+    def generate_step_bior2r(
+        self,
+        n,
+        j_depths,
+        lut_size,
+        cmp_nbits=0,
+        k_cmp=0,
+        chunk_bits=0,
+        device=None,
+    ):
+        """Generate 2-round NO-F Step bior LUT material via online dealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        jd = tuple(int(j) for j in j_depths)
+        k_wins = len(jd)
+        s_sz = int(lut_size)
+        c_nb = int(cmp_nbits)
+        k_c = int(k_cmp)
+        cb = int(chunk_bits)
+        act_j = [j for j in jd if j > 0]
+        n_act = len(act_j)
+
+        lays_b = [
+            sum_kernels.resolve_sum_layout_custom(
+                j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=cb
+            )
+            for j_k in act_j
+        ]
+        lay_cmp = (
+            sum_kernels.resolve_sum_layout(
+                c_nb, cb, kind="ltz", mode=f"multi_{k_c}"
+            )
+            if k_c > 0
+            else None
+        )
+        cmp_mode = f"multi_{k_c}" if k_c > 0 else ""
+
+        preproc_bits = 64 * n_i * (1 + k_wins * s_sz + 3 * n_act)
+        for lay_b in lays_b:
+            width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+            preproc_bits += n_i * (64 * width_b + lay_b.r2_bits)
+        if lay_cmp is not None:
+            width_c = sum_kernels.block_width(lay_cmp, cmp_mode)
+            preproc_bits += n_i * (64 * width_c + k_c * lay_cmp.r2_bits)
+        _acct_preproc(preproc_bits)
+
+        generator = OnlineDealerClient.get().get_generator(device=device)
+        is_rank0 = comm.get().get_rank() == 0
+        r = generate_random_ring_element(
+            (n_i,), generator=generator, device=device
+        )
+        if is_rank0:
+            e_all, bb_list_raw, cmp_blk_raw = OnlineDealerClient.get().request(
+                "step_bior2r",
+                device,
+                n_i,
+                jd,
+                s_sz,
+                c_nb,
+                k_c,
+                cb,
+            )
+            u_pqr_all = (
+                generate_random_ring_element(
+                    (n_act, 3, n_i), generator=generator, device=device
+                )
+                if n_act > 0
+                else jnp.zeros((0, 3, n_i), dtype=DATATYPE)
+            )
+            rho_b_list = []
+            for lay_b in lays_b:
+                packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
+                rho_b_list.append(
+                    Array.from_shares(
+                        generate_random_ring_element(
+                            (1, lay_b.rho_words, packed_n),
+                            generator=generator,
+                            device=device,
+                        ),
+                        precision=0,
+                        device=device,
+                        ptype=Ptype.arithmetic,
+                    )
+                )
+            cmp_rho = None
+            if lay_cmp is not None:
+                packed_nc = sum_kernels.rho_packed_len(lay_cmp, n_i)
+                cmp_rho = Array.from_shares(
+                    generate_random_ring_element(
+                        (k_c, lay_cmp.rho_words, packed_nc),
+                        generator=generator,
+                        device=device,
+                    ),
+                    precision=0,
+                    device=device,
+                    ptype=Ptype.arithmetic,
+                )
+        else:
+            e_all = generate_random_ring_element(
+                (k_wins, n_i, s_sz), generator=generator, device=device
+            )
+            u_pqr_all = (
+                generate_random_ring_element(
+                    (n_act, 3, n_i), generator=generator, device=device
+                )
+                if n_act > 0
+                else jnp.zeros((0, 3, n_i), dtype=DATATYPE)
+            )
+            rho_b_list = []
+            bb_list_raw = []
+            for lay_b in lays_b:
+                width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+                packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
+                rho_b_list.append(
+                    Array.from_shares(
+                        generate_random_ring_element(
+                            (1, lay_b.rho_words, packed_n),
+                            generator=generator,
+                            device=device,
+                        ),
+                        precision=0,
+                        device=device,
+                        ptype=Ptype.arithmetic,
+                    )
+                )
+                bb_list_raw.append(
+                    generate_random_ring_element(
+                        (width_b, n_i), generator=generator, device=device
+                    )
+                )
+            cmp_rho = None
+            cmp_blk_raw = None
+            if lay_cmp is not None:
+                width_c = sum_kernels.block_width(lay_cmp, cmp_mode)
+                packed_nc = sum_kernels.rho_packed_len(lay_cmp, n_i)
+                cmp_rho = Array.from_shares(
+                    generate_random_ring_element(
+                        (k_c, lay_cmp.rho_words, packed_nc),
+                        generator=generator,
+                        device=device,
+                    ),
+                    precision=0,
+                    device=device,
+                    ptype=Ptype.arithmetic,
+                )
+                cmp_blk_raw = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+
+        return (
+            Array.from_shares(
+                r, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                e_all, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                u_pqr_all, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            tuple(rho_b_list),
+            tuple(
+                Array.from_shares(
+                    bb, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                for bb in bb_list_raw
+            ),
+            cmp_rho,
+            (
+                Array.from_shares(
+                    cmp_blk_raw,
+                    precision=0,
+                    device=device,
+                    ptype=Ptype.arithmetic,
+                )
+                if cmp_blk_raw is not None
+                else None
+            ),
+        )
+
+    def generate_step_y0_gate(
+        self,
+        n,
+        lut_size,
+        j_bits,
+        cmp_nbits,
+        k_cmp,
+        s_in=0,
+        with_x_mask=False,
+        chunk_bits=0,
+        device=None,
+    ):
+        """Generate 2-round step_prob Y0 gate correlation material."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        s_sz = int(lut_size)
+        j_i = int(j_bits)
+        c_nb = int(cmp_nbits)
+        k_c = int(k_cmp)
+        s_in_i = int(s_in)
+        wx = bool(with_x_mask)
+        cb = int(chunk_bits)
+        n_u = 3 if wx else 2
+        n_sc = 7 if wx else 5
+        base_words = 9 if wx else 7
+        lay_cmp = sum_kernels.resolve_sum_layout_custom(
+            c_nb,
+            "ltz",
+            k_masks=k_c,
+            k_lut=3 * k_c,
+            base_words=base_words,
+            chunk_bits=cb,
+        )
+        width_c = lay_cmp.cdf_words + n_sc + 3 * k_c * lay_cmp.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay_cmp, n_i)
+
+        extra_w = 2 if s_in_i > 0 else 0
+        _acct_preproc(
+            n_i
+            * (
+                64 * (1 + s_sz + n_u + width_c + extra_w)
+                + k_c * lay_cmp.r2_bits
+            )
+        )
+
+        generator = OnlineDealerClient.get().get_generator(device=device)
+        is_rank0 = comm.get().get_rank() == 0
+        u_mask = generate_random_ring_element(
+            (n_u, n_i), generator=generator, device=device
+        )
+        cmp_rho = generate_random_ring_element(
+            (k_c, lay_cmp.rho_words, packed_n),
+            generator=generator,
+            device=device,
+        )
+        r_mask = None
+        b_wrap = None
+        if s_in_i == 0:
+            r = generate_random_ring_element(
+                (n_i,), generator=generator, device=device
+            )
+            if is_rank0:
+                e_mat, cmp_blk = OnlineDealerClient.get().request(
+                    "step_y0_gate",
+                    device,
+                    n_i,
+                    s_sz,
+                    j_i,
+                    c_nb,
+                    k_c,
+                    s_in_i,
+                    wx,
+                    cb,
+                )
+            else:
+                e_mat = generate_random_ring_element(
+                    (n_i, s_sz), generator=generator, device=device
+                )
+                cmp_blk = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+        else:
+            if is_rank0:
+                e_mat, cmp_blk, r, r_mask, b_wrap = (
+                    OnlineDealerClient.get().request(
+                        "step_y0_gate",
+                        device,
+                        n_i,
+                        s_sz,
+                        j_i,
+                        c_nb,
+                        k_c,
+                        s_in_i,
+                        wx,
+                        cb,
+                    )
+                )
+            else:
+                e_mat = generate_random_ring_element(
+                    (n_i, s_sz), generator=generator, device=device
+                )
+                cmp_blk = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+                r = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                r_mask = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                b_wrap = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+
+        return (
+            Array.from_shares(
+                r, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                e_mat, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                u_mask, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cmp_rho, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cmp_blk, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            (
+                Array.from_shares(
+                    r_mask, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                if r_mask is not None
+                else None
+            ),
+            (
+                Array.from_shares(
+                    b_wrap, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                if b_wrap is not None
+                else None
+            ),
         )
 
     def prob_trunc_rng(self, size, l_bits, m, device=None):

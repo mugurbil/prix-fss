@@ -99,6 +99,8 @@ class _LockstepBatch:
 
     def try_defer(self, comm_inst, kind, args, kwargs):
         """Buffer an eligible async collective and return its handle."""
+        if self._flushed:
+            return None
         if kind == "all_reduce":
             if not args and "array" not in kwargs:
                 return None
@@ -321,6 +323,28 @@ def drive(gen):
             item = gen.send(_wait(item))
     except StopIteration as stop:
         return stop.value
+
+
+def concurrent_gen(*gens):
+    """Compose round generators concurrently inside an outer round generator."""
+    results = [None] * len(gens)
+    pending = {}
+    for i, g in enumerate(gens):
+        try:
+            pending[i] = next(g)
+        except StopIteration as stop:
+            results[i] = stop.value
+    while pending:
+        keys = tuple(pending.keys())
+        vals = yield tuple(pending[k] for k in keys)
+        nxt = {}
+        for k, val in zip(keys, vals, strict=True):
+            try:
+                nxt[k] = gens[k].send(val)
+            except StopIteration as stop:
+                results[k] = stop.value
+        pending = nxt
+    return results
 
 
 def run_concurrently(*gens):

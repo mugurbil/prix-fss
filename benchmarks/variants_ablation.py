@@ -368,9 +368,11 @@ ABLATION_VARIANTS = {
     # ---------------- non-FSS truncation axis ----------------
     "step_prob": (
         "step",
-        {"encoder.truncation": "prob"},
-        "step with probabilistic TruncPr for products in place of Step-ARS "
-        "(Curl's cutoff-revealing functionality); LUT indices stay exact",
+        {"encoder.truncation": "prob", "encoder.matmul_defer_shift": True},
+        "step under Curl's cutoff-revealing functionality: probabilistic "
+        "TruncPr for products, matmul_defer_shift folding linear -> "
+        "activation truncation, and 2-round centered optimal-tangent Y0 "
+        "gates (Pi_Trunc^sum exact indexing for non-Y0 LUTs)",
     ),
     **{
         f"{_p}_prob": (

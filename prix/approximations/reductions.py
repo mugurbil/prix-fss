@@ -220,12 +220,32 @@ def _max_helper_tree_reduction(enc_tensor, dim=None, nbits=None):
 
 
 def _max_helper_radix4_tree_reduction(enc_tensor, dim=None, nbits=None):
+    from prix.protocol_registry import get_comparison
+
     use_fss = comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
-    if not use_fss:
+    use_step_r4 = (
+        not use_fss
+        and comparisons.step_active()
+        and comparisons.cmp_method() == "step_sum"
+        and get_comparison("step_sum") is None
+    )
+    if not (use_fss or use_step_r4):
         return _max_helper_tree_reduction(enc_tensor, dim, nbits=nbits)
     if enc_tensor.dim() == 0:
         return enc_tensor
-    from prix import fss
+    if use_fss:
+        from prix import fss
+
+        max4 = fss.fss_max_radix4
+        max2 = fss.fss_max_pairwise
+    else:
+        from prix import step
+
+        def max4(a, b, c, d):
+            return step.step_max_radix4(a, b, c, d, nbits=nbits)
+
+        def max2(a, b):
+            return comparisons.max_pairwise(a, b, nbits=nbits)
 
     cur = enc_tensor.flatten() if dim is None else enc_tensor.clone()
     dim_used = 0 if dim is None else (dim + cur.dim() if dim < 0 else dim)
@@ -233,23 +253,21 @@ def _max_helper_radix4_tree_reduction(enc_tensor, dim=None, nbits=None):
         m = cur.size(dim_used)
         if m == 2:
             x0, x1 = cur.split([1, 1], dim=dim_used)
-            cur = fss.fss_max_pairwise(x0, x1)
+            cur = max2(x0, x1)
             break
         q, r = divmod(m, 4)
         if r == 0:
             x0, x1, x2, x3 = cur.split([q, q, q, q], dim=dim_used)
-            cur = fss.fss_max_radix4(x0, x1, x2, x3)
+            cur = max4(x0, x1, x2, x3)
         elif r == 1:
             x0, x1, x2, x3, rem = cur.split([q, q, q, q, 1], dim=dim_used)
-            cur = prix.cat(
-                [fss.fss_max_radix4(x0, x1, x2, x3), rem], dim=dim_used
-            )
+            cur = prix.cat([max4(x0, x1, x2, x3), rem], dim=dim_used)
         elif r == 2:
             if q > 0:
                 x0, x1, x2, x3, u0, u1 = cur.split(
                     [q, q, q, q, 1, 1], dim=dim_used
                 )
-                cur = fss.fss_max_radix4(
+                cur = max4(
                     prix.cat([x0, u0], dim=dim_used),
                     prix.cat([x1, u1], dim=dim_used),
                     prix.cat([x2, u0], dim=dim_used),
@@ -257,13 +275,13 @@ def _max_helper_radix4_tree_reduction(enc_tensor, dim=None, nbits=None):
                 )
             else:
                 x0, x1 = cur.split([1, 1], dim=dim_used)
-                cur = fss.fss_max_pairwise(x0, x1)
+                cur = max2(x0, x1)
         else:  # r == 3
             if q > 0:
                 x0, x1, x2, x3, u0, u1, u2 = cur.split(
                     [q, q, q, q, 1, 1, 1], dim=dim_used
                 )
-                cur = fss.fss_max_radix4(
+                cur = max4(
                     prix.cat([x0, u0], dim=dim_used),
                     prix.cat([x1, u1], dim=dim_used),
                     prix.cat([x2, u2], dim=dim_used),
@@ -271,7 +289,7 @@ def _max_helper_radix4_tree_reduction(enc_tensor, dim=None, nbits=None):
                 )
             else:
                 u0, u1, u2 = cur.split([1, 1, 1], dim=dim_used)
-                cur = fss.fss_max_radix4(u0, u1, u2, u0)
+                cur = max4(u0, u1, u2, u0)
     return cur.squeeze(dim_used)
 
 

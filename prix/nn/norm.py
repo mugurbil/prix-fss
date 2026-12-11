@@ -302,7 +302,6 @@ def linear_residual_layernorm(linear, x, residual, norm):
     from prix.approximations.activations import layernorm
     from prix.approximations.registry import get_approximation
     from prix.array import Array
-    from prix.array import _defer_gemm_shift
     from prix.config import cfg
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode
@@ -385,7 +384,6 @@ def linear_residual_layernorm(linear, x, residual, norm):
         shift_y <= 0
         or (p_x > f and p_w > f)
         or p_raw > 52
-        or _defer_gemm_shift("matmul", p_raw)
         or p_res > p_raw
         or (linear_b is not None and p_b > p_raw)
     ):
@@ -399,7 +397,7 @@ def linear_residual_layernorm(linear, x, residual, norm):
         if p_raw + p2 > 54 or shift_y + p2 > 61:
             return _fallback()
     else:
-        k_odd = min(12, 54 - p_raw - p2)
+        k_odd = min(12, 57 - p_raw - p2)
         if k_odd < 8 or shift_y + p2 + k_odd > 61:
             return _fallback()
         c_odd = int(round((1 << k_odd) / float(d_odd)))

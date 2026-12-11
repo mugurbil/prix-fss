@@ -47,21 +47,27 @@ __all__ = [
     "ars_finish",
     "balanced_sum_layout",
     "block_width",
+    "dealer_f2_lut_words_from_slots",
     "dealer_material",
     "dealer_material_parts",
     "dealer_material_parts_from_slots",
+    "f2_lut_bits",
+    "f2_lut_words",
     "fixed_sum_layout",
     "half_add_plane0_blocks_mod2l_jax",
     "half_add_plane0_mod2l_jax",
     "pack_rho_jax",
     "preproc_bits",
+    "resolve_sum_f2_layout",
     "resolve_sum_layout",
+    "resolve_sum_layout_custom",
     "rho_packed_len",
     "sub_blocks_mod2l_jax",
     "sub_blocks_mod2l_np",
     "sub_planes_mod2l_jax",
     "sub_planes_mod2l_np",
     "sum_ars_output_share",
+    "sum_f2_output_xor_bits_packed",
     "sum_ltz_abs_lt_masked_sums",
     "sum_ltz_abs_lt_masked_sums_wire",
     "sum_ltz_abs_lt_output_shares",
@@ -496,6 +502,125 @@ def resolve_sum_layout(
     if chunk_bits == 0:
         return balanced_sum_layout(nbits, kind=kind, mode=mode)
     return fixed_sum_layout(nbits, chunk_bits, kind=kind, mode=mode)
+
+
+def resolve_sum_layout_custom(
+    nbits: int,
+    kind: str,
+    k_masks: int,
+    k_lut: int,
+    base_words: int,
+    chunk_bits: int = 0,
+) -> SumLayout:
+    """Resolve optimal balanced or fixed-width `SumLayout` for weights."""
+    nb = int(nbits)
+    if chunk_bits == 0:
+        return _balanced_sum_layout_cached(
+            nb, kind, int(k_masks), int(k_lut), int(base_words)
+        )
+    return _fixed_sum_layout_cached(
+        nb, int(chunk_bits), kind, int(k_masks), int(k_lut), int(base_words)
+    )
+
+
+def f2_lut_bits(lay: SumLayout) -> int:
+    """Total 1-bit F2 LUT entries summed across all blocks of `lay`."""
+    return sum(1 << lk for lk in lay.l_ks)
+
+
+def f2_lut_words(lay: SumLayout) -> int:
+    """Number of 64-bit XOR-shared F2 LUT words per element for `lay`."""
+    return (f2_lut_bits(lay) + 63) // 64
+
+
+def _best_f2_blocks_for_chunks(chunks: tuple[int, ...], bit_cap: int):
+    c_chunks = len(chunks)
+    best = None
+    best_key = None
+
+    def _consider(blocks: tuple[int, ...]):
+        nonlocal best, best_key
+        bparams = _sum_block_params(blocks, "ltz")
+        l_ks = [bp[4] for bp in bparams]
+        flb = sum(1 << lk for lk in l_ks)
+        if flb > bit_cap:
+            return
+        cls = _chunk_bitwidths(blocks, "ltz")
+        cdf_w = _pack_chunks_by_width(chunks, cls)[-1]
+        r2_bits = sum(l_ks)
+        stor_bits = cdf_w * 64 + flb + 1 + r2_bits
+        key = (stor_bits, r2_bits, len(blocks))
+        if best_key is None or key < best_key:
+            best_key = key
+            best = (blocks, max(l_ks), cdf_w, flb, r2_bits, stor_bits)
+
+    if c_chunks <= 14:
+        cur: list[int] = []
+
+        def _dfs(u: int, used_bits: int):
+            if u == c_chunks:
+                _consider(tuple(cur))
+                return
+            base_l = math.ceil(math.log2(u + 2))
+            for tk in range(1, c_chunks - u + 1):
+                lk = tk - 1 + base_l
+                nb = used_bits + (1 << lk)
+                if nb > bit_cap:
+                    break
+                cur.append(tk)
+                _dfs(u + tk, nb)
+                cur.pop()
+
+        _dfs(0, 0)
+    return best
+
+
+@functools.cache
+def _resolve_sum_f2_layout_cached(nbits: int, chunk_bits: int) -> SumLayout:
+    span = int(nbits) - 1
+    if span < 1 or nbits > 64:
+        raise ValueError(f"Unsupported nbits={nbits} for F2 Step layout")
+    if chunk_bits > 0:
+        n_full, rem = divmod(span, chunk_bits)
+        chunks = (chunk_bits,) * n_full + ((rem,) if rem else ())
+        found = None
+        for cap in (64, 128, 256):
+            found = _best_f2_blocks_for_chunks(chunks, cap)
+            if found is not None:
+                break
+        if found is None:
+            raise ValueError(
+                f"No valid F2 block partition for nbits={nbits}, "
+                f"chunk_bits={chunk_bits}"
+            )
+        return _make_sum_layout("ltz", int(nbits), chunks, found[0])
+
+    for cap in (64, 128, 256):
+        best_chunks = None
+        best_blocks = None
+        best_key = None
+        for c_chunks in range(1, min(span, 24) + 1):
+            w_lo, rem = divmod(span, c_chunks)
+            chunks = (w_lo,) * (c_chunks - rem) + (w_lo + 1,) * rem
+            if max(chunks) > 24:
+                continue
+            found = _best_f2_blocks_for_chunks(chunks, cap)
+            if found is None:
+                continue
+            blocks, _lmax, _cdf_w, _flb, r2_bits, stor_bits = found
+            key = (stor_bits, r2_bits, c_chunks, len(blocks))
+            if best_key is None or key < best_key:
+                best_key = key
+                best_chunks = chunks
+                best_blocks = blocks
+        if best_chunks is not None:
+            return _make_sum_layout("ltz", int(nbits), best_chunks, best_blocks)
+    raise ValueError(f"Failed to resolve F2 Step layout for nbits={nbits}")
+
+
+def resolve_sum_f2_layout(nbits: int, chunk_bits: int = 0) -> SumLayout:
+    """Resolve optimal storage layout for 1-bit F2 LUT Step comparisons."""
+    return _resolve_sum_f2_layout_cached(int(nbits), int(chunk_bits))
 
 
 def arith_words(lay: SumLayout, mode: str) -> int:
@@ -974,6 +1099,102 @@ def pack_rho_jax(slots_u64, lay: SumLayout):
 # ------------------------------------------------------------------------------
 # Dealer material generation (SoA `(width, n)`)
 # ------------------------------------------------------------------------------
+
+
+def _build_f2_lut_u64_row(
+    rho_k_u64, lk: int, theta_k: int, flip_mask: jnp.ndarray | None = None
+):
+    """Build 1-bit LUT `(2^{lk}, n)` -> packed uint64 word(s) per element."""
+    mk = 1 << lk
+    z = jnp.arange(mk, dtype=jnp.uint64)[:, None]
+    diff = (z - rho_k_u64[None, :]) & jnp.uint64(mk - 1)
+    bits = (diff >= jnp.uint64(theta_k)).astype(jnp.uint64)
+    if flip_mask is not None:
+        bits = bits ^ flip_mask[None, :]
+    if lk <= 6:
+        packed = jnp.sum(
+            bits << jnp.arange(mk, dtype=jnp.uint64)[:, None], axis=0
+        )
+        return packed
+    return bits
+
+
+@functools.partial(jax.jit, static_argnames=("lay",))
+def dealer_f2_lut_words_from_slots(r_u, m_bit_u64, rho_slots_k, lay: SumLayout):
+    """Build packed F2 LUT words `(f2_lut_words, n)` uint64 for `ltz` cmp."""
+    n = r_u.shape[0]
+    n_words = f2_lut_words(lay)
+    if n == 0:
+        return jnp.zeros((n_words, 0), dtype=jnp.uint64)
+    q_u64 = (r_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
+    qm = q_u64 ^ (m_bit_u64 & jnp.uint64(1))
+    words = [jnp.zeros((n,), dtype=jnp.uint64) for _ in range(n_words)]
+    bit_off = 0
+    for k, (lk, theta_k) in enumerate(zip(lay.l_ks, lay.theta_ks, strict=True)):
+        mk = 1 << lk
+        flip = qm if k == 0 else None
+        if lk <= 6 and (bit_off // 64) == ((bit_off + mk - 1) // 64):
+            w_idx = bit_off // 64
+            bo = bit_off % 64
+            packed_k = _build_f2_lut_u64_row(
+                rho_slots_k[k].astype(jnp.uint64), lk, theta_k, flip_mask=flip
+            )
+            words[w_idx] = words[w_idx] | (packed_k << jnp.uint64(bo))
+        else:
+            z = jnp.arange(mk, dtype=jnp.uint64)[:, None]
+            rk = rho_slots_k[k].astype(jnp.uint64)
+            diff = (z - rk[None, :]) & jnp.uint64(mk - 1)
+            bits = (diff >= jnp.uint64(theta_k)).astype(jnp.uint64)
+            if flip is not None:
+                bits = bits ^ flip[None, :]
+            for idx in range(mk):
+                gb = bit_off + idx
+                w_idx = gb // 64
+                bo = gb % 64
+                words[w_idx] = words[w_idx] | (bits[idx] << jnp.uint64(bo))
+        bit_off += mk
+    return jnp.stack(words, axis=0)
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def sum_f2_output_xor_bits_packed(
+    c6, s6, f2_lut6_i64, lay: SumLayout, is_rank0: bool
+):
+    """Evaluate 6 F2 LUT comparisons and bit-pack `6 * n` XOR shares."""
+    from prix.communicator.bits import _pack_bits_1d_jit
+
+    n = c6.shape[1]
+    if n == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    lut_u = jax.lax.bitcast_convert_type(f2_lut6_i64, jnp.uint64)
+    c6_u = jax.lax.bitcast_convert_type(c6, jnp.uint64)
+    p6 = (c6_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
+    bits_list = []
+    for j in range(6):
+        acc = p6[j] if is_rank0 else jnp.zeros((n,), dtype=jnp.uint64)
+        bit_off = 0
+        for k, lk in enumerate(lay.l_ks):
+            mk = 1 << lk
+            sk = s6[j, k].astype(jnp.uint64)
+            if lk <= 6 and (bit_off // 64) == ((bit_off + mk - 1) // 64):
+                w_idx = bit_off // 64
+                bo = bit_off % 64
+                gb = jnp.uint64(bo) + sk
+                b_k = (lut_u[j, w_idx] >> gb) & jnp.uint64(1)
+            else:
+                gb = jnp.uint64(bit_off) + sk
+                w_idx = (gb >> jnp.uint64(6)).astype(jnp.int32)
+                bo = gb & jnp.uint64(63)
+                wd = jnp.take_along_axis(lut_u[j], w_idx[None, :], axis=0)[0]
+                b_k = (wd >> bo) & jnp.uint64(1)
+            acc = acc ^ b_k
+            bit_off += mk
+        bits_list.append(acc)
+    flat = jnp.concatenate(bits_list, axis=0)
+    rem = int(flat.shape[0]) % 64
+    if rem != 0:
+        flat = jnp.pad(flat, (0, 64 - rem))
+    return _pack_bits_1d_jit(flat)
 
 
 def _build_lut_rows(rho_k_u64, lk: int, theta_k: int, is_eq: bool, scale=None):

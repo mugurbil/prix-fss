@@ -1,26 +1,30 @@
 # Preset step: PriX's N-party non-FSS preset (any N >= 2), built from the Step
 # protocols (prix/step/): 2-round weighted chunk-sum comparisons (mpc.cmp:
 # "step_sum" from default.yaml: Pi^sum; variant step_2r selects ring-monomial
-# Pi_Cmp and step_3r selects compact-key 3-round Pi_Cmp^(3)), deterministic
-# Step-ARS truncation (step_ars_sum, the standard functionality) and exact
-# Step-ARS LUT indexing, with continuous first-order PyWavelets bior(5,3)
-# tables (bior: knot values are local weighted averages, so the error is
-# unbiased, unlike the per-bin Chebyshev-node minimax lines of spline_lut
-# whose mean error is -f''h^2/48) evaluated as one-hot LUTs on PriX's
+# Pi_Cmp and step_3r selects compact-key 3-round Pi_Cmp^(3)), 3-round Step
+# Radix-4 max (functions.max.method: "radix4_tree"), deterministic Step-ARS
+# truncation (step_ars_sum, the standard functionality), and NO-F 2-round exact
+# Step-ARS LUTs (step_bior2r, with lut_scale_bits: 12, lut_defer_shift: True),
+# evaluating continuous first-order PyWavelets bior(5,3) tables (bior: knot
+# values are local weighted averages, so the error is unbiased) over PriX's
 # masked-weight linear layers. GeLU, SiLU, erf and sigmoid/tanh carry exact
 # tails, gated by one batched comparison narrowed to |x| < 2^12
-# (mpc.gate_input_bits); inv_sqrt uses four range-extended windows. Variant
-# step_prob swaps in probabilistic TruncPr for products (Curl's cutoff-revealing
-# functionality) and keeps Pi_Trunc^sum exact indexing.
+# (mpc.gate_input_bits) via 1-round bit_mul; reciprocal and inv_sqrt use
+# range-extended 7x256 windows up to 2^16. Variant step_prob swaps in
+# probabilistic TruncPr (Curl's cutoff-revealing functionality), enables
+# matmul_defer_shift, and evaluates activation / nexp gates via 2-round
+# centered optimal-tangent Y0 gates (step_y0_gate).
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16
   truncation: "step_ars_sum"
   lut_indexing: "exact"
   haar_sampling: "mean"  # bin averages (unbiased), as Curl
+  lut_scale_bits: 12
+  lut_defer_shift: True
 functions:
   max:
-    method: "tree"
+    method: "radix4_tree"
   exp:
     method: "bior"
     all_neg: True

@@ -85,13 +85,19 @@ def _eval_haar_lut(x, lut_table, truncation):
     return msb.evaluate_lut(lut_table)
 
 
-def _eval_bior_lut(x, lut_table, truncation):
-    """Evaluate a Bior(5,3) Wavelet LUT via Wave, SIGMA, or Curl protocol."""
+def _eval_bior_lut(x, lut_table, truncation, s_out_cap: int | None = None):
+    """Evaluate a Bior(5,3) Wavelet LUT via Wave, SIGMA, Step-2r, or Curl."""
     if comm.fss_active(cfg.encoder.lut_indexing in ("wave", "sigma")):
         from prix import fss
 
         return fss.wave_bior_lut(x, lut_table, truncation=truncation)
     if cfg.encoder.lut_indexing == "exact":
+        from prix.step import lut2r
+
+        if lut2r.step_bior2r_active(x, lut_table, truncation):
+            return lut2r.step_bior2r(
+                x, lut_table, truncation, s_out_cap=s_out_cap
+            )
         msb, lsb = _exact_truncmod(x, truncation)
     elif cfg.encoder.lut_indexing == "prob":
         msb, lsb = x.truncmod_pr(62, truncation)
@@ -99,7 +105,9 @@ def _eval_bior_lut(x, lut_table, truncation):
         raise ValueError(
             f"Unsupported lut_indexing {cfg.encoder.lut_indexing!r}"
         )
-    return msb.evaluate_bior_lut(lut_table, lsb, truncation)
+    return msb.evaluate_bior_lut(
+        lut_table, lsb, truncation, s_out_cap=s_out_cap
+    )
 
 
 _STEP_ARS_FLOOR_MODES = tuple(
@@ -195,7 +203,7 @@ def _exact_truncmod_gen(x, m):
     return q, rem
 
 
-def _bior_lut_gen(x, lut_table, truncation):
+def _bior_lut_gen(x, lut_table, truncation, s_out_cap: int | None = None):
     """Round generator: exact index then one-hot opening of a bior/spline_lut.
 
     Returns the state `_bior_lut_finish_state` turns into the table output.
@@ -205,7 +213,7 @@ def _bior_lut_gen(x, lut_table, truncation):
 
     msb, lsb = yield from _exact_truncmod_gen(x, truncation)
     luts_scaled, defer, s_out = _bior_lut_scaled_tables(
-        msb, lut_table, truncation
+        msb, lut_table, truncation, s_out_cap=s_out_cap
     )
     lut0, dlut = yield from _bior_lut_open_gen(msb, luts_scaled)
     return msb, lsb, lut0, dlut, defer, s_out
@@ -224,7 +232,22 @@ def _bior_lut_finish_state(state, truncation):
     return result
 
 
-def _bior_lut_prob_gen(x, lut_table, truncation):
+def _bior_lut_finish_state_gen(state, truncation):
+    """Round generator counterpart of `_bior_lut_finish_state`."""
+    from prix.protocols import _bior_lut_finish_gen
+
+    msb, lsb, lut0, dlut, defer, s_out = state
+    out = yield from _bior_lut_finish_gen(
+        msb, lut0, dlut, lsb, truncation, defer, s_out
+    )
+    result = msb.clone()
+    result.share = out.share
+    if out.precision > 0:
+        result.precision = out.precision
+    return result
+
+
+def _bior_lut_prob_gen(x, lut_table, truncation, s_out_cap: int | None = None):
     """Round generator: TruncPr index then one-hot opening of a bior LUT."""
     from prix.diagnostics.cost_model import _MetaShare
     from prix.protocols import _bior_lut_open_gen
@@ -249,7 +272,7 @@ def _bior_lut_prob_gen(x, lut_table, truncation):
             else jnp.zeros_like(x.share)
         )
     luts_scaled, defer, s_out = _bior_lut_scaled_tables(
-        msb, lut_table, truncation
+        msb, lut_table, truncation, s_out_cap=s_out_cap
     )
     lut0, dlut = yield from _bior_lut_open_gen(msb, luts_scaled)
     return msb, lsb, lut0, dlut, defer, s_out
@@ -314,7 +337,9 @@ def _multi_window_scatter_out_jit(
     return jnp.stack(wins, axis=0)
 
 
-def _multi_window_bior_lut_gen(x, scales, tables, truncation):
+def _multi_window_bior_lut_gen(
+    x, scales, tables, truncation, s_out_cap: int | None = None
+):
     """Round generator: unshifted Step-ARS per window + one-hot opening.
 
     For each window `e` with `j = truncation - e`:
@@ -368,7 +393,7 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
             else None
         )
         luts_scaled, defer, s_out = _bior_lut_scaled_tables(
-            msbs, tables, truncation
+            msbs, tables, truncation, s_out_cap=s_out_cap
         )
         lut0, dlut = yield from _bior_lut_open_gen(msbs, luts_scaled)
         return msbs, lsb_act, lut0, dlut, defer, s_out, active, True
@@ -397,7 +422,7 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
 
     msbs = prix.stack(msb_list)
     luts_scaled, defer, s_out = _bior_lut_scaled_tables(
-        msbs, tables, truncation
+        msbs, tables, truncation, s_out_cap=s_out_cap
     )
     lut0, dlut = yield from _bior_lut_open_gen(msbs, luts_scaled)
     return msbs, lsb_list, lut0, dlut, defer, s_out, active, False
@@ -405,9 +430,16 @@ def _multi_window_bior_lut_gen(x, scales, tables, truncation):
 
 def _multi_window_bior_finish(state, x, scales, truncation):
     """Finish `_multi_window_bior_lut_gen`, skipping mul/trunc when `j == 0`."""
+    from prix.communicator.lockstep import drive
+
+    return drive(_multi_window_bior_finish_gen(state, x, scales, truncation))
+
+
+def _multi_window_bior_finish_gen(state, x, scales, truncation):
+    """Round generator: finish `_multi_window_bior_lut_gen` non-blockingly."""
     from prix.array import Array
     from prix.diagnostics.cost_model import _MetaShare
-    from prix.protocols import _bior_lut_finish
+    from prix.protocols import _bior_lut_finish_gen
 
     msbs, lsb_data, lut0, dlut, defer, s_out, active, fused = state
     k_wins = len(scales)
@@ -417,7 +449,7 @@ def _multi_window_bior_finish(state, x, scales, truncation):
 
     if fused:
         if len(active) == k_wins:
-            out = _bior_lut_finish(
+            out = yield from _bior_lut_finish_gen(
                 msbs, lut0, dlut, lsb_data, truncation, defer, s_out
             )
             return Array.from_shares(
@@ -444,7 +476,7 @@ def _multi_window_bior_finish(state, x, scales, truncation):
         dl_act = Array.from_shares(
             dl_act_sh, precision=dlut.precision, device=x.device
         )
-        act_out = _bior_lut_finish(
+        act_out = yield from _bior_lut_finish_gen(
             msbs_act, l0_act, dl_act, lsb_data, truncation, defer, s_out
         )
         return Array.from_shares(
@@ -458,7 +490,7 @@ def _multi_window_bior_finish(state, x, scales, truncation):
     lsb_list = lsb_data
     if len(active) == k_wins:
         lsb_all = prix.stack(lsb_list)
-        out = _bior_lut_finish(
+        out = yield from _bior_lut_finish_gen(
             msbs, lut0, dlut, lsb_all, truncation, defer, s_out
         )
         result = msbs.clone()
@@ -510,7 +542,7 @@ def _multi_window_bior_finish(state, x, scales, truncation):
                 precision=dlut.precision,
                 device=x.device,
             )
-        act_out = _bior_lut_finish(
+        act_out = yield from _bior_lut_finish_gen(
             msbs_act, l0_act, dl_act, lsb_act, truncation, defer, s_out
         )
         for idx, k in enumerate(act_ks):
@@ -521,11 +553,33 @@ def _multi_window_bior_finish(state, x, scales, truncation):
 
 
 def multi_window_bior_lut_and_lt_multi(
-    x, scales, tables, truncation, thresholds, nbits
+    x,
+    scales,
+    tables,
+    truncation,
+    thresholds,
+    nbits,
+    *,
+    s_out_cap: int | None = None,
 ):
     """Multi-window bior LUT with unshifted per-window depths + lockstep cmp."""
     from prix import comparisons
     from prix.protocol_registry import get_comparison
+    from prix.step import lut2r
+
+    if lut2r.step_bior2r_active(x, tables, truncation, scales=scales):
+        from prix.diagnostics.breakdown import cost_scope
+
+        with cost_scope("lut2r+cmp.step_sum"):
+            return lut2r.step_bior2r(
+                x,
+                tables,
+                truncation,
+                scales=scales,
+                cmp_thresholds=thresholds,
+                cmp_nbits=nbits,
+                s_out_cap=s_out_cap,
+            )
 
     backend = comparisons.active_backend()
     if (
@@ -540,7 +594,9 @@ def multi_window_bior_lut_and_lt_multi(
 
         with cost_scope(f"lut+cmp.{backend}"):
             state, lt = run_concurrently(
-                _multi_window_bior_lut_gen(x, scales, tables, truncation),
+                _multi_window_bior_lut_gen(
+                    x, scales, tables, truncation, s_out_cap=s_out_cap
+                ),
                 step_comparisons.step_lt_multi_gen(
                     x,
                     thresholds,
@@ -551,21 +607,67 @@ def multi_window_bior_lut_and_lt_multi(
             )
             return _multi_window_bior_finish(state, x, scales, truncation), lt
     xs = prix.stack([_shl(x, e) for e in scales])
-    return lut_and_lt_multi(xs, tables, truncation, x, thresholds, nbits)
+    return lut_and_lt_multi(
+        xs, tables, truncation, x, thresholds, nbits, s_out_cap=s_out_cap
+    )
 
 
-def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
-    """First-order table at `x_lut` and `[x_cmp < t_k]`, rounds overlapped.
-
-    With exact Step-ARS indexing and Step comparisons, the table's index
-    truncation and one-hot opening (3 rounds) run in lockstep with the
-    comparison (2 or 3 rounds) (`prix.communicator.lockstep`): the same
-    messages and bytes in `max` instead of `sum` rounds. Otherwise (FSS,
-    GMW, custom comparisons, probabilistic indexing) the two run in sequence.
-    """
+def lut_and_lt_multi(
+    x_lut,
+    lut_table,
+    truncation,
+    x_cmp,
+    thresholds,
+    nbits,
+    *,
+    x_lut_offset: float = 0.0,
+    s_out_cap: int | None = None,
+):
+    """First-order table at `x_lut + x_lut_offset` and `[x_cmp < t_k]`."""
     from prix import comparisons
     from prix.protocol_registry import get_comparison
+    from prix.step import lut2r
 
+    if x_lut is x_cmp and lut2r.step_bior2r_active(
+        x_lut, lut_table, truncation
+    ):
+        from prix.diagnostics.breakdown import cost_scope
+
+        shift_raw = (
+            int(round(float(x_lut_offset) * float(1 << int(x_lut.precision))))
+            if float(x_lut_offset) != 0.0
+            else 0
+        )
+        with cost_scope("lut2r+cmp.step_sum"):
+            return lut2r.step_bior2r(
+                x_lut,
+                lut_table,
+                truncation,
+                shift_raw=shift_raw,
+                cmp_thresholds=thresholds,
+                cmp_nbits=nbits,
+                s_out_cap=s_out_cap,
+            )
+
+    x_eval = x_lut + x_lut_offset if float(x_lut_offset) != 0.0 else x_lut
+    if lut2r.step_bior2r_active(x_eval, lut_table, truncation):
+        from prix.communicator.lockstep import run_concurrently
+        from prix.diagnostics.breakdown import cost_scope
+        from prix.step import comparisons as step_comparisons
+
+        with cost_scope("lut2r+cmp.step_sum"):
+            return run_concurrently(
+                lut2r.step_bior2r_gen(
+                    x_eval, lut_table, truncation, s_out_cap=s_out_cap
+                ),
+                step_comparisons.step_lt_multi_gen(
+                    x_cmp,
+                    thresholds,
+                    nbits=nbits,
+                    f2_monos=False,
+                    sum_mode=True,
+                ),
+            )
     backend = comparisons.active_backend()
     step_exact = (
         cfg.encoder.lut_indexing == "exact" and _step_exact_index_active()
@@ -583,9 +685,11 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
         from prix.step import comparisons as step_comparisons
 
         lut_gen = (
-            _bior_lut_gen(x_lut, lut_table, truncation)
+            _bior_lut_gen(x_eval, lut_table, truncation, s_out_cap=s_out_cap)
             if step_exact
-            else _bior_lut_prob_gen(x_lut, lut_table, truncation)
+            else _bior_lut_prob_gen(
+                x_eval, lut_table, truncation, s_out_cap=s_out_cap
+            )
         )
         with cost_scope(f"lut+cmp.{backend}"):
             state, lt = run_concurrently(
@@ -599,7 +703,7 @@ def lut_and_lt_multi(x_lut, lut_table, truncation, x_cmp, thresholds, nbits):
                 ),
             )
             return _bior_lut_finish_state(state, truncation), lt
-    lut = _eval_bior_lut(x_lut, lut_table, truncation)
+    lut = _eval_bior_lut(x_eval, lut_table, truncation, s_out_cap=s_out_cap)
     return lut, comparisons.lt_multi(x_cmp, thresholds, nbits=nbits)
 
 

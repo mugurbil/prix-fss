@@ -31,7 +31,7 @@ _erf = np.vectorize(math.erf)
 ENCODER_KEYS = {"precision_bits", "truncation", "lut_indexing"}
 # Read only by Haar 0th-order / wavelet tables (`haar*`, `split`, `bior*`).
 HAAR_ENCODER_KEYS = {"haar_sampling"}
-# Read only by Wave first-order LUTs (lut_indexing wave).
+# Read only by deferred first-order LUTs (Wave or Step with `lut_defer_shift`).
 WAVE_ENCODER_KEYS = {"lut_scale_bits", "lut_defer_shift"}
 # Read only by spline gates (a preset with a `spline` method).
 SPLINE_DEFER_ENCODER_KEYS = {
@@ -134,10 +134,15 @@ class TestPresetConfigs(unittest.TestCase):
                 preset = yaml.safe_load(fh)
             extra_sections = set(preset) - {"encoder", "functions", "mpc"}
             self.assertFalse(extra_sections, f"{f}: {sorted(extra_sections)}")
-            wave = preset["encoder"].get("lut_indexing") == "wave"
             methods = {
                 fcfg.get("method") for fcfg in preset["functions"].values()
             }
+            wave = preset["encoder"].get("lut_indexing") == "wave" or (
+                bool(preset["encoder"].get("lut_defer_shift"))
+                and any(
+                    m.startswith(("bior", "spline_lut")) for m in methods if m
+                )
+            )
             uses_haar = any(
                 m == "split" or m.startswith(("haar", "bior")) for m in methods
             )

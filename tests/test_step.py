@@ -1632,7 +1632,7 @@ class TestStepSum(unittest.TestCase):
             live, live_stats = _run_step(
                 _party_lockstep_gelu_live, overrides=ov
             )
-            self.assertEqual(live_stats[0], 7)
+            self.assertEqual(live_stats[0], 3)
             with tempfile.TemporaryDirectory() as tmp:
                 cfg.set_mode("step")
                 with cfg.temp_override({**ov, "communicator.verbose": True}):
@@ -3714,14 +3714,14 @@ class TestStage1StepOptimizations(unittest.TestCase):
 
     def test_step_nonlinearities_narrow_and_two_sided_gate(self):
         for ov, expected_rds in (
-            ({}, {"sigmoid": 7, "tanh": 7, "erf": 7, "gelu": 7, "silu": 7}),
+            ({}, {"sigmoid": 3, "tanh": 3, "erf": 3, "gelu": 3, "silu": 3}),
             (
                 {"encoder.truncation": "prob"},
-                {"sigmoid": 6, "tanh": 6, "erf": 6, "gelu": 6, "silu": 6},
+                {"sigmoid": 2, "tanh": 2, "erf": 2, "gelu": 2, "silu": 2},
             ),
             (
                 {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"},
-                {"sigmoid": 5, "tanh": 5, "erf": 5, "gelu": 5, "silu": 5},
+                {"sigmoid": 4, "tanh": 4, "erf": 4, "gelu": 4, "silu": 4},
             ),
         ):
             r = _run_step(
@@ -3799,7 +3799,7 @@ class TestStage1StepOptimizations(unittest.TestCase):
 
         # 3PC two-sided sigmoid/tanh/erf & negative-j inv_sqrt sweep.
         r3 = _run_step(_party_stage1_nonlinearities, world_size=3)
-        self.assertEqual(r3["rounds"]["sigmoid"], 7)
+        self.assertEqual(r3["rounds"]["sigmoid"], 3)
         np.testing.assert_allclose(
             r3["sigmoid"], 1.0 / (1.0 + np.exp(-r3["x_act"])), atol=1e-2
         )
@@ -4482,6 +4482,670 @@ class TestStage2StepSumCKernels(unittest.TestCase):
         for k in ("lt0", "eq0", "relu", "gelu", "ars", "lm", "gl", "ga", "gn"):
             np.testing.assert_array_equal(off[k], on[k])
             np.testing.assert_array_equal(files[k], on[k])
+
+
+def _party_stage3_bit_mul():
+    c = comm.get()
+    x_np = np.linspace(-3.5, 4.5, 64, dtype=np.float32)
+    b_np = np.tile(np.array([0.0, 1.0], dtype=np.float32), 32)
+    x = prix.array(x_np, src=0)
+    b = prix.array(b_np, src=1, precision=0)
+    c.reset_communication_stats()
+    y = prix.protocols.bit_mul(x, b)
+    stats = (int(c.comm_rounds), int(c.comm_bytes))
+    return {
+        "x": x_np,
+        "b": b_np,
+        "y": np.asarray(y.reconstruct()),
+        "stats": stats,
+    }
+
+
+def _party_stage3_radix4_max():
+    from prix.step import comparisons as step_comparisons
+
+    c = comm.get()
+    rng = np.random.default_rng(311)
+    out = {"refs": {}, "gots": {}, "rounds": {}, "bytes": {}}
+    for n in (1, 2, 3, 5, 6, 7, 13, 128):
+        if n == 6:
+            arr_np = np.array(
+                [-5.25, -5.25, -9.0, 0.0, 3.75, 3.75], dtype=np.float32
+            )
+        else:
+            arr_np = rng.uniform(-12.0, 12.0, size=(3, n)).astype(np.float32)
+        xa = prix.array(arr_np, src=0)
+        c.reset_communication_stats()
+        ym = xa.max(dim=-1, return_argmax=False)
+        out["rounds"][n] = int(c.comm_rounds)
+        out["bytes"][n] = int(c.comm_bytes)
+        out["refs"][n] = np.max(arr_np, axis=-1).astype(np.float64)
+        out["gots"][n] = np.asarray(ym.reconstruct(), dtype=np.float64)
+
+    # Direct 4-way primitive test (3 rounds).
+    x4_np = rng.uniform(-8.0, 8.0, size=(4, 10)).astype(np.float32)
+    c.reset_communication_stats()
+    ym4 = step_comparisons.step_max_radix4(
+        prix.array(x4_np[0], src=0),
+        prix.array(x4_np[1], src=0),
+        prix.array(x4_np[2], src=0),
+        prix.array(x4_np[3], src=0),
+    )
+    out["r4_3r"] = int(c.comm_rounds)
+    out["r4_got"] = np.asarray(ym4.reconstruct(), dtype=np.float64)
+    out["r4_ref"] = np.max(x4_np, axis=0).astype(np.float64)
+
+    # Also test Array.max(..., return_argmax=True) fallback on step preset.
+    x_am = rng.uniform(-5.0, 5.0, size=(2, 16)).astype(np.float32)
+    vals, idx = prix.array(x_am, src=0).max(dim=-1, return_argmax=True)
+    out["am_ref"] = np.max(x_am, axis=-1).astype(np.float64)
+    out["am_val"] = np.asarray(vals.reconstruct(), dtype=np.float64)
+    out["am_idx"] = np.asarray(idx.reconstruct(), dtype=np.int64)
+    out["am_idx_ref"] = np.argmax(x_am, axis=-1)
+    return out
+
+
+def _party_stage3_bior2r():
+    from prix.approximations.luts import LookupTables
+    from prix.step import lut2r
+
+    c = comm.get()
+    luts = LookupTables()
+    x_np = np.array(
+        [-5.5, -4.0, -3.5, -1.25, 0.0, 1.25, 3.9, 4.0, 6.0], dtype=np.float32
+    )
+    x = prix.array(x_np, src=0)
+    tbl = luts.get_lut("gelu_bior_lut_only", x.device)
+    trunc = 2 + int(cfg.encoder.precision_bits) - 5
+
+    c.reset_communication_stats()
+    y_st = lut2r.step_bior2r(x, tbl, trunc, shift_raw=4 * (1 << 16))
+    st_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Multi-window + cmp_thresholds via reciprocal scaled tables.
+    rec_np = np.array([1.2, 2.5, 7.5, 25.0, 90.0], dtype=np.float32)
+    r_arr = prix.array(rec_np, src=0)
+    scales = (2, 0)
+    tbls = luts.get_stacked_luts(
+        [f"reciprocal_bior_ge1_s{e}" for e in scales], device=r_arr.device
+    )
+    c.reset_communication_stats()
+    ys_mw, lt_mw = lut2r.step_bior2r(
+        r_arr,
+        tbls,
+        truncation=max(0, 7 + int(cfg.encoder.precision_bits) - 6),
+        scales=scales,
+        cmp_thresholds=[32.0],
+        cmp_nbits=None,
+    )
+    mw_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Negative-j inv_sqrt sweep through step.
+    isq_np = np.array([0.05, 0.25, 2.0, 50.0, 1500.0], dtype=np.float32)
+    isq = prix.array(isq_np, src=0)
+    with cfg.temp_override({"functions.inv_sqrt.bior_size_bits": 10}):
+        y_isq = isq.inv_sqrt()
+
+    return {
+        "x": x_np.astype(np.float64),
+        "y_st": np.asarray(y_st.reconstruct(), dtype=np.float64),
+        "st_prec": int(y_st.precision),
+        "st_stats": st_stats,
+        "rec": rec_np.astype(np.float64),
+        "ys_mw": np.asarray(ys_mw.reconstruct(), dtype=np.float64),
+        "lt_mw": np.asarray(lt_mw.reconstruct(), dtype=np.int64),
+        "mw_stats": mw_stats,
+        "isq": isq_np.astype(np.float64),
+        "y_isq": np.asarray(y_isq.reconstruct(), dtype=np.float64),
+    }
+
+
+def _party_stage3_y0_gates(lin=None, lin_ref=None, x_in=None, warmup=True):
+    from prix import nn
+
+    c = comm.get()
+    x_act = np.array(
+        [
+            -5.5,
+            -4.0,
+            -3.99,
+            -1.25,
+            0.0,
+            1.25,
+            3.80,
+            3.874,
+            3.875,
+            3.95,
+            4.0,
+            6.0,
+        ],
+        dtype=np.float32,
+    )
+    xa = prix.array(x_act, src=0)
+    res = {
+        "x_act": x_act.astype(np.float64),
+        "rounds": {},
+        "bytes": {},
+        "precs": {},
+    }
+    for name, fn, arr in (
+        ("gelu", lambda v: v.gelu(), xa),
+        (
+            "silu",
+            lambda v: v.silu(),
+            prix.array(
+                np.array(
+                    [-20.0, -3.5, 0.0, 3.5, 15.8, 15.95, 20.0], dtype=np.float32
+                ),
+                src=0,
+            ),
+        ),
+        (
+            "sigmoid",
+            lambda v: v.sigmoid(),
+            prix.array(
+                np.array(
+                    [-20.0, -4.0, 0.0, 4.0, 15.7, 15.95, 20.0], dtype=np.float32
+                ),
+                src=0,
+            ),
+        ),
+        (
+            "tanh",
+            lambda v: v.tanh(),
+            prix.array(
+                np.array(
+                    [-10.0, -2.0, 0.0, 2.0, 7.85, 7.95, 10.0], dtype=np.float32
+                ),
+                src=0,
+            ),
+        ),
+        (
+            "erf",
+            lambda v: v.erf(),
+            prix.array(
+                np.array(
+                    [-6.0, -1.5, 0.0, 1.5, 3.92, 3.98, 6.0], dtype=np.float32
+                ),
+                src=0,
+            ),
+        ),
+    ):
+        c.reset_communication_stats()
+        y = fn(arr)
+        res["rounds"][name] = int(c.comm_rounds)
+        res["bytes"][name] = int(c.comm_bytes)
+        res["precs"][name] = int(y.precision)
+        res[name] = np.asarray(y.reconstruct(), dtype=np.float64)
+
+    x_ne = np.array([0.0, 0.125, 1.5, 7.80, 7.95, 8.0, 12.0], dtype=np.float32)
+    xn = prix.array(x_ne, src=0)
+    with cfg.temp_override({"functions.exp.all_neg": True}):
+        c.reset_communication_stats()
+        y_ne = (-xn).exp()
+        res["rounds"]["nexp"] = int(c.comm_rounds)
+        res["bytes"]["nexp"] = int(c.comm_bytes)
+        res["precs"]["nexp"] = int(y_ne.precision)
+        res["x_ne"] = x_ne.astype(np.float64)
+        res["nexp"] = np.asarray(y_ne.reconstruct(), dtype=np.float64)
+
+    # Linear + GeLU: tests s_in = 16 deferred matmul input under step_prob.
+    if lin is None:
+        np.random.seed(123)
+        lin = nn.Linear(8, 12)
+        x_in = np.random.randn(4, 8).astype(np.float32) * 0.4
+        lin_ref = np.asarray(lin(x_in), dtype=np.float64)
+        lin.make_private(src=0)
+    xi = prix.array(x_in, src=0)
+    if warmup:
+        _ = lin(xi).gelu()
+    c.reset_communication_stats()
+    h = lin(xi)
+    y_lg = h.gelu()
+    res["lg_rounds"] = int(c.comm_rounds)
+    res["lg_bytes"] = int(c.comm_bytes)
+    res["h_prec"] = int(h.precision)
+    res["lg_prec"] = int(y_lg.precision)
+    res["lin_ref"] = lin_ref
+    res["lg"] = np.asarray(y_lg.reconstruct(), dtype=np.float64)
+    return res
+
+
+def _party_stage3_all_replay(kind="online", bundle_dir=None):
+    import prix.dealer as dealer
+
+    def _run_ops():
+        return {
+            "bm": _party_stage3_bit_mul(),
+            "r4": _party_stage3_radix4_max(),
+            "b2": _party_stage3_bior2r(),
+        }
+
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            return _run_ops()
+    if kind == "files":
+        r = comm.get().get_rank()
+        setup = bundle_gen.load(f"{bundle_dir}/setup_party{r}.prixpre")
+        dealer.bind_setup(setup)
+        pre = bundle_gen.prepare(
+            bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+        )
+        with bundle_replay.replay(pre):
+            return _run_ops()
+    return _run_ops()
+
+
+def _trace_stage3_all():
+    _party_stage3_bit_mul()
+    _party_stage3_radix4_max()
+    _party_stage3_bior2r()
+
+
+def _party_stage3_y0_replay(kind="online", bundle_dir=None):
+    from prix import nn
+    import prix.dealer as dealer
+
+    np.random.seed(123)
+    lin = nn.Linear(8, 12)
+    x_in = np.random.randn(4, 8).astype(np.float32) * 0.4
+    lin_ref = np.asarray(lin(x_in), dtype=np.float64)
+    lin.make_private(src=0)
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            return _party_stage3_y0_gates(
+                lin=lin, lin_ref=lin_ref, x_in=x_in, warmup=True
+            )
+    if kind == "files":
+        r = comm.get().get_rank()
+        setup = bundle_gen.load(f"{bundle_dir}/setup_party{r}.prixpre")
+        dealer.bind_setup(setup)
+        pre = bundle_gen.prepare(
+            bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+        )
+        with bundle_replay.replay(pre):
+            return _party_stage3_y0_gates(
+                lin=lin, lin_ref=lin_ref, x_in=x_in, warmup=True
+            )
+    return _party_stage3_y0_gates(
+        lin=lin, lin_ref=lin_ref, x_in=x_in, warmup=True
+    )
+
+
+def _trace_stage3_y0():
+    _party_stage3_y0_replay()
+
+
+def _party_stage3_bert_layer():
+    from prix.models.bert import BertLayer
+
+    np.random.seed(0)
+    lay = BertLayer(768, 12, eps=1e-12)
+    x_np = np.ones((1, 128, 768), dtype=np.float32) * 0.2
+    ref = np.asarray(lay(x_np), dtype=np.float64)
+    lay.make_private(src=0)
+    x = prix.array(x_np, src=0)
+    c = comm.get()
+    _ = lay(x)
+    c.reset_communication_stats()
+    y = lay(x)
+    return (
+        int(c.comm_rounds),
+        int(c.comm_bytes),
+        float(
+            np.mean(np.abs(np.asarray(y.reconstruct(), dtype=np.float64) - ref))
+        ),
+    )
+
+
+class TestStage3StepProtocols(unittest.TestCase):
+    """Verify Stage 3 bit_mul, radix4_max, bior2r, and step_prob Y0 gates."""
+
+    def test_bit_mul_and_radix4_max_and_bior2r(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+
+        # 1. bit_mul across 2PC, 3PC, simulated, chacha12, symbolic.
+        est_bm = cost_model.estimate_cost(
+            lambda: prix.protocols.bit_mul(
+                cost_model.meta_array((64,), precision=16),
+                cost_model.meta_array((64,), precision=0),
+            ),
+            mode="step",
+        )
+        for ws in (2, 3):
+            for ov in (
+                {},
+                {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+                {"mpc.prng": "chacha12"},
+            ):
+                r_bm = _run_step(
+                    _party_stage3_bit_mul, world_size=ws, overrides=ov
+                )
+                np.testing.assert_allclose(
+                    r_bm["y"], r_bm["x"] * r_bm["b"], atol=1e-4
+                )
+                self.assertEqual(r_bm["stats"][0], 1)
+                self.assertEqual(
+                    r_bm["stats"][1], int((64 * 65 + 7) // 8) * (ws - 1)
+                )
+                if ws == 2 and ov == {}:
+                    self.assertEqual(r_bm["stats"][0], est_bm.rounds)
+                    self.assertEqual(r_bm["stats"][1], est_bm.online_bytes)
+
+        # 2. step_max_radix4 across non-pow4 lengths, 2PC/3PC, C/fallback.
+        est_r4 = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((3, 128), precision=16).max(
+                dim=-1, return_argmax=False
+            ),
+            mode="step",
+        )
+        saved_env = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            for ws, ov, dis in (
+                (2, {}, "0"),
+                (2, {}, "1"),
+                (3, {}, "0"),
+                (2, {"mpc.prng": "chacha12"}, "0"),
+            ):
+                os.environ["PRIX_DISABLE_STEP_C"] = dis
+                r4 = _run_step(
+                    _party_stage3_radix4_max, world_size=ws, overrides=ov
+                )
+                for n in (1, 2, 3, 5, 6, 7, 13, 128):
+                    np.testing.assert_allclose(
+                        r4["gots"][n],
+                        r4["refs"][n],
+                        atol=1e-4,
+                        err_msg=f"ws={ws} n={n}",
+                    )
+                self.assertEqual(r4["r4_3r"], 3)
+                np.testing.assert_allclose(
+                    r4["r4_got"], r4["r4_ref"], atol=1e-4
+                )
+                np.testing.assert_allclose(
+                    r4["am_val"], r4["am_ref"], atol=1e-4
+                )
+                np.testing.assert_array_equal(
+                    np.argmax(r4["am_idx"], axis=-1), r4["am_idx_ref"]
+                )
+                if ws == 2 and ov == {} and dis == "0":
+                    self.assertEqual(r4["rounds"][128], est_r4.rounds)
+                    self.assertEqual(r4["bytes"][128], est_r4.online_bytes)
+                    self.assertEqual(r4["rounds"][128], 11)
+        finally:
+            if saved_env is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = saved_env
+
+        # 3. step_bior2r (defer=True/False), multi-window, neg-j, bundles.
+        from scipy.special import erf
+
+        for defer_val, exp_rds, exp_prec in ((True, 2, 28), (False, 4, 16)):
+            r_b2 = _run_step(
+                _party_stage3_bior2r,
+                world_size=2,
+                overrides={"encoder.lut_defer_shift": defer_val},
+            )
+            self.assertEqual(r_b2["st_stats"][0], exp_rds)
+            self.assertEqual(r_b2["st_prec"], exp_prec)
+            ref_st = np.where(
+                np.abs(r_b2["x"]) < 4.0,
+                0.5 * r_b2["x"] * (1.0 + erf(r_b2["x"] / np.sqrt(2.0))),
+                np.maximum(0.0, r_b2["x"]),
+            )
+            # Only test inside the raw [-4, 4) LUT window for standalone bior2r.
+            in_b = (r_b2["x"] >= -4.0) & (r_b2["x"] < 4.0)
+            np.testing.assert_allclose(
+                r_b2["y_st"][in_b], ref_st[in_b], atol=2e-3
+            )
+            self.assertEqual(r_b2["mw_stats"][0], exp_rds)
+            np.testing.assert_allclose(
+                r_b2["y_isq"], 1.0 / np.sqrt(r_b2["isq"]), rtol=1e-2, atol=5e-3
+            )
+
+        # Offline + files bundle parity across bit_mul, radix4_max, bior2r.
+        import prix.dealer as dealer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger")
+            try:
+                cfg.set_mode("step")
+                tr = dealer.trace(_trace_stage3_all, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override({"mpc.dealer": "offline"}):
+                    off = prix.run(
+                        _party_stage3_all_replay,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+
+            cfg.set_mode("step")
+            tr_f = bundle_gen.trace(_trace_stage3_all, world_size=2)
+            setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+            bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+            files = _run_step(
+                _party_stage3_all_replay,
+                "files",
+                tmp,
+                overrides={"mpc.dealer": "files"},
+            )
+        on = _run_step(_party_stage3_all_replay, world_size=2)
+        np.testing.assert_array_equal(off["bm"]["y"], on["bm"]["y"])
+        np.testing.assert_array_equal(files["bm"]["y"], on["bm"]["y"])
+        np.testing.assert_array_equal(
+            off["r4"]["gots"][128], on["r4"]["gots"][128]
+        )
+        np.testing.assert_array_equal(
+            files["r4"]["gots"][128], on["r4"]["gots"][128]
+        )
+        np.testing.assert_array_equal(off["b2"]["y_st"], on["b2"]["y_st"])
+        np.testing.assert_array_equal(files["b2"]["y_st"], on["b2"]["y_st"])
+
+        self.assertEqual(
+            ABLATION_VARIANTS["step_prob"][1],
+            {"encoder.truncation": "prob", "encoder.matmul_defer_shift": True},
+        )
+
+    def test_step_y0_gate_step_prob_and_security_invariant(self):
+        from scipy.special import erf
+
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+        saved_env = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            for ws, ov, dis in (
+                (2, sp_ov, "0"),
+                (2, sp_ov, "1"),
+                (3, sp_ov, "0"),
+                (
+                    2,
+                    {
+                        **sp_ov,
+                        "mpc.dealer": "simulated",
+                        "mpc.simulated_dealer": True,
+                    },
+                    "0",
+                ),
+                (2, {**sp_ov, "mpc.prng": "chacha12"}, "0"),
+                (2, {**sp_ov, "encoder.lut_defer_shift": False}, "0"),
+            ):
+                os.environ["PRIX_DISABLE_STEP_C"] = dis
+                res = _run_step(
+                    _party_stage3_y0_gates, world_size=ws, overrides=ov
+                )
+                xa = res["x_act"]
+                np.testing.assert_allclose(
+                    res["gelu"],
+                    0.5 * xa * (1.0 + erf(xa / np.sqrt(2.0))),
+                    atol=2e-3,
+                )
+                np.testing.assert_allclose(
+                    res["nexp"], np.exp(-res["x_ne"]), atol=2e-3
+                )
+                ref_lg = (
+                    0.5
+                    * res["lin_ref"]
+                    * (1.0 + erf(res["lin_ref"] / np.sqrt(2.0)))
+                )
+                np.testing.assert_allclose(res["lg"], ref_lg, atol=5e-3)
+                self.assertEqual(res["h_prec"], 32)
+                if ov.get("encoder.lut_defer_shift", True):
+                    for fn in (
+                        "gelu",
+                        "silu",
+                        "sigmoid",
+                        "tanh",
+                        "erf",
+                        "nexp",
+                    ):
+                        self.assertEqual(res["rounds"][fn], 2, f"{fn} ws={ws}")
+                    self.assertEqual(res["precs"]["gelu"], 25)
+                    self.assertEqual(res["precs"]["nexp"], 28)
+                    self.assertEqual(res["lg_rounds"], 3)
+                else:
+                    self.assertEqual(res["rounds"]["gelu"], 3)
+                    self.assertEqual(res["precs"]["gelu"], 16)
+                    self.assertEqual(res["lg_rounds"], 4)
+        finally:
+            if saved_env is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = saved_env
+
+        # Offline + files replay for step_y0_gate (s_in=0 and s_in=16).
+        import prix.dealer as dealer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger")
+            try:
+                cfg.set_mode("step")
+                with cfg.temp_override(sp_ov):
+                    tr = dealer.trace(_trace_stage3_y0, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {
+                        **sp_ov,
+                        "communicator.verbose": True,
+                        "mpc.dealer": "offline",
+                    }
+                ):
+                    off = prix.run(
+                        _party_stage3_y0_replay,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+
+            cfg.set_mode("step")
+            with cfg.temp_override(sp_ov):
+                tr_f = bundle_gen.trace(_trace_stage3_y0, world_size=2)
+                setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+                bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+            files = _run_step(
+                _party_stage3_y0_replay,
+                "files",
+                tmp,
+                overrides={**sp_ov, "mpc.dealer": "files"},
+            )
+        on = _run_step(_party_stage3_y0_replay, world_size=2, overrides=sp_ov)
+        self.assertEqual(off["rounds"], on["rounds"])
+        self.assertEqual(off["bytes"], on["bytes"])
+        self.assertEqual(files["rounds"], on["rounds"])
+        self.assertEqual(files["bytes"], on["bytes"])
+        self.assertEqual(off["lg_rounds"], on["lg_rounds"])
+        self.assertEqual(files["lg_rounds"], on["lg_rounds"])
+        ref_lg = (
+            0.5 * res["lin_ref"] * (1.0 + erf(res["lin_ref"] / np.sqrt(2.0)))
+        )
+        for rep_res in (off, files, on):
+            np.testing.assert_allclose(rep_res["lg"], ref_lg, atol=5e-3)
+        for k in ("gelu", "sigmoid", "nexp"):
+            np.testing.assert_allclose(off[k], on[k], atol=3e-3, err_msg=k)
+            np.testing.assert_allclose(files[k], on[k], atol=3e-3, err_msg=k)
+        np.testing.assert_allclose(off["lg"], on["lg"], atol=6e-3, err_msg="lg")
+        np.testing.assert_allclose(
+            files["lg"], on["lg"], atol=6e-3, err_msg="lg"
+        )
+
+        # Symbolic cost parity for Linear+GeLU under step_prob.
+        from prix import nn
+
+        def _sym_lg():
+            with cost_model.meta_init():
+                m = nn.Linear(8, 12)
+                m.make_private(src=0)
+                return m(cost_model.meta_array((4, 8))).gelu()
+
+        est_lg = cost_model.estimate_cost(_sym_lg, mode="step", overrides=sp_ov)
+        self.assertEqual(est_lg.rounds, on["lg_rounds"])
+        self.assertEqual(est_lg.online_bytes, on["lg_bytes"])
+
+        # CRITICAL SECURITY INVARIANT: `step` (step_ars_sum) ignores
+        # matmul_defer_shift=True and never activates step_y0_gate.
+        sec = _run_step(
+            _party_stage3_y0_gates,
+            world_size=2,
+            overrides={"encoder.matmul_defer_shift": True},
+        )
+        self.assertEqual(sec["h_prec"], 16)
+        self.assertEqual(sec["precs"]["gelu"], 25)
+        self.assertEqual(sec["precs"]["nexp"], 28)
+        self.assertEqual(sec["rounds"]["gelu"], 3)
+        self.assertEqual(sec["lg_rounds"], 6)
+
+        from prix.array import _gate_reads_deferred
+        from prix.step import lut2r
+
+        with cfg.temp_override({"encoder.matmul_defer_shift": True}):
+            cfg.set_mode("step")
+            cfg.encoder.matmul_defer_shift = True
+            meta2f = cost_model.meta_array((4,), precision=32)
+            self.assertFalse(_gate_reads_deferred("gelu", meta2f))
+            self.assertFalse(
+                lut2r.step_y0_gate_active(meta2f, "gelu", 64, 13, width=4.0)
+            )
+
+    def test_stage3_bert_layer_round_and_symbolic_parity(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+        from prix.models.bert import BertLayer
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+        for label, ov, exp_r in (("step", {}, 58), ("step_prob", sp_ov, 44)):
+            rds, nb, mae = _run_step(
+                _party_stage3_bert_layer,
+                world_size=2,
+                overrides={
+                    **ov,
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            )
+            est = cost_model.estimate_cost(
+                BertLayer(768, 12, eps=1e-12),
+                (1, 128, 768),
+                world_size=2,
+                mode="step",
+                overrides=ov,
+            )
+            self.assertEqual(rds, exp_r, label)
+            self.assertEqual(rds, est.rounds, label)
+            self.assertEqual(nb, est.online_bytes, label)
+            self.assertLess(mae, 1.5e-2, label)
 
 
 if __name__ == "__main__":

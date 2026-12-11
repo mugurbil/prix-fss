@@ -2205,18 +2205,17 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
     def test_norm_rounds_across_modes(self):
         """Pin private-weight LayerNorm / RMSNorm rounds per preset.
 
-        Row width 16 is a power of two; 12 is not, and needs the public
-        `sqrt(d / 2^ceil(log2 d))` factor, which costs `wave` one round (its
-        `inv_sqrt` output keeps extra bits, so the factor cannot fold).
-        RMSNorm skips LayerNorm's mean, saving one truncation: 1 round under
-        SIGMA's ARS or TruncPr, 2 under Step-ARS (the non-FSS presets).
+        Row width 12 folds `_out_scale` directly into `inv_sqrt` tables for
+        `spline`, `bior_scaled`, and `spline_lut_scaled`, matching width 16 on
+        `wave` too. RMSNorm skips LayerNorm's mean, saving one truncation:
+        1 round under SIGMA's ARS or TruncPr, 2 under Step-ARS (non-FSS).
         """
         prob = {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"}
         for mode, ov, ln16, ln12, saved in [
             ("fusefss", {}, 7, 7, 1),
             ("sigma", {}, 11, 11, 1),
-            ("wave", {}, 8, 9, 1),
-            ("curl", {}, 14, 14, 2),
+            ("wave", {}, 8, 8, 1),
+            ("curl", {}, 12, 12, 2),
             ("curl", prob, 9, 9, 1),
             ("poly", {}, 65, 65, 2),
             ("poly", prob, 42, 42, 1),

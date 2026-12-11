@@ -659,10 +659,10 @@ class TestSplinePreset(unittest.TestCase):
                 sm_got.sum(-1), 1.0, atol=5e-3, err_msg=f"{dlr}/softmax_sum"
             )
 
-            # (4) inv_sqrt takes 3 rounds, 12840 bytes (200.625 B/elem for N=64)
+            # (4) inv_sqrt takes 3 rounds, 10320 bytes (161.25 B/elem for N=64)
             inv_rounds, inv_bytes, key_bytes, inv_got = r["inv_sqrt"]
             self.assertEqual(inv_rounds, 3, f"{dlr}/inv_sqrt")
-            self.assertEqual(inv_bytes, 12840, f"{dlr}/inv_sqrt")
+            self.assertEqual(inv_bytes, 10320, f"{dlr}/inv_sqrt")
             v64 = r["v_np"].astype(np.float64)
             np.testing.assert_allclose(
                 inv_got,

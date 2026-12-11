@@ -80,6 +80,27 @@ class BertSelfAttention(nn.Module):
         q_lin, k_lin, v_lin = nn.coalesced_linear(
             emb, (self.query, self.key, self.value)
         )
+        if isinstance(q_lin, prix.Array) and isinstance(v_lin, prix.Array):
+            f = int(prix.cfg.encoder.precision_bits)
+            if (
+                int(q_lin.precision) > f
+                and int(v_lin.precision) > f
+                and f + int(k_lin.precision) <= 52
+                and not (
+                    prix.is_grad_enabled()
+                    and (q_lin.requires_grad or v_lin.requires_grad)
+                )
+            ):
+                from prix import protocols
+
+                q_lin, v_lin = protocols._trunc_pr_batch(
+                    [
+                        (q_lin, int(q_lin.precision) - f),
+                        (v_lin, int(v_lin.precision) - f),
+                    ]
+                )
+                q_lin.precision = f
+                v_lin.precision = f
         q = self._split_heads(q_lin, B, T)
         k = self._split_heads(k_lin, B, T)
         v = self._split_heads(v_lin, B, T)

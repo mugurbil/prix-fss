@@ -19,7 +19,7 @@ from prix import comparisons
 from prix import protocols
 from prix.approximations.dispatch import _FIRST_ORDER_LUT_METHODS
 from prix.approximations.dispatch import _LUT_METHODS
-from prix.approximations.dispatch import _bior_lut_finish_state
+from prix.approximations.dispatch import _bior_lut_finish_state_gen
 from prix.approximations.dispatch import _bior_lut_gen
 from prix.approximations.dispatch import _bior_lut_prob_gen
 from prix.approximations.dispatch import _cached_fourier_coeffs
@@ -28,7 +28,7 @@ from prix.approximations.dispatch import _eval_haar_lut
 from prix.approximations.dispatch import _fourier_series
 from prix.approximations.dispatch import _fss_gated_wave_active
 from prix.approximations.dispatch import _lut_size_bits
-from prix.approximations.dispatch import _multi_window_bior_finish
+from prix.approximations.dispatch import _multi_window_bior_finish_gen
 from prix.approximations.dispatch import _multi_window_bior_lut_gen
 from prix.approximations.dispatch import _on_sum_of_exps
 from prix.approximations.dispatch import _poly_rows
@@ -106,13 +106,16 @@ def _ltz_and_abs_lt(self, width, return_neg_part=False):
     )
 
 
-@functools.partial(jax.jit, static_argnames=("is_rank0",))
-def _two_sided_gate_prep_jit(x_sh, lut_sh, lt_sh, is_rank0: bool):
+@functools.partial(jax.jit, static_argnames=("is_rank0", "lift_bits"))
+def _two_sided_gate_prep_jit(
+    x_sh, lut_sh, lt_sh, is_rank0: bool, lift_bits: int = 0
+):
     """Fused `([x, lut], [1 - inside, inside - below])` for GeLU/SiLU."""
     one = jnp.int64(1) if is_rank0 else jnp.int64(0)
     below = lt_sh[0]
     inside = lt_sh[1]
-    vals = jnp.stack([x_sh, lut_sh], axis=0)
+    x_eff = (x_sh << jnp.int64(lift_bits)) if lift_bits > 0 else x_sh
+    vals = jnp.stack([x_eff, lut_sh], axis=0)
     sels = jnp.stack([one - inside, inside - below], axis=0)
     return vals, sels
 
@@ -144,6 +147,7 @@ def _two_sided_gate(
     *,
     left_tail: str = "zero",
     right_tail: str = "x",
+    fn_name: str | None = None,
 ):
     """Two-sided gate on `[-w, w)` with one 2-threshold comparison.
 
@@ -152,13 +156,41 @@ def _two_sided_gate(
     narrowed by `mpc.gate_input_bits` under Step and runs in lockstep with a
     first-order table's index and opening (`lut_and_lt_multi`). Constant-tail
     gates use one scalar product `lut * (inside - below)` and add the tail
-    indicator locally.
+    indicator locally. Under `step_prob` (`truncation="prob"`,
+    `lut_indexing="exact"`, `mpc.cmp="step_sum"`), dispatches to the 2-round
+    centered optimal-tangent `step_y0_gate`.
     """
+    act_s_cap = max(0, 41 - 2 * int(cfg.encoder.precision_bits))
+    if eval_fn is _eval_bior_lut and fn_name is not None:
+        from prix.step import lut2r
+
+        if lut2r.step_y0_gate_active(
+            x, fn_name, int(table.shape[-1]), truncation, width=float(width)
+        ):
+            return lut2r.step_y0_gate(
+                x,
+                fn_name,
+                float(width),
+                int(table.shape[-1]),
+                truncation,
+                left_tail=left_tail,
+                right_tail=right_tail,
+                one_sided=False,
+                s_out_cap=act_s_cap,
+            )
+
     nbits = comparisons.gate_cmp_bits(x) if comparisons.step_active() else None
     thresholds = [-float(width), float(width)]
     if eval_fn is _eval_bior_lut:
         lut, lt = lut_and_lt_multi(
-            x + width, table, truncation, x, thresholds, nbits
+            x,
+            table,
+            truncation,
+            x,
+            thresholds,
+            nbits,
+            x_lut_offset=width,
+            s_out_cap=act_s_cap,
         )
     else:
         lut = eval_fn(x + width, table, truncation)
@@ -176,25 +208,57 @@ def _two_sided_gate(
             and (x.requires_grad or lut.requires_grad or lt.requires_grad)
         )
     )
+    lift_bits = max(0, int(lut.precision) - int(x.precision))
+    sym_gate = (
+        isinstance(x.share, _MetaShare)
+        and lt.precision == 0
+        and not (
+            prix.is_grad_enabled()
+            and (x.requires_grad or lut.requires_grad or lt.requires_grad)
+        )
+    )
     if (left_tail, right_tail) == ("zero", "x"):
-        if fused_ok and x.precision == lut.precision:
+        if fused_ok:
             is_rank0 = comm.get().get_rank() == 0
             vals_sh, sels_sh = _two_sided_gate_prep_jit(
-                x.share, lut.share, lt.share, is_rank0
+                x.share, lut.share, lt.share, is_rank0, lift_bits=lift_bits
             )
             vals_arr = Array.from_shares(
-                vals_sh, precision=x.precision, device=x.device
+                vals_sh, precision=lut.precision, device=x.device
             )
             sels_arr = Array.from_shares(sels_sh, precision=0, device=x.device)
-            both = vals_arr * sels_arr
+            both = protocols.bit_mul(vals_arr, sels_arr)
             return Array.from_shares(
                 _two_sided_gate_finish_jit(both.share),
                 precision=both.precision,
                 device=x.device,
             )
+        if sym_gate:
+            x_eff = Array.from_shares(
+                _MetaShare(x.shape, np.int64),
+                precision=lut.precision,
+                device=x.device,
+            )
+            vals_arr = prix.stack([x_eff, lut])
+            sels_arr = Array.from_shares(
+                _MetaShare((2,) + x.shape, np.int64),
+                precision=0,
+                device=x.device,
+            )
+            both = protocols.bit_mul(vals_arr, sels_arr)
+            return both[0] + both[1]
 
+        x_eff = x
+        if lift_bits > 0 and not isinstance(x.share, _MetaShare):
+            x_eff = Array.from_shares(
+                x.share << jnp.int64(lift_bits),
+                precision=lut.precision,
+                device=x.device,
+            )
         below, inside = lt[0], lt[1]
-        both = prix.stack([x, lut]) * prix.stack([1 - inside, inside - below])
+        both = prix.stack([x_eff, lut]) * prix.stack(
+            [1 - inside, inside - below]
+        )
         return both[0] + both[1]
 
     left_neg_one = left_tail == "neg_one"
@@ -202,7 +266,7 @@ def _two_sided_gate(
         in_band = Array.from_shares(
             lt.share[1] - lt.share[0], precision=0, device=x.device
         )
-        prod = lut * in_band
+        prod = protocols.bit_mul(lut, in_band)
         is_rank0 = comm.get().get_rank() == 0
         out_prec = int(prod.precision)
         return Array.from_shares(
@@ -210,6 +274,16 @@ def _two_sided_gate(
                 prod.share, lt.share, is_rank0, left_neg_one, out_prec
             ),
             precision=out_prec,
+            device=x.device,
+        )
+    if sym_gate:
+        in_band = Array.from_shares(
+            _MetaShare(x.shape, np.int64), precision=0, device=x.device
+        )
+        prod = protocols.bit_mul(lut, in_band)
+        return Array.from_shares(
+            _MetaShare(x.shape, np.int64),
+            precision=int(prod.precision),
             device=x.device,
         )
 
@@ -313,6 +387,7 @@ def sigmoid(self):
                 _eval_bior_lut,
                 left_tail="zero",
                 right_tail="one",
+                fn_name="sigmoid",
             )
         ltz, check, neg_part = _ltz_and_abs_lt(
             self,
@@ -449,6 +524,7 @@ def tanh(self):
                 _eval_bior_lut,
                 left_tail="neg_one",
                 right_tail="one",
+                fn_name="tanh",
             )
         ltz, check, neg_part = _ltz_and_abs_lt(
             self,
@@ -572,6 +648,7 @@ def erf(self):
                 _eval_bior_lut,
                 left_tail="neg_one",
                 right_tail="one",
+                fn_name="erf",
             )
         ltz, check, neg_part = _ltz_and_abs_lt(
             self, 2**fcfg.lut_max_bits - 1, return_neg_part=True
@@ -756,6 +833,7 @@ def gelu(self):
                 luts.get_lut(f"gelu_{method}_lut_only", self.device),
                 truncation,
                 eval_fn,
+                fn_name="gelu",
             )
         elif (
             cfg.encoder.lut_indexing == "prob"
@@ -770,6 +848,7 @@ def gelu(self):
                 luts.get_lut(f"gelu_{method}_lut_only", self.device),
                 truncation,
                 eval_fn,
+                fn_name="gelu",
             )
         _, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.gelu.lut_max_bits, return_neg_part=True
@@ -902,6 +981,7 @@ def silu(self):
                 luts.get_lut(f"silu_{method}_lut_only", self.device),
                 truncation,
                 eval_fn,
+                fn_name="silu",
             )
         elif (
             cfg.encoder.lut_indexing == "prob"
@@ -916,6 +996,7 @@ def silu(self):
                 luts.get_lut(f"silu_{method}_lut_only", self.device),
                 truncation,
                 eval_fn,
+                fn_name="silu",
             )
         _, check, neg_part = _ltz_and_abs_lt(
             self, 2**cfg.functions.silu.lut_max_bits - 1, return_neg_part=True
@@ -1158,6 +1239,7 @@ def softmax_matmul(scores, v, mask=None):
     from prix.array import Array
     from prix.array import _defer_gemm_shift
     from prix.array import _to_base_precision
+    from prix.communicator.lockstep import concurrent_gen
     from prix.communicator.lockstep import run_concurrently
     from prix.diagnostics.cost_model import _MetaShare
     from prix.protocol_registry import get_comparison
@@ -1248,17 +1330,17 @@ def softmax_matmul(scores, v, mask=None):
             numerator = logits.exp()
         row_sum = numerator.sum(-1, keepdim=True)
 
-    row_sum = _to_base_precision(row_sum)
     p_e = int(numerator.precision)
     p_v = int(v.precision)
     if (
         p_e <= 0
         or p_v <= 0
         or p_e + p_v + int(math.ceil(math.log2(max(2, t_k)))) + 8 > 61
-        or p_e > f + 8
+        or p_e > f + 12
         or p_v > f + 8
         or _defer_gemm_shift("matmul", p_e + p_v)
     ):
+        row_sum = _to_base_precision(row_sum)
         inv_d = _on_sum_of_exps(row_sum, "reciprocal", t_k)
         if idx_keep is not None:
             inv_den_keep = inv_d.expand(*scores.shape).flatten()[idx_keep]
@@ -1318,20 +1400,36 @@ def softmax_matmul(scores, v, mask=None):
             luts = LookupTables(row_sum.device)
             if len(scales) == 1:
                 e = scales[0]
-                x_s = _shl(row_sum, e)
-                tbl = luts.get_lut(
-                    f"reciprocal_{kind}_ge1_s{e}", row_sum.device
-                )
-                lut_gen = (
-                    _bior_lut_gen(x_s, tbl, truncation)
-                    if exact_step
-                    else _bior_lut_prob_gen(x_s, tbl, truncation)
-                )
-                ev, state = run_concurrently(
+
+                def _inv_d_single_gen():
+                    from prix.step import lut2r
+
+                    rs = row_sum
+                    if rs.precision > f:
+                        rs = yield from protocols._to_base_precision_gen(rs)
+                    tbl = luts.get_lut(f"reciprocal_{kind}_ge1_s{e}", rs.device)
+                    if lut2r.step_bior2r_active(
+                        rs, tbl, truncation, scales=(e,)
+                    ):
+                        return (
+                            yield from lut2r.step_bior2r_gen(
+                                rs, tbl, truncation, scales=(e,)
+                            )
+                        )
+                    x_s = _shl(rs, e)
+                    state = yield from (
+                        _bior_lut_gen(x_s, tbl, truncation)
+                        if exact_step
+                        else _bior_lut_prob_gen(x_s, tbl, truncation)
+                    )
+                    return (
+                        yield from _bior_lut_finish_state_gen(state, truncation)
+                    )
+
+                ev, inv_d = run_concurrently(
                     protocols._beaver_matmul_trunc_gen(numerator, v, f),
-                    lut_gen,
+                    _inv_d_single_gen(),
                 )
-                inv_d = _bior_lut_finish_state(state, truncation)
             else:
                 tables = luts.get_stacked_luts(
                     [f"reciprocal_{kind}_ge1_s{e}" for e in scales],
@@ -1341,34 +1439,59 @@ def softmax_matmul(scores, v, mask=None):
                     float(2 ** (nb - scales[k + 1]))
                     for k in range(len(scales) - 1)
                 ]
-                if exact_step:
-                    lut_gen = _multi_window_bior_lut_gen(
-                        row_sum, scales, tables, truncation
-                    )
-                else:
-                    xs = prix.stack([_shl(row_sum, e) for e in scales])
-                    lut_gen = _bior_lut_prob_gen(xs, tables, truncation)
-                ev, state, lt = run_concurrently(
-                    protocols._beaver_matmul_trunc_gen(numerator, v, f),
-                    lut_gen,
-                    step_comparisons.step_lt_multi_gen(
-                        row_sum,
-                        cmp_thresholds,
-                        nbits=None,
-                        f2_monos=(backend == "step_3r"),
-                        sum_mode=(backend == "step_sum"),
-                    ),
-                )
-                ys = (
-                    _multi_window_bior_finish(
-                        state, row_sum, scales, truncation
-                    )
-                    if exact_step
-                    else _bior_lut_finish_state(state, truncation)
-                )
                 x_hi = float(2 ** (nb - scales[0]))
-                inv_d = elementary._range_ext_select_output(
-                    row_sum, ys, lt, 1.0 / x_hi, 1.0, False
+
+                def _inv_d_multi_gen():
+                    from prix.step import lut2r
+
+                    rs = row_sum
+                    if rs.precision > f:
+                        rs = yield from protocols._to_base_precision_gen(rs)
+                    if lut2r.step_bior2r_active(
+                        rs, tables, truncation, scales=tuple(scales)
+                    ):
+                        ys, lt = yield from lut2r.step_bior2r_gen(
+                            rs,
+                            tables,
+                            truncation,
+                            scales=tuple(scales),
+                            cmp_thresholds=cmp_thresholds,
+                            cmp_nbits=None,
+                        )
+                    else:
+                        if exact_step:
+                            lut_gen = _multi_window_bior_lut_gen(
+                                rs, scales, tables, truncation
+                            )
+                        else:
+                            xs = prix.stack([_shl(rs, e) for e in scales])
+                            lut_gen = _bior_lut_prob_gen(xs, tables, truncation)
+                        state, lt = yield from concurrent_gen(
+                            lut_gen,
+                            step_comparisons.step_lt_multi_gen(
+                                rs,
+                                cmp_thresholds,
+                                nbits=None,
+                                f2_monos=(backend == "step_3r"),
+                                sum_mode=(backend == "step_sum"),
+                            ),
+                        )
+                        ys = yield from (
+                            _multi_window_bior_finish_gen(
+                                state, rs, scales, truncation
+                            )
+                            if exact_step
+                            else _bior_lut_finish_state_gen(state, truncation)
+                        )
+                    return (
+                        yield from elementary._range_ext_select_output_gen(
+                            rs, ys, lt, 1.0 / x_hi, 1.0, False
+                        )
+                    )
+
+                ev, inv_d = run_concurrently(
+                    protocols._beaver_matmul_trunc_gen(numerator, v, f),
+                    _inv_d_multi_gen(),
                 )
         return ev * inv_d
 
@@ -1399,16 +1522,30 @@ def softmax_matmul(scores, v, mask=None):
             tbl = LookupTables(row_sum.device).get_lut(
                 f"reciprocal_{rmethod}_ge1", row_sum.device
             )
-            lut_gen = (
-                _bior_lut_gen(row_sum, tbl, truncation)
-                if exact_step
-                else _bior_lut_prob_gen(row_sum, tbl, truncation)
-            )
-            ev, state = run_concurrently(
+
+            def _inv_d_plain_gen():
+                from prix.step import lut2r
+
+                rs = row_sum
+                if rs.precision > f:
+                    rs = yield from protocols._to_base_precision_gen(rs)
+                if lut2r.step_bior2r_active(rs, tbl, truncation):
+                    return (
+                        yield from lut2r.step_bior2r_gen(rs, tbl, truncation)
+                    )
+                state = yield from (
+                    _bior_lut_gen(rs, tbl, truncation)
+                    if exact_step
+                    else _bior_lut_prob_gen(rs, tbl, truncation)
+                )
+                return (
+                    yield from _bior_lut_finish_state_gen(state, truncation)
+                )
+
+            ev, inv_d = run_concurrently(
                 protocols._beaver_matmul_trunc_gen(numerator, v, f),
-                lut_gen,
+                _inv_d_plain_gen(),
             )
-            inv_d = _bior_lut_finish_state(state, truncation)
         return ev * inv_d
 
     ev = numerator.matmul(v)
@@ -1496,7 +1633,11 @@ def _mul_inv_std_ratio(dw, v_tilde, ratio, eps, s, f):
         return dw * v_wide.inv_sqrt()
 
     alpha = math.sqrt(ratio)
-    if cfg.functions.inv_sqrt.method == "spline":
+    if cfg.functions.inv_sqrt.method in (
+        "spline",
+        "bior_scaled",
+        "spline_lut_scaled",
+    ):
         inv_std = (v_tilde + eps * ratio / 4.0**s).inv_sqrt(_out_scale=alpha)
         return dw * inv_std
 

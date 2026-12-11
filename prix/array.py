@@ -1267,10 +1267,12 @@ class Array(TensorOpsMixin):
         result.share = _evaluate_lut(result, lut).share
         return result
 
-    def evaluate_bior_lut(self, luts, scale, bias):
+    def evaluate_bior_lut(
+        self, luts, scale, bias, *, s_out_cap: int | None = None
+    ):
         """Evaluate a Biorthogonal (5,3) wavelet lookup table."""
         result = self.clone()
-        out = _evaluate_bior_lut(result, luts, scale, bias)
+        out = _evaluate_bior_lut(result, luts, scale, bias, s_out_cap=s_out_cap)
         result.share = out.share
         if out.precision > 0:
             result.precision = out.precision
@@ -1477,6 +1479,21 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
     if node is None or not isinstance(x, Array):
         return False
     fcfg = getattr(cfg.functions, node)
+    if (
+        fcfg.method in ("bior", "spline_lut")
+        and name in ("gelu", "silu", "sigmoid", "tanh", "erf")
+        and cfg.encoder.truncation == "prob"
+        and cfg.encoder.lut_indexing == "exact"
+    ):
+        from prix.step import lut2r
+
+        return lut2r.step_y0_accepts_precision(
+            name,
+            int(x.precision),
+            int(cfg.encoder.precision_bits),
+            fcfg,
+            fcfg.method,
+        )
     if (
         fcfg.method not in ("spline", "fusefss")
         or cfg.encoder.truncation != "prob"

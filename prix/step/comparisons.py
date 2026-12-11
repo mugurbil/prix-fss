@@ -975,3 +975,113 @@ def step_lt_multi_gen(
         device=x.device,
         ptype=Ptype.arithmetic,
     )
+
+
+@jax.jit
+def _radix4_diff6_jit(d_hat):
+    """Build `(6, n)` difference queries from `(3, n)` masked pairwise diffs."""
+    return jnp.concatenate(
+        [
+            d_hat[0],
+            d_hat[1],
+            d_hat[2],
+            d_hat[0] - d_hat[1],
+            d_hat[0] - d_hat[2],
+            d_hat[1] - d_hat[2],
+        ],
+        axis=0,
+    )
+
+
+def step_max_radix4(x0, x1, x2, x3, nbits=None):
+    """Evaluate 3-round N-party Step F2 radix-4 max `max(x0, x1, x2, x3)`."""
+    from prix import comparisons
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+    from prix.fss.comparisons import _radix4_diff_mask_jit
+    from prix.fss.comparisons import _radix4_r2_combine_jit
+
+    shape = x0.size()
+    if (
+        x1.size() != shape
+        or x2.size() != shape
+        or x3.size() != shape
+        or x1.precision != x0.precision
+        or x2.precision != x0.precision
+        or x3.precision != x0.precision
+    ):
+        return comparisons.max_pairwise(
+            comparisons.max_pairwise(x0, x1, nbits=nbits),
+            comparisons.max_pairwise(x2, x3, nbits=nbits),
+            nbits=nbits,
+        )
+    if int(x0.nelement()) == 0:
+        return x0.clone()
+
+    for xi in (x0, x1, x2, x3):
+        ringprobe.record("cmp", xi.share)
+
+    cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
+    nb = cfg_bits if nbits is None else min(cfg_bits, int(nbits))
+    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
+    lay = sum_kernels.resolve_sum_f2_layout(nb, chunk_bits)
+    n = int(x0.nelement())
+    dealer = get_dealer()
+    r_in, rho, cdf, f2_lut, e7, re7 = dealer.generate_step_radix4_max(
+        shape, nb, chunk_bits, device=x0.device
+    )
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare((3, n), np.int64), op="sum")
+        reveal_packed_mod(
+            _MetaShare((len(lay.l_ks), 6 * n), np.int64), lay.l_ks
+        )
+        n_words = (6 * n + 63) // 64
+        comm.get().all_reduce(_MetaShare((n_words,), np.int64), op="bxor")
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x0.precision,
+            device=x0.device,
+            ptype=Ptype.arithmetic,
+        )
+
+    is_rank0 = comm.get().get_rank() == 0
+    d_hat = comm.get().all_reduce(
+        _radix4_diff_mask_jit(
+            x0.share, x1.share, x2.share, x3.share, r_in.share
+        ),
+        op="sum",
+    )
+    c_flat = _radix4_diff6_jit(d_hat)
+    s_flat = reveal_packed_mod(
+        sum_kernels.sum_masked_sums_wire(
+            c_flat, cdf.share, rho.share, lay, is_rank0
+        ),
+        lay.l_ks,
+        already_packed=True,
+        prefix_shape=(6 * n,),
+    )
+    s6 = s_flat.reshape(len(lay.l_ks), 6, n).swapaxes(0, 1)
+    c6 = c_flat.reshape(6, n)
+    bxor_packed = sum_kernels.sum_f2_output_xor_bits_packed(
+        c6, s6, f2_lut.share, lay, is_rank0
+    )
+    packed_z = comm.get().all_reduce(bxor_packed, op="bxor")
+    out_share = _radix4_r2_combine_jit(
+        x0.share,
+        d_hat,
+        r_in.share,
+        packed_z,
+        e7.share,
+        re7.share,
+        shape,
+        is_rank0,
+    )
+    return Array.from_shares(
+        out_share,
+        precision=x0.precision,
+        device=x0.device,
+        ptype=Ptype.arithmetic,
+    )

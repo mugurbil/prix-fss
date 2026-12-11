@@ -846,16 +846,24 @@ def _record_views(c):
     """Wrap `c` so every value it receives (openings, peer messages) is kept."""
     seen = []
 
+    def _keep_item(a):
+        if a is None:
+            return
+        if isinstance(a, (list, tuple)):
+            for elem in a:
+                _keep_item(elem)
+            return
+        flat = np.asarray(a).astype(np.int64).view(np.uint64).ravel()
+        step = max(1, flat.size // VIEW_SAMPLES)
+        seen.append(flat[::step][:VIEW_SAMPLES].copy())
+
     def keep(v):
         # At most VIEW_SAMPLES evenly spaced values per message: enough for
         # the per-bit test, and dealer key material can be millions of words.
-        for a in v if isinstance(v, (list, tuple)) else (v,):
-            flat = np.asarray(a).astype(np.int64).view(np.uint64).ravel()
-            step = max(1, flat.size // VIEW_SAMPLES)
-            seen.append(flat[::step][:VIEW_SAMPLES].copy())
+        _keep_item(v)
         return v
 
-    orig_ar, orig_recv = c.all_reduce, c.recv
+    orig_ar, orig_ag, orig_recv = c.all_reduce, c.all_gather, c.recv
 
     def all_reduce(array, op="sum", batched=False, async_op=False):
         res = orig_ar(array, op=op, batched=batched, async_op=async_op)
@@ -865,9 +873,18 @@ def _record_views(c):
             return res
         return keep(res)
 
+    def all_gather(array, async_op=False):
+        res = orig_ag(array, async_op=async_op)
+        if async_op and isinstance(res, prix.comm.AsyncCommHandle):
+            wait = res._wait_fn
+            res._wait_fn = lambda: keep(wait())
+            return res
+        return keep(res)
+
     c.all_reduce = all_reduce
+    c.all_gather = all_gather
     c.recv = lambda *a, **k: keep(orig_recv(*a, **k))
-    return seen, (orig_ar, orig_recv)
+    return seen, (orig_ar, orig_ag, orig_recv)
 
 
 def _view_party(values, ops, n=2048):
@@ -888,7 +905,7 @@ def _view_party(values, ops, n=2048):
             try:
                 VIEW_OPS[name](x).share.block_until_ready()
             finally:
-                c.all_reduce, c.recv = orig
+                c.all_reduce, c.all_gather, c.recv = orig
             out[name].append(seen)
     return out
 

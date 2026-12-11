@@ -6212,6 +6212,1480 @@ int prix_one_hot_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
     return 0;
 }
 
+int prix_step_radix4_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
+                                const uint64_t* rho_offs, const uint64_t* m_key,
+                                uint64_t m_off, const uint64_t* cdf_offs,
+                                const uint64_t* f2_offs, const uint64_t* e7_offs,
+                                const uint64_t* re7_offs, size_t ws, size_t n,
+                                size_t f2_w, const int64_t* meta, size_t meta_len,
+                                int64_t* cdf_out, int64_t* f2_out,
+                                int64_t* e7_out, int64_t* re7_out) {
+    if (n == 0) return 0;
+    if (!keys || !r_offs || !rho_offs || !m_key || !cdf_offs || !f2_offs ||
+        !e7_offs || !re7_offs || !cdf_out || !f2_out || !e7_out || !re7_out ||
+        ws < 2 || f2_w == 0 || f2_w > 4) {
+        return -1;
+    }
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u || lay.kind != 0u) return -1;
+
+    const size_t n6 = 6u * n;
+    const size_t packed_6n = (n6 + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const size_t rho_w_stride = packed_6n;
+    const int use_vaes = prix_aes_vaes();
+
+    __m128i rk_stack[8][11];
+    __m128i (*rk)[11] = (ws <= 8u) ? rk_stack : (__m128i (*)[11])malloc(ws * sizeof(__m128i[11]));
+    if (!rk) return -3;
+    for (size_t p = 0; p < ws; ++p) {
+        aes128_expand_key(_mm_set_epi64x((long long)keys[2 * p + 1], (long long)keys[2 * p]), rk[p]);
+    }
+    __m128i rk_m[11];
+    aes128_expand_key(_mm_set_epi64x((long long)m_key[1], (long long)m_key[0]), rk_m);
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, (uint64_t)n * (uint64_t)lay.cdf_words * 6ULL >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t));
+        uint32_t* rho_t = (uint32_t*)malloc((size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t));
+        if (!p0_tiles || !p0_all || !rho_t) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t r3[3 * PRIX_SUM_TILE];
+            uint64_t r6[6 * PRIX_SUM_TILE];
+            uint64_t m6[6 * PRIX_SUM_TILE];
+            uint64_t tmp[PRIX_SUM_TILE];
+            uint64_t u_planes[8 * PRIX_SUM_TILE];
+            uint64_t acc_planes[8 * PRIX_SUM_TILE];
+            uint64_t rho_raw[PRIX_SUM_TILE + 4];
+            uint64_t f2_words[4 * PRIX_SUM_TILE];
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                for (size_t q = 0; q < 3u; ++q) {
+                    uint64_t* rb = r3 + q * PRIX_SUM_TILE;
+                    aes128_ctr_fill(rk[0], use_vaes, r_offs[0] + (uint64_t)(q * n + j0), rb, len);
+                    for (size_t p = 1; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, r_offs[p] + (uint64_t)(q * n + j0), tmp, len);
+                        for (size_t i = 0; i < len; ++i) rb[i] += tmp[i];
+                    }
+                }
+                for (size_t i = 0; i < len; ++i) {
+                    uint64_t r0 = r3[i];
+                    uint64_t r1 = r3[PRIX_SUM_TILE + i];
+                    uint64_t r2 = r3[2u * PRIX_SUM_TILE + i];
+                    r6[0u * PRIX_SUM_TILE + i] = r0;
+                    r6[1u * PRIX_SUM_TILE + i] = r1;
+                    r6[2u * PRIX_SUM_TILE + i] = r2;
+                    r6[3u * PRIX_SUM_TILE + i] = r0 - r1;
+                    r6[4u * PRIX_SUM_TILE + i] = r0 - r2;
+                    r6[5u * PRIX_SUM_TILE + i] = r1 - r2;
+                }
+                for (size_t j = 0; j < 6u; ++j) {
+                    uint64_t* mj = m6 + j * PRIX_SUM_TILE;
+                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)(j * n + j0), mj, len);
+                    for (size_t i = 0; i < len; ++i) mj[i] &= 1ULL;
+                }
+
+                // e7 and re7: shapes (3, 7, n)
+                for (size_t i = 0; i < len; ++i) {
+                    uint32_t trips[3];
+                    trips[0] = (uint32_t)(m6[0u * PRIX_SUM_TILE + i] + (m6[3u * PRIX_SUM_TILE + i] << 1) + (m6[4u * PRIX_SUM_TILE + i] << 2));
+                    trips[1] = (uint32_t)(m6[1u * PRIX_SUM_TILE + i] + (m6[3u * PRIX_SUM_TILE + i] << 1) + (m6[5u * PRIX_SUM_TILE + i] << 2));
+                    trips[2] = (uint32_t)(m6[2u * PRIX_SUM_TILE + i] + (m6[4u * PRIX_SUM_TILE + i] << 1) + (m6[5u * PRIX_SUM_TILE + i] << 2));
+                    for (size_t q = 0; q < 3u; ++q) {
+                        uint64_t rq = r3[q * PRIX_SUM_TILE + i];
+                        for (uint32_t u = 0; u < 7u; ++u) {
+                            uint64_t ev = (trips[q] == u) ? 1ULL : 0ULL;
+                            size_t idx = (q * 7u + (size_t)u) * n + j0 + i;
+                            e7_out[idx] = (int64_t)ev;
+                            re7_out[idx] = (int64_t)(ev * rq);
+                        }
+                    }
+                }
+                for (size_t row = 0; row < 21u; ++row) {
+                    int64_t* e_dst = e7_out + row * n + j0;
+                    int64_t* re_dst = re7_out + row * n + j0;
+                    for (size_t p = 1; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, e7_offs[p - 1u] + (uint64_t)(row * n + j0), tmp, len);
+                        for (size_t i = 0; i < len; ++i) e_dst[i] -= (int64_t)tmp[i];
+                        aes128_ctr_fill(rk[p], use_vaes, re7_offs[p - 1u] + (uint64_t)(row * n + j0), tmp, len);
+                        for (size_t i = 0; i < len; ++i) re_dst[i] -= (int64_t)tmp[i];
+                    }
+                }
+
+                // cdf and f2_lut per comparison j in 0..5
+                for (size_t j = 0; j < 6u; ++j) {
+                    const uint64_t* rj = r6 + j * PRIX_SUM_TILE;
+                    const uint64_t* mj = m6 + j * PRIX_SUM_TILE;
+                    const size_t col_base = j * n + j0;
+
+                    for (size_t i = 0; i < len; ++i) {
+                        step_sum_build_plane0_elem(rj[i], &lay, p0_tiles);
+                        for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                            p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                        }
+                    }
+                    for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                        uint32_t lb = lay.block_ls[b];
+                        uint32_t p_off = lay.block_plane_offsets[b];
+                        for (uint32_t pl = 0; pl < lb; ++pl) {
+                            uint64_t off1 = cdf_offs[0] + (uint64_t)(p_off + pl) * (uint64_t)n6 + (uint64_t)col_base;
+                            aes128_ctr_fill(rk[1], use_vaes, off1, u_planes + (size_t)pl * len, len);
+                        }
+                        step_sum_plane0_minus_u_mod2l(acc_planes, p0_all + (size_t)b * PRIX_SUM_TILE,
+                                                      u_planes, len, len, len, lb);
+                        for (size_t p = 2; p < ws; ++p) {
+                            for (uint32_t pl = 0; pl < lb; ++pl) {
+                                uint64_t offp = cdf_offs[p - 1u] + (uint64_t)(p_off + pl) * (uint64_t)n6 + (uint64_t)col_base;
+                                aes128_ctr_fill(rk[p], use_vaes, offp, u_planes + (size_t)pl * len, len);
+                            }
+                            step_sum_sub_planes_mod2l(acc_planes, acc_planes, u_planes, len, len, len, len, lb);
+                        }
+                        for (uint32_t pl = 0; pl < lb; ++pl) {
+                            memcpy(cdf_out + (size_t)(p_off + pl) * n6 + col_base,
+                                   acc_planes + (size_t)pl * len, len * sizeof(uint64_t));
+                        }
+                    }
+
+                    // Unpack rho for elements [col_base .. col_base + len)
+                    if (lay.rho_lanes == 1u) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            aes128_ctr_fill(rk[0], use_vaes,
+                                            rho_offs[0] + (uint64_t)((size_t)w * rho_w_stride + col_base),
+                                            rho_raw, len);
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                if (lay.rho_slot_w[k] != w) continue;
+                                uint32_t ro = lay.rho_slot_off[k];
+                                uint32_t lk = lay.l_ks[k];
+                                uint64_t mk = (1ULL << lk) - 1ULL;
+                                uint32_t* rdst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                                for (size_t i = 0; i < len; ++i) rdst[i] = (uint32_t)((rho_raw[i] >> ro) & mk);
+                            }
+                        }
+                        for (size_t p = 1; p < ws; ++p) {
+                            for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                                aes128_ctr_fill(rk[p], use_vaes,
+                                                rho_offs[p] + (uint64_t)((size_t)w * rho_w_stride + col_base),
+                                                rho_raw, len);
+                                for (uint32_t k = 0; k < lay.M; ++k) {
+                                    if (lay.rho_slot_w[k] != w) continue;
+                                    uint32_t ro = lay.rho_slot_off[k];
+                                    uint32_t lk = lay.l_ks[k];
+                                    uint32_t mk = (1u << lk) - 1u;
+                                    uint32_t* rdst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                                    for (size_t i = 0; i < len; ++i) {
+                                        rdst[i] = (rdst[i] + (uint32_t)(rho_raw[i] >> ro)) & mk;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        size_t w_start = col_base / (size_t)lay.rho_lanes;
+                        size_t w_end = (col_base + len - 1u) / (size_t)lay.rho_lanes + 1u;
+                        size_t plen = w_end - w_start;
+                        for (size_t p = 0; p < ws; ++p) {
+                            aes128_ctr_fill(rk[p], use_vaes, rho_offs[p] + (uint64_t)w_start, rho_raw, plen);
+                            for (size_t i = 0; i < len; ++i) {
+                                size_t eidx = col_base + i;
+                                uint64_t wd = rho_raw[eidx / (size_t)lay.rho_lanes - w_start];
+                                uint32_t lsh = (uint32_t)((eidx % (size_t)lay.rho_lanes) * lay.rho_lane_bits);
+                                uint32_t elem = (uint32_t)(wd >> lsh);
+                                for (uint32_t k = 0; k < lay.M; ++k) {
+                                    uint32_t ro = lay.rho_slot_off[k];
+                                    uint32_t lk = lay.l_ks[k];
+                                    uint32_t mk = (1u << lk) - 1u;
+                                    uint32_t val = (elem >> ro) & mk;
+                                    uint32_t* rdst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                                    rdst[i] = (p == 0u) ? val : ((rdst[i] + val) & mk);
+                                }
+                            }
+                        }
+                    }
+
+                    // Build 1-bit F2 LUT words per element
+                    for (size_t w = 0; w < f2_w; ++w) {
+                        for (size_t i = 0; i < len; ++i) f2_words[w * PRIX_SUM_TILE + i] = 0ULL;
+                    }
+                    for (size_t i = 0; i < len; ++i) {
+                        uint64_t qm = ((rj[i] >> (lay.nbits - 1u)) & 1ULL) ^ mj[i];
+                        uint32_t bit_off = 0u;
+                        for (uint32_t k = 0; k < lay.M; ++k) {
+                            uint32_t lk = lay.l_ks[k];
+                            uint32_t mk = 1u << lk;
+                            uint32_t mask_k = mk - 1u;
+                            uint32_t rk_val = rho_t[(size_t)k * PRIX_SUM_TILE + i];
+                            uint32_t theta = lay.theta_ks[k];
+                            uint64_t flip = (k == 0u) ? qm : 0ULL;
+                            for (uint32_t z = 0; z < mk; ++z) {
+                                uint32_t diff = (z - rk_val) & mask_k;
+                                uint64_t bit = ((diff >= theta) ? 1ULL : 0ULL) ^ flip;
+                                uint32_t gb = bit_off + z;
+                                f2_words[(size_t)(gb >> 6) * PRIX_SUM_TILE + i] |= (bit << (gb & 63u));
+                            }
+                            bit_off += mk;
+                        }
+                    }
+                    for (size_t w = 0; w < f2_w; ++w) {
+                        uint64_t* dst = (uint64_t*)f2_out + (j * f2_w + w) * n + j0;
+                        const uint64_t* src = f2_words + w * PRIX_SUM_TILE;
+                        for (size_t i = 0; i < len; ++i) dst[i] = src[i];
+                        for (size_t p = 1; p < ws; ++p) {
+                            aes128_ctr_fill(rk[p], use_vaes,
+                                            f2_offs[p - 1u] + (uint64_t)((j * f2_w + w) * n + j0),
+                                            tmp, len);
+                            for (size_t i = 0; i < len; ++i) dst[i] ^= tmp[i];
+                        }
+                    }
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        free(p0_all);
+        free(rho_t);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk, ws * sizeof(__m128i[11]));
+    prix_secure_zero(rk_m, sizeof(rk_m));
+    if (rk != rk_stack) free(rk);
+    return failed ? -3 : 0;
+}
+
+static inline size_t step_shifted_neg_rc(uint64_t r_u, uint32_t j_shift, size_t lut_sz, int is_pow2, uint64_t mask) {
+    uint64_t r_hi = (j_shift >= 64u) ? 0ULL : (r_u >> j_shift);
+    if (is_pow2) {
+        return (size_t)((0ULL - r_hi) & mask);
+    }
+    size_t rem = (size_t)(r_hi % (uint64_t)lut_sz);
+    return (rem == 0u) ? 0u : (lut_sz - rem);
+}
+
+int prix_one_hot_shifted_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
+                                    const uint64_t* oh_offs, size_t ws,
+                                    size_t n_elem, size_t lut_sz,
+                                    uint32_t j_shift, int64_t* out) {
+    if (n_elem == 0 || lut_sz == 0) return 0;
+    if (!keys || !r_offs || !oh_offs || !out || ws < 2) return -1;
+    const int use_vaes = prix_aes_vaes();
+    const int is_pow2 = (lut_sz & (lut_sz - 1u)) == 0u;
+    const uint64_t mask = (uint64_t)(lut_sz - 1u);
+
+    __m128i rk_stack[8][11];
+    __m128i (*rk)[11] = (ws <= 8u) ? rk_stack : (__m128i (*)[11])malloc(ws * sizeof(__m128i[11]));
+    if (!rk) return -3;
+    for (size_t p = 0; p < ws; ++p) {
+        aes128_expand_key(_mm_set_epi64x((long long)keys[2 * p + 1], (long long)keys[2 * p]), rk[p]);
+    }
+
+    const size_t rows_per_blk = (lut_sz <= 4096u) ? (4096u / lut_sz) : 1u;
+    const size_t n_row_blks = (n_elem + rows_per_blk - 1u) / rows_per_blk;
+    const uint64_t total_words = (uint64_t)n_elem * (uint64_t)lut_sz;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_row_blks, total_words >= 4096ULL && n_row_blks > 1u) {
+        uint64_t r_buf[4096];
+        uint64_t tmp[4096];
+        PRIX_PARALLEL_NEXT_CHUNK(_b_beg, _b_end) {
+        for (ptrdiff_t bb = _b_beg; bb < _b_end; ++bb) {
+            size_t i0 = (size_t)bb * rows_per_blk;
+            size_t r_len = (i0 + rows_per_blk <= n_elem) ? rows_per_blk : (n_elem - i0);
+            aes128_ctr_fill(rk[0], use_vaes, r_offs[0] + (uint64_t)i0, r_buf, r_len);
+            for (size_t p = 1; p < ws; ++p) {
+                aes128_ctr_fill(rk[p], use_vaes, r_offs[p] + (uint64_t)i0, tmp, r_len);
+                for (size_t i = 0; i < r_len; ++i) r_buf[i] += tmp[i];
+            }
+            if (lut_sz <= 4096u) {
+                size_t w_len = r_len * lut_sz;
+                uint64_t oh_base = (uint64_t)i0 * (uint64_t)lut_sz;
+                uint64_t* dst = (uint64_t*)(out + i0 * lut_sz);
+                aes128_ctr_fill(rk[1], use_vaes, oh_offs[0] + oh_base, dst, w_len);
+                for (size_t k = 0; k < w_len; ++k) dst[k] = 0ULL - dst[k];
+                for (size_t p = 2; p < ws; ++p) {
+                    aes128_ctr_fill(rk[p], use_vaes, oh_offs[p - 1u] + oh_base, tmp, w_len);
+                    for (size_t k = 0; k < w_len; ++k) dst[k] -= tmp[k];
+                }
+                for (size_t i = 0; i < r_len; ++i) {
+                    size_t rc = step_shifted_neg_rc(r_buf[i], j_shift, lut_sz, is_pow2, mask);
+                    dst[i * lut_sz + rc] += 1ULL;
+                }
+            } else {
+                uint64_t oh_base = (uint64_t)i0 * (uint64_t)lut_sz;
+                uint64_t* dst = (uint64_t*)(out + i0 * lut_sz);
+                for (size_t c0 = 0; c0 < lut_sz; c0 += 4096u) {
+                    size_t clen = (c0 + 4096u <= lut_sz) ? 4096u : (lut_sz - c0);
+                    aes128_ctr_fill(rk[1], use_vaes, oh_offs[0] + oh_base + (uint64_t)c0, dst + c0, clen);
+                    for (size_t k = 0; k < clen; ++k) dst[c0 + k] = 0ULL - dst[c0 + k];
+                    for (size_t p = 2; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, oh_offs[p - 1u] + oh_base + (uint64_t)c0, tmp, clen);
+                        for (size_t k = 0; k < clen; ++k) dst[c0 + k] -= tmp[k];
+                    }
+                }
+                size_t rc = step_shifted_neg_rc(r_buf[0], j_shift, lut_sz, is_pow2, mask);
+                dst[rc] += 1ULL;
+            }
+        }
+        }
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk, ws * sizeof(__m128i[11]));
+    if (rk != rk_stack) free(rk);
+    return 0;
+}
+
+int prix_one_hot_shifted_sim_aes(const uint64_t* s_loc, uint64_t r_c_loc,
+                                 const uint64_t* s0, uint64_t oh_c0,
+                                 const uint64_t* s1, uint64_t oh_c1,
+                                 int is_rank0, size_t n_elem, size_t lut_sz,
+                                 uint32_t j_shift, int64_t* oh_out) {
+    if (n_elem == 0 || lut_sz == 0) return 0;
+    if (!s0 || !s1 || !oh_out) return -1;
+    if (is_rank0 && !s_loc) return -1;
+    const int use_vaes = prix_aes_vaes();
+    const int is_pow2 = (lut_sz & (lut_sz - 1u)) == 0u;
+    const uint64_t mask = (uint64_t)(lut_sz - 1u);
+
+    __m128i rk0[11], rk1[11], rk_loc[11];
+    aes128_expand_key(_mm_set_epi64x((long long)s0[1], (long long)s0[0]), rk0);
+    aes128_expand_key(_mm_set_epi64x((long long)s1[1], (long long)s1[0]), rk1);
+    if (is_rank0) {
+        aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
+    }
+
+    const size_t rows_per_blk = (lut_sz <= 4096u) ? (4096u / lut_sz) : 1u;
+    const size_t n_row_blks = (n_elem + rows_per_blk - 1u) / rows_per_blk;
+    const uint64_t total_words = (uint64_t)n_elem * (uint64_t)lut_sz;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_row_blks, total_words >= 4096ULL && n_row_blks > 1u) {
+        uint64_t tmp0[4096], tmp1[4096], rloc[4096];
+        PRIX_PARALLEL_NEXT_CHUNK(_b_beg, _b_end) {
+        for (ptrdiff_t bb = _b_beg; bb < _b_end; ++bb) {
+            size_t i0 = (size_t)bb * rows_per_blk;
+            size_t r_len = (i0 + rows_per_blk <= n_elem) ? rows_per_blk : (n_elem - i0);
+            if (is_rank0) {
+                aes128_ctr_fill(rk_loc, use_vaes, r_c_loc + (uint64_t)i0, rloc, r_len);
+            }
+            if (lut_sz <= 4096u) {
+                size_t w_len = r_len * lut_sz;
+                uint64_t oh_off = (uint64_t)i0 * (uint64_t)lut_sz;
+                aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off, tmp0, w_len);
+                aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off, tmp1, w_len);
+                uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
+                for (size_t k = 0; k < w_len; ++k) dst[k] = tmp0[k] - tmp1[k];
+                if (is_rank0) {
+                    for (size_t i = 0; i < r_len; ++i) {
+                        size_t rc = step_shifted_neg_rc(rloc[i], j_shift, lut_sz, is_pow2, mask);
+                        dst[i * lut_sz + rc] += 1ULL;
+                    }
+                }
+            } else {
+                uint64_t oh_off = (uint64_t)i0 * (uint64_t)lut_sz;
+                uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
+                for (size_t col = 0; col < lut_sz; col += 4096u) {
+                    size_t clen = (col + 4096u <= lut_sz) ? 4096u : (lut_sz - col);
+                    aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off + (uint64_t)col, tmp0, clen);
+                    aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off + (uint64_t)col, tmp1, clen);
+                    for (size_t k = 0; k < clen; ++k) dst[col + k] = tmp0[k] - tmp1[k];
+                }
+                if (is_rank0) {
+                    size_t rc = step_shifted_neg_rc(rloc[0], j_shift, lut_sz, is_pow2, mask);
+                    dst[rc] += 1ULL;
+                }
+            }
+        }
+        }
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk0, sizeof(rk0));
+    prix_secure_zero(rk1, sizeof(rk1));
+    if (is_rank0) prix_secure_zero(rk_loc, sizeof(rk_loc));
+    return 0;
+}
+
+static inline void step_bior2r_write_arith_tile(
+    const uint64_t* r_buf, const uint64_t* up, const uint64_t* uq, const uint64_t* ur,
+    const uint32_t* rho_t, size_t len, const prix_sum_layout_t* lay,
+    uint32_t j_bits, uint64_t* arith_dst) {
+    const uint64_t mask_j = (j_bits >= 64u) ? ~0ULL : ((1ULL << j_bits) - 1ULL);
+    uint64_t r_lo_arr[PRIX_SUM_TILE];
+    uint64_t v_arr[PRIX_SUM_TILE];
+    uint64_t upr_arr[PRIX_SUM_TILE];
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t rlo = r_buf[i] & mask_j;
+        r_lo_arr[i] = rlo;
+        v_arr[i] = uq[i] - ur[i] * rlo;
+        upr_arr[i] = up[i] * rlo;
+    }
+    const uint32_t lw = lay->lut_words;
+    uint32_t row_off = 0u;
+    for (uint32_t k = 0; k < lay->M; ++k) {
+        uint32_t lk = lay->l_ks[k];
+        uint32_t mk = 1u << lk;
+        uint32_t mask_k = mk - 1u;
+        uint32_t theta = lay->theta_ks[k];
+        const uint32_t* rk_arr = rho_t + (size_t)k * PRIX_SUM_TILE;
+        for (uint32_t z = 1u; z < mk; ++z) {
+            uint64_t* o0 = arith_dst + (size_t)row_off * len;
+            uint64_t* o1 = arith_dst + (size_t)(lw + row_off) * len;
+            uint64_t* o2 = arith_dst + (size_t)(2u * lw + row_off) * len;
+            for (size_t i = 0; i < len; ++i) {
+                uint32_t diff = (z - rk_arr[i]) & mask_k;
+                if (diff >= theta) {
+                    o0[i] = 1ULL;
+                    o1[i] = r_lo_arr[i];
+                    o2[i] = v_arr[i];
+                } else {
+                    o0[i] = 0ULL;
+                    o1[i] = 0ULL;
+                    o2[i] = 0ULL;
+                }
+            }
+            row_off += 1u;
+        }
+    }
+    memcpy(arith_dst + (size_t)(3u * lw) * len, r_lo_arr, len * sizeof(uint64_t));
+    memcpy(arith_dst + (size_t)(3u * lw + 1u) * len, v_arr, len * sizeof(uint64_t));
+    memcpy(arith_dst + (size_t)(3u * lw + 2u) * len, upr_arr, len * sizeof(uint64_t));
+}
+
+int prix_step_bior2r_borrow_dealer_aes(
+    const uint64_t* keys, const uint64_t* r_offs,
+    const uint64_t* u_pqr_offs, const uint64_t* rho_offs,
+    const uint64_t* blk_offs, size_t ws, size_t n, uint32_t j_bits,
+    const int64_t* meta, size_t meta_len, int64_t* out) {
+    if (n == 0) return 0;
+    if (!keys || !r_offs || !u_pqr_offs || !rho_offs || !blk_offs || !out || ws < 2) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const uint32_t arith_w = 3u * lay.lut_words + 3u;
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const int use_vaes = prix_aes_vaes();
+
+    __m128i rk_stack[8][11];
+    __m128i (*rk)[11] = (ws <= 8u) ? rk_stack : (__m128i (*)[11])malloc(ws * sizeof(__m128i[11]));
+    if (!rk) return -3;
+    for (size_t p = 0; p < ws; ++p) {
+        aes128_expand_key(_mm_set_epi64x((long long)keys[2 * p + 1], (long long)keys[2 * p]), rk[p]);
+    }
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, (uint64_t)n * (uint64_t)width >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t));
+        uint32_t* rho_t = (uint32_t*)malloc((size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t));
+        uint64_t* arith_tile = (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t));
+        if (!p0_tiles || !p0_all || !rho_t || !arith_tile) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t r_buf[PRIX_SUM_TILE], up[PRIX_SUM_TILE], uq[PRIX_SUM_TILE], ur[PRIX_SUM_TILE], tmp[PRIX_SUM_TILE];
+            uint64_t u_planes[8 * PRIX_SUM_TILE], acc_planes[8 * PRIX_SUM_TILE];
+            uint64_t rho_raw[32 * PRIX_SUM_TILE];
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                aes128_ctr_fill(rk[0], use_vaes, r_offs[0] + (uint64_t)j0, r_buf, len);
+                aes128_ctr_fill(rk[0], use_vaes, u_pqr_offs[0] + (uint64_t)j0, up, len);
+                aes128_ctr_fill(rk[0], use_vaes, u_pqr_offs[0] + (uint64_t)(n + j0), uq, len);
+                aes128_ctr_fill(rk[0], use_vaes, u_pqr_offs[0] + (uint64_t)(2u * n + j0), ur, len);
+                for (size_t p = 1; p < ws; ++p) {
+                    aes128_ctr_fill(rk[p], use_vaes, r_offs[p] + (uint64_t)j0, tmp, len);
+                    for (size_t i = 0; i < len; ++i) r_buf[i] += tmp[i];
+                    aes128_ctr_fill(rk[p], use_vaes, u_pqr_offs[p] + (uint64_t)j0, tmp, len);
+                    for (size_t i = 0; i < len; ++i) up[i] += tmp[i];
+                    aes128_ctr_fill(rk[p], use_vaes, u_pqr_offs[p] + (uint64_t)(n + j0), tmp, len);
+                    for (size_t i = 0; i < len; ++i) uq[i] += tmp[i];
+                    aes128_ctr_fill(rk[p], use_vaes, u_pqr_offs[p] + (uint64_t)(2u * n + j0), tmp, len);
+                    for (size_t i = 0; i < len; ++i) ur[i] += tmp[i];
+                }
+
+                for (size_t i = 0; i < len; ++i) {
+                    step_sum_build_plane0_elem(r_buf[i], &lay, p0_tiles);
+                    for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                        p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                    }
+                }
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b];
+                    uint32_t p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t off1 = blk_offs[0] + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk[1], use_vaes, off1, u_planes + (size_t)pl * len, len);
+                    }
+                    step_sum_plane0_minus_u_mod2l(acc_planes, p0_all + (size_t)b * PRIX_SUM_TILE,
+                                                  u_planes, len, len, len, lb);
+                    for (size_t p = 2; p < ws; ++p) {
+                        for (uint32_t pl = 0; pl < lb; ++pl) {
+                            uint64_t offp = blk_offs[p - 1u] + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                            aes128_ctr_fill(rk[p], use_vaes, offp, u_planes + (size_t)pl * len, len);
+                        }
+                        step_sum_sub_planes_mod2l(acc_planes, acc_planes, u_planes, len, len, len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(out + (size_t)(p_off + pl) * n + j0,
+                               acc_planes + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                if (lay.rho_lanes == 1u) {
+                    for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                        aes128_ctr_fill(rk[0], use_vaes, rho_offs[0] + (uint64_t)((size_t)w * packed_n + pj0),
+                                        rho_raw + (size_t)w * len, len);
+                    }
+                    for (uint32_t k = 0; k < lay.M; ++k) {
+                        uint32_t rw = lay.rho_slot_w[k], ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                        uint64_t mk = (1ULL << lk) - 1ULL;
+                        uint32_t* rdst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                        const uint64_t* src = rho_raw + (size_t)rw * len;
+                        for (size_t i = 0; i < len; ++i) rdst[i] = (uint32_t)((src[i] >> ro) & mk);
+                    }
+                    for (size_t p = 1; p < ws; ++p) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            aes128_ctr_fill(rk[p], use_vaes, rho_offs[p] + (uint64_t)((size_t)w * packed_n + pj0),
+                                            rho_raw + (size_t)w * len, len);
+                        }
+                        for (uint32_t k = 0; k < lay.M; ++k) {
+                            uint32_t rw = lay.rho_slot_w[k], ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                            uint32_t mk = (1u << lk) - 1u;
+                            uint32_t* rdst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                            const uint64_t* src = rho_raw + (size_t)rw * len;
+                            for (size_t i = 0; i < len; ++i) rdst[i] = (rdst[i] + (uint32_t)(src[i] >> ro)) & mk;
+                        }
+                    }
+                } else {
+                    for (size_t p = 0; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, rho_offs[p] + (uint64_t)pj0, rho_raw, plen);
+                        for (size_t i = 0; i < len; ++i) {
+                            uint32_t elem = (uint32_t)(rho_raw[i / lay.rho_lanes] >> ((i % lay.rho_lanes) * lay.rho_lane_bits));
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k], mk = (1u << lk) - 1u;
+                                uint32_t val = (elem >> ro) & mk;
+                                uint32_t* rdst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                                rdst[i] = (p == 0u) ? val : ((rdst[i] + val) & mk);
+                            }
+                        }
+                    }
+                }
+
+                step_bior2r_write_arith_tile(r_buf, up, uq, ur, rho_t, len, &lay, j_bits, arith_tile);
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint64_t* a_row = arith_tile + (size_t)ar * len;
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    for (size_t p = 1; p < ws; ++p) {
+                        uint64_t offp = blk_offs[p - 1u] + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk[p], use_vaes, offp, tmp, len);
+                        for (size_t i = 0; i < len; ++i) a_row[i] -= tmp[i];
+                    }
+                    memcpy(out + (size_t)row_idx * n + j0, a_row, len * sizeof(uint64_t));
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        free(p0_all);
+        free(rho_t);
+        free(arith_tile);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk, ws * sizeof(__m128i[11]));
+    if (rk != rk_stack) free(rk);
+    return failed ? -3 : 0;
+}
+
+int prix_step_bior2r_borrow_sim_aes(
+    const uint64_t* s_loc, uint64_t r_c_loc, uint64_t u_c_loc, uint64_t rho_c_loc,
+    const uint64_t* s0, uint64_t rho_c0, uint64_t blk_c0,
+    const uint64_t* s1, uint64_t rho_c1, uint64_t blk_c1,
+    int is_rank0, size_t n, uint32_t j_bits,
+    const int64_t* meta, size_t meta_len,
+    int64_t* rho_out, int64_t* blk_out) {
+    if (n == 0) return 0;
+    if (!s0 || !s1 || !rho_out || !blk_out) return -1;
+    if (is_rank0 && !s_loc) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const uint32_t arith_w = 3u * lay.lut_words + 3u;
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const int use_vaes = prix_aes_vaes();
+
+    __m128i rk0[11], rk1[11], rk_loc[11];
+    aes128_expand_key(_mm_set_epi64x((long long)s0[1], (long long)s0[0]), rk0);
+    aes128_expand_key(_mm_set_epi64x((long long)s1[1], (long long)s1[0]), rk1);
+    if (is_rank0) {
+        aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
+    }
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, (uint64_t)n * (uint64_t)width >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = is_rank0 ? (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        uint32_t* rho_t = is_rank0 ? (uint32_t*)malloc((size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t)) : NULL;
+        uint64_t* arith_tile = is_rank0 ? (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        if (!p0_tiles || (is_rank0 && (!p0_all || !rho_t || !arith_tile))) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t u0[PRIX_SUM_TILE], u1[PRIX_SUM_TILE], rloc[PRIX_SUM_TILE];
+            uint64_t up[PRIX_SUM_TILE], uq[PRIX_SUM_TILE], ur[PRIX_SUM_TILE];
+            uint64_t a0_p[8 * PRIX_SUM_TILE], a1_p[8 * PRIX_SUM_TILE];
+            uint64_t r0_w[PRIX_SUM_TILE], r1_w[PRIX_SUM_TILE], rloc_w[PRIX_SUM_TILE];
+            uint64_t rho_out_w[32 * PRIX_SUM_TILE];
+            uint64_t* rho_u = (uint64_t*)rho_out;
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                if (is_rank0) {
+                    aes128_ctr_fill(rk_loc, use_vaes, r_c_loc + (uint64_t)j0, rloc, len);
+                    aes128_ctr_fill(rk_loc, use_vaes, u_c_loc + (uint64_t)j0, up, len);
+                    aes128_ctr_fill(rk_loc, use_vaes, u_c_loc + (uint64_t)(n + j0), uq, len);
+                    aes128_ctr_fill(rk_loc, use_vaes, u_c_loc + (uint64_t)(2u * n + j0), ur, len);
+                    for (size_t i = 0; i < len; ++i) {
+                        step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
+                        for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                            p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                        }
+                    }
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                if (lay.rho_lanes == 1u) {
+                    for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                        for (size_t i = 0; i < len; ++i) rho_out_w[(size_t)w * len + i] = 0ULL;
+                        aes128_ctr_fill(rk0, use_vaes, rho_c0 + (uint64_t)((size_t)w * packed_n + pj0), r0_w, len);
+                        aes128_ctr_fill(rk1, use_vaes, rho_c1 + (uint64_t)((size_t)w * packed_n + pj0), r1_w, len);
+                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + (uint64_t)((size_t)w * packed_n + pj0), rloc_w, len);
+                        for (uint32_t k = 0; k < lay.M; ++k) {
+                            if (lay.rho_slot_w[k] != w) continue;
+                            uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                            uint64_t mk = (1ULL << lk) - 1ULL;
+                            uint64_t* dst = rho_out_w + (size_t)w * len;
+                            if (is_rank0) {
+                                uint32_t* ldst = rho_t + (size_t)k * PRIX_SUM_TILE;
+                                for (size_t i = 0; i < len; ++i) {
+                                    uint64_t vloc = (rloc_w[i] >> ro) & mk;
+                                    ldst[i] = (uint32_t)vloc;
+                                    dst[i] |= (((r0_w[i] >> ro) - (r1_w[i] >> ro) + vloc) & mk) << ro;
+                                }
+                            } else {
+                                for (size_t i = 0; i < len; ++i) {
+                                    dst[i] |= (((r0_w[i] >> ro) - (r1_w[i] >> ro)) & mk) << ro;
+                                }
+                            }
+                        }
+                        memcpy(rho_u + (size_t)w * packed_n + pj0, rho_out_w + (size_t)w * len, len * sizeof(uint64_t));
+                    }
+                } else {
+                    aes128_ctr_fill(rk0, use_vaes, rho_c0 + (uint64_t)pj0, r0_w, plen);
+                    aes128_ctr_fill(rk1, use_vaes, rho_c1 + (uint64_t)pj0, r1_w, plen);
+                    if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + (uint64_t)pj0, rloc_w, plen);
+                    for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
+                    for (size_t i = 0; i < len; ++i) {
+                        size_t wi = i / (size_t)lay.rho_lanes;
+                        uint32_t lsh = (uint32_t)((i % (size_t)lay.rho_lanes) * lay.rho_lane_bits);
+                        uint32_t e0 = (uint32_t)(r0_w[wi] >> lsh), e1 = (uint32_t)(r1_w[wi] >> lsh);
+                        uint32_t el = is_rank0 ? (uint32_t)(rloc_w[wi] >> lsh) : 0u;
+                        uint64_t pe = 0ULL;
+                        for (uint32_t k = 0; k < lay.M; ++k) {
+                            uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k], mk = (1u << lk) - 1u;
+                            uint32_t val = ((e0 >> ro) - (e1 >> ro)) & mk;
+                            if (is_rank0) {
+                                uint32_t vloc = (el >> ro) & mk;
+                                rho_t[(size_t)k * PRIX_SUM_TILE + i] = vloc;
+                                val = (val + vloc) & mk;
+                            }
+                            pe |= ((uint64_t)val << ro);
+                        }
+                        rho_out_w[wi] |= (pe << lsh);
+                    }
+                    memcpy(rho_u + pj0, rho_out_w, plen * sizeof(uint64_t));
+                }
+
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t boff = (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, a1_p + (size_t)pl * len, len);
+                    }
+                    step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
+                    if (is_rank0) {
+                        step_sum_half_add_plane0_mod2l(a0_p, a0_p, p0_all + (size_t)b * PRIX_SUM_TILE, len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(blk_out + (size_t)(p_off + pl) * n + j0, a0_p + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                if (is_rank0) {
+                    step_bior2r_write_arith_tile(rloc, up, uq, ur, rho_t, len, &lay, j_bits, arith_tile);
+                }
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    uint64_t boff = (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                    aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, u1, len);
+                    int64_t* dst = blk_out + (size_t)row_idx * n + j0;
+                    if (is_rank0) {
+                        const uint64_t* a_row = arith_tile + (size_t)ar * len;
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)((u0[i] - u1[i]) + a_row[i]);
+                    } else {
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        if (p0_all) free(p0_all);
+        if (rho_t) free(rho_t);
+        if (arith_tile) free(arith_tile);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk0, sizeof(rk0));
+    prix_secure_zero(rk1, sizeof(rk1));
+    if (is_rank0) prix_secure_zero(rk_loc, sizeof(rk_loc));
+    return failed ? -3 : 0;
+}
+
+int prix_step_sum_split_sim_aes(
+    const uint64_t* s_loc, uint64_t r_c_loc, uint64_t rho_c_loc,
+    const uint64_t* s0, uint64_t rho_c0, uint64_t blk_c0,
+    const uint64_t* s1, uint64_t rho_c1, uint64_t blk_c1,
+    int is_rank0, size_t n, size_t k_masks, int with_neg,
+    const int64_t* meta, size_t meta_len,
+    int64_t* rho_out, int64_t* blk_out) {
+    if (n == 0) return 0;
+    if (!s0 || !s1 || !rho_out || !blk_out || k_masks < 1) return -1;
+    if (is_rank0 && !s_loc) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const uint32_t arith_w = step_sum_arith_words(&lay, k_masks, with_neg);
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const size_t rho_k_words = (size_t)lay.rho_words * packed_n;
+    const int use_vaes = prix_aes_vaes();
+
+    __m128i rk0[11], rk1[11], rk_loc[11];
+    aes128_expand_key(_mm_set_epi64x((long long)s0[1], (long long)s0[0]), rk0);
+    aes128_expand_key(_mm_set_epi64x((long long)s1[1], (long long)s1[0]), rk1);
+    if (is_rank0) {
+        aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
+    }
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, (uint64_t)n * (uint64_t)width >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = is_rank0 ? (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        uint32_t* rho_t = is_rank0 ? (uint32_t*)malloc(k_masks * (size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t)) : NULL;
+        uint64_t* arith_tile = is_rank0 ? (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        if (!p0_tiles || (is_rank0 && (!p0_all || !rho_t || !arith_tile))) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t u0[PRIX_SUM_TILE], u1[PRIX_SUM_TILE], rloc[PRIX_SUM_TILE];
+            uint64_t a0_p[8 * PRIX_SUM_TILE], a1_p[8 * PRIX_SUM_TILE];
+            uint64_t r0_w[PRIX_SUM_TILE], r1_w[PRIX_SUM_TILE], rloc_w[PRIX_SUM_TILE];
+            uint64_t rho_out_w[32 * PRIX_SUM_TILE];
+            uint64_t* rho_u = (uint64_t*)rho_out;
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                if (is_rank0) {
+                    aes128_ctr_fill(rk_loc, use_vaes, r_c_loc + (uint64_t)j0, rloc, len);
+                    for (size_t i = 0; i < len; ++i) {
+                        step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
+                        for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                            p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                        }
+                    }
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                for (size_t t = 0; t < k_masks; ++t) {
+                    if (lay.rho_lanes == 1u) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            for (size_t i = 0; i < len; ++i) rho_out_w[(size_t)w * len + i] = 0ULL;
+                        }
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            uint64_t rw_off = (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0);
+                            aes128_ctr_fill(rk0, use_vaes, rho_c0 + rw_off, r0_w, len);
+                            aes128_ctr_fill(rk1, use_vaes, rho_c1 + rw_off, r1_w, len);
+                            if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + rw_off, rloc_w, len);
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                if (lay.rho_slot_w[k] != w) continue;
+                                uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                                uint64_t mk = (1ULL << lk) - 1ULL;
+                                uint64_t* dst = rho_out_w + (size_t)w * len;
+                                if (is_rank0) {
+                                    uint32_t* ldst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                    for (size_t i = 0; i < len; ++i) {
+                                        uint64_t vloc = (rloc_w[i] >> ro) & mk;
+                                        ldst[i] = (uint32_t)vloc;
+                                        dst[i] |= (((r0_w[i] >> ro) - (r1_w[i] >> ro) + vloc) & mk) << ro;
+                                    }
+                                } else {
+                                    for (size_t i = 0; i < len; ++i) {
+                                        dst[i] |= (((r0_w[i] >> ro) - (r1_w[i] >> ro)) & mk) << ro;
+                                    }
+                                }
+                            }
+                            memcpy(rho_u + t * rho_k_words + (size_t)w * packed_n + pj0,
+                                   rho_out_w + (size_t)w * len, len * sizeof(uint64_t));
+                        }
+                    } else {
+                        uint64_t rw_off = (uint64_t)(t * rho_k_words + pj0);
+                        aes128_ctr_fill(rk0, use_vaes, rho_c0 + rw_off, r0_w, plen);
+                        aes128_ctr_fill(rk1, use_vaes, rho_c1 + rw_off, r1_w, plen);
+                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + rw_off, rloc_w, plen);
+                        for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
+                        for (size_t i = 0; i < len; ++i) {
+                            size_t wi = i / (size_t)lay.rho_lanes;
+                            uint32_t lsh = (uint32_t)((i % (size_t)lay.rho_lanes) * lay.rho_lane_bits);
+                            uint32_t e0 = (uint32_t)(r0_w[wi] >> lsh), e1 = (uint32_t)(r1_w[wi] >> lsh);
+                            uint32_t el = is_rank0 ? (uint32_t)(rloc_w[wi] >> lsh) : 0u;
+                            uint64_t packed_elem = 0ULL;
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k], mk = (1u << lk) - 1u;
+                                uint32_t val = ((e0 >> ro) - (e1 >> ro)) & mk;
+                                if (is_rank0) {
+                                    uint32_t vloc = (el >> ro) & mk;
+                                    rho_t[(t * lay.M + k) * PRIX_SUM_TILE + i] = vloc;
+                                    val = (val + vloc) & mk;
+                                }
+                                packed_elem |= ((uint64_t)val << ro);
+                            }
+                            rho_out_w[wi] |= (packed_elem << lsh);
+                        }
+                        memcpy(rho_u + t * rho_k_words + pj0, rho_out_w, plen * sizeof(uint64_t));
+                    }
+                }
+
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t boff = (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, a1_p + (size_t)pl * len, len);
+                    }
+                    step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
+                    if (is_rank0) {
+                        step_sum_half_add_plane0_mod2l(a0_p, a0_p, p0_all + (size_t)b * PRIX_SUM_TILE, len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(blk_out + (size_t)(p_off + pl) * n + j0, a0_p + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                if (is_rank0) {
+                    step_sum_write_arith_tile(rloc, rho_t, len, &lay, k_masks, with_neg, arith_tile, len);
+                }
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    uint64_t boff = (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                    aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, u1, len);
+                    int64_t* dst = blk_out + (size_t)row_idx * n + j0;
+                    if (is_rank0) {
+                        const uint64_t* a_row = arith_tile + (size_t)ar * len;
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)((u0[i] - u1[i]) + a_row[i]);
+                    } else {
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        if (p0_all) free(p0_all);
+        if (rho_t) free(rho_t);
+        if (arith_tile) free(arith_tile);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk0, sizeof(rk0));
+    prix_secure_zero(rk1, sizeof(rk1));
+    if (is_rank0) prix_secure_zero(rk_loc, sizeof(rk_loc));
+    return failed ? -3 : 0;
+}
+
+static inline void step_y0_write_arith_tile(
+    const uint64_t* r_buf, const uint64_t* ua, const uint64_t* ub, const uint64_t* ux,
+    const uint32_t* rho_t, size_t len, const prix_sum_layout_t* lay,
+    uint32_t j_bits, size_t k_cmp, int with_x_mask, uint64_t* arith_dst) {
+    const uint64_t mask_j = (j_bits >= 64u) ? ~0ULL : ((1ULL << j_bits) - 1ULL);
+    const uint64_t msb_mask = 1ULL;
+    const uint32_t nb_sh = lay->nbits - 1u;
+    uint64_t q_arr[PRIX_SUM_TILE], rlo_arr[PRIX_SUM_TILE], rq_arr[PRIX_SUM_TILE];
+    uint64_t v0_arr[PRIX_SUM_TILE], vq0_arr[PRIX_SUM_TILE];
+    uint64_t v1_arr[PRIX_SUM_TILE], vq1_arr[PRIX_SUM_TILE];
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t q = (r_buf[i] >> nb_sh) & msb_mask;
+        uint64_t rlo = r_buf[i] & mask_j;
+        uint64_t v0 = ua[i] - ub[i] * rlo;
+        q_arr[i] = q;
+        rlo_arr[i] = rlo;
+        rq_arr[i] = rlo * q;
+        v0_arr[i] = v0;
+        vq0_arr[i] = v0 * q;
+        if (with_x_mask) {
+            uint64_t v1 = v0 - ux[i];
+            v1_arr[i] = v1;
+            vq1_arr[i] = v1 * q;
+        }
+    }
+    const uint32_t n_sc = with_x_mask ? 7u : 5u;
+    memcpy(arith_dst + 0u * len, q_arr, len * sizeof(uint64_t));
+    memcpy(arith_dst + 1u * len, rlo_arr, len * sizeof(uint64_t));
+    memcpy(arith_dst + 2u * len, rq_arr, len * sizeof(uint64_t));
+    memcpy(arith_dst + 3u * len, v0_arr, len * sizeof(uint64_t));
+    memcpy(arith_dst + 4u * len, vq0_arr, len * sizeof(uint64_t));
+    if (with_x_mask) {
+        memcpy(arith_dst + 5u * len, v1_arr, len * sizeof(uint64_t));
+        memcpy(arith_dst + 6u * len, vq1_arr, len * sizeof(uint64_t));
+    }
+
+    uint32_t row_off = n_sc;
+    for (size_t t = 0; t < k_cmp; ++t) {
+        const uint64_t* vt_arr = (with_x_mask && t == 1u) ? v1_arr : v0_arr;
+        for (size_t m = 0; m < 3u; ++m) {
+            const uint64_t* sc = (m == 0u) ? NULL : ((m == 1u) ? rlo_arr : vt_arr);
+            for (uint32_t k = 0; k < lay->M; ++k) {
+                uint32_t lk = lay->l_ks[k], mk = 1u << lk, mask_k = mk - 1u, theta = lay->theta_ks[k];
+                const uint32_t* rk_arr = rho_t + (t * lay->M + k) * PRIX_SUM_TILE;
+                for (uint32_t z = 1u; z < mk; ++z) {
+                    uint64_t* dst = arith_dst + (size_t)row_off * len;
+                    for (size_t i = 0; i < len; ++i) {
+                        uint32_t diff = (z - rk_arr[i]) & mask_k;
+                        if (diff >= theta) {
+                            uint64_t sq = 1ULL - 2ULL * q_arr[i];
+                            dst[i] = (m == 0u) ? sq : (sc[i] * sq);
+                        } else {
+                            dst[i] = 0ULL;
+                        }
+                    }
+                    row_off += 1u;
+                }
+            }
+        }
+    }
+}
+
+int prix_step_y0_gate_dealer_aes(
+    const uint64_t* keys, const uint64_t* u_offs, const uint64_t* rho_offs,
+    const uint64_t* r_offs, const uint64_t* m_key, uint64_t m_off,
+    const uint64_t* e_offs, const uint64_t* blk_offs,
+    const uint64_t* r_out_offs, const uint64_t* rmask_offs, const uint64_t* bwrap_offs,
+    size_t ws, size_t n, size_t lut_sz, uint32_t j_bits, size_t k_cmp,
+    uint32_t s_in, int with_x_mask, const int64_t* meta, size_t meta_len,
+    int64_t* e_out, int64_t* blk_out, int64_t* r_out, int64_t* rmask_out, int64_t* bwrap_out) {
+    if (n == 0 || lut_sz == 0) return 0;
+    if (!keys || !u_offs || !rho_offs || !e_offs || !blk_offs || !e_out || !blk_out || ws < 2) return -1;
+    if (s_in == 0u && !r_offs) return -1;
+    if (s_in > 0u && (!m_key || !r_out_offs || !rmask_offs || !bwrap_offs || !r_out || !rmask_out || !bwrap_out)) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const uint32_t n_sc = with_x_mask ? 7u : 5u;
+    const uint32_t arith_w = n_sc + (uint32_t)(3u * k_cmp) * lay.lut_words;
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const size_t rho_k_words = (size_t)lay.rho_words * packed_n;
+    const int use_vaes = prix_aes_vaes();
+    const int is_pow2 = (lut_sz & (lut_sz - 1u)) == 0u;
+    const uint64_t lmask = (uint64_t)(lut_sz - 1u);
+    const uint64_t rhi_mask = (s_in > 0u) ? ((1ULL << (62u - s_in)) - 1ULL) : ~0ULL;
+    const uint64_t rlo_in_mask = (s_in > 0u) ? ((1ULL << s_in) - 1ULL) : 0ULL;
+
+    __m128i rk_stack[8][11];
+    __m128i (*rk)[11] = (ws <= 8u) ? rk_stack : (__m128i (*)[11])malloc(ws * sizeof(__m128i[11]));
+    if (!rk) return -3;
+    for (size_t p = 0; p < ws; ++p) {
+        aes128_expand_key(_mm_set_epi64x((long long)keys[2 * p + 1], (long long)keys[2 * p]), rk[p]);
+    }
+    __m128i rk_m[11];
+    if (s_in > 0u) aes128_expand_key(_mm_set_epi64x((long long)m_key[1], (long long)m_key[0]), rk_m);
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, (uint64_t)n * (uint64_t)(width + lut_sz) >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t));
+        uint32_t* rho_t = (uint32_t*)malloc(k_cmp * (size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t));
+        uint64_t* arith_tile = (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t));
+        uint64_t* oh_buf = (uint64_t*)malloc(PRIX_SUM_TILE * lut_sz * sizeof(uint64_t));
+        if (!p0_tiles || !p0_all || !rho_t || !arith_tile || !oh_buf) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t r_buf[PRIX_SUM_TILE], b_buf[PRIX_SUM_TILE], rlo_in[PRIX_SUM_TILE], rm_buf[PRIX_SUM_TILE];
+            uint64_t ua[PRIX_SUM_TILE], ub[PRIX_SUM_TILE], ux[PRIX_SUM_TILE], tmp[PRIX_SUM_TILE];
+            uint64_t u_planes[8 * PRIX_SUM_TILE], acc_planes[8 * PRIX_SUM_TILE];
+            uint64_t rho_raw[32 * PRIX_SUM_TILE];
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                if (s_in == 0u) {
+                    aes128_ctr_fill(rk[0], use_vaes, r_offs[0] + (uint64_t)j0, r_buf, len);
+                    for (size_t p = 1; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, r_offs[p] + (uint64_t)j0, tmp, len);
+                        for (size_t i = 0; i < len; ++i) r_buf[i] += tmp[i];
+                    }
+                } else {
+                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)j0, r_buf, len);
+                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)(n + j0), b_buf, len);
+                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)(2u * n + j0), rlo_in, len);
+                    for (size_t i = 0; i < len; ++i) {
+                        r_buf[i] &= rhi_mask;
+                        b_buf[i] &= 1ULL;
+                        rlo_in[i] &= rlo_in_mask;
+                        rm_buf[i] = (b_buf[i] << 62u) + (r_buf[i] << s_in) + rlo_in[i];
+                    }
+                    uint64_t ro_tmp[PRIX_SUM_TILE], bw_tmp[PRIX_SUM_TILE];
+                    memcpy(ro_tmp, r_buf, len * sizeof(uint64_t));
+                    memcpy(bw_tmp, b_buf, len * sizeof(uint64_t));
+                    for (size_t p = 1; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, r_out_offs[p - 1u] + (uint64_t)j0, tmp, len);
+                        for (size_t i = 0; i < len; ++i) ro_tmp[i] -= tmp[i];
+                        aes128_ctr_fill(rk[p], use_vaes, rmask_offs[p - 1u] + (uint64_t)j0, tmp, len);
+                        for (size_t i = 0; i < len; ++i) rm_buf[i] -= tmp[i];
+                        aes128_ctr_fill(rk[p], use_vaes, bwrap_offs[p - 1u] + (uint64_t)j0, tmp, len);
+                        for (size_t i = 0; i < len; ++i) bw_tmp[i] -= tmp[i];
+                    }
+                    memcpy(r_out + j0, ro_tmp, len * sizeof(uint64_t));
+                    memcpy(rmask_out + j0, rm_buf, len * sizeof(uint64_t));
+                    memcpy(bwrap_out + j0, bw_tmp, len * sizeof(uint64_t));
+                }
+
+                // E: one_hot((-r_hi) mod S)
+                for (size_t k = 0; k < len * lut_sz; ++k) oh_buf[k] = 0ULL;
+                for (size_t p = 1; p < ws; ++p) {
+                    size_t wlen = len * lut_sz;
+                    for (size_t off_k = 0; off_k < wlen; off_k += 4096u) {
+                        size_t cl = (off_k + 4096u <= wlen) ? 4096u : (wlen - off_k);
+                        if (p == 1u) {
+                            aes128_ctr_fill(rk[1], use_vaes, e_offs[0] + (uint64_t)(j0 * lut_sz + off_k), oh_buf + off_k, cl);
+                            for (size_t k = 0; k < cl; ++k) oh_buf[off_k + k] = 0ULL - oh_buf[off_k + k];
+                        } else {
+                            uint64_t tmp_oh[4096];
+                            aes128_ctr_fill(rk[p], use_vaes, e_offs[p - 1u] + (uint64_t)(j0 * lut_sz + off_k), tmp_oh, cl);
+                            for (size_t k = 0; k < cl; ++k) oh_buf[off_k + k] -= tmp_oh[k];
+                        }
+                    }
+                }
+                for (size_t i = 0; i < len; ++i) {
+                    size_t rc = step_shifted_neg_rc(r_buf[i], j_bits, lut_sz, is_pow2, lmask);
+                    oh_buf[i * lut_sz + rc] += 1ULL;
+                }
+                memcpy(e_out + j0 * lut_sz, oh_buf, len * lut_sz * sizeof(uint64_t));
+
+                // u_A, u_B (, u_X)
+                aes128_ctr_fill(rk[0], use_vaes, u_offs[0] + (uint64_t)j0, ua, len);
+                aes128_ctr_fill(rk[0], use_vaes, u_offs[0] + (uint64_t)(n + j0), ub, len);
+                if (with_x_mask) aes128_ctr_fill(rk[0], use_vaes, u_offs[0] + (uint64_t)(2u * n + j0), ux, len);
+                for (size_t p = 1; p < ws; ++p) {
+                    aes128_ctr_fill(rk[p], use_vaes, u_offs[p] + (uint64_t)j0, tmp, len);
+                    for (size_t i = 0; i < len; ++i) ua[i] += tmp[i];
+                    aes128_ctr_fill(rk[p], use_vaes, u_offs[p] + (uint64_t)(n + j0), tmp, len);
+                    for (size_t i = 0; i < len; ++i) ub[i] += tmp[i];
+                    if (with_x_mask) {
+                        aes128_ctr_fill(rk[p], use_vaes, u_offs[p] + (uint64_t)(2u * n + j0), tmp, len);
+                        for (size_t i = 0; i < len; ++i) ux[i] += tmp[i];
+                    }
+                }
+
+                for (size_t i = 0; i < len; ++i) {
+                    step_sum_build_plane0_elem(r_buf[i], &lay, p0_tiles);
+                    for (uint32_t b = 0; b < lay.n_blocks; ++b) p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                }
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t off1 = blk_offs[0] + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk[1], use_vaes, off1, u_planes + (size_t)pl * len, len);
+                    }
+                    step_sum_plane0_minus_u_mod2l(acc_planes, p0_all + (size_t)b * PRIX_SUM_TILE,
+                                                  u_planes, len, len, len, lb);
+                    for (size_t p = 2; p < ws; ++p) {
+                        for (uint32_t pl = 0; pl < lb; ++pl) {
+                            uint64_t offp = blk_offs[p - 1u] + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                            aes128_ctr_fill(rk[p], use_vaes, offp, u_planes + (size_t)pl * len, len);
+                        }
+                        step_sum_sub_planes_mod2l(acc_planes, acc_planes, u_planes, len, len, len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(blk_out + (size_t)(p_off + pl) * n + j0, acc_planes + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                for (size_t t = 0; t < k_cmp; ++t) {
+                    if (lay.rho_lanes == 1u) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            aes128_ctr_fill(rk[0], use_vaes, rho_offs[0] + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0),
+                                            rho_raw + (size_t)w * len, len);
+                        }
+                        for (uint32_t k = 0; k < lay.M; ++k) {
+                            uint32_t rw = lay.rho_slot_w[k], ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                            uint64_t mk = (1ULL << lk) - 1ULL;
+                            uint32_t* rdst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                            const uint64_t* src = rho_raw + (size_t)rw * len;
+                            for (size_t i = 0; i < len; ++i) rdst[i] = (uint32_t)((src[i] >> ro) & mk);
+                        }
+                        for (size_t p = 1; p < ws; ++p) {
+                            for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                                aes128_ctr_fill(rk[p], use_vaes, rho_offs[p] + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0),
+                                                rho_raw + (size_t)w * len, len);
+                            }
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                uint32_t rw = lay.rho_slot_w[k], ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                                uint32_t mk = (1u << lk) - 1u;
+                                uint32_t* rdst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                const uint64_t* src = rho_raw + (size_t)rw * len;
+                                for (size_t i = 0; i < len; ++i) rdst[i] = (rdst[i] + (uint32_t)(src[i] >> ro)) & mk;
+                            }
+                        }
+                    } else {
+                        for (size_t p = 0; p < ws; ++p) {
+                            aes128_ctr_fill(rk[p], use_vaes, rho_offs[p] + (uint64_t)(t * rho_k_words + pj0), rho_raw, plen);
+                            for (size_t i = 0; i < len; ++i) {
+                                uint32_t elem = (uint32_t)(rho_raw[i / lay.rho_lanes] >> ((i % lay.rho_lanes) * lay.rho_lane_bits));
+                                for (uint32_t k = 0; k < lay.M; ++k) {
+                                    uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k], mk = (1u << lk) - 1u;
+                                    uint32_t val = (elem >> ro) & mk;
+                                    uint32_t* rdst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                    rdst[i] = (p == 0u) ? val : ((rdst[i] + val) & mk);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                step_y0_write_arith_tile(r_buf, ua, ub, ux, rho_t, len, &lay, j_bits, k_cmp, with_x_mask, arith_tile);
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint64_t* a_row = arith_tile + (size_t)ar * len;
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    for (size_t p = 1; p < ws; ++p) {
+                        uint64_t offp = blk_offs[p - 1u] + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk[p], use_vaes, offp, tmp, len);
+                        for (size_t i = 0; i < len; ++i) a_row[i] -= tmp[i];
+                    }
+                    memcpy(blk_out + (size_t)row_idx * n + j0, a_row, len * sizeof(uint64_t));
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        free(p0_all);
+        free(rho_t);
+        free(arith_tile);
+        free(oh_buf);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk, ws * sizeof(__m128i[11]));
+    if (s_in > 0u) prix_secure_zero(rk_m, sizeof(rk_m));
+    if (rk != rk_stack) free(rk);
+    return failed ? -3 : 0;
+}
+
+int prix_step_y0_gate_sim_aes(
+    const uint64_t* s_loc, uint64_t c_loc,
+    const uint64_t* s0, uint64_t c0,
+    const uint64_t* s1, uint64_t c1,
+    int is_rank0, size_t n, size_t lut_sz, uint32_t j_bits, size_t k_cmp,
+    uint32_t s_in, int with_x_mask, const int64_t* meta, size_t meta_len,
+    int64_t* r_out, int64_t* e_out, int64_t* u_out, int64_t* rho_out, int64_t* blk_out,
+    int64_t* rmask_out, int64_t* bwrap_out) {
+    if (n == 0 || lut_sz == 0) return 0;
+    if (!s0 || !s1 || !r_out || !e_out || !u_out || !rho_out || !blk_out) return -1;
+    if (is_rank0 && !s_loc) return -1;
+    if (s_in > 0u && (!rmask_out || !bwrap_out)) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const size_t n_u = with_x_mask ? 3u : 2u;
+    const uint32_t n_sc = with_x_mask ? 7u : 5u;
+    const uint32_t arith_w = n_sc + (uint32_t)(3u * k_cmp) * lay.lut_words;
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const size_t rho_k_words = (size_t)lay.rho_words * packed_n;
+    const uint64_t n_rho = (uint64_t)k_cmp * (uint64_t)rho_k_words;
+    const uint64_t e_off_b = (uint64_t)n;
+    const uint64_t u_off_b = e_off_b + (uint64_t)n * (uint64_t)lut_sz;
+    const uint64_t rho_off_b = u_off_b + (uint64_t)n_u * (uint64_t)n;
+    const uint64_t blk_off_b = rho_off_b + n_rho;
+    const uint64_t extra_off_b = blk_off_b + (uint64_t)width * (uint64_t)n;
+    const uint64_t u_loc_b = (uint64_t)n;
+    const uint64_t rho_loc_b = u_loc_b + (uint64_t)n_u * (uint64_t)n;
+    const uint64_t extra_loc_b = rho_loc_b + n_rho;
+
+    const int use_vaes = prix_aes_vaes();
+    const int is_pow2 = (lut_sz & (lut_sz - 1u)) == 0u;
+    const uint64_t lmask = (uint64_t)(lut_sz - 1u);
+    const uint64_t rhi_mask = (s_in > 0u) ? ((1ULL << (62u - s_in)) - 1ULL) : ~0ULL;
+    const uint64_t rlo_in_mask = (s_in > 0u) ? ((1ULL << s_in) - 1ULL) : 0ULL;
+
+    __m128i rk0[11], rk1[11], rk_loc[11];
+    aes128_expand_key(_mm_set_epi64x((long long)s0[1], (long long)s0[0]), rk0);
+    aes128_expand_key(_mm_set_epi64x((long long)s1[1], (long long)s1[0]), rk1);
+    if (is_rank0) {
+        aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
+    }
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, (uint64_t)n * (uint64_t)(width + lut_sz) >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = is_rank0 ? (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        uint32_t* rho_t = is_rank0 ? (uint32_t*)malloc(k_cmp * (size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t)) : NULL;
+        uint64_t* arith_tile = is_rank0 ? (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        uint64_t* oh_0 = (uint64_t*)malloc(PRIX_SUM_TILE * lut_sz * sizeof(uint64_t));
+        uint64_t* oh_1 = (uint64_t*)malloc(PRIX_SUM_TILE * lut_sz * sizeof(uint64_t));
+        if (!p0_tiles || !oh_0 || !oh_1 || (is_rank0 && (!p0_all || !rho_t || !arith_tile))) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t u0[PRIX_SUM_TILE], u1[PRIX_SUM_TILE], rloc[PRIX_SUM_TILE];
+            uint64_t bloc[PRIX_SUM_TILE], rlo_loc[PRIX_SUM_TILE];
+            uint64_t ua[PRIX_SUM_TILE], ub[PRIX_SUM_TILE], ux[PRIX_SUM_TILE];
+            uint64_t a0_p[8 * PRIX_SUM_TILE], a1_p[8 * PRIX_SUM_TILE];
+            uint64_t r0_w[PRIX_SUM_TILE], r1_w[PRIX_SUM_TILE], rloc_w[PRIX_SUM_TILE];
+            uint64_t rho_out_w[32 * PRIX_SUM_TILE];
+            uint64_t* rho_u = (uint64_t*)rho_out;
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                aes128_ctr_fill(rk0, use_vaes, c0 + (uint64_t)j0, u0, len);
+                aes128_ctr_fill(rk1, use_vaes, c1 + (uint64_t)j0, u1, len);
+                if (is_rank0) {
+                    aes128_ctr_fill(rk_loc, use_vaes, c_loc + (uint64_t)j0, rloc, len);
+                    if (s_in > 0u) {
+                        for (size_t i = 0; i < len; ++i) rloc[i] &= rhi_mask;
+                    }
+                    for (size_t i = 0; i < len; ++i) r_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + rloc[i]);
+                } else {
+                    for (size_t i = 0; i < len; ++i) r_out[j0 + i] = (int64_t)(u0[i] - u1[i]);
+                }
+
+                if (s_in > 0u) {
+                    aes128_ctr_fill(rk0, use_vaes, c0 + extra_off_b + (uint64_t)j0, u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, c1 + extra_off_b + (uint64_t)j0, u1, len);
+                    if (is_rank0) {
+                        aes128_ctr_fill(rk_loc, use_vaes, c_loc + extra_loc_b + (uint64_t)j0, bloc, len);
+                        aes128_ctr_fill(rk_loc, use_vaes, c_loc + extra_loc_b + (uint64_t)(n + j0), rlo_loc, len);
+                        for (size_t i = 0; i < len; ++i) {
+                            bloc[i] &= 1ULL;
+                            rlo_loc[i] &= rlo_in_mask;
+                            uint64_t rm = (bloc[i] << 62u) + (rloc[i] << s_in) + rlo_loc[i];
+                            rmask_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + rm);
+                        }
+                    } else {
+                        for (size_t i = 0; i < len; ++i) rmask_out[j0 + i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                    aes128_ctr_fill(rk0, use_vaes, c0 + extra_off_b + (uint64_t)(n + j0), u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, c1 + extra_off_b + (uint64_t)(n + j0), u1, len);
+                    if (is_rank0) {
+                        for (size_t i = 0; i < len; ++i) bwrap_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + bloc[i]);
+                    } else {
+                        for (size_t i = 0; i < len; ++i) bwrap_out[j0 + i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                }
+
+                // E
+                size_t wlen = len * lut_sz;
+                aes128_ctr_fill(rk0, use_vaes, c0 + e_off_b + (uint64_t)(j0 * lut_sz), oh_0, wlen);
+                aes128_ctr_fill(rk1, use_vaes, c1 + e_off_b + (uint64_t)(j0 * lut_sz), oh_1, wlen);
+                uint64_t* edst = (uint64_t*)(e_out + j0 * lut_sz);
+                for (size_t k = 0; k < wlen; ++k) edst[k] = oh_0[k] - oh_1[k];
+                if (is_rank0) {
+                    for (size_t i = 0; i < len; ++i) {
+                        size_t rc = step_shifted_neg_rc(rloc[i], j_bits, lut_sz, is_pow2, lmask);
+                        edst[i * lut_sz + rc] += 1ULL;
+                    }
+                }
+
+                // u_mask
+                for (size_t ui = 0; ui < n_u; ++ui) {
+                    uint64_t* ud_arr = (ui == 0u) ? ua : ((ui == 1u) ? ub : ux);
+                    aes128_ctr_fill(rk0, use_vaes, c0 + u_off_b + (uint64_t)(ui * n + j0), u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, c1 + u_off_b + (uint64_t)(ui * n + j0), u1, len);
+                    int64_t* udst = u_out + ui * n + j0;
+                    if (is_rank0) {
+                        aes128_ctr_fill(rk_loc, use_vaes, c_loc + u_loc_b + (uint64_t)(ui * n + j0), ud_arr, len);
+                        for (size_t i = 0; i < len; ++i) udst[i] = (int64_t)((u0[i] - u1[i]) + ud_arr[i]);
+                    } else {
+                        for (size_t i = 0; i < len; ++i) udst[i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                }
+
+                if (is_rank0) {
+                    for (size_t i = 0; i < len; ++i) {
+                        step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
+                        for (uint32_t b = 0; b < lay.n_blocks; ++b) p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                    }
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                for (size_t t = 0; t < k_cmp; ++t) {
+                    if (lay.rho_lanes == 1u) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            for (size_t i = 0; i < len; ++i) rho_out_w[(size_t)w * len + i] = 0ULL;
+                        }
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            uint64_t rw_off = rho_off_b + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0);
+                            aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, len);
+                            aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, len);
+                            if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rho_loc_b + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0), rloc_w, len);
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                if (lay.rho_slot_w[k] != w) continue;
+                                uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
+                                uint64_t mk = (1ULL << lk) - 1ULL;
+                                uint64_t* dst = rho_out_w + (size_t)w * len;
+                                if (is_rank0) {
+                                    uint32_t* ldst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                    for (size_t i = 0; i < len; ++i) {
+                                        uint64_t vloc = (rloc_w[i] >> ro) & mk;
+                                        ldst[i] = (uint32_t)vloc;
+                                        dst[i] |= (((r0_w[i] >> ro) - (r1_w[i] >> ro) + vloc) & mk) << ro;
+                                    }
+                                } else {
+                                    for (size_t i = 0; i < len; ++i) dst[i] |= (((r0_w[i] >> ro) - (r1_w[i] >> ro)) & mk) << ro;
+                                }
+                            }
+                            memcpy(rho_u + t * rho_k_words + (size_t)w * packed_n + pj0, rho_out_w + (size_t)w * len, len * sizeof(uint64_t));
+                        }
+                    } else {
+                        uint64_t rw_off = rho_off_b + (uint64_t)(t * rho_k_words + pj0);
+                        aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, plen);
+                        aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, plen);
+                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rho_loc_b + (uint64_t)(t * rho_k_words + pj0), rloc_w, plen);
+                        for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
+                        for (size_t i = 0; i < len; ++i) {
+                            size_t wi = i / (size_t)lay.rho_lanes;
+                            uint32_t lsh = (uint32_t)((i % (size_t)lay.rho_lanes) * lay.rho_lane_bits);
+                            uint32_t e0 = (uint32_t)(r0_w[wi] >> lsh), e1 = (uint32_t)(r1_w[wi] >> lsh);
+                            uint32_t el = is_rank0 ? (uint32_t)(rloc_w[wi] >> lsh) : 0u;
+                            uint64_t pe = 0ULL;
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k], mk = (1u << lk) - 1u;
+                                uint32_t val = ((e0 >> ro) - (e1 >> ro)) & mk;
+                                if (is_rank0) {
+                                    uint32_t vloc = (el >> ro) & mk;
+                                    rho_t[(t * lay.M + k) * PRIX_SUM_TILE + i] = vloc;
+                                    val = (val + vloc) & mk;
+                                }
+                                pe |= ((uint64_t)val << ro);
+                            }
+                            rho_out_w[wi] |= (pe << lsh);
+                        }
+                        memcpy(rho_u + t * rho_k_words + pj0, rho_out_w, plen * sizeof(uint64_t));
+                    }
+                }
+
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t boff = blk_off_b + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk0, use_vaes, c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1, use_vaes, c1 + boff, a1_p + (size_t)pl * len, len);
+                    }
+                    step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
+                    if (is_rank0) {
+                        step_sum_half_add_plane0_mod2l(a0_p, a0_p, p0_all + (size_t)b * PRIX_SUM_TILE, len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(blk_out + (size_t)(p_off + pl) * n + j0, a0_p + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                if (is_rank0) {
+                    step_y0_write_arith_tile(rloc, ua, ub, ux, rho_t, len, &lay, j_bits, k_cmp, with_x_mask, arith_tile);
+                }
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    uint64_t boff = blk_off_b + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                    aes128_ctr_fill(rk0, use_vaes, c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, c1 + boff, u1, len);
+                    int64_t* dst = blk_out + (size_t)row_idx * n + j0;
+                    if (is_rank0) {
+                        const uint64_t* a_row = arith_tile + (size_t)ar * len;
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)((u0[i] - u1[i]) + a_row[i]);
+                    } else {
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        if (p0_all) free(p0_all);
+        if (rho_t) free(rho_t);
+        if (arith_tile) free(arith_tile);
+        free(oh_0);
+        free(oh_1);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk0, sizeof(rk0));
+    prix_secure_zero(rk1, sizeof(rk1));
+    if (is_rank0) prix_secure_zero(rk_loc, sizeof(rk_loc));
+    return failed ? -3 : 0;
+}
+
 #endif
 
 // ------------------------------------------------------------------------------------------
@@ -6273,6 +7747,34 @@ int prix_lut_dot_i64(const int64_t* oh, const int64_t* z_rev, const int64_t* tbl
                     acc0 += (uint64_t)oh_hi[j] * (uint64_t)t0[j];
                 }
                 out[i] = (int64_t)acc0;
+            } else if (m_tables == 4) {
+                const int64_t* t0 = win_tbl;
+                const int64_t* t1 = win_tbl + size;
+                const int64_t* t2 = win_tbl + 2u * size;
+                const int64_t* t3 = win_tbl + 3u * size;
+                uint64_t acc0 = 0ULL;
+                uint64_t acc1 = 0ULL;
+                uint64_t acc2 = 0ULL;
+                uint64_t acc3 = 0ULL;
+                for (size_t j = 0; j < split; ++j) {
+                    uint64_t o = (uint64_t)oh_row[j];
+                    acc0 += o * (uint64_t)t0[j + sh];
+                    acc1 += o * (uint64_t)t1[j + sh];
+                    acc2 += o * (uint64_t)t2[j + sh];
+                    acc3 += o * (uint64_t)t3[j + sh];
+                }
+                const int64_t* oh_hi = oh_row + split;
+                for (size_t j = 0; j < sh; ++j) {
+                    uint64_t o = (uint64_t)oh_hi[j];
+                    acc0 += o * (uint64_t)t0[j];
+                    acc1 += o * (uint64_t)t1[j];
+                    acc2 += o * (uint64_t)t2[j];
+                    acc3 += o * (uint64_t)t3[j];
+                }
+                out[i] = (int64_t)acc0;
+                out[n_rows + i] = (int64_t)acc1;
+                out[2u * n_rows + i] = (int64_t)acc2;
+                out[3u * n_rows + i] = (int64_t)acc3;
             } else {
                 for (size_t m = 0; m < m_tables; ++m) {
                     const int64_t* tm = win_tbl + m * size;

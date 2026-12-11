@@ -111,6 +111,31 @@ class MultiheadAttention(Module):
             q_lin = self.q_proj(query)
             k_lin = self.k_proj(key)
             v_lin = self.v_proj(value)
+        if (
+            isinstance(q_lin, prix.Array)
+            and isinstance(k_lin, prix.Array)
+            and isinstance(v_lin, prix.Array)
+        ):
+            f = int(prix.cfg.encoder.precision_bits)
+            if (
+                int(q_lin.precision) > f
+                and int(v_lin.precision) > f
+                and f + int(k_lin.precision) <= 52
+                and not (
+                    prix.is_grad_enabled()
+                    and (q_lin.requires_grad or v_lin.requires_grad)
+                )
+            ):
+                from prix import protocols
+
+                q_lin, v_lin = protocols._trunc_pr_batch(
+                    [
+                        (q_lin, int(q_lin.precision) - f),
+                        (v_lin, int(v_lin.precision) - f),
+                    ]
+                )
+                q_lin.precision = f
+                v_lin.precision = f
         q = self._split_heads(q_lin, self.num_heads)
         k = self._repeat_kv(self._split_heads(k_lin, self.num_kv_heads))
         v = self._repeat_kv(self._split_heads(v_lin, self.num_kv_heads))
