@@ -22,6 +22,8 @@ from prix.dealer.base import _share_batch
 from prix.dealer.base import _share_batch_np
 from prix.dealer.base import _wrap_shares
 from prix.dealer.base import pop_fusefss_mask_slice
+import prix.dealer.kernels as _dkernels
+from prix.dealer.kernels import _ORIG_PRG_RAW
 from prix.dealer.kernels import _sim_b2a_rng_jit
 from prix.dealer.kernels import _sim_binary_triple_jit
 from prix.dealer.kernels import _sim_fusefss_chunk_jit
@@ -34,6 +36,7 @@ from prix.dealer.kernels import _sim_ltz_rng_and_pre_jit
 from prix.dealer.kernels import _sim_matmul_triple_jit
 from prix.dealer.kernels import _sim_mul_triple_and_pre_jit
 from prix.dealer.kernels import _sim_mul_triple_jit
+from prix.dealer.kernels import _sim_one_hot_ffi_jit
 from prix.dealer.kernels import _sim_one_hot_jit
 from prix.dealer.kernels import _sim_prob_trunc_rng_and_pre_jit
 from prix.dealer.kernels import _sim_prob_trunc_rng_jit
@@ -44,6 +47,7 @@ from prix.dealer.kernels import _sim_square_and_mul_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
 from prix.dealer.kernels import _sim_step_jit
+from prix.dealer.kernels import _sim_step_sum_ffi_jit
 from prix.dealer.kernels import _sim_step_sum_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
 from prix.dealer.kernels import _sim_wave_full_key_jit
@@ -51,10 +55,14 @@ from prix.encoder import DATATYPE
 from prix.encoder import replicated_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
+from prix.random import _host_aes_preferred
 from prix.random import generate_kbit_random_tensor_np
 from prix.random import generate_random_ring_element
 from prix.random import generate_random_ring_element_np
+from prix.random import prng_tag
 from prix.ring import _eval_ring_op
+from prix.runtime.csrc_loader import ensure_step_sum_aes_ffi
+from prix.runtime.csrc_loader import step_c_enabled
 
 
 class SimulatedDealer(Dealer):
@@ -357,9 +365,23 @@ class SimulatedDealer(Dealer):
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             n_elem + n_elem * lut_sz, n_elem if is_rank0 else 0
         )
-        r_sh, oh_sh = _sim_one_hot_jit(
-            c_loc, c0, c1, s_loc, sd0, sd1, t_shape, lut_sz, is_rank0
-        )
+        if (
+            jax.default_backend() == "cpu"
+            and prng_tag() == "aes128-ni"
+            and _host_aes_preferred()
+            and _dkernels._prg_raw is _ORIG_PRG_RAW
+            and step_c_enabled()
+            and n_elem > 0
+            and lut_sz >= 1
+            and ensure_step_sum_aes_ffi()
+        ):
+            r_sh, oh_sh = _sim_one_hot_ffi_jit(
+                c_loc, c0, c1, s_loc, sd0, sd1, t_shape, lut_sz, is_rank0
+            )
+        else:
+            r_sh, oh_sh = _sim_one_hot_jit(
+                c_loc, c0, c1, s_loc, sd0, sd1, t_shape, lut_sz, is_rank0
+            )
         return _wrap_shares(
             (r_sh, oh_sh),
             ("arithmetic", "arithmetic"),
@@ -430,9 +452,23 @@ class SimulatedDealer(Dealer):
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             tot, (n + n_rho) if is_rank0 else 0
         )
-        shares = _sim_step_sum_jit(
-            c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
-        )
+        if (
+            jax.default_backend() == "cpu"
+            and prng_tag() == "aes128-ni"
+            and _host_aes_preferred()
+            and _dkernels._prg_raw is _ORIG_PRG_RAW
+            and step_c_enabled()
+            and n > 0
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and ensure_step_sum_aes_ffi()
+        ):
+            shares = _sim_step_sum_ffi_jit(
+                c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
+            )
+        else:
+            shares = _sim_step_sum_jit(
+                c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
+            )
         return _wrap_shares(
             shares, ("arithmetic", "arithmetic", "arithmetic"), device=device
         )

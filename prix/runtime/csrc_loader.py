@@ -26,7 +26,15 @@ _AES_LOCK = threading.Lock()
 _FFI_REGISTERED = False
 _AES_CTR_FFI_REGISTERED = False
 _AES_FSS_FFI_REGISTERED = False
+_STEP_SUM_FFI_REGISTERED = False
+_STEP_SUM_AES_FFI_REGISTERED = False
+_HOST_COPY_FFI_REGISTERED = False
 _CPU_MALLOC_CONFIGURED = False
+
+
+def step_c_enabled() -> bool:
+    """Return whether C/OpenMP Pi^sum and one-hot kernels are enabled."""
+    return os.environ.get("PRIX_DISABLE_STEP_C") != "1"
 
 
 def configure_cpu_malloc():
@@ -293,6 +301,26 @@ def _bind_aes(lib):
         "prix_cpu_matmul_set_threads": ([ci], None),
         "prix_cpu_int64_matmul": (
             [i64_p, i64_p, i64_p, sz, sz, sz, sz, sz, ci, ci],
+            ci,
+        ),
+        "prix_step_sum_sub_blocks_mod2l": (
+            [u64_p, u64_p, u64_p, sz, i64_p, sz],
+            ci,
+        ),
+        "prix_step_sum_add_blocks_mod2l": (
+            [u64_p, u64_p, u64_p, sz, i64_p, sz],
+            ci,
+        ),
+        "prix_step_sum_dealer_aes": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, sz, ci, i64_p, sz, i64_p],
+            ci,
+        ),
+        "prix_one_hot_dealer_aes": (
+            [u64_p, u64_p, u64_p, sz, sz, sz, i64_p],
+            ci,
+        ),
+        "prix_gather_copy_u8": (
+            [u64_p, u64_p, sz, ctypes.c_void_p, sz],
             ci,
         ),
     }
@@ -590,6 +618,95 @@ def ensure_aes_fss_ffi() -> bool:
         if ok:
             _AES_FSS_FFI_REGISTERED = True
         return ok
+
+
+def ensure_step_sum_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for portable Pi^sum kernels."""
+    global _STEP_SUM_FFI_REGISTERED
+    if _STEP_SUM_FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("matmul_ffi"):
+        return False
+    with _AES_LOCK:
+        if _STEP_SUM_FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            for name in (
+                "prix_step_sum_r1_raw",
+                "prix_step_sum_r1_wire",
+                "prix_unpack_summed_mod_u32",
+                "prix_unpack_summed_mod_i64",
+                "prix_step_sum_r2_cmp",
+                "prix_step_sum_r2_ars",
+                "prix_step_sum_r2_relu",
+                "prix_step_sum_r2_multi",
+                "prix_step_sum_r2_gate2",
+                "prix_step_sum_r2_gate3",
+            ):
+                sym = getattr(lib, f"{name}_ffi")
+                addr = ctypes.cast(sym, ctypes.c_void_p).value
+                jax.ffi.register_ffi_target(
+                    name,
+                    jax.ffi.pycapsule(addr),
+                    platform="cpu",
+                )
+            _STEP_SUM_FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def ensure_step_sum_aes_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for AES sim dealer kernels."""
+    global _STEP_SUM_AES_FFI_REGISTERED
+    if _STEP_SUM_AES_FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("aes_ffi"):
+        return False
+    with _AES_LOCK:
+        if _STEP_SUM_AES_FFI_REGISTERED:
+            return True
+        ok = _register_aes_ffi_targets(
+            lib,
+            (
+                "prix_step_sum_sim_aes",
+                "prix_one_hot_sim_aes",
+            ),
+        )
+        if ok:
+            _STEP_SUM_AES_FFI_REGISTERED = True
+        return ok
+
+
+def ensure_host_copy_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI target for parallel host buffer ingest."""
+    global _HOST_COPY_FFI_REGISTERED
+    if _HOST_COPY_FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("matmul_ffi"):
+        return False
+    with _AES_LOCK:
+        if _HOST_COPY_FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            sym = lib.prix_copy_from_ptr_ffi
+            addr = ctypes.cast(sym, ctypes.c_void_p).value
+            jax.ffi.register_ffi_target(
+                "prix_copy_from_ptr",
+                jax.ffi.pycapsule(addr),
+                platform="cpu",
+            )
+            _HOST_COPY_FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False
 
 
 def _require_aes():

@@ -43,6 +43,27 @@ def _check(testcase, out):
     testcase.assertAlmostEqual(s, 2 * 1500 * 1500, delta=1.0)
 
 
+def _large_multichunk_worker():
+    import prix.communicator as comm
+
+    c = comm.get()
+    # > 2 * _RECV_CHUNK (32 MiB): 4.5M int64 = 36 MB
+    n = 4_500_000
+    if c.get_rank() == 0:
+        arr = np.arange(n, dtype=np.int64).reshape(1500, 3000)
+        c.send(arr, dst=1)
+        got = np.asarray(c.recv(src=1))
+        return (
+            int(got[0, 0]),
+            int(got[123, 456]),
+            int(got[-1, -1]),
+            got.shape,
+        )
+    rec = np.asarray(c.recv(src=0))
+    c.send(rec + 1, dst=0)
+    return None
+
+
 def _make_certs(tmp, n):
     """CA plus one certificate per process, via the openssl CLI."""
 
@@ -265,6 +286,35 @@ class TestTCPTransport(unittest.TestCase):
             self.assertEqual(p.returncode, 0, err[-2000:])
             if r < 2:
                 self.assertIn("RESULT [[3.0, 3.0], [12.0, 12.0]]", out)
+
+    def test_large_multichunk_transfer_c_and_fallback(self):
+        n_cols = 3000
+        expected = (
+            1,
+            123 * n_cols + 456 + 1,
+            4_500_000,
+            (1500, n_cols),
+        )
+        for disable_c in (None, "1"):
+            old = os.environ.get("PRIX_DISABLE_STEP_C")
+            if disable_c is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = disable_c
+            try:
+                got = prix.run(
+                    _large_multichunk_worker,
+                    world_size=2,
+                    mode="crypten",
+                    transport="tcp",
+                    timeout=300,
+                )
+                self.assertEqual(got, expected)
+            finally:
+                if old is None:
+                    os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                else:
+                    os.environ["PRIX_DISABLE_STEP_C"] = old
 
 
 if __name__ == "__main__":

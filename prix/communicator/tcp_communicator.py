@@ -32,6 +32,7 @@ import threading
 import time
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
 from . import wire
@@ -62,6 +63,117 @@ _MAX_PEER_BUFFER = int(
 )
 _RECV_CHUNK = 16 << 20  # frame buffers grow as data arrives, never ahead of it
 _MIN_SESSION_LEN = 16
+_FAST_COPY_MIN_BYTES = 2 << 20
+_FAST_COPY_DTYPES = frozenset(
+    (
+        np.dtype(np.int64),
+        np.dtype(np.uint64),
+        np.dtype(np.int32),
+        np.dtype(np.uint32),
+        np.dtype(np.int16),
+        np.dtype(np.uint16),
+        np.dtype(np.int8),
+        np.dtype(np.uint8),
+        np.dtype(np.float32),
+        np.dtype(np.float64),
+        np.dtype(np.bool_),
+    )
+)
+
+
+def _assemble_body_chunks(chunks, total_len):
+    """Concatenate received frame chunks into one contiguous uint8 ndarray."""
+    import ctypes
+
+    from prix.runtime.csrc_loader import _get_aes_lib
+    from prix.runtime.csrc_loader import check_aes_rc
+    from prix.runtime.csrc_loader import step_c_enabled
+
+    out = np.empty(total_len, dtype=np.uint8)
+    if total_len == 0:
+        return out
+    views = [
+        c if isinstance(c, np.ndarray) else np.frombuffer(c, dtype=np.uint8)
+        for c in chunks
+    ]
+    if step_c_enabled() and (lib := _get_aes_lib()):
+        ptrs = np.asarray([int(v.ctypes.data) for v in views], dtype=np.uint64)
+        lens = np.asarray([int(v.nbytes) for v in views], dtype=np.uint64)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        rc = lib.prix_gather_copy_u8(
+            ptrs.ctypes.data_as(u64_p),
+            lens.ctypes.data_as(u64_p),
+            ctypes.c_size_t(len(views)),
+            out.ctypes.data,
+            ctypes.c_size_t(total_len),
+        )
+        check_aes_rc(rc, "prix_gather_copy_u8")
+        return out
+    off = 0
+    for v in views:
+        nv = int(v.nbytes)
+        if nv:
+            out[off : off + nv] = v
+            off += nv
+    return out
+
+
+@functools.partial(jax.jit, static_argnames=("n_elem", "dtype"))
+def _copy_from_ptr_1d_ffi(ptr_u64, nbytes_u64, n_elem: int, dtype):
+    return jax.ffi.ffi_call(
+        "prix_copy_from_ptr",
+        jax.ShapeDtypeStruct((n_elem,), dtype),
+        vmap_method="sequential",
+    )(ptr_u64, nbytes_u64)
+
+
+def _cpu_fast_device_put(arr, device):
+    """Copy a large contiguous host ndarray into CPU JAX memory in parallel."""
+    from prix.runtime.csrc_loader import ensure_host_copy_ffi
+    from prix.runtime.csrc_loader import step_c_enabled
+
+    if (
+        not isinstance(arr, np.ndarray)
+        or arr.ndim == 0
+        or arr.nbytes < _FAST_COPY_MIN_BYTES
+        or not arr.flags.c_contiguous
+        or arr.dtype not in _FAST_COPY_DTYPES
+        or jax.default_backend() != "cpu"
+    ):
+        return None
+    if (
+        arr.dtype
+        in (
+            np.dtype(np.int64),
+            np.dtype(np.uint64),
+            np.dtype(np.float64),
+        )
+        and not jax.config.jax_enable_x64
+    ):
+        return None
+    if device is not None and not (
+        isinstance(device, jax.Device)
+        and device.platform == "cpu"
+        and device == jax.devices("cpu")[0]
+    ):
+        return None
+    if (
+        not step_c_enabled()
+        or not ensure_host_copy_ffi()
+        or isinstance(jnp.uint64(0), jax.core.Tracer)
+    ):
+        return None
+    out = _copy_from_ptr_1d_ffi(
+        jnp.uint64(arr.ctypes.data),
+        jnp.uint64(arr.nbytes),
+        int(arr.size),
+        arr.dtype,
+    )
+    out.block_until_ready()
+    _ = (
+        arr.ctypes.data
+    )  # keep source ndarray alive until parallel memcpy finishes
+    return out if arr.ndim == 1 else out.reshape(arr.shape)
 
 
 # Named profiles for `prix.run(..., network=...)` / `prix.init(...)`:
@@ -282,6 +394,8 @@ class _Peer:
         self._hdr = bytearray(self._hdr_size)
         self._hdr_got = 0
         self._body = None
+        self._body_chunks = None
+        self._chunk_got = 0
         self._body_len = 0
         self._body_got = 0
         self._t_depart = 0.0
@@ -362,17 +476,36 @@ class _Peer:
                         memoryview(self._hdr)[self._hdr_got :]
                     )
                 else:
-                    if self._body_got == len(
-                        self._body
-                    ):  # grow only as data actually arrives
-                        grow = min(
-                            self._body_len - len(self._body),
-                            _RECV_CHUNK,
-                        )
-                        self._body += bytearray(grow)
-                    n = self.sock.recv_into(
-                        memoryview(self._body)[self._body_got :]
-                    )
+                    if self._body_chunks is None:
+                        if self._body_got == len(
+                            self._body
+                        ):  # grow only as data actually arrives
+                            self._body_chunks = [self._body]
+                            nxt = min(
+                                self._body_len - self._body_got,
+                                _RECV_CHUNK,
+                            )
+                            self._body_chunks.append(
+                                np.empty(nxt, dtype=np.uint8)
+                            )
+                            self._chunk_got = 0
+                            buf_view = memoryview(self._body_chunks[-1])
+                        else:
+                            buf_view = memoryview(self._body)[self._body_got :]
+                    else:
+                        if self._chunk_got == len(self._body_chunks[-1]):
+                            nxt = min(
+                                self._body_len - self._body_got,
+                                _RECV_CHUNK,
+                            )
+                            self._body_chunks.append(
+                                np.empty(nxt, dtype=np.uint8)
+                            )
+                            self._chunk_got = 0
+                        buf_view = memoryview(self._body_chunks[-1])[
+                            self._chunk_got :
+                        ]
+                    n = self.sock.recv_into(buf_view)
             except ssl.SSLWantWriteError:
                 self._want_write_for_read = True
                 return
@@ -414,15 +547,26 @@ class _Peer:
                     self._hdr_got = 0
                     self._body_len = length
                     self._body = bytearray(min(length, _RECV_CHUNK))
+                    self._body_chunks = None
+                    self._chunk_got = 0
                     self._body_got = 0
                     if length == 0:
                         self._enqueue_frame(self._body)
                         self._body = None
             else:
                 self._body_got += n
+                if self._body_chunks is not None:
+                    self._chunk_got += n
                 if self._body_got == self._body_len:
-                    self._enqueue_frame(self._body)
+                    body = (
+                        _assemble_body_chunks(self._body_chunks, self._body_len)
+                        if self._body_chunks is not None
+                        else self._body
+                    )
                     self._body = None
+                    self._body_chunks = None
+                    self._chunk_got = 0
+                    self._enqueue_frame(body)
 
     def pending_tls(self):
         """Return whether the TLS socket has buffered unread bytes."""
@@ -1089,6 +1233,9 @@ class TCPCommunicator(PeerCommunicator):
                 from prix.encoder import adapt_sharding
 
                 device = adapt_sharding(device, arr.shape)
+            fast = _cpu_fast_device_put(arr, device)
+            if fast is not None:
+                return fast
             # device_put is ~2x faster than jnp.asarray for large host arrays.
             return jax.device_put(arr, device)
         return arr

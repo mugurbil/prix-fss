@@ -14,6 +14,7 @@ threshold LUTs over Z_{2^64}. All tensors place element axis `n` last (SoA)
 for TPU 128-lane tiling, GPU coalescing, and XLA:CPU SIMD.
 """
 
+import ctypes
 from dataclasses import dataclass
 import functools
 import math
@@ -25,6 +26,10 @@ import numpy as np
 
 from prix.communicator.bits import _pack_mod_soa_block
 from prix.communicator.bits import _pack_row_words_u32_block
+from prix.runtime.csrc_loader import _get_aes_lib
+from prix.runtime.csrc_loader import check_aes_rc
+from prix.runtime.csrc_loader import ensure_step_sum_ffi
+from prix.runtime.csrc_loader import step_c_enabled
 from prix.step.kernels import DATATYPE
 from prix.step.kernels import _ars_finish_core
 from prix.step.kernels import _extract_chunk_u32
@@ -193,7 +198,7 @@ def _pack_chunks_by_width(
         blk_start = blk_cursor
         plane_start = plane_cursor
         local_off = 0
-        for h in by_l[lh]:
+        for h in sorted(by_l[lh], key=lambda idx: (-chunks[idx], idx)):
             chunk_offsets[h] = blk_start * 64 + local_off
             w = chunks[h]
             local_off += 1 if w == 1 else (1 << w)
@@ -658,6 +663,29 @@ def half_add_plane0_blocks_mod2l_jax(d_cdf_u64, plane0_u64, lay: SumLayout):
 def add_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
     """NumPy ``(a + b) mod 2^{L_b}`` on flat ``(cdf_words, n)``."""
     rows = a_u64.shape[1]
+    if rows == 0:
+        return np.empty_like(a_u64)
+    if (
+        step_c_enabled()
+        and _sum_layout_c_compatible(lay)
+        and (lib := _get_aes_lib())
+    ):
+        ac = np.ascontiguousarray(a_u64, dtype=np.uint64)
+        bc = np.ascontiguousarray(b_u64, dtype=np.uint64)
+        meta = _sum_layout_meta_np(lay)
+        out = np.empty_like(ac)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        rc = lib.prix_step_sum_add_blocks_mod2l(
+            ac.ctypes.data_as(u64_p),
+            bc.ctypes.data_as(u64_p),
+            out.ctypes.data_as(u64_p),
+            ctypes.c_size_t(rows),
+            meta.ctypes.data_as(i64_p),
+            ctypes.c_size_t(meta.shape[0]),
+        )
+        check_aes_rc(rc, "prix_step_sum_add_blocks_mod2l")
+        return out
     out = np.empty_like(a_u64)
     for lv, _b0, bc, p0 in lay.width_groups:
         pw = bc * lv
@@ -672,6 +700,29 @@ def add_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
 def sub_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
     """NumPy ``(a - b) mod 2^{L_b}`` on flat ``(cdf_words, n)``."""
     rows = a_u64.shape[1]
+    if rows == 0:
+        return np.empty_like(a_u64)
+    if (
+        step_c_enabled()
+        and _sum_layout_c_compatible(lay)
+        and (lib := _get_aes_lib())
+    ):
+        ac = np.ascontiguousarray(a_u64, dtype=np.uint64)
+        bc = np.ascontiguousarray(b_u64, dtype=np.uint64)
+        meta = _sum_layout_meta_np(lay)
+        out = np.empty_like(ac)
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        i64_p = ctypes.POINTER(ctypes.c_int64)
+        rc = lib.prix_step_sum_sub_blocks_mod2l(
+            ac.ctypes.data_as(u64_p),
+            bc.ctypes.data_as(u64_p),
+            out.ctypes.data_as(u64_p),
+            ctypes.c_size_t(rows),
+            meta.ctypes.data_as(i64_p),
+            ctypes.c_size_t(meta.shape[0]),
+        )
+        check_aes_rc(rc, "prix_step_sum_sub_blocks_mod2l")
+        return out
     out = np.empty_like(a_u64)
     for lv, _b0, bc, p0 in lay.width_groups:
         pw = bc * lv
@@ -681,6 +732,76 @@ def sub_blocks_mod2l_np(a_u64, b_u64, lay: SumLayout):
             lv,
         ).reshape(pw, rows)
     return out
+
+
+_SUM_KIND_CODE = {"ltz": 0, "eqz": 1, "ars": 2}
+
+
+def _sum_layout_c_compatible(
+    lay: SumLayout, *, wire: bool = False, dealer: bool = False
+) -> bool:
+    """Return whether `lay` satisfies the C/OpenMP kernel metadata limits."""
+    return (
+        1 <= len(lay.chunks) <= 32
+        and 1 <= len(lay.l_ks) <= 32
+        and 1 <= lay.n_blocks <= 4096
+        and 1 <= lay.l_max <= (8 if dealer else 16)
+        and 1 <= lay.rho_words <= 32
+        and (not wire or lay.r2_bits <= 64)
+    )
+
+
+@functools.cache
+def _sum_layout_meta_np(lay: SumLayout) -> np.ndarray:
+    """Pack `SumLayout` fields into a read-only `int64` C metadata vector."""
+    hdr = [
+        _SUM_KIND_CODE[lay.kind],
+        lay.nbits,
+        lay.span,
+        len(lay.chunks),
+        len(lay.l_ks),
+        lay.n_blocks,
+        lay.cdf_words,
+        lay.lut_words,
+        lay.l_max,
+        lay.r2_bits,
+        lay.rho_words,
+        lay.rho_lane_bits,
+        lay.rho_lanes,
+        0,
+        0,
+        0,
+    ]
+    rho_slot_w = [slot[0] for slot in lay.rho_slots]
+    rho_slot_off = [slot[1] for slot in lay.rho_slots]
+    vals = (
+        hdr
+        + list(lay.chunks)
+        + list(lay.chunk_shifts)
+        + list(lay.chunk_offsets)
+        + list(lay.chunk_ls)
+        + list(lay.a_ks)
+        + list(lay.b_ks)
+        + list(lay.theta_ks)
+        + list(lay.l_ks)
+        + list(lay.d_ks)
+        + rho_slot_w
+        + rho_slot_off
+        + list(lay.block_ls)
+        + list(lay.block_plane_offsets)
+    )
+    arr = np.asarray(vals, dtype=np.int64)
+    arr.setflags(write=False)
+    return arr
+
+
+def _step_sum_ffi_ok(lay: SumLayout, *, wire: bool = False) -> bool:
+    return (
+        jax.default_backend() == "cpu"
+        and step_c_enabled()
+        and _sum_layout_c_compatible(lay, wire=wire)
+        and ensure_step_sum_ffi()
+    )
 
 
 # ------------------------------------------------------------------------------
@@ -1191,27 +1312,39 @@ def _sum_masked_sums_list_from_planes_bp(
                 b_lo = off >> shift_pow
                 b_hi = (off + (1 << w) - 1) >> shift_pow
                 n_span = b_hi - b_lo + 1
-                idx = word_dt(off) + c_chunks[h]
-                rel = (idx >> word_dt(shift_pow)).astype(jnp.int32) - jnp.int32(
-                    b_lo
-                )
-                bo = idx & word_dt(bit_mask)
-                eq_h = None
-                for p in range(lh):
-                    if n_span <= 8:
-                        span_src = [
-                            planes_bp[b][p] for b in range(b_lo, b_hi + 1)
-                        ]
-                    else:
-                        span_src = jnp.stack(
-                            [planes_bp[b][p] for b in range(b_lo, b_hi + 1)],
-                            axis=0,
-                        )
-                    w_p = _select_1d_words(span_src, rel, n_span)
-                    bp = (w_p >> bo) & word_dt(1)
-                    if word_bits == 64:
-                        bp = bp.astype(jnp.uint32)
-                    eq_h = bp if p == 0 else (eq_h | (bp << jnp.uint32(p)))
+                if n_span == 1:
+                    bo = word_dt(off & bit_mask) + c_chunks[h]
+                    eq_h = None
+                    for p in range(lh):
+                        bp = (planes_bp[b_lo][p] >> bo) & word_dt(1)
+                        if word_bits == 64:
+                            bp = bp.astype(jnp.uint32)
+                        eq_h = bp if p == 0 else (eq_h | (bp << jnp.uint32(p)))
+                else:
+                    idx = word_dt(off) + c_chunks[h]
+                    rel = (idx >> word_dt(shift_pow)).astype(
+                        jnp.int32
+                    ) - jnp.int32(b_lo)
+                    bo = idx & word_dt(bit_mask)
+                    eq_h = None
+                    for p in range(lh):
+                        if n_span <= 8:
+                            span_src = [
+                                planes_bp[b][p] for b in range(b_lo, b_hi + 1)
+                            ]
+                        else:
+                            span_src = jnp.stack(
+                                [
+                                    planes_bp[b][p]
+                                    for b in range(b_lo, b_hi + 1)
+                                ],
+                                axis=0,
+                            )
+                        w_p = _select_1d_words(span_src, rel, n_span)
+                        bp = (w_p >> bo) & word_dt(1)
+                        if word_bits == 64:
+                            bp = bp.astype(jnp.uint32)
+                        eq_h = bp if p == 0 else (eq_h | (bp << jnp.uint32(p)))
             w0 = w0 + eq_h
         s0 = (w0 + rho_slots[0]) & mask_0
         return [s0]
@@ -1241,6 +1374,26 @@ def _sum_masked_sums_list_from_planes_bp(
         b_lo = off >> shift_pow
         b_hi = (off + (1 << w) - 1) >> shift_pow
         n_span = b_hi - b_lo + 1
+        if n_span == 1:
+            bo = word_dt(off & bit_mask) + ch
+            v = None
+            pv = None
+            for p in range(lh):
+                w_p = planes_bp[b_lo][p]
+                bp = (w_p >> bo) & word_dt(1)
+                if word_bits == 64:
+                    bp = bp.astype(jnp.uint32)
+                v = bp if p == 0 else (v | (bp << jnp.uint32(p)))
+                if h >= 1:
+                    pbp = ((w_p << word_dt(1)) >> bo) & word_dt(1)
+                    if word_bits == 64:
+                        pbp = pbp.astype(jnp.uint32)
+                    pv = pbp if p == 0 else (pv | (pbp << jnp.uint32(p)))
+            lts.append(v)
+            if h >= 1:
+                eq_h = jnp.where(ch > word_dt(0), pv - v, r0 - v)
+                eqs.append(eq_h & mask_h)
+            continue
         idx = word_dt(off) + ch
         rel = (idx >> word_dt(shift_pow)).astype(jnp.int32) - jnp.int32(b_lo)
         bo = idx & word_dt(bit_mask)
@@ -1432,10 +1585,87 @@ def _sum_masked_sums_chunked(
     return out
 
 
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "k_thresh", "c_is_stack")
+)
+def _sum_r1_raw_ffi(
+    c,
+    offsets_i64,
+    cdf_share,
+    rho_3d,
+    lay: SumLayout,
+    is_rank0: bool,
+    k_thresh: int,
+    c_is_stack: bool,
+):
+    n = c.shape[1] if c_is_stack else c.shape[0]
+    m_blocks = len(lay.l_ks)
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_r1_raw",
+        jax.ShapeDtypeStruct((k_thresh, m_blocks, n), jnp.uint32),
+        vmap_method="sequential",
+    )(
+        c,
+        offsets_i64,
+        cdf_share,
+        rho_3d,
+        meta,
+        jnp.int64(is_rank0),
+        jnp.int64(k_thresh),
+        jnp.int64(c_is_stack),
+    )
+
+
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "k_thresh", "c_is_stack")
+)
+def _sum_r1_wire_ffi(
+    c,
+    offsets_i64,
+    cdf_share,
+    rho_3d,
+    lay: SumLayout,
+    is_rank0: bool,
+    k_thresh: int,
+    c_is_stack: bool,
+):
+    n = c.shape[1] if c_is_stack else c.shape[0]
+    n_words = (k_thresh * n * lay.r2_bits + 63) // 64
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_r1_wire",
+        jax.ShapeDtypeStruct((n_words,), DATATYPE),
+        vmap_method="sequential",
+    )(
+        c,
+        offsets_i64,
+        cdf_share,
+        rho_3d,
+        meta,
+        jnp.int64(is_rank0),
+        jnp.int64(k_thresh),
+        jnp.int64(c_is_stack),
+    )
+
+
 def sum_masked_sums(c, cdf_share, rho_share, lay: SumLayout, is_rank0: bool):
     """Local Round-1 step: SoA `(M, n)` uint32 shares of `(W_k + rho_k)`."""
     if c.shape[0] == 0:
         return jnp.zeros((len(lay.l_ks), 0), dtype=jnp.uint32)
+    if _step_sum_ffi_ok(lay):
+        rho_3d = rho_share[None, :, :] if rho_share.ndim == 2 else rho_share
+        out = _sum_r1_raw_ffi(
+            c,
+            jnp.zeros((1,), dtype=DATATYPE),
+            cdf_share,
+            rho_3d,
+            lay,
+            is_rank0,
+            1,
+            False,
+        )
+        return out[0]
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_masked_sums_block(c, cdf_share, rho_share, lay, is_rank0)
@@ -1510,6 +1740,18 @@ def sum_masked_sums_wire(
     """Fused Round-1 masked sums + wire packing into 1D int64 words."""
     if c.shape[0] == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
+    if _step_sum_ffi_ok(lay, wire=True):
+        rho_3d = rho_share[None, :, :] if rho_share.ndim == 2 else rho_share
+        return _sum_r1_wire_ffi(
+            c,
+            jnp.zeros((1,), dtype=DATATYPE),
+            cdf_share,
+            rho_3d,
+            lay,
+            is_rank0,
+            1,
+            False,
+        )
     return _sum_masked_sums_wire_jit(
         c, cdf_share, rho_share, lay, is_rank0, _step_eval_chunk()
     )
@@ -1612,6 +1854,17 @@ def sum_multi_masked_sums(
     if n == 0:
         return jnp.zeros((len(c_list), len(lay.l_ks), 0), dtype=jnp.uint32)
     c_stack = jnp.stack(c_list, axis=0)
+    if _step_sum_ffi_ok(lay):
+        return _sum_r1_raw_ffi(
+            c_stack,
+            jnp.zeros((1,), dtype=DATATYPE),
+            cdf_share,
+            rho_multi_share,
+            lay,
+            is_rank0,
+            len(c_list),
+            True,
+        )
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or n <= chunk_size:
         return _sum_multi_masked_sums_block(
@@ -1776,6 +2029,17 @@ def sum_multi_masked_sums_wire(
     """Fused multi-threshold Round-1 + wire pack into 1D int64 words."""
     if offsets_i64.shape[0] == 0 or c.shape[0] == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
+    if _step_sum_ffi_ok(lay, wire=True):
+        return _sum_r1_wire_ffi(
+            c,
+            offsets_i64,
+            cdf_share,
+            rho_multi_share,
+            lay,
+            is_rank0,
+            int(offsets_i64.shape[0]),
+            False,
+        )
     return _sum_multi_masked_sums_wire_jit(
         c,
         offsets_i64,
@@ -1943,6 +2207,36 @@ def _sum_output_share_chunked(
     return out
 
 
+@functools.partial(
+    jax.jit, static_argnames=("lay", "is_rank0", "lut_offset", "has_q")
+)
+def _sum_output_share_ffi(
+    c,
+    s,
+    blk_share,
+    q_arg,
+    lay: SumLayout,
+    is_rank0: bool,
+    lut_offset: int,
+    has_q: bool,
+):
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_r2_cmp",
+        jax.ShapeDtypeStruct((c.shape[0],), DATATYPE),
+        vmap_method="sequential",
+    )(
+        c,
+        s,
+        blk_share,
+        q_arg,
+        jnp.int64(has_q),
+        jnp.int64(lut_offset),
+        jnp.int64(is_rank0),
+        meta,
+    )
+
+
 def sum_output_share(
     c,
     s,
@@ -1961,6 +2255,12 @@ def sum_output_share(
     else:
         q = q_share
         off = lay.cdf_words if lut_offset is None else lut_offset
+    if _step_sum_ffi_ok(lay):
+        has_q = lay.kind == "ltz" and q_share is not None
+        q_arg = q if has_q else jnp.zeros((0,), dtype=DATATYPE)
+        return _sum_output_share_ffi(
+            c, s, blk_share, q_arg, lay, is_rank0, int(off), has_q
+        )
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_output_share_block(
@@ -2015,12 +2315,31 @@ def _sum_ars_output_jit(
     return out
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def _sum_ars_output_ffi(c, s, blk_share, lay: SumLayout, shift, is_rank0: bool):
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_r2_ars",
+        jax.ShapeDtypeStruct((c.shape[0],), DATATYPE),
+        vmap_method="sequential",
+    )(
+        c,
+        s,
+        blk_share,
+        jnp.asarray(shift, dtype=DATATYPE),
+        jnp.int64(is_rank0),
+        meta,
+    )
+
+
 def sum_ars_output_share(
     c, s, blk_share, lay: SumLayout, shift, is_rank0: bool
 ):
     """Fused Pi^sum ARS Round-2 borrow evaluation + ARS assembly."""
     if c.shape[0] == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
+    if _step_sum_ffi_ok(lay):
+        return _sum_ars_output_ffi(c, s, blk_share, lay, shift, is_rank0)
     return _sum_ars_output_jit(
         c, s, blk_share, lay, shift, is_rank0, _step_eval_chunk()
     )
@@ -2149,6 +2468,38 @@ def _sum_relu_output_chunked(
     return z_out, r_out
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "has_x"))
+def _sum_relu_output_ffi(
+    c,
+    s,
+    blk_share,
+    r_share,
+    x_arg,
+    lay: SumLayout,
+    is_rank0: bool,
+    has_x: bool,
+):
+    n = c.shape[0]
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_r2_relu",
+        (
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+        ),
+        vmap_method="sequential",
+    )(
+        c,
+        s,
+        blk_share,
+        r_share,
+        x_arg,
+        jnp.int64(has_x),
+        jnp.int64(is_rank0),
+        meta,
+    )
+
+
 def sum_relu_output_shares(
     c,
     s,
@@ -2161,12 +2512,17 @@ def sum_relu_output_shares(
     """Local Round-2 Beaver-free ReLU `(z, x - x*z)` for `Pi^sum_ReLU`."""
     if c.shape[0] == 0:
         return jnp.zeros((0,), dtype=DATATYPE), jnp.zeros((0,), dtype=DATATYPE)
+    has_x = x_share is not None
+    if _step_sum_ffi_ok(lay):
+        x_arg = x_share if has_x else jnp.zeros((0,), dtype=DATATYPE)
+        return _sum_relu_output_ffi(
+            c, s, blk_share, r_share, x_arg, lay, is_rank0, has_x
+        )
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_relu_output_block(
             c, s, blk_share, r_share, lay, is_rank0, x_share=x_share
         )
-    has_x = x_share is not None
     x_arg = x_share if has_x else c
     return _sum_relu_output_chunked(
         c, s, blk_share, r_share, x_arg, lay, is_rank0, chunk_size, has_x
@@ -2279,6 +2635,34 @@ def _sum_multi_output_chunked(
     return out
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "c_is_stack"))
+def _sum_multi_output_ffi(
+    c_in,
+    offsets_i64,
+    s_stack,
+    blk_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    c_is_stack: bool,
+):
+    k_thresh = s_stack.shape[0]
+    n = s_stack.shape[2]
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_r2_multi",
+        jax.ShapeDtypeStruct((k_thresh, n), DATATYPE),
+        vmap_method="sequential",
+    )(
+        c_in,
+        offsets_i64,
+        s_stack,
+        blk_share,
+        jnp.int64(c_is_stack),
+        jnp.int64(is_rank0),
+        meta,
+    )
+
+
 def sum_multi_output_shares(
     c_list, s_stack, blk_share, lay: SumLayout, is_rank0: bool
 ):
@@ -2289,6 +2673,16 @@ def sum_multi_output_shares(
     if n == 0:
         return jnp.zeros((len(c_list), 0), dtype=DATATYPE)
     c_stack = jnp.stack(c_list, axis=0)
+    if _step_sum_ffi_ok(lay):
+        return _sum_multi_output_ffi(
+            c_stack,
+            jnp.zeros((1,), dtype=DATATYPE),
+            s_stack,
+            blk_share,
+            lay,
+            is_rank0,
+            True,
+        )
     q = blk_share[lay.cdf_words] if lay.kind == "ltz" else None
     lut_base = lay.cdf_words + (1 if lay.kind == "ltz" else 0)
     chunk_size = _step_eval_chunk()
@@ -2368,6 +2762,10 @@ def sum_multi_output_shares_from_offsets(
     """Evaluate Round-2 `(K, n)` shares without eager Python `c - t` list."""
     if offsets_i64.shape[0] == 0 or c.shape[0] == 0:
         return jnp.zeros((offsets_i64.shape[0], c.shape[0]), dtype=DATATYPE)
+    if _step_sum_ffi_ok(lay):
+        return _sum_multi_output_ffi(
+            c, offsets_i64, s_stack, blk_share, lay, is_rank0, False
+        )
     return _sum_multi_output_from_offsets_jit(
         c, offsets_i64, s_stack, blk_share, lay, is_rank0, _step_eval_chunk()
     )
@@ -2523,6 +2921,47 @@ def _sum_ltz_abs_lt_output_chunked(
     return out
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "with_neg"))
+def _sum_ltz_abs_lt_output_ffi(
+    c,
+    w_int,
+    s_3,
+    blk_share,
+    r_share,
+    lay: SumLayout,
+    is_rank0: bool,
+    with_neg: bool,
+):
+    n = c.shape[0]
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    target = "prix_step_sum_r2_gate3" if with_neg else "prix_step_sum_r2_gate2"
+    out_shapes = (
+        (
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+        )
+        if with_neg
+        else (
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+        )
+    )
+    return jax.ffi.ffi_call(
+        target,
+        out_shapes,
+        vmap_method="sequential",
+    )(
+        c,
+        jnp.asarray(w_int, dtype=DATATYPE),
+        s_3,
+        blk_share,
+        r_share,
+        jnp.int64(is_rank0),
+        meta,
+    )
+
+
 def sum_ltz_abs_lt_output_shares(
     c,
     w_int: int,
@@ -2537,6 +2976,10 @@ def sum_ltz_abs_lt_output_shares(
     if c.shape[0] == 0:
         z = jnp.zeros((0,), dtype=DATATYPE)
         return (z, z, z) if with_neg else (z, z)
+    if _step_sum_ffi_ok(lay):
+        return _sum_ltz_abs_lt_output_ffi(
+            c, w_int, s_3, blk_share, r_share, lay, is_rank0, with_neg
+        )
     chunk_size = _step_eval_chunk()
     if chunk_size <= 0 or c.shape[0] <= chunk_size:
         return _sum_ltz_abs_lt_output_block(

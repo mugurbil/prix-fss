@@ -14,6 +14,7 @@ import numpy as np
 from prix.encoder import DATATYPE
 from prix.random import _aes128_ctr_soa_raw
 from prix.random import _host_aes_preferred
+from prix.random import _key_jax
 from prix.random import _offset_jax
 from prix.random import _prg_raw
 from prix.random import prng_tag
@@ -691,6 +692,68 @@ def _sim_step_sum_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
     if is_rank0:
         return d_r + r, d_rho, blk
     return d_r, d_rho, blk
+
+
+@prng_jit(static_argnames=("n", "lay", "mode", "is_rank0"))
+def _sim_step_sum_ffi_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, mode, is_rank0):
+    """Fused AES-CTR + Pi^sum SoA correlation XLA FFI kernel on CPU."""
+    from prix.step import sum_kernels
+
+    k_masks, with_neg = sum_kernels.mode_k_and_neg(mode)
+    packed_n = sum_kernels.rho_packed_len(lay, n)
+    width = sum_kernels.block_width(lay, mode)
+    k_loc = jnp.stack(_key_jax(s_loc))
+    k_0 = jnp.stack(_key_jax(s0))
+    k_1 = jnp.stack(_key_jax(s1))
+    meta = jnp.asarray(sum_kernels._sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_sum_sim_aes",
+        (
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            jax.ShapeDtypeStruct((k_masks, lay.rho_words, packed_n), DATATYPE),
+            jax.ShapeDtypeStruct((width, n), DATATYPE),
+        ),
+        vmap_method="sequential",
+    )(
+        k_loc,
+        _offset_jax(c_loc),
+        k_0,
+        _offset_jax(c0),
+        k_1,
+        _offset_jax(c1),
+        jnp.int64(is_rank0),
+        jnp.int64(k_masks),
+        jnp.int64(int(with_neg)),
+        meta,
+    )
+
+
+@prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))
+def _sim_one_hot_ffi_jit(
+    c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0
+):
+    """Fused AES-CTR + one-hot share XLA FFI kernel on CPU."""
+    n_elem = int(np.prod(t_shape)) if len(t_shape) > 0 else 1
+    k_loc = jnp.stack(_key_jax(s_loc))
+    k_0 = jnp.stack(_key_jax(s0))
+    k_1 = jnp.stack(_key_jax(s1))
+    r_1d, oh_sh = jax.ffi.ffi_call(
+        "prix_one_hot_sim_aes",
+        (
+            jax.ShapeDtypeStruct((n_elem,), DATATYPE),
+            jax.ShapeDtypeStruct((n_elem, lut_size), DATATYPE),
+        ),
+        vmap_method="sequential",
+    )(
+        k_loc,
+        _offset_jax(c_loc),
+        k_0,
+        _offset_jax(c0),
+        k_1,
+        _offset_jax(c1),
+        jnp.int64(is_rank0),
+    )
+    return r_1d.reshape(t_shape), oh_sh
 
 
 @prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0"))

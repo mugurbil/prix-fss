@@ -236,20 +236,59 @@ class OnlineDealerServer:
 
     def one_hot(self, tensor_size, lut_size):
         """Generate party 0's share of one-hot encoded `r mod lut_size`."""
+        import ctypes
+
         from prix.random import prng_tag
         from prix.random import stream_np
+        from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.csrc_loader import check_aes_rc
+        from prix.runtime.csrc_loader import step_c_enabled
+
+        lut_sz = int(lut_size)
+        shape = tuple(tensor_size)
+        n_elem = int(np.prod(shape)) if len(shape) > 0 else 1
+        if n_elem == 0:
+            return jnp.zeros((0, lut_sz), dtype=DATATYPE)
+        tag = prng_tag()
+        ws = len(self.generators)
+        if (
+            tag == "aes128-ni"
+            and ws >= 2
+            and lut_sz >= 1
+            and step_c_enabled()
+            and (lib := _get_aes_lib())
+        ):
+            r_gens = [gen.next_offset(n_elem) for gen in self.generators]
+            oh_gens = [
+                gen.next_offset(n_elem * lut_sz) for gen in self.generators[1:]
+            ]
+            keys = np.ascontiguousarray(
+                np.concatenate([k for k, _ in r_gens]), dtype=np.uint64
+            )
+            r_offs = np.asarray([int(o) for _, o in r_gens], dtype=np.uint64)
+            oh_offs = np.asarray([int(o) for _, o in oh_gens], dtype=np.uint64)
+            out = np.empty((n_elem, lut_sz), dtype=np.int64)
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
+            rc = lib.prix_one_hot_dealer_aes(
+                keys.ctypes.data_as(u64_p),
+                r_offs.ctypes.data_as(u64_p),
+                oh_offs.ctypes.data_as(u64_p),
+                ctypes.c_size_t(ws),
+                ctypes.c_size_t(n_elem),
+                ctypes.c_size_t(lut_sz),
+                out.ctypes.data_as(i64_p),
+            )
+            check_aes_rc(rc, "prix_one_hot_dealer_aes")
+            out.setflags(write=False)
+            return out
 
         r = self._get_additive_prss(tensor_size)
-        lut_sz = int(lut_size)
         r_np = np.asarray(r, dtype=np.int64).reshape(-1)
-        n_elem = int(r_np.shape[0])
         if (lut_sz & (lut_sz - 1)) == 0:
             r_clear = r_np & np.int64(lut_sz - 1)
         else:
             r_clear = np.mod(r_np, np.int64(lut_sz))
-        if n_elem == 0:
-            return jnp.zeros((0, lut_sz), dtype=DATATYPE)
-        tag = prng_tag()
         prss_gens = [
             gen.next_offset(n_elem * lut_sz) for gen in self.generators[1:]
         ]
@@ -266,7 +305,8 @@ class OnlineDealerServer:
                         tag, key, off0 + word_off, (rows, lut_sz)
                     ).view(np.int64)
                 sub[np.arange(rows), r_clear[row0 : row0 + rows]] += 1
-        return jnp.asarray(out)
+        out.setflags(write=False)
+        return out
 
     def step(self, size, kind, nbits, chunk_bits=0, mode="cmp", f2_monos=True):
         """Generate party 0's share of Step comparison / ARS material."""
@@ -329,22 +369,73 @@ class OnlineDealerServer:
 
     def step_sum(self, size, kind, nbits, chunk_bits=0, mode="cmp"):
         """Generate party 0's share of weighted-sum Step correlation blocks."""
+        import ctypes
+
         from prix.random import aes128_ctr_soa_np
         from prix.random import prng_tag
         from prix.random import stream_np
+        from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.csrc_loader import check_aes_rc
+        from prix.runtime.csrc_loader import step_c_enabled
         from prix.step import sum_kernels
 
         n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
         lay = sum_kernels.resolve_sum_layout(
             int(nbits), int(chunk_bits), kind=kind, mode=str(mode)
         )
-        k_masks, _ = sum_kernels.mode_k_and_neg(mode)
+        k_masks, with_neg = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
-        r = self._get_additive_prss((n,))
+        if n == 0:
+            return jnp.zeros((width, 0), dtype=DATATYPE)
         tag = prng_tag()
         packed_n = sum_kernels.rho_packed_len(lay, n)
-        rho_acc = np.zeros((k_masks, len(lay.l_ks), n), dtype=np.uint64)
         n_rho = packed_n * k_masks * lay.rho_words
+        ws = len(self.generators)
+        if (
+            tag == "aes128-ni"
+            and ws >= 2
+            and step_c_enabled()
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and (lib := _get_aes_lib())
+        ):
+            r_gens = [gen.next_offset(n) for gen in self.generators]
+            rho_gens = [gen.next_offset(n_rho) for gen in self.generators]
+            blk_gens = [
+                gen.next_offset(n * width) for gen in self.generators[1:]
+            ]
+            keys = np.ascontiguousarray(
+                np.concatenate([k for k, _ in r_gens]), dtype=np.uint64
+            )
+            r_offs = np.asarray([int(o) for _, o in r_gens], dtype=np.uint64)
+            rho_offs = np.asarray(
+                [int(o) for _, o in rho_gens], dtype=np.uint64
+            )
+            blk_offs = np.asarray(
+                [int(o) for _, o in blk_gens], dtype=np.uint64
+            )
+            meta = sum_kernels._sum_layout_meta_np(lay)
+            out = np.empty((width, n), dtype=np.int64)
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
+            rc = lib.prix_step_sum_dealer_aes(
+                keys.ctypes.data_as(u64_p),
+                r_offs.ctypes.data_as(u64_p),
+                rho_offs.ctypes.data_as(u64_p),
+                blk_offs.ctypes.data_as(u64_p),
+                ctypes.c_size_t(ws),
+                ctypes.c_size_t(n),
+                ctypes.c_size_t(k_masks),
+                ctypes.c_int(int(with_neg)),
+                meta.ctypes.data_as(i64_p),
+                ctypes.c_size_t(meta.shape[0]),
+                out.ctypes.data_as(i64_p),
+            )
+            check_aes_rc(rc, "prix_step_sum_dealer_aes")
+            out.setflags(write=False)
+            return out
+
+        r = self._get_additive_prss((n,))
+        rho_acc = np.zeros((k_masks, len(lay.l_ks), n), dtype=np.uint64)
         with np.errstate(over="ignore"):
             for gen in self.generators:
                 key, off0 = gen.next_offset(n_rho)
@@ -361,8 +452,6 @@ class OnlineDealerServer:
         )
         rho_slots = rho_acc & slot_masks[None, :, None]
         prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
-        if n == 0:
-            return jnp.zeros((width, 0), dtype=DATATYPE)
         chunk_rows = max(1, (1 << 22) // max(1, width))
         out = np.empty((width, n), dtype=np.int64)
         cdf_w = lay.cdf_words
@@ -409,7 +498,8 @@ class OnlineDealerServer:
                     arith_part -= arith_blk.view(np.int64)
             out[:cdf_w, row0 : row0 + rows] = cdf_part.view(np.int64)
             out[cdf_w:, row0 : row0 + rows] = arith_part
-        return jnp.asarray(out)
+        out.setflags(write=False)
+        return out
 
     def prob_trunc(self, size, l_bits, m):
         """Generate party 0's shares `(r_0, rp_0, b_0)` for prob truncation."""

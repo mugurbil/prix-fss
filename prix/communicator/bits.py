@@ -16,6 +16,8 @@ import jax.numpy as jnp
 import numpy as np
 
 import prix.communicator as comm
+from prix.runtime.csrc_loader import ensure_step_sum_ffi
+from prix.runtime.csrc_loader import step_c_enabled
 
 DATATYPE = jnp.int64
 
@@ -930,6 +932,34 @@ def _unpack_summed_mod_jit(
     return jnp.moveaxis(res_2d.reshape((len(l_ks),) + prefix_t), 0, -2)
 
 
+@functools.partial(
+    jax.jit, static_argnames=("batch", "n_inner", "l_ks", "out_shape")
+)
+def _unpack_summed_mod_ffi(
+    stacked_packed,
+    batch: int,
+    n_inner: int,
+    l_ks: tuple[int, ...],
+    out_shape: tuple[int, ...],
+):
+    total_bits = sum(l_ks)
+    n_slots = len(l_ks)
+    lks_arr = jnp.asarray(l_ks, dtype=DATATYPE)
+    if total_bits <= 32:
+        res = jax.ffi.ffi_call(
+            "prix_unpack_summed_mod_u32",
+            jax.ShapeDtypeStruct((batch, n_slots, n_inner), jnp.uint32),
+            vmap_method="sequential",
+        )(stacked_packed, lks_arr)
+    else:
+        res = jax.ffi.ffi_call(
+            "prix_unpack_summed_mod_i64",
+            jax.ShapeDtypeStruct((batch, n_slots, n_inner), DATATYPE),
+            vmap_method="sequential",
+        )(stacked_packed, lks_arr)
+    return res.reshape(out_shape)
+
+
 def unpack_summed_mod_from_packed(
     gathered_packed,
     bit_offset: int,
@@ -966,6 +996,20 @@ def unpack_summed_mod_from_packed(
     zero_off = (
         isinstance(bit_offset, (int, np.integer)) and int(bit_offset) == 0
     )
+    if (
+        zero_off
+        and 1 <= total_bits <= 64
+        and 1 <= len(l_ks_t) <= 32
+        and jax.default_backend() == "cpu"
+        and step_c_enabled()
+        and ensure_step_sum_ffi()
+    ):
+        stacked = jnp.stack(inp, axis=0) if isinstance(inp, tuple) else inp
+        n_inner = prefix_t[-1] if prefix_t else 1
+        batch = m // n_inner
+        return _unpack_summed_mod_ffi(
+            stacked, batch, n_inner, l_ks_t, out_shape
+        )
     return _unpack_summed_mod_jit(
         inp,
         0 if zero_off else bit_offset,

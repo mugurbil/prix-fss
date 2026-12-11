@@ -3908,5 +3908,581 @@ def _ref_softmax(x):
     return ex / np.sum(ex, axis=-1, keepdims=True)
 
 
+def _party_stage2_e2e(x_np):
+    x = prix.array(x_np, src=0)
+    lt0 = (x < 0.0).reconstruct()
+    eq0 = (x == 0.0).reconstruct()
+    relu = x.relu().reconstruct()
+    gelu = x.gelu().reconstruct()
+    ars = prix.step.step_ars(
+        x * x, 16, round_nearest=True, sum_mode=True
+    ).reconstruct()
+    lm = prix.step.step_lt_multi(
+        x, [-1.5, 0.0, 2.0], sum_mode=True
+    ).reconstruct()
+    gl, ga, gn = prix.step.step_ltz_and_abs_lt(
+        x, 4.0, return_neg_part=True, sum_mode=True
+    )
+    return {
+        "lt0": np.asarray(lt0),
+        "eq0": np.asarray(eq0),
+        "relu": np.asarray(relu),
+        "gelu": np.asarray(gelu),
+        "ars": np.asarray(ars),
+        "lm": np.asarray(lm),
+        "gl": np.asarray(gl.reconstruct()),
+        "ga": np.asarray(ga.reconstruct()),
+        "gn": np.asarray(gn.reconstruct()),
+    }
+
+
+def _party_stage2_live(kind="online"):
+    import prix.dealer as dealer
+
+    x_np = np.linspace(-5.0, 5.0, 16, dtype=np.float32)
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            return _party_stage2_e2e(x_np)
+    return _party_stage2_e2e(x_np)
+
+
+def _party_stage2_files(bundle_dir):
+    x_np = np.linspace(-5.0, 5.0, 16, dtype=np.float32)
+    r = comm.get().get_rank()
+    pre = bundle_gen.prepare(
+        bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+    )
+    with bundle_replay.replay(pre):
+        return _party_stage2_e2e(x_np)
+
+
+def _trace_stage2_e2e():
+    x_np = np.linspace(-5.0, 5.0, 16, dtype=np.float32)
+    return _party_stage2_e2e(x_np)
+
+
+class TestStage2StepSumCKernels(unittest.TestCase):
+    """Verify Stage 2 natural alignment and C/OpenMP + XLA FFI Pi^sum parity."""
+
+    def test_natural_alignment_and_w6_fast_path(self):
+        for nb in (14, 16, 19, 20, 24, 30, 32, 48, 64):
+            for kind, mode in (
+                ("ltz", "cmp"),
+                ("ltz", "relu"),
+                ("ltz", "ltz_abs_lt"),
+                ("ltz", "ltz_abs_lt_neg"),
+                ("ltz", "multi_7"),
+                ("eqz", "cmp"),
+                ("ars", "ars"),
+            ):
+                lay = sum_kernels.resolve_sum_layout(
+                    nb, 0, kind=kind, mode=mode
+                )
+                for h, (w, off) in enumerate(
+                    zip(lay.chunks, lay.chunk_offsets, strict=True)
+                ):
+                    if w <= 6:
+                        self.assertEqual(
+                            off >> 6,
+                            (off + (1 << w) - 1) >> 6,
+                            f"w<=6 straddles word: nb={nb} {kind}/{mode} h={h}",
+                        )
+                    if w >= 6:
+                        self.assertEqual(
+                            off & 63,
+                            0,
+                            f"w>=6 unaligned: nb={nb} {kind}/{mode} h={h}",
+                        )
+
+    def test_c_vs_jax_numpy_online_and_dealer_bit_exact(self):
+        import jax
+
+        from prix.communicator import bits as comm_bits
+        from prix.dealer import OnlineDealerServer
+        from prix.dealer import kernels as dkern
+        from prix.random import PRNGGenerator
+        from prix.random import prng_tag
+        from prix.runtime import csrc_loader
+
+        if (
+            jax.default_backend() != "cpu"
+            or not csrc_loader.ensure_step_sum_ffi()
+        ):
+            self.skipTest("CPU XLA FFI Step C library unavailable")
+
+        rng = np.random.default_rng(2026)
+        saved_env = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            # Sizes spanning 0, 1, 63/65 boundary, multi-tile, and >=2048 OMP.
+            for n in (0, 1, 7, 63, 65, 129, 2100):
+                cases = (
+                    ("ltz", 30, "cmp"),
+                    ("ltz", 48, "cmp"),
+                    ("ltz", 48, "relu"),
+                    ("ltz", 30, "ltz_abs_lt"),
+                    ("ltz", 30, "ltz_abs_lt_neg"),
+                    ("ltz", 48, "multi_7"),
+                    ("eqz", 48, "cmp"),
+                    ("ars", 16, "ars"),
+                )
+                for kind, nb, mode in cases:
+                    lay = sum_kernels.resolve_sum_layout(
+                        nb, 0, kind=kind, mode=mode
+                    )
+                    k_masks, with_neg = sum_kernels.mode_k_and_neg(mode)
+                    w = sum_kernels.block_width(lay, mode)
+                    pn = sum_kernels.rho_packed_len(lay, n)
+                    c = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                        )
+                    )
+                    blk = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(w, n), dtype=np.int64
+                        )
+                    )
+                    rho = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62),
+                            1 << 62,
+                            size=(k_masks, lay.rho_words, pn),
+                            dtype=np.int64,
+                        )
+                    )
+                    r_sh = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                        )
+                    )
+
+                    a_np = rng.integers(
+                        0, 1 << 63, size=(lay.cdf_words, n), dtype=np.uint64
+                    )
+                    b_np = rng.integers(
+                        0, 1 << 63, size=(lay.cdf_words, n), dtype=np.uint64
+                    )
+                    os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                    sub_c = sum_kernels.sub_blocks_mod2l_np(a_np, b_np, lay)
+                    add_c = sum_kernels.add_blocks_mod2l_np(a_np, b_np, lay)
+                    os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                    sub_n = sum_kernels.sub_blocks_mod2l_np(a_np, b_np, lay)
+                    add_n = sum_kernels.add_blocks_mod2l_np(a_np, b_np, lay)
+                    np.testing.assert_array_equal(sub_c, sub_n)
+                    np.testing.assert_array_equal(add_c, add_n)
+
+                    for is_rank0 in (False, True):
+                        if mode == "cmp":
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            raw_c = sum_kernels.sum_masked_sums(
+                                c, blk, rho[0], lay, is_rank0
+                            )
+                            wire_c = sum_kernels.sum_masked_sums_wire(
+                                c, blk, rho[0], lay, is_rank0
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            raw_j = sum_kernels.sum_masked_sums(
+                                c, blk, rho[0], lay, is_rank0
+                            )
+                            wire_j = sum_kernels.sum_masked_sums_wire(
+                                c, blk, rho[0], lay, is_rank0
+                            )
+                            np.testing.assert_array_equal(raw_c, raw_j)
+                            np.testing.assert_array_equal(wire_c, wire_j)
+                            peer_w = jnp.asarray(
+                                rng.integers(
+                                    -(1 << 62),
+                                    1 << 62,
+                                    size=wire_c.shape,
+                                    dtype=np.int64,
+                                )
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            s_c = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (n,), lay.l_ks
+                            )
+                            r2_c = sum_kernels.sum_output_share(
+                                c, s_c, blk, lay, is_rank0
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            s_j = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (n,), lay.l_ks
+                            )
+                            r2_j = sum_kernels.sum_output_share(
+                                c, s_c, blk, lay, is_rank0
+                            )
+                            np.testing.assert_array_equal(s_c, s_j)
+                            np.testing.assert_array_equal(r2_c, r2_j)
+                        elif kind == "ars":
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            wire_c = sum_kernels.sum_masked_sums_wire(
+                                c, blk, rho[0], lay, is_rank0
+                            )
+                            peer_w = jnp.asarray(
+                                rng.integers(
+                                    -(1 << 62),
+                                    1 << 62,
+                                    size=wire_c.shape,
+                                    dtype=np.int64,
+                                )
+                            )
+                            s_c = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (n,), lay.l_ks
+                            )
+                            a_c = sum_kernels.sum_ars_output_share(
+                                c, s_c, blk, lay, nb, is_rank0
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            a_j = sum_kernels.sum_ars_output_share(
+                                c, s_c, blk, lay, nb, is_rank0
+                            )
+                            np.testing.assert_array_equal(a_c, a_j)
+                        elif mode == "relu":
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            wire_c = sum_kernels.sum_masked_sums_wire(
+                                c, blk, rho[0], lay, is_rank0
+                            )
+                            peer_w = jnp.asarray(
+                                rng.integers(
+                                    -(1 << 62),
+                                    1 << 62,
+                                    size=wire_c.shape,
+                                    dtype=np.int64,
+                                )
+                            )
+                            s_c = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (n,), lay.l_ks
+                            )
+                            rc = sum_kernels.sum_relu_output_shares(
+                                c, s_c, blk, r_sh, lay, is_rank0, x_share=r_sh
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            rj = sum_kernels.sum_relu_output_shares(
+                                c, s_c, blk, r_sh, lay, is_rank0, x_share=r_sh
+                            )
+                            np.testing.assert_array_equal(rc[0], rj[0])
+                            np.testing.assert_array_equal(rc[1], rj[1])
+                        elif mode.startswith("multi_"):
+                            offs = jnp.asarray(
+                                [-50, -10, 0, 10, 50, 100, 200],
+                                dtype=jnp.int64,
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            wire_c = sum_kernels.sum_multi_masked_sums_wire(
+                                c, offs, blk, rho, lay, is_rank0
+                            )
+                            peer_w = jnp.asarray(
+                                rng.integers(
+                                    -(1 << 62),
+                                    1 << 62,
+                                    size=wire_c.shape,
+                                    dtype=np.int64,
+                                )
+                            )
+                            s_c = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (7, n), lay.l_ks
+                            )
+                            mo_fn = (
+                                sum_kernels.sum_multi_output_shares_from_offsets
+                            )
+                            mc = mo_fn(c, offs, s_c, blk, lay, is_rank0)
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            wire_j = sum_kernels.sum_multi_masked_sums_wire(
+                                c, offs, blk, rho, lay, is_rank0
+                            )
+                            s_j = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (7, n), lay.l_ks
+                            )
+                            mj = mo_fn(c, offs, s_c, blk, lay, is_rank0)
+                            np.testing.assert_array_equal(wire_c, wire_j)
+                            np.testing.assert_array_equal(s_c, s_j)
+                            np.testing.assert_array_equal(mc, mj)
+                        elif mode.startswith("ltz_abs_lt"):
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            gw_fn = sum_kernels.sum_ltz_abs_lt_masked_sums_wire
+                            wire_c = gw_fn(c, 4096, blk, rho, lay, is_rank0)
+                            peer_w = jnp.asarray(
+                                rng.integers(
+                                    -(1 << 62),
+                                    1 << 62,
+                                    size=wire_c.shape,
+                                    dtype=np.int64,
+                                )
+                            )
+                            s_c = comm_bits.unpack_summed_mod_from_packed(
+                                (wire_c, peer_w), 0, (3, n), lay.l_ks
+                            )
+                            gc = sum_kernels.sum_ltz_abs_lt_output_shares(
+                                c,
+                                4096,
+                                s_c,
+                                blk,
+                                r_sh,
+                                lay,
+                                is_rank0,
+                                with_neg=with_neg,
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            wire_j = gw_fn(c, 4096, blk, rho, lay, is_rank0)
+                            gj = sum_kernels.sum_ltz_abs_lt_output_shares(
+                                c,
+                                4096,
+                                s_c,
+                                blk,
+                                r_sh,
+                                lay,
+                                is_rank0,
+                                with_neg=with_neg,
+                            )
+                            np.testing.assert_array_equal(wire_c, wire_j)
+                            for a, b in zip(gc, gj, strict=True):
+                                np.testing.assert_array_equal(a, b)
+
+            # High total_bits > 32 unpack path (e.g. l_ks = (19, 20))
+            for n_u in (0, 1, 63, 64, 65):
+                l_ks_hi = (19, 20)
+                n_w = (3 * n_u * sum(l_ks_hi) + 63) // 64
+                pk0 = jnp.asarray(
+                    rng.integers(
+                        -(1 << 62), 1 << 62, size=(n_w,), dtype=np.int64
+                    )
+                )
+                pk1 = jnp.asarray(
+                    rng.integers(
+                        -(1 << 62), 1 << 62, size=(n_w,), dtype=np.int64
+                    )
+                )
+                pk2 = jnp.asarray(
+                    rng.integers(
+                        -(1 << 62), 1 << 62, size=(n_w,), dtype=np.int64
+                    )
+                )
+                os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                u_c = comm_bits.unpack_summed_mod_from_packed(
+                    (pk0, pk1, pk2), 0, (3, n_u), l_ks_hi
+                )
+                os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                u_j = comm_bits.unpack_summed_mod_from_packed(
+                    (pk0, pk1, pk2), 0, (3, n_u), l_ks_hi
+                )
+                np.testing.assert_array_equal(u_c, u_j)
+
+            # Dealer AES kernels vs JAX/NumPy fallback
+            if (
+                prng_tag() == "aes128-ni"
+                and csrc_loader.ensure_step_sum_aes_ffi()
+            ):
+                for ws in (2, 3):
+                    for n in (0, 1, 17, 127, 129, 300):
+                        for kind, nb, mode in (
+                            ("ltz", 30, "ltz_abs_lt_neg"),
+                            ("ltz", 48, "cmp"),
+                            ("ltz", 48, "relu"),
+                            ("ltz", 48, "multi_7"),
+                            ("eqz", 48, "cmp"),
+                            ("ars", 16, "ars"),
+                        ):
+                            g_c = [
+                                PRNGGenerator(
+                                    seed=np.array(
+                                        [10 + p, 20 + p], dtype=np.uint64
+                                    )
+                                )
+                                for p in range(ws)
+                            ]
+                            g_j = [
+                                PRNGGenerator(
+                                    seed=np.array(
+                                        [10 + p, 20 + p], dtype=np.uint64
+                                    )
+                                )
+                                for p in range(ws)
+                            ]
+                            sc = object.__new__(OnlineDealerServer)
+                            sc.generators = g_c
+                            sj = object.__new__(OnlineDealerServer)
+                            sj.generators = g_j
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            out_c = np.asarray(
+                                sc.step_sum((n,), kind, nb, 0, mode)
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            out_j = np.asarray(
+                                sj.step_sum((n,), kind, nb, 0, mode)
+                            )
+                            np.testing.assert_array_equal(out_c, out_j)
+                        for lut_sz in (13, 128, 256):
+                            g_c = [
+                                PRNGGenerator(
+                                    seed=np.array(
+                                        [30 + p, 40 + p], dtype=np.uint64
+                                    )
+                                )
+                                for p in range(ws)
+                            ]
+                            g_j = [
+                                PRNGGenerator(
+                                    seed=np.array(
+                                        [30 + p, 40 + p], dtype=np.uint64
+                                    )
+                                )
+                                for p in range(ws)
+                            ]
+                            sc = object.__new__(OnlineDealerServer)
+                            sc.generators = g_c
+                            sj = object.__new__(OnlineDealerServer)
+                            sj.generators = g_j
+                            os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                            oh_c = np.asarray(sc.one_hot((n,), lut_sz))
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            oh_j = np.asarray(sj.one_hot((n,), lut_sz))
+                            np.testing.assert_array_equal(oh_c, oh_j)
+
+                os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                s_loc = jnp.array([101, 202], dtype=jnp.uint64)
+                s0 = jnp.array([303, 404], dtype=jnp.uint64)
+                s1 = jnp.array([505, 606], dtype=jnp.uint64)
+                c_loc, c0, c1 = jnp.uint64(11), jnp.uint64(22), jnp.uint64(33)
+                for is_rank0 in (False, True):
+                    for n in (1, 17, 129, 300):
+                        for kind, nb, mode in (
+                            ("ltz", 30, "ltz_abs_lt_neg"),
+                            ("ltz", 48, "cmp"),
+                            ("ltz", 48, "relu"),
+                            ("ltz", 48, "multi_7"),
+                            ("eqz", 48, "cmp"),
+                            ("ars", 16, "ars"),
+                        ):
+                            lay = sum_kernels.resolve_sum_layout(
+                                nb, 0, kind=kind, mode=mode
+                            )
+                            r_c, rho_c, b_c = dkern._sim_step_sum_ffi_jit(
+                                c_loc,
+                                c0,
+                                c1,
+                                s_loc,
+                                s0,
+                                s1,
+                                n,
+                                lay,
+                                mode,
+                                is_rank0,
+                            )
+                            r_j, rho_j, b_j = dkern._sim_step_sum_jit(
+                                c_loc,
+                                c0,
+                                c1,
+                                s_loc,
+                                s0,
+                                s1,
+                                n,
+                                lay,
+                                mode,
+                                is_rank0,
+                            )
+                            np.testing.assert_array_equal(r_c, r_j)
+                            np.testing.assert_array_equal(rho_c, rho_j)
+                            np.testing.assert_array_equal(b_c, b_j)
+                        for lut_sz in (13, 128, 256):
+                            r_c, oh_c = dkern._sim_one_hot_ffi_jit(
+                                c_loc,
+                                c0,
+                                c1,
+                                s_loc,
+                                s0,
+                                s1,
+                                (n,),
+                                lut_sz,
+                                is_rank0,
+                            )
+                            r_j, oh_j = dkern._sim_one_hot_jit(
+                                c_loc,
+                                c0,
+                                c1,
+                                s_loc,
+                                s0,
+                                s1,
+                                (n,),
+                                lut_sz,
+                                is_rank0,
+                            )
+                            np.testing.assert_array_equal(r_c, r_j)
+                            np.testing.assert_array_equal(oh_c, oh_j)
+        finally:
+            if saved_env is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = saved_env
+
+    def test_end_to_end_2pc_3pc_dealers_and_chacha_fallback(self):
+        x_np = np.linspace(-5.0, 5.0, 16, dtype=np.float32)
+        exp_lt = (x_np < 0.0).astype(np.float64)
+        exp_eq = (x_np == 0.0).astype(np.float64)
+        exp_relu = np.maximum(x_np, 0.0)
+        from scipy.special import erf
+
+        exp_gelu = 0.5 * x_np * (1.0 + erf(x_np / np.sqrt(2.0)))
+        exp_lm = np.stack(
+            [(x_np < t).astype(np.float64) for t in (-1.5, 0.0, 2.0)], axis=0
+        )
+        exp_ga = (np.abs(x_np) < 4.0).astype(np.float64)
+        exp_gn = np.where(x_np < 0.0, x_np, 0.0)
+
+        for ws in (2, 3):
+            for ov in (
+                {},
+                {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+                {"mpc.prng": "chacha12"},
+            ):
+                res = _run_step(
+                    _party_stage2_e2e, x_np, world_size=ws, overrides=ov
+                )
+                np.testing.assert_allclose(res["lt0"], exp_lt, atol=1e-4)
+                np.testing.assert_allclose(res["eq0"], exp_eq, atol=1e-4)
+                np.testing.assert_allclose(res["relu"], exp_relu, atol=1e-3)
+                np.testing.assert_allclose(res["gelu"], exp_gelu, atol=5e-3)
+                np.testing.assert_allclose(res["lm"], exp_lm, atol=1e-4)
+                np.testing.assert_allclose(res["gl"], exp_lt, atol=1e-4)
+                np.testing.assert_allclose(res["ga"], exp_ga, atol=1e-4)
+                np.testing.assert_allclose(res["gn"], exp_gn, atol=1e-3)
+
+        # Offline & files bundle parity under step C kernels.
+        import prix.dealer as dealer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger")
+            try:
+                cfg.set_mode("step")
+                tr = dealer.trace(_trace_stage2_e2e, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override({"mpc.dealer": "offline"}):
+                    off = prix.run(
+                        _party_stage2_live,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+
+            cfg.set_mode("step")
+            tr_f = bundle_gen.trace(_trace_stage2_e2e, world_size=2)
+            setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+            bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+            files = _run_step(
+                _party_stage2_files,
+                tmp,
+                overrides={"mpc.dealer": "files"},
+            )
+        on = _run_step(_party_stage2_live, world_size=2)
+        for k in ("lt0", "eq0", "relu", "gelu", "ars", "lm", "gl", "ga", "gn"):
+            np.testing.assert_array_equal(off[k], on[k])
+            np.testing.assert_array_equal(files[k], on[k])
+
+
 if __name__ == "__main__":
     unittest.main()

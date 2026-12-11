@@ -488,6 +488,18 @@ static void aes128_ctr_range_vaes(const __m128i rk[11], uint64_t start_offset_u6
 }
 #endif
 
+static inline void aes128_ctr_fill(const __m128i rk[11], int use_vaes, uint64_t off, uint64_t* dst, size_t len) {
+#if (defined(__x86_64__) || defined(_M_X64)) && defined(__GNUC__)
+    if (use_vaes) {
+        aes128_ctr_range_vaes(rk, off, dst, len);
+        return;
+    }
+#else
+    (void)use_vaes;
+#endif
+    aes128_ctr_range(rk, off, dst, len);
+}
+
 void prix_aes128_ctr_u64(uint64_t seed_lo, uint64_t seed_hi, uint64_t start_offset_u64, uint64_t* out,
                          size_t n_u64) {
     if (!out || n_u64 == 0) return;
@@ -4596,6 +4608,1613 @@ int prix_aes128_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_init, co
 #endif
 
 // ------------------------------------------------------------------------------------------
+// Weighted chunk-sum Step kernels (Pi^sum): layout parser, online R1/R2, mod unpack, dealer
+// ------------------------------------------------------------------------------------------
+
+#define PRIX_SUM_MAX_C 32
+#define PRIX_SUM_MAX_M 32
+#define PRIX_SUM_MAX_BLOCKS 4096
+#define PRIX_SUM_TILE 128
+
+typedef struct {
+    uint32_t kind;  // 0=ltz, 1=eqz, 2=ars
+    uint32_t nbits;
+    uint32_t span;
+    uint32_t C;
+    uint32_t M;
+    uint32_t n_blocks;
+    uint32_t cdf_words;
+    uint32_t lut_words;
+    uint32_t l_max;
+    uint32_t r2_bits;
+    uint32_t rho_words;
+    uint32_t rho_lane_bits;
+    uint32_t rho_lanes;
+    uint8_t chunk_w[PRIX_SUM_MAX_C];
+    uint8_t chunk_shifts[PRIX_SUM_MAX_C];
+    uint32_t chunk_offsets[PRIX_SUM_MAX_C];
+    uint8_t chunk_ls[PRIX_SUM_MAX_C];
+    uint8_t a_ks[PRIX_SUM_MAX_M];
+    uint8_t b_ks[PRIX_SUM_MAX_M];
+    uint32_t theta_ks[PRIX_SUM_MAX_M];
+    uint8_t l_ks[PRIX_SUM_MAX_M];
+    uint64_t d_ks[PRIX_SUM_MAX_M];
+    uint8_t rho_slot_w[PRIX_SUM_MAX_M];
+    uint8_t rho_slot_off[PRIX_SUM_MAX_M];
+    uint8_t block_ls[PRIX_SUM_MAX_BLOCKS];
+    uint32_t block_plane_offsets[PRIX_SUM_MAX_BLOCKS];
+} prix_sum_layout_t;
+
+static int prix_parse_sum_layout(const int64_t* meta, size_t meta_len, prix_sum_layout_t* lay) {
+    if (!meta || !lay || meta_len < 16) return -1;
+    int64_t kind = meta[0];
+    int64_t nbits = meta[1];
+    int64_t span = meta[2];
+    int64_t C = meta[3];
+    int64_t M = meta[4];
+    int64_t n_blocks = meta[5];
+    int64_t cdf_words = meta[6];
+    int64_t lut_words = meta[7];
+    int64_t l_max = meta[8];
+    int64_t r2_bits = meta[9];
+    int64_t rho_words = meta[10];
+    int64_t rho_lane_bits = meta[11];
+    int64_t rho_lanes = meta[12];
+    if (kind < 0 || kind > 2) return -1;
+    if (nbits < 1 || nbits > 64) return -1;
+    int64_t exp_span = (kind == 0) ? (nbits - 1) : nbits;
+    if (exp_span < 1 || span != exp_span) return -1;
+    if (C < 1 || C > PRIX_SUM_MAX_C) return -1;
+    if (M < 1 || M > PRIX_SUM_MAX_M) return -1;
+    if (n_blocks < 1 || n_blocks > PRIX_SUM_MAX_BLOCKS) return -1;
+    if (cdf_words < n_blocks || lut_words < 1) return -1;
+    if (l_max < 1 || l_max > 16) return -1;
+    if (r2_bits < 1 || rho_words < 1 || rho_words > 32) return -1;
+    if (rho_lane_bits != 8 && rho_lane_bits != 16 && rho_lane_bits != 32 && rho_lane_bits != 64) return -1;
+    if (rho_lanes != 64 / rho_lane_bits) return -1;
+    if (meta_len != (size_t)(16 + 4 * C + 7 * M + 2 * n_blocks)) return -1;
+
+    lay->kind = (uint32_t)kind;
+    lay->nbits = (uint32_t)nbits;
+    lay->span = (uint32_t)span;
+    lay->C = (uint32_t)C;
+    lay->M = (uint32_t)M;
+    lay->n_blocks = (uint32_t)n_blocks;
+    lay->cdf_words = (uint32_t)cdf_words;
+    lay->lut_words = (uint32_t)lut_words;
+    lay->l_max = (uint32_t)l_max;
+    lay->r2_bits = (uint32_t)r2_bits;
+    lay->rho_words = (uint32_t)rho_words;
+    lay->rho_lane_bits = (uint32_t)rho_lane_bits;
+    lay->rho_lanes = (uint32_t)rho_lanes;
+
+    const int64_t* p = meta + 16;
+    const uint32_t max_entries = (uint32_t)n_blocks * 64u;
+    for (uint32_t h = 0; h < lay->C; ++h) {
+        int64_t w = p[h];
+        int64_t sh = p[C + h];
+        int64_t off = p[2 * C + h];
+        int64_t lh = p[3 * C + h];
+        if (w < 1 || w > 24 || sh < 0 || sh >= 64 || sh + w > 64) return -1;
+        if (lh < 1 || lh > l_max) return -1;
+        uint32_t csz = (w == 1) ? 1u : (1u << (uint32_t)w);
+        if (off < 0 || (uint64_t)off + csz > max_entries) return -1;
+        lay->chunk_w[h] = (uint8_t)w;
+        lay->chunk_shifts[h] = (uint8_t)sh;
+        lay->chunk_offsets[h] = (uint32_t)off;
+        lay->chunk_ls[h] = (uint8_t)lh;
+    }
+    p += 4 * C;
+    uint32_t r2_chk = 0;
+    uint32_t lut_chk = 0;
+    for (uint32_t k = 0; k < lay->M; ++k) {
+        int64_t ak = p[k];
+        int64_t bk = p[M + k];
+        int64_t th = p[2 * M + k];
+        int64_t lk = p[3 * M + k];
+        int64_t dk = p[4 * M + k];
+        int64_t rw = p[5 * M + k];
+        int64_t ro = p[6 * M + k];
+        if (ak < 0 || bk < ak || bk >= C) return -1;
+        if (lk < 1 || lk > l_max || th < 1 || th > (1LL << lk)) return -1;
+        if (rw < 0 || rw >= rho_words || ro < 0 || ro + lk > rho_lane_bits) return -1;
+        lay->a_ks[k] = (uint8_t)ak;
+        lay->b_ks[k] = (uint8_t)bk;
+        lay->theta_ks[k] = (uint32_t)th;
+        lay->l_ks[k] = (uint8_t)lk;
+        lay->d_ks[k] = (uint64_t)dk;
+        lay->rho_slot_w[k] = (uint8_t)rw;
+        lay->rho_slot_off[k] = (uint8_t)ro;
+        r2_chk += (uint32_t)lk;
+        lut_chk += (1u << (uint32_t)lk) - 1u;
+    }
+    if (r2_chk != lay->r2_bits || lut_chk != lay->lut_words) return -1;
+    p += 7 * M;
+    for (uint32_t b = 0; b < lay->n_blocks; ++b) {
+        int64_t lb = p[b];
+        int64_t po = p[n_blocks + b];
+        if (lb < 1 || lb > l_max || po < 0 || po + lb > cdf_words) return -1;
+        lay->block_ls[b] = (uint8_t)lb;
+        lay->block_plane_offsets[b] = (uint32_t)po;
+    }
+    return 0;
+}
+
+static inline void step_sum_sub_planes_mod2l(uint64_t* dst, const uint64_t* a, const uint64_t* b,
+                                             size_t dst_stride, size_t a_stride, size_t b_stride,
+                                             size_t len, uint32_t lb) {
+    if (lb == 1u) {
+        for (size_t i = 0; i < len; ++i) dst[i] = a[i] ^ b[i];
+        return;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t bor = 0ULL;
+        for (uint32_t p = 0; p < lb; ++p) {
+            uint64_t ap = a[p * a_stride + i];
+            uint64_t bp = b[p * b_stride + i];
+            dst[p * dst_stride + i] = ap ^ bp ^ bor;
+            if (p + 1u < lb) {
+                bor = (~ap & (bp | bor)) | (bp & bor);
+            }
+        }
+    }
+}
+
+static inline void step_sum_add_planes_mod2l(uint64_t* dst, const uint64_t* a, const uint64_t* b,
+                                             size_t dst_stride, size_t a_stride, size_t b_stride,
+                                             size_t len, uint32_t lb) {
+    if (lb == 1u) {
+        for (size_t i = 0; i < len; ++i) dst[i] = a[i] ^ b[i];
+        return;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t carry = 0ULL;
+        for (uint32_t p = 0; p < lb; ++p) {
+            uint64_t ap = a[p * a_stride + i];
+            uint64_t bp = b[p * b_stride + i];
+            dst[p * dst_stride + i] = ap ^ bp ^ carry;
+            if (p + 1u < lb) {
+                carry = (ap & bp) | ((ap | bp) & carry);
+            }
+        }
+    }
+}
+
+static inline void step_sum_half_add_plane0_mod2l(uint64_t* dst, const uint64_t* a, const uint64_t* plane0,
+                                                  size_t stride, size_t len, uint32_t lb) {
+    if (lb == 1u) {
+        for (size_t i = 0; i < len; ++i) dst[i] = a[i] ^ plane0[i];
+        return;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t a0 = a[i];
+        uint64_t p0 = plane0[i];
+        dst[i] = a0 ^ p0;
+        uint64_t carry = a0 & p0;
+        for (uint32_t p = 1u; p < lb; ++p) {
+            uint64_t ap = a[p * stride + i];
+            dst[p * stride + i] = ap ^ carry;
+            if (p + 1u < lb) carry &= ap;
+        }
+    }
+}
+
+static inline void step_sum_plane0_minus_u_mod2l(uint64_t* dst, const uint64_t* plane0, const uint64_t* u,
+                                                 size_t dst_stride, size_t u_stride,
+                                                 size_t len, uint32_t lb) {
+    if (lb == 1u) {
+        for (size_t i = 0; i < len; ++i) dst[i] = plane0[i] ^ u[i];
+        return;
+    }
+    for (size_t i = 0; i < len; ++i) {
+        uint64_t p0 = plane0[i];
+        uint64_t u0 = u[i];
+        dst[i] = p0 ^ u0;
+        uint64_t bor = (~p0) & u0;
+        for (uint32_t p = 1u; p < lb; ++p) {
+            uint64_t up = u[p * u_stride + i];
+            dst[p * dst_stride + i] = up ^ bor;
+            if (p + 1u < lb) bor |= up;
+        }
+    }
+}
+
+static inline void step_sum_build_plane0_elem(uint64_t r_u, const prix_sum_layout_t* lay, uint64_t* p0_out) {
+    for (uint32_t b = 0; b < lay->n_blocks; ++b) p0_out[b] = 0ULL;
+    for (uint32_t h = 0; h < lay->C; ++h) {
+        uint32_t w = lay->chunk_w[h];
+        uint64_t rh = (r_u >> lay->chunk_shifts[h]) & ((1ULL << w) - 1ULL);
+        uint32_t off = lay->chunk_offsets[h];
+        if (w == 1u) {
+            p0_out[off >> 6] |= (rh << (off & 63u));
+            continue;
+        }
+        if (lay->kind == 1u) {
+            uint32_t pos = off + (uint32_t)rh;
+            p0_out[pos >> 6] |= (1ULL << (pos & 63u));
+            continue;
+        }
+        uint32_t sz = 1u << w;
+        if (sz <= 64u) {
+            uint64_t cw = (1ULL << (uint32_t)rh) - 1ULL;
+            uint32_t blk = off >> 6;
+            uint32_t bo = off & 63u;
+            p0_out[blk] |= (cw << bo);
+            if (bo + sz > 64u) {
+                p0_out[blk + 1u] |= (cw >> (64u - bo));
+            }
+        } else {
+            uint32_t n_w = sz >> 6;
+            uint64_t full = rh >> 6;
+            uint32_t rem = (uint32_t)(rh & 63ULL);
+            uint32_t bo = off & 63u;
+            uint32_t blk0 = off >> 6;
+            for (uint32_t j = 0; j < n_w; ++j) {
+                uint64_t cw;
+                if ((uint64_t)j < full) {
+                    cw = ~0ULL;
+                } else if ((uint64_t)j == full) {
+                    cw = (1ULL << rem) - 1ULL;
+                } else {
+                    cw = 0ULL;
+                }
+                uint32_t blk = blk0 + j;
+                if (bo == 0u) {
+                    p0_out[blk] |= cw;
+                } else {
+                    p0_out[blk] |= (cw << bo);
+                    p0_out[blk + 1u] |= (cw >> (64u - bo));
+                }
+            }
+        }
+    }
+}
+
+static inline uint64_t step_sum_eval_lut_elem(const uint32_t* s_u32, const uint64_t* s_u64, int s_is_u32,
+                                              size_t s_stride, size_t j,
+                                              const int64_t* blk, size_t n,
+                                              uint32_t lut_offset, const prix_sum_layout_t* lay,
+                                              uint64_t z_coeff) {
+    uint64_t acc = 0ULL;
+    uint32_t off = lut_offset;
+    for (uint32_t k = 0; k < lay->M; ++k) {
+        uint32_t lk = lay->l_ks[k];
+        uint32_t width_k = (1u << lk) - 1u;
+        uint32_t raw_sk = s_is_u32 ? s_u32[k * s_stride + j] : (uint32_t)s_u64[k * s_stride + j];
+        uint32_t sk = raw_sk & width_k;
+        if (sk != 0u) {
+            acc += (uint64_t)blk[(size_t)(off + sk - 1u) * n + j];
+        } else {
+            uint64_t tbl_sum = 0ULL;
+            for (uint32_t r = 0; r < width_k; ++r) {
+                tbl_sum += (uint64_t)blk[(size_t)(off + r) * n + j];
+            }
+            acc += (lay->d_ks[k] * z_coeff) - tbl_sum;
+        }
+        off += width_k;
+    }
+    return acc;
+}
+
+static inline uint32_t step_sum_r1_elem(uint64_t c_u, const uint64_t* cdf_u, size_t n, size_t j,
+                                        const uint32_t* rho_slots, const prix_sum_layout_t* lay,
+                                        uint32_t is_rank0, uint32_t* sk_out) {
+    if (lay->kind == 1u) {
+        uint32_t w0 = 0u;
+        for (uint32_t h = 0; h < lay->C; ++h) {
+            uint32_t w = lay->chunk_w[h];
+            uint32_t ch = (uint32_t)((c_u >> lay->chunk_shifts[h]) & ((1ULL << w) - 1ULL));
+            uint32_t off = lay->chunk_offsets[h];
+            uint32_t lh = lay->chunk_ls[h];
+            uint32_t idx = (w == 1u) ? off : (off + ch);
+            uint32_t b_idx = idx >> 6;
+            uint32_t bo = idx & 63u;
+            uint32_t p0 = lay->block_plane_offsets[b_idx];
+            uint32_t eq_h = 0u;
+            for (uint32_t p = 0; p < lh; ++p) {
+                uint32_t bp = (uint32_t)((cdf_u[(size_t)(p0 + p) * n + j] >> bo) & 1ULL);
+                eq_h |= (bp << p);
+            }
+            if (w == 1u && ch == 0u) eq_h = is_rank0 - eq_h;
+            w0 += eq_h;
+        }
+        uint32_t l0 = lay->l_ks[0];
+        uint32_t mask0 = (1u << l0) - 1u;
+        uint32_t s0 = (w0 + rho_slots[0]) & mask0;
+        if (sk_out) sk_out[0] = s0;
+        return s0;
+    }
+
+    uint32_t lts[PRIX_SUM_MAX_C];
+    uint32_t eqs[PRIX_SUM_MAX_C];
+    eqs[0] = 0u;
+    for (uint32_t h = 0; h < lay->C; ++h) {
+        uint32_t w = lay->chunk_w[h];
+        uint32_t ch = (uint32_t)((c_u >> lay->chunk_shifts[h]) & ((1ULL << w) - 1ULL));
+        uint32_t off = lay->chunk_offsets[h];
+        uint32_t lh = lay->chunk_ls[h];
+        uint32_t mask_h = (1u << lh) - 1u;
+        if (w == 1u) {
+            uint32_t b_idx = off >> 6;
+            uint32_t bo = off & 63u;
+            uint32_t p0 = lay->block_plane_offsets[b_idx];
+            uint32_t v = 0u;
+            for (uint32_t p = 0; p < lh; ++p) {
+                uint32_t bp = (uint32_t)((cdf_u[(size_t)(p0 + p) * n + j] >> bo) & 1ULL);
+                v |= (bp << p);
+            }
+            lts[h] = (ch == 0u) ? v : 0u;
+            if (h >= 1u) {
+                uint32_t eq_h = (ch == 0u) ? (is_rank0 - v) : v;
+                eqs[h] = eq_h & mask_h;
+            }
+            continue;
+        }
+        uint32_t idx = off + ch;
+        uint32_t b_idx = idx >> 6;
+        uint32_t bo = idx & 63u;
+        uint32_t p0 = lay->block_plane_offsets[b_idx];
+        if (h == 0u || ch == 0u) {
+            uint32_t v = 0u;
+            for (uint32_t p = 0; p < lh; ++p) {
+                uint32_t bp = (uint32_t)((cdf_u[(size_t)(p0 + p) * n + j] >> bo) & 1ULL);
+                v |= (bp << p);
+            }
+            lts[h] = v;
+            if (h >= 1u) eqs[h] = (is_rank0 - v) & mask_h;
+        } else if (bo > 0u) {
+            uint32_t v = 0u;
+            uint32_t pv = 0u;
+            for (uint32_t p = 0; p < lh; ++p) {
+                uint64_t wd = cdf_u[(size_t)(p0 + p) * n + j];
+                v |= (uint32_t)((wd >> bo) & 1ULL) << p;
+                pv |= (uint32_t)((wd >> (bo - 1u)) & 1ULL) << p;
+            }
+            lts[h] = v;
+            eqs[h] = (pv - v) & mask_h;
+        } else {
+            uint32_t prev_p0 = lay->block_plane_offsets[b_idx - 1u];
+            uint32_t v = 0u;
+            uint32_t pv = 0u;
+            for (uint32_t p = 0; p < lh; ++p) {
+                uint64_t wd = cdf_u[(size_t)(p0 + p) * n + j];
+                uint64_t pwd = cdf_u[(size_t)(prev_p0 + p) * n + j];
+                v |= (uint32_t)(wd & 1ULL) << p;
+                pv |= (uint32_t)(pwd >> 63) << p;
+            }
+            lts[h] = v;
+            eqs[h] = (pv - v) & mask_h;
+        }
+    }
+
+    uint32_t suffix_eq[PRIX_SUM_MAX_C];
+    uint32_t acc_eq = 0u;
+    for (int hh = (int)lay->C - 1; hh >= 0; --hh) {
+        suffix_eq[hh] = acc_eq;
+        if (hh > 0) acc_eq += eqs[hh];
+    }
+
+    uint32_t row_w = 0u;
+    uint32_t slot_off = 0u;
+    for (uint32_t k = 0; k < lay->M; ++k) {
+        uint32_t ak = lay->a_ks[k];
+        uint32_t bk = lay->b_ks[k];
+        uint32_t lk = lay->l_ks[k];
+        uint32_t span_k = bk - ak;
+        uint32_t wk = suffix_eq[bk] << span_k;
+        for (uint32_t m = 0; m <= span_k; ++m) wk += lts[ak + m] << m;
+        for (uint32_t m = 1; m <= span_k; ++m) wk += eqs[ak + m] << (m - 1u);
+        uint32_t sk = (wk + rho_slots[k]) & ((1u << lk) - 1u);
+        if (sk_out) sk_out[k] = sk;
+        row_w |= (sk << slot_off);
+        slot_off += lk;
+    }
+    return row_w;
+}
+
+static inline uint64_t step_sum_r1_elem_u64(uint64_t c_u, const uint64_t* cdf_u, size_t n, size_t j,
+                                             const uint32_t* rho_slots, const prix_sum_layout_t* lay,
+                                             uint32_t is_rank0) {
+    uint32_t sk_arr[PRIX_SUM_MAX_M];
+    (void)step_sum_r1_elem(c_u, cdf_u, n, j, rho_slots, lay, is_rank0, sk_arr);
+    uint64_t row_w = 0ULL;
+    uint32_t slot_off = 0u;
+    for (uint32_t k = 0; k < lay->M; ++k) {
+        row_w |= ((uint64_t)sk_arr[k] << slot_off);
+        slot_off += lay->l_ks[k];
+    }
+    return row_w;
+}
+
+static inline void step_sum_unpack_rho_elem(const uint64_t* rho_u, size_t rho_base, size_t packed_n, size_t j,
+                                            const prix_sum_layout_t* lay, uint32_t* rho_slots) {
+    if (lay->rho_lanes == 1u) {
+        for (uint32_t k = 0; k < lay->M; ++k) {
+            uint64_t rw = rho_u[rho_base + (size_t)lay->rho_slot_w[k] * packed_n + j];
+            uint32_t lk = lay->l_ks[k];
+            rho_slots[k] = (uint32_t)((rw >> lay->rho_slot_off[k]) & ((1ULL << lk) - 1ULL));
+        }
+    } else {
+        uint64_t word = rho_u[rho_base + (j / lay->rho_lanes)];
+        uint32_t lane_shift = (uint32_t)((j % lay->rho_lanes) * lay->rho_lane_bits);
+        uint32_t elem = (uint32_t)(word >> lane_shift);
+        for (uint32_t k = 0; k < lay->M; ++k) {
+            uint32_t lk = lay->l_ks[k];
+            rho_slots[k] = (elem >> lay->rho_slot_off[k]) & ((1u << lk) - 1u);
+        }
+    }
+}
+
+static void step_sum_pack_rows_range(const uint64_t* rows, size_t total_rows, uint32_t total_bits,
+                                     size_t g_beg, size_t g_end, uint64_t* out_u64) {
+    const size_t n_words = (total_rows * (size_t)total_bits + 63u) / 64u;
+    for (size_t g = g_beg; g < g_end; ++g) {
+        size_t r0 = g * 64u;
+        size_t r1 = r0 + 64u;
+        if (r1 > total_rows) r1 = total_rows;
+        size_t w_lo = (r0 * (size_t)total_bits) >> 6;
+        size_t w_hi = ((r1 * (size_t)total_bits) + 63u) >> 6;
+        if (w_hi > n_words) w_hi = n_words;
+        for (size_t w = w_lo; w < w_hi; ++w) out_u64[w] = 0ULL;
+        size_t bit_pos = r0 * (size_t)total_bits;
+        for (size_t r = r0; r < r1; ++r) {
+            uint64_t v = rows[r];
+            size_t wi = bit_pos >> 6;
+            uint32_t bo = (uint32_t)(bit_pos & 63u);
+            out_u64[wi] |= (v << bo);
+            if (bo + total_bits > 64u) {
+                out_u64[wi + 1u] |= (v >> (64u - bo));
+            }
+            bit_pos += (size_t)total_bits;
+        }
+    }
+}
+
+static void step_sum_pack_rows_u32_range(const uint32_t* rows, size_t total_rows, uint32_t total_bits,
+                                         size_t g_beg, size_t g_end, uint64_t* out_u64) {
+    const size_t n_words = (total_rows * (size_t)total_bits + 63u) / 64u;
+    for (size_t g = g_beg; g < g_end; ++g) {
+        size_t r0 = g * 64u;
+        size_t r1 = r0 + 64u;
+        if (r1 > total_rows) r1 = total_rows;
+        size_t w_lo = (r0 * (size_t)total_bits) >> 6;
+        size_t w_hi = ((r1 * (size_t)total_bits) + 63u) >> 6;
+        if (w_hi > n_words) w_hi = n_words;
+        for (size_t w = w_lo; w < w_hi; ++w) out_u64[w] = 0ULL;
+        size_t bit_pos = r0 * (size_t)total_bits;
+        for (size_t r = r0; r < r1; ++r) {
+            uint64_t v = (uint64_t)rows[r];
+            size_t wi = bit_pos >> 6;
+            uint32_t bo = (uint32_t)(bit_pos & 63u);
+            out_u64[wi] |= (v << bo);
+            if (bo + total_bits > 64u) {
+                out_u64[wi + 1u] |= (v >> (64u - bo));
+            }
+            bit_pos += (size_t)total_bits;
+        }
+    }
+}
+
+int prix_step_sum_sub_blocks_mod2l(const uint64_t* a, const uint64_t* b, uint64_t* out,
+                                   size_t n, const int64_t* meta, size_t meta_len) {
+    if (n == 0) return 0;
+    if (!a || !b || !out) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const size_t n_blk = lay.n_blocks;
+    const uint64_t work = (uint64_t)n * (uint64_t)lay.cdf_words;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, work >= 4096ULL) {
+        size_t j0 = (size_t)_j_beg;
+        size_t len = (size_t)(_j_end - _j_beg);
+        for (size_t bi = 0; bi < n_blk; ++bi) {
+            size_t p0 = (size_t)lay.block_plane_offsets[bi] * n + j0;
+            step_sum_sub_planes_mod2l(out + p0, a + p0, b + p0, n, n, n, len, (uint32_t)lay.block_ls[bi]);
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_add_blocks_mod2l(const uint64_t* a, const uint64_t* b, uint64_t* out,
+                                   size_t n, const int64_t* meta, size_t meta_len) {
+    if (n == 0) return 0;
+    if (!a || !b || !out) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const size_t n_blk = lay.n_blocks;
+    const uint64_t work = (uint64_t)n * (uint64_t)lay.cdf_words;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, work >= 4096ULL) {
+        size_t j0 = (size_t)_j_beg;
+        size_t len = (size_t)(_j_end - _j_beg);
+        for (size_t bi = 0; bi < n_blk; ++bi) {
+            size_t p0 = (size_t)lay.block_plane_offsets[bi] * n + j0;
+            step_sum_add_planes_mod2l(out + p0, a + p0, b + p0, n, n, n, len, (uint32_t)lay.block_ls[bi]);
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_r1(const int64_t* c, const int64_t* offsets, const int64_t* cdf_share,
+                     const int64_t* rho_share, size_t n, size_t k_thresh, size_t packed_n,
+                     int is_rank0, int c_is_stack, int pack_wire,
+                     const int64_t* meta, size_t meta_len,
+                     uint32_t* out_s, int64_t* out_wire) {
+    if (n == 0 || k_thresh == 0) return 0;
+    if (!c || !cdf_share || !rho_share) return -1;
+    if (!c_is_stack && !offsets) return -1;
+    if (pack_wire && !out_wire) return -1;
+    if (!pack_wire && !out_s) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (pack_wire && lay.r2_bits > 64u) return -1;
+
+    const uint64_t* cdf_u = (const uint64_t*)cdf_share;
+    const uint64_t* rho_u = (const uint64_t*)rho_share;
+    const size_t rho_per_k = (size_t)lay.rho_words * packed_n;
+    const uint32_t r0 = is_rank0 ? 1u : 0u;
+    const uint32_t r2_bits = lay.r2_bits;
+
+    if (!pack_wire) {
+        const uint64_t work = (uint64_t)k_thresh * (uint64_t)n;
+        PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, work >= 2048ULL) {
+            uint32_t rho_slots[PRIX_SUM_MAX_M];
+            uint32_t sk_arr[PRIX_SUM_MAX_M];
+            for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+                size_t j = (size_t)jj;
+                uint64_t cj0 = (uint64_t)c[j];
+                for (size_t t = 0; t < k_thresh; ++t) {
+                    uint64_t c_u = c_is_stack ? (uint64_t)c[t * n + j] : (cj0 - (uint64_t)offsets[t]);
+                    step_sum_unpack_rho_elem(rho_u, t * rho_per_k, packed_n, j, &lay, rho_slots);
+                    (void)step_sum_r1_elem(c_u, cdf_u, n, j, rho_slots, &lay, r0, sk_arr);
+                    uint32_t* dst = out_s + t * (size_t)lay.M * n + j;
+                    for (uint32_t k = 0; k < lay.M; ++k) {
+                        dst[(size_t)k * n] = sk_arr[k];
+                    }
+                }
+            }
+        } PRIX_PARALLEL_RANGE_END;
+        return 0;
+    }
+
+    uint64_t* out_u64 = (uint64_t*)out_wire;
+    if (k_thresh == 1u || (n % 64u) == 0u) {
+        const size_t g_per_t = (n + 63u) / 64u;
+        const size_t n_groups = k_thresh * g_per_t;
+        const size_t n_words = (k_thresh * n * (size_t)r2_bits + 63u) / 64u;
+        PRIX_PARALLEL_RANGE_BEGIN(_g_beg, _g_end, (ptrdiff_t)n_groups, k_thresh * n >= 2048u && n_groups > 1u) {
+            uint32_t rho_slots[PRIX_SUM_MAX_M];
+            for (ptrdiff_t gg = _g_beg; gg < _g_end; ++gg) {
+                size_t t = (size_t)gg / g_per_t;
+                size_t g = (size_t)gg % g_per_t;
+                size_t j0 = g * 64u;
+                size_t len = (j0 + 64u <= n) ? 64u : (n - j0);
+                size_t row0 = t * n + j0;
+                size_t bit_base = row0 * (size_t)r2_bits;
+                size_t w_lo = bit_base >> 6;
+                size_t w_hi = ((row0 + len) * (size_t)r2_bits + 63u) >> 6;
+                if (w_hi > n_words) w_hi = n_words;
+                for (size_t w = w_lo; w < w_hi; ++w) out_u64[w] = 0ULL;
+                size_t bit_pos = bit_base;
+                for (size_t j = j0; j < j0 + len; ++j) {
+                    uint64_t c_u = c_is_stack ? (uint64_t)c[t * n + j] : ((uint64_t)c[j] - (uint64_t)offsets[t]);
+                    step_sum_unpack_rho_elem(rho_u, t * rho_per_k, packed_n, j, &lay, rho_slots);
+                    uint64_t rw = (r2_bits <= 32u)
+                                      ? (uint64_t)step_sum_r1_elem(c_u, cdf_u, n, j, rho_slots, &lay, r0, NULL)
+                                      : step_sum_r1_elem_u64(c_u, cdf_u, n, j, rho_slots, &lay, r0);
+                    size_t wi = bit_pos >> 6;
+                    uint32_t bo = (uint32_t)(bit_pos & 63u);
+                    out_u64[wi] |= (rw << bo);
+                    if (bo + r2_bits > 64u) {
+                        out_u64[wi + 1u] |= (rw >> (64u - bo));
+                    }
+                    bit_pos += (size_t)r2_bits;
+                }
+            }
+        } PRIX_PARALLEL_RANGE_END;
+        return 0;
+    }
+
+    const size_t total_rows = k_thresh * n;
+    const size_t n_groups = (total_rows + 63u) / 64u;
+    if (r2_bits <= 32u) {
+        uint32_t* tmp_rows = (uint32_t*)malloc(total_rows * sizeof(uint32_t));
+        if (!tmp_rows) return -3;
+        PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, total_rows >= 2048u) {
+            uint32_t rho_slots[PRIX_SUM_MAX_M];
+            for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+                size_t j = (size_t)jj;
+                uint64_t cj0 = (uint64_t)c[j];
+                for (size_t t = 0; t < k_thresh; ++t) {
+                    uint64_t c_u = c_is_stack ? (uint64_t)c[t * n + j] : (cj0 - (uint64_t)offsets[t]);
+                    step_sum_unpack_rho_elem(rho_u, t * rho_per_k, packed_n, j, &lay, rho_slots);
+                    tmp_rows[t * n + j] = step_sum_r1_elem(c_u, cdf_u, n, j, rho_slots, &lay, r0, NULL);
+                }
+            }
+        } PRIX_PARALLEL_RANGE_END;
+        PRIX_PARALLEL_RANGE_BEGIN(_g_beg, _g_end, (ptrdiff_t)n_groups, total_rows >= 2048u && n_groups > 1u) {
+            step_sum_pack_rows_u32_range(tmp_rows, total_rows, r2_bits, (size_t)_g_beg, (size_t)_g_end, out_u64);
+        } PRIX_PARALLEL_RANGE_END;
+        free(tmp_rows);
+    } else {
+        uint64_t* tmp_rows = (uint64_t*)malloc(total_rows * sizeof(uint64_t));
+        if (!tmp_rows) return -3;
+        PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, total_rows >= 2048u) {
+            uint32_t rho_slots[PRIX_SUM_MAX_M];
+            for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+                size_t j = (size_t)jj;
+                uint64_t cj0 = (uint64_t)c[j];
+                for (size_t t = 0; t < k_thresh; ++t) {
+                    uint64_t c_u = c_is_stack ? (uint64_t)c[t * n + j] : (cj0 - (uint64_t)offsets[t]);
+                    step_sum_unpack_rho_elem(rho_u, t * rho_per_k, packed_n, j, &lay, rho_slots);
+                    tmp_rows[t * n + j] = step_sum_r1_elem_u64(c_u, cdf_u, n, j, rho_slots, &lay, r0);
+                }
+            }
+        } PRIX_PARALLEL_RANGE_END;
+        PRIX_PARALLEL_RANGE_BEGIN(_g_beg, _g_end, (ptrdiff_t)n_groups, total_rows >= 2048u && n_groups > 1u) {
+            step_sum_pack_rows_range(tmp_rows, total_rows, r2_bits, (size_t)_g_beg, (size_t)_g_end, out_u64);
+        } PRIX_PARALLEL_RANGE_END;
+        free(tmp_rows);
+    }
+    return 0;
+}
+
+int prix_unpack_summed_mod(const uint64_t* stacked, size_t ws, size_t n_words,
+                           size_t batch, size_t n_inner, const int64_t* l_ks, size_t n_slots,
+                           uint32_t* out_u32, int64_t* out_i64) {
+    if (batch == 0 || n_inner == 0 || n_slots == 0) return 0;
+    if (!stacked || !l_ks || ws == 0 || n_slots > PRIX_SUM_MAX_M) return -1;
+    uint32_t off_arr[PRIX_SUM_MAX_M];
+    uint64_t mask_arr[PRIX_SUM_MAX_M];
+    uint32_t total_bits = 0u;
+    for (size_t k = 0; k < n_slots; ++k) {
+        int64_t lk = l_ks[k];
+        if (lk < 1 || lk > 64) return -1;
+        off_arr[k] = total_bits;
+        mask_arr[k] = (lk == 64) ? ~0ULL : ((1ULL << (uint32_t)lk) - 1ULL);
+        total_bits += (uint32_t)lk;
+    }
+    if (total_bits < 1u || total_bits > 64u) return -1;
+    const size_t m_rows = batch * n_inner;
+    const size_t need_words = (m_rows * (size_t)total_bits + 63u) / 64u;
+    if (n_words < need_words) return -1;
+    const int out_is_u32 = (total_bits <= 32u);
+    if (out_is_u32 && !out_u32) return -1;
+    if (!out_is_u32 && !out_i64) return -1;
+
+    PRIX_PARALLEL_RANGE_BEGIN(_r_beg, _r_end, (ptrdiff_t)m_rows, m_rows >= 2048u) {
+        for (ptrdiff_t rr = _r_beg; rr < _r_end; ++rr) {
+            size_t row = (size_t)rr;
+            size_t b_idx = row / n_inner;
+            size_t j = row % n_inner;
+            size_t out_base = b_idx * n_slots * n_inner + j;
+            size_t bit_pos = row * (size_t)total_bits;
+            size_t wi = bit_pos >> 6;
+            uint32_t bo = (uint32_t)(bit_pos & 63u);
+            if (ws == 2u) {
+                const uint64_t* s0 = stacked;
+                const uint64_t* s1 = stacked + n_words;
+                uint64_t w0 = s0[wi] >> bo;
+                uint64_t w1 = s1[wi] >> bo;
+                if (bo + total_bits > 64u) {
+                    uint32_t rsh = 64u - bo;
+                    w0 |= s0[wi + 1u] << rsh;
+                    w1 |= s1[wi + 1u] << rsh;
+                }
+                for (size_t k = 0; k < n_slots; ++k) {
+                    uint64_t m = mask_arr[k];
+                    uint32_t sh = off_arr[k];
+                    uint64_t sum = ((w0 >> sh) & m) + ((w1 >> sh) & m);
+                    if (out_is_u32) {
+                        out_u32[out_base + k * n_inner] = (uint32_t)(sum & m);
+                    } else {
+                        out_i64[out_base + k * n_inner] = (int64_t)(sum & m);
+                    }
+                }
+            } else {
+                uint64_t win_buf[16];
+                uint64_t* wins = (ws <= 16u) ? win_buf : (uint64_t*)malloc(ws * sizeof(uint64_t));
+                if (wins) {
+                    for (size_t p = 0; p < ws; ++p) {
+                        const uint64_t* sp = stacked + p * n_words;
+                        uint64_t wp = sp[wi] >> bo;
+                        if (bo + total_bits > 64u) wp |= sp[wi + 1u] << (64u - bo);
+                        wins[p] = wp;
+                    }
+                    for (size_t k = 0; k < n_slots; ++k) {
+                        uint64_t m = mask_arr[k];
+                        uint32_t sh = off_arr[k];
+                        uint64_t sum = 0ULL;
+                        for (size_t p = 0; p < ws; ++p) sum += (wins[p] >> sh) & m;
+                        if (out_is_u32) {
+                            out_u32[out_base + k * n_inner] = (uint32_t)(sum & m);
+                        } else {
+                            out_i64[out_base + k * n_inner] = (int64_t)(sum & m);
+                        }
+                    }
+                    if (wins != win_buf) free(wins);
+                }
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_r2_cmp(const int64_t* c, const void* s_ptr, int s_is_u32,
+                         const int64_t* blk, const int64_t* q_opt, int has_q,
+                         uint32_t lut_offset, size_t n, int is_rank0,
+                         const int64_t* meta, size_t meta_len, int64_t* out) {
+    if (n == 0) return 0;
+    if (!c || !s_ptr || !blk || !out || (has_q && !q_opt)) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
+    const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
+    const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, n >= 2048u) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+            size_t j = (size_t)jj;
+            if (lay.kind == 0u) {
+                uint64_t q = (uint64_t)(has_q ? q_opt[j] : blk[(size_t)lay.cdf_words * n + j]);
+                uint64_t q_coeff = r0 - 2ULL * q;
+                uint64_t qb = q + step_sum_eval_lut_elem(s_u32, s_u64, s_is_u32, n, j, blk, n, lut_offset, &lay, q_coeff);
+                uint64_t p = ((uint64_t)c[j] >> (lay.nbits - 1u)) & 1ULL;
+                uint64_t z = (1ULL - 2ULL * p) * qb + (is_rank0 ? p : 0ULL);
+                out[j] = (int64_t)z;
+            } else {
+                uint64_t res = step_sum_eval_lut_elem(s_u32, s_u64, s_is_u32, n, j, blk, n, lut_offset, &lay, r0);
+                out[j] = (int64_t)res;
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_r2_ars(const int64_t* c, const void* s_ptr, int s_is_u32,
+                         const int64_t* blk, int64_t shift, size_t n, int is_rank0,
+                         const int64_t* meta, size_t meta_len, int64_t* out) {
+    if (shift < 1 || shift > 62) return -1;
+    if (n == 0) return 0;
+    if (!c || !s_ptr || !blk || !out) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
+    const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
+    const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
+    const uint32_t sh = (uint32_t)shift;
+    const uint64_t w_scale = 1ULL << (64u - sh);
+    const uint64_t bias = is_rank0 ? (1ULL << (62u - sh)) : 0ULL;
+    const uint32_t lut_off = lay.cdf_words;
+    const int64_t* r_hi_row = blk + (size_t)(lut_off + lay.lut_words) * n;
+    const int64_t* r_msb_row = blk + (size_t)(lut_off + lay.lut_words + 1u) * n;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, n >= 2048u) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+            size_t j = (size_t)jj;
+            uint64_t b_lo = step_sum_eval_lut_elem(s_u32, s_u64, s_is_u32, n, j, blk, n, lut_off, &lay, r0);
+            uint64_t cu = (uint64_t)c[j];
+            uint64_t not_msb = 1ULL - (cu >> 63);
+            uint64_t y = (0ULL - (uint64_t)r_hi_row[j]) + (w_scale * not_msb * (uint64_t)r_msb_row[j]) - b_lo;
+            if (is_rank0) y = y + (cu >> sh) - bias;
+            out[j] = (int64_t)y;
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_r2_relu(const int64_t* c, const void* s_ptr, int s_is_u32,
+                          const int64_t* blk, const int64_t* r_share,
+                          const int64_t* x_opt, int has_x, size_t n, int is_rank0,
+                          const int64_t* meta, size_t meta_len,
+                          int64_t* out_z, int64_t* out_relu) {
+    if (n == 0) return 0;
+    if (!c || !s_ptr || !blk || !r_share || !out_z || !out_relu || (has_x && !x_opt)) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
+    const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
+    const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
+    const uint32_t off = lay.cdf_words;
+    const uint32_t tau_off = off + 1u;
+    const uint32_t hq_idx = off + 1u + lay.lut_words;
+    const uint32_t h_off = hq_idx + 1u;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, n >= 2048u) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+            size_t j = (size_t)jj;
+            uint64_t q = (uint64_t)blk[(size_t)off * n + j];
+            uint64_t hq = (uint64_t)blk[(size_t)hq_idx * n + j];
+            uint64_t rs = (uint64_t)r_share[j];
+            uint64_t qb = q + step_sum_eval_lut_elem(s_u32, s_u64, s_is_u32, n, j, blk, n, tau_off, &lay, r0 - 2ULL * q);
+            uint64_t rqb = hq + step_sum_eval_lut_elem(s_u32, s_u64, s_is_u32, n, j, blk, n, h_off, &lay, rs - 2ULL * hq);
+            uint64_t cu = (uint64_t)c[j];
+            uint64_t p = (cu >> (lay.nbits - 1u)) & 1ULL;
+            uint64_t z = (1ULL - 2ULL * p) * qb + (is_rank0 ? p : 0ULL);
+            uint64_t rz = p * rs + (1ULL - 2ULL * p) * rqb;
+            uint64_t xz = cu * z - rz;
+            uint64_t base_x = has_x ? (uint64_t)x_opt[j] : ((is_rank0 ? cu : 0ULL) - rs);
+            out_z[j] = (int64_t)z;
+            out_relu[j] = (int64_t)(base_x - xz);
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_r2_multi(const int64_t* c_in, const int64_t* offsets,
+                           const void* s_ptr, int s_is_u32,
+                           const int64_t* blk, size_t n, size_t k_thresh,
+                           int is_rank0, int c_is_stack,
+                           const int64_t* meta, size_t meta_len, int64_t* out) {
+    if (n == 0 || k_thresh == 0) return 0;
+    if (!c_in || !s_ptr || !blk || !out || (!c_is_stack && !offsets)) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
+    const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
+    const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
+    const uint32_t lut_base = lay.cdf_words + ((lay.kind == 0u) ? 1u : 0u);
+    const size_t s_stride = n;
+    const size_t s_k_stride = (size_t)lay.M * n;
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, k_thresh * n >= 2048u) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+            size_t j = (size_t)jj;
+            uint64_t c0 = (uint64_t)c_in[j];
+            if (lay.kind == 0u) {
+                uint64_t q = (uint64_t)blk[(size_t)lay.cdf_words * n + j];
+                uint64_t q_coeff = r0 - 2ULL * q;
+                for (size_t t = 0; t < k_thresh; ++t) {
+                    const uint32_t* su32_t = s_u32 ? (s_u32 + t * s_k_stride) : NULL;
+                    const uint64_t* su64_t = s_u64 ? (s_u64 + t * s_k_stride) : NULL;
+                    uint64_t qb = q + step_sum_eval_lut_elem(su32_t, su64_t, s_is_u32, s_stride, j,
+                                                              blk, n, lut_base + (uint32_t)t * lay.lut_words,
+                                                              &lay, q_coeff);
+                    uint64_t ct = c_is_stack ? (uint64_t)c_in[t * n + j] : (c0 - (uint64_t)offsets[t]);
+                    uint64_t p = (ct >> (lay.nbits - 1u)) & 1ULL;
+                    uint64_t z = (1ULL - 2ULL * p) * qb + (is_rank0 ? p : 0ULL);
+                    out[t * n + j] = (int64_t)z;
+                }
+            } else {
+                for (size_t t = 0; t < k_thresh; ++t) {
+                    const uint32_t* su32_t = s_u32 ? (s_u32 + t * s_k_stride) : NULL;
+                    const uint64_t* su64_t = s_u64 ? (s_u64 + t * s_k_stride) : NULL;
+                    uint64_t z = step_sum_eval_lut_elem(su32_t, su64_t, s_is_u32, s_stride, j,
+                                                        blk, n, lut_base + (uint32_t)t * lay.lut_words,
+                                                        &lay, r0);
+                    out[t * n + j] = (int64_t)z;
+                }
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_step_sum_r2_gate(const int64_t* c, const void* s_ptr, int s_is_u32,
+                          const int64_t* blk, const int64_t* r_share,
+                          int64_t w_int, size_t n, int is_rank0, int with_neg,
+                          const int64_t* meta, size_t meta_len,
+                          int64_t* out_z0, int64_t* out_check, int64_t* out_neg) {
+    if (n == 0) return 0;
+    if (!c || !s_ptr || !blk || !r_share || !out_z0 || !out_check || (with_neg && !out_neg)) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
+    const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
+    const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
+    const uint64_t w_u = (uint64_t)w_int;
+    const uint64_t w_m1_u = (uint64_t)(w_int - 1);
+    const uint32_t off = lay.cdf_words;
+    const uint32_t tau0_off = off + 1u;
+    const uint32_t tau1_off = tau0_off + lay.lut_words;
+    const uint32_t tau2_off = tau0_off + 2u * lay.lut_words;
+    const uint32_t hq_col = tau0_off + 3u * lay.lut_words;
+    const uint32_t h_off = hq_col + 1u;
+    const size_t s_k_stride = (size_t)lay.M * n;
+    const uint32_t* s0_32 = s_u32;
+    const uint32_t* s1_32 = s_u32 ? (s_u32 + s_k_stride) : NULL;
+    const uint32_t* s2_32 = s_u32 ? (s_u32 + 2u * s_k_stride) : NULL;
+    const uint64_t* s0_64 = s_u64;
+    const uint64_t* s1_64 = s_u64 ? (s_u64 + s_k_stride) : NULL;
+    const uint64_t* s2_64 = s_u64 ? (s_u64 + 2u * s_k_stride) : NULL;
+
+    PRIX_PARALLEL_RANGE_BEGIN(_j_beg, _j_end, (ptrdiff_t)n, n >= 2048u) {
+        for (ptrdiff_t jj = _j_beg; jj < _j_end; ++jj) {
+            size_t j = (size_t)jj;
+            uint64_t q = (uint64_t)blk[(size_t)off * n + j];
+            uint64_t q_coeff = r0 - 2ULL * q;
+            uint64_t c0 = (uint64_t)c[j];
+            uint64_t c1 = c0 - w_u;
+            uint64_t c2 = c0 + w_m1_u;
+
+            uint64_t qb1 = q + step_sum_eval_lut_elem(s1_32, s1_64, s_is_u32, n, j, blk, n, tau1_off, &lay, q_coeff);
+            uint64_t p1 = (c1 >> (lay.nbits - 1u)) & 1ULL;
+            uint64_t z1 = (1ULL - 2ULL * p1) * qb1 + (is_rank0 ? p1 : 0ULL);
+
+            uint64_t qb2 = q + step_sum_eval_lut_elem(s2_32, s2_64, s_is_u32, n, j, blk, n, tau2_off, &lay, q_coeff);
+            uint64_t p2 = (c2 >> (lay.nbits - 1u)) & 1ULL;
+            uint64_t z2 = (1ULL - 2ULL * p2) * qb2 + (is_rank0 ? p2 : 0ULL);
+
+            out_check[j] = (int64_t)(z1 - z2);
+
+            uint64_t qb0 = q + step_sum_eval_lut_elem(s0_32, s0_64, s_is_u32, n, j, blk, n, tau0_off, &lay, q_coeff);
+            uint64_t p0 = (c0 >> (lay.nbits - 1u)) & 1ULL;
+            uint64_t z0 = (1ULL - 2ULL * p0) * qb0 + (is_rank0 ? p0 : 0ULL);
+            out_z0[j] = (int64_t)z0;
+
+            if (with_neg) {
+                uint64_t hq = (uint64_t)blk[(size_t)hq_col * n + j];
+                uint64_t rs = (uint64_t)r_share[j];
+                uint64_t rqb0 = hq + step_sum_eval_lut_elem(s0_32, s0_64, s_is_u32, n, j, blk, n, h_off, &lay, rs - 2ULL * hq);
+                uint64_t rz0 = p0 * rs + (1ULL - 2ULL * p0) * rqb0;
+                out_neg[j] = (int64_t)(c0 * z0 - rz0);
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    return 0;
+}
+
+int prix_gather_copy_u8(const uint64_t* ptrs, const uint64_t* lens,
+                        size_t n_chunks, uint8_t* dst, size_t total_len) {
+    if (total_len == 0) {
+        for (size_t c = 0; c < n_chunks; ++c) {
+            if (!lens || lens[c] != 0ULL) return -1;
+        }
+        return 0;
+    }
+    if (!ptrs || !lens || !dst || n_chunks == 0) return -1;
+    uint64_t stack_offs[256];
+    uint64_t* offs = (n_chunks <= 256u)
+                         ? stack_offs
+                         : (uint64_t*)malloc(n_chunks * sizeof(uint64_t));
+    if (!offs) return -3;
+    uint64_t acc = 0ULL;
+    for (size_t c = 0; c < n_chunks; ++c) {
+        offs[c] = acc;
+        uint64_t lc = lens[c];
+        if (lc > (uint64_t)total_len - acc) {
+            if (offs != stack_offs) free(offs);
+            return -1;
+        }
+        if (lc > 0ULL && ptrs[c] == 0ULL) {
+            if (offs != stack_offs) free(offs);
+            return -1;
+        }
+        acc += lc;
+    }
+    if (acc != (uint64_t)total_len) {
+        if (offs != stack_offs) free(offs);
+        return -1;
+    }
+    size_t n_pages = (total_len + 4095u) >> 12;
+    PRIX_PARALLEL_RANGE_BEGIN(_p_beg, _p_end, (ptrdiff_t)n_pages,
+                              total_len >= (1u << 20) && n_pages > 1u) {
+        size_t lo = (size_t)_p_beg << 12;
+        size_t hi = (size_t)_p_end << 12;
+        if (hi > total_len) hi = total_len;
+        for (size_t c = 0; c < n_chunks && lo < hi; ++c) {
+            size_t c0 = (size_t)offs[c];
+            size_t lc = (size_t)lens[c];
+            size_t c1 = c0 + lc;
+            if (c1 <= lo) continue;
+            if (c0 >= hi) break;
+            size_t s_lo = (lo > c0) ? lo : c0;
+            size_t s_hi = (hi < c1) ? hi : c1;
+            if (s_lo < s_hi) {
+                const uint8_t* src_c = (const uint8_t*)(uintptr_t)ptrs[c];
+                memcpy(dst + s_lo, src_c + (s_lo - c0), s_hi - s_lo);
+            }
+        }
+    } PRIX_PARALLEL_RANGE_END;
+    if (offs != stack_offs) free(offs);
+    return 0;
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
+
+static uint32_t step_sum_arith_words(const prix_sum_layout_t* lay, size_t k_masks, int with_neg) {
+    if (lay->kind == 0u) {
+        return 1u + (uint32_t)k_masks * lay->lut_words + (with_neg ? (1u + lay->lut_words) : 0u);
+    }
+    if (lay->kind == 1u) {
+        return (uint32_t)k_masks * lay->lut_words;
+    }
+    return lay->lut_words + 2u;
+}
+
+static inline void step_sum_write_arith_tile(const uint64_t* r_buf, const uint32_t* rho_t, size_t len,
+                                             const prix_sum_layout_t* lay, size_t k_masks, int with_neg,
+                                             uint64_t* arith_dst, size_t dst_stride) {
+    if (lay->kind == 0u) {
+        uint64_t* q_row = arith_dst;
+        const uint32_t sh_sign = lay->nbits - 1u;
+        for (size_t i = 0; i < len; ++i) q_row[i] = (r_buf[i] >> sh_sign) & 1ULL;
+        uint32_t row_off = 1u;
+        const uint32_t tau0_off = 1u;
+        for (size_t t = 0; t < k_masks; ++t) {
+            for (uint32_t k = 0; k < lay->M; ++k) {
+                uint32_t lk = lay->l_ks[k];
+                uint32_t mk = 1u << lk;
+                uint32_t mask_k = mk - 1u;
+                uint32_t theta = lay->theta_ks[k];
+                const uint32_t* rk_arr = rho_t + (t * lay->M + k) * PRIX_SUM_TILE;
+                for (uint32_t z = 1u; z < mk; ++z) {
+                    uint64_t* out_r = arith_dst + (size_t)row_off * dst_stride;
+                    for (size_t i = 0; i < len; ++i) {
+                        uint32_t diff = (z - rk_arr[i]) & mask_k;
+                        uint64_t cond = (diff >= theta) ? 1ULL : 0ULL;
+                        uint64_t sq = 1ULL - 2ULL * q_row[i];
+                        out_r[i] = cond * sq;
+                    }
+                    row_off += 1u;
+                }
+            }
+        }
+        if (with_neg) {
+            uint64_t* rq_row = arith_dst + (size_t)row_off * dst_stride;
+            for (size_t i = 0; i < len; ++i) rq_row[i] = r_buf[i] * q_row[i];
+            row_off += 1u;
+            for (uint32_t lr = 0; lr < lay->lut_words; ++lr) {
+                const uint64_t* t0_r = arith_dst + (size_t)(tau0_off + lr) * dst_stride;
+                uint64_t* hr = arith_dst + (size_t)(row_off + lr) * dst_stride;
+                for (size_t i = 0; i < len; ++i) hr[i] = t0_r[i] * r_buf[i];
+            }
+        }
+    } else if (lay->kind == 1u) {
+        uint32_t row_off = 0u;
+        uint32_t lk = lay->l_ks[0];
+        uint32_t mk = 1u << lk;
+        uint32_t mask_k = mk - 1u;
+        uint32_t theta = lay->theta_ks[0];
+        for (size_t t = 0; t < k_masks; ++t) {
+            const uint32_t* rk_arr = rho_t + t * lay->M * PRIX_SUM_TILE;
+            for (uint32_t z = 1u; z < mk; ++z) {
+                uint64_t* out_r = arith_dst + (size_t)row_off * dst_stride;
+                for (size_t i = 0; i < len; ++i) {
+                    uint32_t diff = (z - rk_arr[i]) & mask_k;
+                    out_r[i] = (diff == theta) ? 1ULL : 0ULL;
+                }
+                row_off += 1u;
+            }
+        }
+    } else {
+        uint32_t row_off = 0u;
+        for (uint32_t k = 0; k < lay->M; ++k) {
+            uint32_t lk = lay->l_ks[k];
+            uint32_t mk = 1u << lk;
+            uint32_t mask_k = mk - 1u;
+            uint32_t theta = lay->theta_ks[k];
+            const uint32_t* rk_arr = rho_t + k * PRIX_SUM_TILE;
+            for (uint32_t z = 1u; z < mk; ++z) {
+                uint64_t* out_r = arith_dst + (size_t)row_off * dst_stride;
+                for (size_t i = 0; i < len; ++i) {
+                    uint32_t diff = (z - rk_arr[i]) & mask_k;
+                    out_r[i] = (diff >= theta) ? 1ULL : 0ULL;
+                }
+                row_off += 1u;
+            }
+        }
+        uint64_t* rhi_row = arith_dst + (size_t)row_off * dst_stride;
+        uint64_t* rmsb_row = arith_dst + (size_t)(row_off + 1u) * dst_stride;
+        if (lay->span == 64u) {
+            for (size_t i = 0; i < len; ++i) {
+                rhi_row[i] = 0ULL;
+                rmsb_row[i] = r_buf[i] >> 63;
+            }
+        } else {
+            uint32_t sp = lay->span;
+            for (size_t i = 0; i < len; ++i) {
+                rhi_row[i] = r_buf[i] >> sp;
+                rmsb_row[i] = r_buf[i] >> 63;
+            }
+        }
+    }
+}
+
+int prix_step_sum_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
+                             const uint64_t* rho_offs, const uint64_t* blk_offs,
+                             size_t ws, size_t n, size_t k_masks, int with_neg,
+                             const int64_t* meta, size_t meta_len, int64_t* out) {
+    if (n == 0) return 0;
+    if (!keys || !r_offs || !rho_offs || !blk_offs || !out || ws < 2 || k_masks < 1) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const uint32_t arith_w = step_sum_arith_words(&lay, k_masks, with_neg);
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const size_t rho_k_words = (size_t)lay.rho_words * packed_n;
+    const int use_vaes = prix_aes_vaes();
+
+    __m128i rk_stack[8][11];
+    __m128i (*rk)[11] = (ws <= 8u) ? rk_stack : (__m128i (*)[11])malloc(ws * sizeof(__m128i[11]));
+    if (!rk) return -3;
+    for (size_t p = 0; p < ws; ++p) {
+        aes128_expand_key(_mm_set_epi64x((long long)keys[2 * p + 1], (long long)keys[2 * p]), rk[p]);
+    }
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    const uint64_t total_ops = (uint64_t)n * (uint64_t)width;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, total_ops >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t));
+        uint32_t* rho_t = (uint32_t*)malloc(k_masks * (size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t));
+        uint64_t* arith_tile = (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t));
+        if (!p0_tiles || !p0_all || !rho_t || !arith_tile) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t r_buf[PRIX_SUM_TILE];
+            uint64_t tmp[PRIX_SUM_TILE];
+            uint64_t u_planes[8 * PRIX_SUM_TILE];
+            uint64_t acc_planes[8 * PRIX_SUM_TILE];
+            uint64_t rho_raw[32 * PRIX_SUM_TILE];
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                aes128_ctr_fill(rk[0], use_vaes, r_offs[0] + (uint64_t)j0, r_buf, len);
+                for (size_t p = 1; p < ws; ++p) {
+                    aes128_ctr_fill(rk[p], use_vaes, r_offs[p] + (uint64_t)j0, tmp, len);
+                    for (size_t i = 0; i < len; ++i) r_buf[i] += tmp[i];
+                }
+
+                for (size_t i = 0; i < len; ++i) {
+                    step_sum_build_plane0_elem(r_buf[i], &lay, p0_tiles);
+                    for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                        p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                    }
+                }
+
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b];
+                    uint32_t p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t off1 = blk_offs[0] + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk[1], use_vaes, off1, u_planes + (size_t)pl * len, len);
+                    }
+                    step_sum_plane0_minus_u_mod2l(acc_planes, p0_all + (size_t)b * PRIX_SUM_TILE,
+                                                  u_planes, len, len, len, lb);
+                    for (size_t p = 2; p < ws; ++p) {
+                        for (uint32_t pl = 0; pl < lb; ++pl) {
+                            uint64_t offp = blk_offs[p - 1u] + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                            aes128_ctr_fill(rk[p], use_vaes, offp, u_planes + (size_t)pl * len, len);
+                        }
+                        step_sum_sub_planes_mod2l(acc_planes, acc_planes, u_planes, len, len, len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(out + (size_t)(p_off + pl) * n + j0,
+                               acc_planes + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                for (size_t t = 0; t < k_masks; ++t) {
+                    if (lay.rho_lanes == 1u) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            aes128_ctr_fill(rk[0], use_vaes,
+                                            rho_offs[0] + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0),
+                                            rho_raw + (size_t)w * len, len);
+                        }
+                        for (uint32_t k = 0; k < lay.M; ++k) {
+                            uint32_t rw = lay.rho_slot_w[k];
+                            uint32_t ro = lay.rho_slot_off[k];
+                            uint32_t lk = lay.l_ks[k];
+                            uint64_t mk = (1ULL << lk) - 1ULL;
+                            uint32_t* rdst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                            const uint64_t* src = rho_raw + (size_t)rw * len;
+                            for (size_t i = 0; i < len; ++i) rdst[i] = (uint32_t)((src[i] >> ro) & mk);
+                        }
+                        for (size_t p = 1; p < ws; ++p) {
+                            for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                                aes128_ctr_fill(rk[p], use_vaes,
+                                                rho_offs[p] + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0),
+                                                rho_raw + (size_t)w * len, len);
+                            }
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                uint32_t rw = lay.rho_slot_w[k];
+                                uint32_t ro = lay.rho_slot_off[k];
+                                uint32_t lk = lay.l_ks[k];
+                                uint32_t mk = (1u << lk) - 1u;
+                                uint32_t* rdst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                const uint64_t* src = rho_raw + (size_t)rw * len;
+                                for (size_t i = 0; i < len; ++i) {
+                                    rdst[i] = (rdst[i] + (uint32_t)(src[i] >> ro)) & mk;
+                                }
+                            }
+                        }
+                    } else {
+                        for (size_t p = 0; p < ws; ++p) {
+                            aes128_ctr_fill(rk[p], use_vaes,
+                                            rho_offs[p] + (uint64_t)(t * rho_k_words + pj0),
+                                            rho_raw, plen);
+                            for (size_t i = 0; i < len; ++i) {
+                                uint64_t wd = rho_raw[i / lay.rho_lanes];
+                                uint32_t lsh = (uint32_t)((i % lay.rho_lanes) * lay.rho_lane_bits);
+                                uint32_t elem = (uint32_t)(wd >> lsh);
+                                for (uint32_t k = 0; k < lay.M; ++k) {
+                                    uint32_t ro = lay.rho_slot_off[k];
+                                    uint32_t lk = lay.l_ks[k];
+                                    uint32_t mk = (1u << lk) - 1u;
+                                    uint32_t val = (elem >> ro) & mk;
+                                    uint32_t* rdst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                    rdst[i] = (p == 0u) ? val : ((rdst[i] + val) & mk);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                step_sum_write_arith_tile(r_buf, rho_t, len, &lay, k_masks, with_neg, arith_tile, len);
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint64_t* a_row = arith_tile + (size_t)ar * len;
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    for (size_t p = 1; p < ws; ++p) {
+                        uint64_t offp = blk_offs[p - 1u] + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk[p], use_vaes, offp, tmp, len);
+                        for (size_t i = 0; i < len; ++i) a_row[i] -= tmp[i];
+                    }
+                    memcpy(out + (size_t)row_idx * n + j0, a_row, len * sizeof(uint64_t));
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        free(p0_all);
+        free(rho_t);
+        free(arith_tile);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk, ws * sizeof(__m128i[11]));
+    if (rk != rk_stack) free(rk);
+    return failed ? -3 : 0;
+}
+
+int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
+                          const uint64_t* s0, uint64_t c0,
+                          const uint64_t* s1, uint64_t c1,
+                          int is_rank0, size_t n, size_t k_masks, int with_neg,
+                          const int64_t* meta, size_t meta_len,
+                          int64_t* r_out, int64_t* rho_out, int64_t* blk_out) {
+    if (n == 0) return 0;
+    if (!s0 || !s1 || !r_out || !rho_out || !blk_out || k_masks < 1) return -1;
+    if (is_rank0 && !s_loc) return -1;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (lay.l_max > 8u) return -1;
+
+    const uint32_t arith_w = step_sum_arith_words(&lay, k_masks, with_neg);
+    const uint32_t width = lay.cdf_words + arith_w;
+    const size_t packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    const size_t rho_k_words = (size_t)lay.rho_words * packed_n;
+    const uint64_t n_rho = (uint64_t)k_masks * (uint64_t)rho_k_words;
+    const uint64_t prefix_n = (uint64_t)n + n_rho;
+    const int use_vaes = prix_aes_vaes();
+
+    __m128i rk0[11], rk1[11], rk_loc[11];
+    aes128_expand_key(_mm_set_epi64x((long long)s0[1], (long long)s0[0]), rk0);
+    aes128_expand_key(_mm_set_epi64x((long long)s1[1], (long long)s1[0]), rk1);
+    if (is_rank0) {
+        aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
+    }
+
+    const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
+    const uint64_t total_ops = (uint64_t)n * (uint64_t)width;
+    int failed = 0;
+    int* failed_p = &failed;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_tiles, total_ops >= 4096ULL && n_tiles > 1u) {
+        uint64_t p0_stack[64];
+        uint64_t* p0_tiles = (lay.n_blocks <= 64u) ? p0_stack : (uint64_t*)malloc((size_t)lay.n_blocks * sizeof(uint64_t));
+        uint64_t* p0_all = is_rank0 ? (uint64_t*)malloc((size_t)lay.n_blocks * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        uint32_t* rho_t = is_rank0 ? (uint32_t*)malloc(k_masks * (size_t)lay.M * PRIX_SUM_TILE * sizeof(uint32_t)) : NULL;
+        uint64_t* arith_tile = is_rank0 ? (uint64_t*)malloc((size_t)arith_w * PRIX_SUM_TILE * sizeof(uint64_t)) : NULL;
+        if (!p0_tiles || (is_rank0 && (!p0_all || !rho_t || !arith_tile))) {
+            __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+        } else {
+            uint64_t u0[PRIX_SUM_TILE], u1[PRIX_SUM_TILE], rloc[PRIX_SUM_TILE];
+            uint64_t a0_p[8 * PRIX_SUM_TILE], a1_p[8 * PRIX_SUM_TILE];
+            uint64_t r0_w[PRIX_SUM_TILE], r1_w[PRIX_SUM_TILE], rloc_w[PRIX_SUM_TILE];
+            uint64_t rho_out_w[32 * PRIX_SUM_TILE];
+            uint64_t* rho_u = (uint64_t*)rho_out;
+
+            PRIX_PARALLEL_NEXT_CHUNK(_t_beg, _t_end) {
+            for (ptrdiff_t tt = _t_beg; tt < _t_end; ++tt) {
+                size_t tile = (size_t)tt;
+                size_t j0 = tile * PRIX_SUM_TILE;
+                size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
+
+                aes128_ctr_fill(rk0, use_vaes, c0 + (uint64_t)j0, u0, len);
+                aes128_ctr_fill(rk1, use_vaes, c1 + (uint64_t)j0, u1, len);
+                if (is_rank0) {
+                    aes128_ctr_fill(rk_loc, use_vaes, c_loc + (uint64_t)j0, rloc, len);
+                    for (size_t i = 0; i < len; ++i) r_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + rloc[i]);
+                    for (size_t i = 0; i < len; ++i) {
+                        step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
+                        for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                            p0_all[(size_t)b * PRIX_SUM_TILE + i] = p0_tiles[b];
+                        }
+                    }
+                } else {
+                    for (size_t i = 0; i < len; ++i) r_out[j0 + i] = (int64_t)(u0[i] - u1[i]);
+                }
+
+                size_t pj0 = j0 / (size_t)lay.rho_lanes;
+                size_t plen = (len + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+                for (size_t t = 0; t < k_masks; ++t) {
+                    if (lay.rho_lanes == 1u) {
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            for (size_t i = 0; i < len; ++i) rho_out_w[(size_t)w * len + i] = 0ULL;
+                        }
+                        for (uint32_t w = 0; w < lay.rho_words; ++w) {
+                            uint64_t rw_off = (uint64_t)n + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0);
+                            aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, len);
+                            aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, len);
+                            if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rw_off, rloc_w, len);
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                if (lay.rho_slot_w[k] != w) continue;
+                                uint32_t ro = lay.rho_slot_off[k];
+                                uint32_t lk = lay.l_ks[k];
+                                uint64_t mk = (1ULL << lk) - 1ULL;
+                                uint64_t* dst = rho_out_w + (size_t)w * len;
+                                if (is_rank0) {
+                                    uint32_t* ldst = rho_t + (t * lay.M + k) * PRIX_SUM_TILE;
+                                    for (size_t i = 0; i < len; ++i) {
+                                        uint64_t vloc = (rloc_w[i] >> ro) & mk;
+                                        ldst[i] = (uint32_t)vloc;
+                                        uint64_t diff = ((r0_w[i] >> ro) - (r1_w[i] >> ro) + vloc) & mk;
+                                        dst[i] |= (diff << ro);
+                                    }
+                                } else {
+                                    for (size_t i = 0; i < len; ++i) {
+                                        uint64_t diff = ((r0_w[i] >> ro) - (r1_w[i] >> ro)) & mk;
+                                        dst[i] |= (diff << ro);
+                                    }
+                                }
+                            }
+                            memcpy(rho_u + t * rho_k_words + (size_t)w * packed_n + pj0,
+                                   rho_out_w + (size_t)w * len, len * sizeof(uint64_t));
+                        }
+                    } else {
+                        uint64_t rw_off = (uint64_t)n + (uint64_t)(t * rho_k_words + pj0);
+                        aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, plen);
+                        aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, plen);
+                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rw_off, rloc_w, plen);
+                        for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
+                        for (size_t i = 0; i < len; ++i) {
+                            size_t wi = i / (size_t)lay.rho_lanes;
+                            uint32_t lsh = (uint32_t)((i % (size_t)lay.rho_lanes) * lay.rho_lane_bits);
+                            uint32_t e0 = (uint32_t)(r0_w[wi] >> lsh);
+                            uint32_t e1 = (uint32_t)(r1_w[wi] >> lsh);
+                            uint32_t el = is_rank0 ? (uint32_t)(rloc_w[wi] >> lsh) : 0u;
+                            uint64_t packed_elem = 0ULL;
+                            for (uint32_t k = 0; k < lay.M; ++k) {
+                                uint32_t ro = lay.rho_slot_off[k];
+                                uint32_t lk = lay.l_ks[k];
+                                uint32_t mk = (1u << lk) - 1u;
+                                uint32_t val = ((e0 >> ro) - (e1 >> ro)) & mk;
+                                if (is_rank0) {
+                                    uint32_t vloc = (el >> ro) & mk;
+                                    rho_t[(t * lay.M + k) * PRIX_SUM_TILE + i] = vloc;
+                                    val = (val + vloc) & mk;
+                                }
+                                packed_elem |= ((uint64_t)val << ro);
+                            }
+                            rho_out_w[wi] |= (packed_elem << lsh);
+                        }
+                        memcpy(rho_u + t * rho_k_words + pj0, rho_out_w, plen * sizeof(uint64_t));
+                    }
+                }
+
+                for (uint32_t b = 0; b < lay.n_blocks; ++b) {
+                    uint32_t lb = lay.block_ls[b];
+                    uint32_t p_off = lay.block_plane_offsets[b];
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        uint64_t boff = prefix_n + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
+                        aes128_ctr_fill(rk0, use_vaes, c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1, use_vaes, c1 + boff, a1_p + (size_t)pl * len, len);
+                    }
+                    step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
+                    if (is_rank0) {
+                        step_sum_half_add_plane0_mod2l(a0_p, a0_p, p0_all + (size_t)b * PRIX_SUM_TILE,
+                                                       len, len, lb);
+                    }
+                    for (uint32_t pl = 0; pl < lb; ++pl) {
+                        memcpy(blk_out + (size_t)(p_off + pl) * n + j0,
+                               a0_p + (size_t)pl * len, len * sizeof(uint64_t));
+                    }
+                }
+
+                if (is_rank0) {
+                    step_sum_write_arith_tile(rloc, rho_t, len, &lay, k_masks, with_neg, arith_tile, len);
+                }
+                for (uint32_t ar = 0; ar < arith_w; ++ar) {
+                    uint32_t row_idx = lay.cdf_words + ar;
+                    uint64_t boff = prefix_n + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
+                    aes128_ctr_fill(rk0, use_vaes, c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1, use_vaes, c1 + boff, u1, len);
+                    int64_t* dst = blk_out + (size_t)row_idx * n + j0;
+                    if (is_rank0) {
+                        const uint64_t* a_row = arith_tile + (size_t)ar * len;
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)((u0[i] - u1[i]) + a_row[i]);
+                    } else {
+                        for (size_t i = 0; i < len; ++i) dst[i] = (int64_t)(u0[i] - u1[i]);
+                    }
+                }
+            }
+            }
+        }
+        if (p0_tiles != p0_stack) free(p0_tiles);
+        if (p0_all) free(p0_all);
+        if (rho_t) free(rho_t);
+        if (arith_tile) free(arith_tile);
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk0, sizeof(rk0));
+    prix_secure_zero(rk1, sizeof(rk1));
+    if (is_rank0) prix_secure_zero(rk_loc, sizeof(rk_loc));
+    return failed ? -3 : 0;
+}
+
+static inline size_t prix_floor_mod_u64_i64(uint64_t r_u, size_t lut_sz, int is_pow2, uint64_t mask) {
+    if (is_pow2) return (size_t)(r_u & mask);
+    int64_t m = (int64_t)r_u % (int64_t)lut_sz;
+    if (m < 0) m += (int64_t)lut_sz;
+    return (size_t)m;
+}
+
+int prix_one_hot_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
+                            const uint64_t* oh_offs, size_t ws,
+                            size_t n_elem, size_t lut_sz, int64_t* out) {
+    if (n_elem == 0 || lut_sz == 0) return 0;
+    if (!keys || !r_offs || !oh_offs || !out || ws < 2) return -1;
+    const int use_vaes = prix_aes_vaes();
+    const int is_pow2 = (lut_sz & (lut_sz - 1u)) == 0u;
+    const uint64_t mask = (uint64_t)(lut_sz - 1u);
+
+    __m128i rk_stack[8][11];
+    __m128i (*rk)[11] = (ws <= 8u) ? rk_stack : (__m128i (*)[11])malloc(ws * sizeof(__m128i[11]));
+    if (!rk) return -3;
+    for (size_t p = 0; p < ws; ++p) {
+        aes128_expand_key(_mm_set_epi64x((long long)keys[2 * p + 1], (long long)keys[2 * p]), rk[p]);
+    }
+
+    const size_t rows_per_blk = (lut_sz <= 4096u) ? (4096u / lut_sz) : 1u;
+    const size_t n_row_blks = (n_elem + rows_per_blk - 1u) / rows_per_blk;
+    const uint64_t total_words = (uint64_t)n_elem * (uint64_t)lut_sz;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_row_blks, total_words >= 4096ULL && n_row_blks > 1u) {
+        uint64_t r_buf[4096];
+        uint64_t tmp[4096];
+        PRIX_PARALLEL_NEXT_CHUNK(_b_beg, _b_end) {
+        for (ptrdiff_t bb = _b_beg; bb < _b_end; ++bb) {
+            size_t i0 = (size_t)bb * rows_per_blk;
+            size_t r_len = (i0 + rows_per_blk <= n_elem) ? rows_per_blk : (n_elem - i0);
+            aes128_ctr_fill(rk[0], use_vaes, r_offs[0] + (uint64_t)i0, r_buf, r_len);
+            for (size_t p = 1; p < ws; ++p) {
+                aes128_ctr_fill(rk[p], use_vaes, r_offs[p] + (uint64_t)i0, tmp, r_len);
+                for (size_t i = 0; i < r_len; ++i) r_buf[i] += tmp[i];
+            }
+            if (lut_sz <= 4096u) {
+                size_t w_len = r_len * lut_sz;
+                uint64_t oh_base = (uint64_t)i0 * (uint64_t)lut_sz;
+                uint64_t* dst = (uint64_t*)(out + i0 * lut_sz);
+                aes128_ctr_fill(rk[1], use_vaes, oh_offs[0] + oh_base, dst, w_len);
+                for (size_t k = 0; k < w_len; ++k) dst[k] = 0ULL - dst[k];
+                for (size_t p = 2; p < ws; ++p) {
+                    aes128_ctr_fill(rk[p], use_vaes, oh_offs[p - 1u] + oh_base, tmp, w_len);
+                    for (size_t k = 0; k < w_len; ++k) dst[k] -= tmp[k];
+                }
+                for (size_t i = 0; i < r_len; ++i) {
+                    size_t rc = prix_floor_mod_u64_i64(r_buf[i], lut_sz, is_pow2, mask);
+                    dst[i * lut_sz + rc] += 1ULL;
+                }
+            } else {
+                uint64_t oh_base = (uint64_t)i0 * (uint64_t)lut_sz;
+                uint64_t* dst = (uint64_t*)(out + i0 * lut_sz);
+                for (size_t c0 = 0; c0 < lut_sz; c0 += 4096u) {
+                    size_t clen = (c0 + 4096u <= lut_sz) ? 4096u : (lut_sz - c0);
+                    aes128_ctr_fill(rk[1], use_vaes, oh_offs[0] + oh_base + (uint64_t)c0, dst + c0, clen);
+                    for (size_t k = 0; k < clen; ++k) dst[c0 + k] = 0ULL - dst[c0 + k];
+                    for (size_t p = 2; p < ws; ++p) {
+                        aes128_ctr_fill(rk[p], use_vaes, oh_offs[p - 1u] + oh_base + (uint64_t)c0, tmp, clen);
+                        for (size_t k = 0; k < clen; ++k) dst[c0 + k] -= tmp[k];
+                    }
+                }
+                size_t rc = prix_floor_mod_u64_i64(r_buf[0], lut_sz, is_pow2, mask);
+                dst[rc] += 1ULL;
+            }
+        }
+        }
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk, ws * sizeof(__m128i[11]));
+    if (rk != rk_stack) free(rk);
+    return 0;
+}
+
+int prix_one_hot_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
+                         const uint64_t* s0, uint64_t c0,
+                         const uint64_t* s1, uint64_t c1,
+                         int is_rank0, size_t n_elem, size_t lut_sz,
+                         int64_t* r_out, int64_t* oh_out) {
+    if (n_elem == 0 || lut_sz == 0) return 0;
+    if (!s0 || !s1 || !r_out || !oh_out) return -1;
+    if (is_rank0 && !s_loc) return -1;
+    const int use_vaes = prix_aes_vaes();
+    const int is_pow2 = (lut_sz & (lut_sz - 1u)) == 0u;
+    const uint64_t mask = (uint64_t)(lut_sz - 1u);
+
+    __m128i rk0[11], rk1[11], rk_loc[11];
+    aes128_expand_key(_mm_set_epi64x((long long)s0[1], (long long)s0[0]), rk0);
+    aes128_expand_key(_mm_set_epi64x((long long)s1[1], (long long)s1[0]), rk1);
+    if (is_rank0) {
+        aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
+    }
+
+    const size_t rows_per_blk = (lut_sz <= 4096u) ? (4096u / lut_sz) : 1u;
+    const size_t n_row_blks = (n_elem + rows_per_blk - 1u) / rows_per_blk;
+    const uint64_t total_words = (uint64_t)n_elem * (uint64_t)lut_sz;
+    const uint64_t oh_c0 = c0 + (uint64_t)n_elem;
+    const uint64_t oh_c1 = c1 + (uint64_t)n_elem;
+
+    PRIX_PARALLEL_THREAD_BEGIN((ptrdiff_t)n_row_blks, total_words >= 4096ULL && n_row_blks > 1u) {
+        uint64_t tmp0[4096], tmp1[4096], rloc[4096];
+        PRIX_PARALLEL_NEXT_CHUNK(_b_beg, _b_end) {
+        for (ptrdiff_t bb = _b_beg; bb < _b_end; ++bb) {
+            size_t i0 = (size_t)bb * rows_per_blk;
+            size_t r_len = (i0 + rows_per_blk <= n_elem) ? rows_per_blk : (n_elem - i0);
+            aes128_ctr_fill(rk0, use_vaes, c0 + (uint64_t)i0, tmp0, r_len);
+            aes128_ctr_fill(rk1, use_vaes, c1 + (uint64_t)i0, tmp1, r_len);
+            if (is_rank0) {
+                aes128_ctr_fill(rk_loc, use_vaes, c_loc + (uint64_t)i0, rloc, r_len);
+                for (size_t i = 0; i < r_len; ++i) r_out[i0 + i] = (int64_t)((tmp0[i] - tmp1[i]) + rloc[i]);
+            } else {
+                for (size_t i = 0; i < r_len; ++i) r_out[i0 + i] = (int64_t)(tmp0[i] - tmp1[i]);
+            }
+
+            if (lut_sz <= 4096u) {
+                size_t w_len = r_len * lut_sz;
+                uint64_t oh_off = (uint64_t)i0 * (uint64_t)lut_sz;
+                aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off, tmp0, w_len);
+                aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off, tmp1, w_len);
+                uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
+                for (size_t k = 0; k < w_len; ++k) dst[k] = tmp0[k] - tmp1[k];
+                if (is_rank0) {
+                    for (size_t i = 0; i < r_len; ++i) {
+                        size_t rc = prix_floor_mod_u64_i64(rloc[i], lut_sz, is_pow2, mask);
+                        dst[i * lut_sz + rc] += 1ULL;
+                    }
+                }
+            } else {
+                uint64_t oh_off = (uint64_t)i0 * (uint64_t)lut_sz;
+                uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
+                for (size_t col = 0; col < lut_sz; col += 4096u) {
+                    size_t clen = (col + 4096u <= lut_sz) ? 4096u : (lut_sz - col);
+                    aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off + (uint64_t)col, tmp0, clen);
+                    aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off + (uint64_t)col, tmp1, clen);
+                    for (size_t k = 0; k < clen; ++k) dst[col + k] = tmp0[k] - tmp1[k];
+                }
+                if (is_rank0) {
+                    size_t rc = prix_floor_mod_u64_i64(rloc[0], lut_sz, is_pow2, mask);
+                    dst[rc] += 1ULL;
+                }
+            }
+        }
+        }
+    } PRIX_PARALLEL_THREAD_END;
+
+    prix_secure_zero(rk0, sizeof(rk0));
+    prix_secure_zero(rk1, sizeof(rk1));
+    if (is_rank0) prix_secure_zero(rk_loc, sizeof(rk_loc));
+    return 0;
+}
+
+#endif
+
+// ------------------------------------------------------------------------------------------
 // Portable multi-threaded int64 one-hot LUT dot product (Haar / Bior non-FSS LUTs on CPU)
 // ------------------------------------------------------------------------------------------
 
@@ -5171,6 +6790,19 @@ static inline int prix_ffi_is_i64(XLA_FFI_DataType dt) {
     return dt == XLA_FFI_DataType_S64 || dt == XLA_FFI_DataType_U64;
 }
 
+static inline int prix_ffi_handle_metadata(XLA_FFI_CallFrame* cf) {
+    for (XLA_FFI_InternalExtension* ext = cf->extension_start; ext != NULL; ext = ext->next) {
+        if (ext->type == XLA_FFI_Extension_Metadata) {
+            XLA_FFI_Metadata_Extension* mext = (XLA_FFI_Metadata_Extension*)ext;
+            mext->metadata->api_version.major_version = XLA_FFI_API_MAJOR;
+            mext->metadata->api_version.minor_version = XLA_FFI_API_MINOR;
+            mext->metadata->traits = 0;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static XLA_FFI_Error* prix_cpu_int64_matmul_ffi_dispatch(XLA_FFI_CallFrame* cf, int isa_override) {
     for (XLA_FFI_InternalExtension* ext = cf->extension_start; ext != NULL; ext = ext->next) {
         if (ext->type == XLA_FFI_Extension_Metadata) {
@@ -5238,19 +6870,458 @@ XLA_FFI_Error* prix_cpu_int64_matmul_ffi_avx512(XLA_FFI_CallFrame* cf) {
 
 int prix_cpu_matmul_has_ffi(void) { return 1; }
 
-#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
-static inline int prix_ffi_handle_metadata(XLA_FFI_CallFrame* cf) {
-    for (XLA_FFI_InternalExtension* ext = cf->extension_start; ext != NULL; ext = ext->next) {
-        if (ext->type == XLA_FFI_Extension_Metadata) {
-            XLA_FFI_Metadata_Extension* mext = (XLA_FFI_Metadata_Extension*)ext;
-            mext->metadata->api_version.major_version = XLA_FFI_API_MAJOR;
-            mext->metadata->api_version.minor_version = XLA_FFI_API_MINOR;
-            mext->metadata->traits = 0;
-            return 1;
+static XLA_FFI_Error* prix_step_sum_r1_ffi_common(XLA_FFI_CallFrame* cf, int pack_wire) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 8 || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 expects 8 args and 1 ret");
+    }
+    const XLA_FFI_Buffer* c_buf = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* off_buf = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* cdf_buf = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* rho_buf = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* meta_buf = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* r0_buf = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* k_buf = (const XLA_FFI_Buffer*)cf->args.args[6];
+    const XLA_FFI_Buffer* st_buf = (const XLA_FFI_Buffer*)cf->args.args[7];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!c_buf || !off_buf || !cdf_buf || !rho_buf || !meta_buf || !r0_buf || !k_buf || !st_buf || !out ||
+        off_buf->rank != 1 || cdf_buf->rank != 2 || rho_buf->rank != 3 || meta_buf->rank != 1 ||
+        r0_buf->rank != 0 || k_buf->rank != 0 || st_buf->rank != 0 ||
+        !prix_ffi_is_i64(c_buf->dtype) || !prix_ffi_is_i64(off_buf->dtype) ||
+        !prix_ffi_is_i64(cdf_buf->dtype) || !prix_ffi_is_i64(rho_buf->dtype) ||
+        meta_buf->dtype != XLA_FFI_DataType_S64 || !prix_ffi_is_i64(r0_buf->dtype) ||
+        !prix_ffi_is_i64(k_buf->dtype) || !prix_ffi_is_i64(st_buf->dtype) ||
+        !r0_buf->data || !k_buf->data || !st_buf->data || !meta_buf->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 invalid buffer ranks/dtypes");
+    }
+    int is_rank0 = (int)(*(const int64_t*)r0_buf->data != 0);
+    size_t k_thresh = (size_t)*(const int64_t*)k_buf->data;
+    int c_is_stack = (int)(*(const int64_t*)st_buf->data != 0);
+    size_t n = c_is_stack ? (c_buf->rank == 2 ? (size_t)c_buf->dims[1] : 0)
+                          : (c_buf->rank == 1 ? (size_t)c_buf->dims[0] : 0);
+    if ((c_is_stack && (c_buf->rank != 2 || (size_t)c_buf->dims[0] != k_thresh)) ||
+        (!c_is_stack && c_buf->rank != 1)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 invalid c shape");
+    }
+    if (n == 0 || k_thresh == 0) return NULL;
+    if (pack_wire) {
+        if (out->rank != 1 || !prix_ffi_is_i64(out->dtype)) {
+            return prix_ffi_make_error(
+                cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                "prix_step_sum_r1_wire invalid out buffer");
+        }
+    } else {
+        if (out->rank != 3 || out->dtype != XLA_FFI_DataType_U32 ||
+            (size_t)out->dims[0] != k_thresh || (size_t)out->dims[2] != n) {
+            return prix_ffi_make_error(
+                cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+                "prix_step_sum_r1_raw invalid out buffer");
         }
     }
-    return 0;
+    if (!c_buf->data || !off_buf->data || !cdf_buf->data || !rho_buf->data || !out->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 null buffer data");
+    }
+    int rc = prix_step_sum_r1(
+        (const int64_t*)c_buf->data, (const int64_t*)off_buf->data,
+        (const int64_t*)cdf_buf->data, (const int64_t*)rho_buf->data,
+        n, k_thresh, (size_t)rho_buf->dims[2],
+        is_rank0, c_is_stack, pack_wire,
+        (const int64_t*)meta_buf->data, (size_t)meta_buf->dims[0],
+        pack_wire ? NULL : (uint32_t*)out->data,
+        pack_wire ? (int64_t*)out->data : NULL);
+    if (rc != 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r1 failed");
+    }
+    return NULL;
 }
+
+XLA_FFI_Error* prix_step_sum_r1_raw_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_step_sum_r1_ffi_common(cf, 0);
+}
+
+XLA_FFI_Error* prix_step_sum_r1_wire_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_step_sum_r1_ffi_common(cf, 1);
+}
+
+static XLA_FFI_Error* prix_unpack_summed_mod_ffi_common(XLA_FFI_CallFrame* cf, int out_is_u32) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 2 || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_unpack_summed_mod expects 2 args (stacked, l_ks) and 1 ret");
+    }
+    const XLA_FFI_Buffer* st = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* lks = (const XLA_FFI_Buffer*)cf->args.args[1];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!st || !lks || !out || st->rank != 2 || lks->rank != 1 || out->rank != 3 ||
+        !prix_ffi_is_i64(st->dtype) || lks->dtype != XLA_FFI_DataType_S64 ||
+        (out_is_u32 && out->dtype != XLA_FFI_DataType_U32) ||
+        (!out_is_u32 && !prix_ffi_is_i64(out->dtype))) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_unpack_summed_mod invalid buffer ranks/dtypes");
+    }
+    size_t batch = (size_t)out->dims[0];
+    size_t n_slots = (size_t)out->dims[1];
+    size_t n_inner = (size_t)out->dims[2];
+    if ((size_t)lks->dims[0] != n_slots) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_unpack_summed_mod n_slots mismatch");
+    }
+    if (batch == 0 || n_inner == 0 || n_slots == 0) return NULL;
+    if (!st->data || !lks->data || !out->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_unpack_summed_mod null buffer data");
+    }
+    int rc = prix_unpack_summed_mod(
+        (const uint64_t*)st->data, (size_t)st->dims[0], (size_t)st->dims[1],
+        batch, n_inner, (const int64_t*)lks->data, n_slots,
+        out_is_u32 ? (uint32_t*)out->data : NULL,
+        out_is_u32 ? NULL : (int64_t*)out->data);
+    if (rc != 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_unpack_summed_mod failed");
+    }
+    return NULL;
+}
+
+XLA_FFI_Error* prix_unpack_summed_mod_u32_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_unpack_summed_mod_ffi_common(cf, 1);
+}
+
+XLA_FFI_Error* prix_unpack_summed_mod_i64_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_unpack_summed_mod_ffi_common(cf, 0);
+}
+
+static inline int prix_ffi_s_is_u32(XLA_FFI_DataType dt) {
+    return dt == XLA_FFI_DataType_U32 || dt == XLA_FFI_DataType_S32;
+}
+
+static inline int prix_ffi_valid_s_dtype(XLA_FFI_DataType dt) {
+    return dt == XLA_FFI_DataType_U32 || dt == XLA_FFI_DataType_S32 ||
+           dt == XLA_FFI_DataType_S64 || dt == XLA_FFI_DataType_U64;
+}
+
+XLA_FFI_Error* prix_step_sum_r2_cmp_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 8 || cf->rets.size != 1) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp wrong arg count");
+    }
+    const XLA_FFI_Buffer* c_b = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* s_b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* blk_b = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* q_b = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* hq_b = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* lo_b = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[6];
+    const XLA_FFI_Buffer* meta_b = (const XLA_FFI_Buffer*)cf->args.args[7];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!c_b || !s_b || !blk_b || !q_b || !hq_b || !lo_b || !r0_b || !meta_b || !out ||
+        c_b->rank != 1 || s_b->rank != 2 || blk_b->rank != 2 || q_b->rank != 1 ||
+        hq_b->rank != 0 || lo_b->rank != 0 || r0_b->rank != 0 || meta_b->rank != 1 || out->rank != 1 ||
+        !prix_ffi_is_i64(c_b->dtype) || !prix_ffi_valid_s_dtype(s_b->dtype) ||
+        !prix_ffi_is_i64(blk_b->dtype) || !prix_ffi_is_i64(q_b->dtype) ||
+        !prix_ffi_is_i64(hq_b->dtype) || !prix_ffi_is_i64(lo_b->dtype) ||
+        !prix_ffi_is_i64(r0_b->dtype) || meta_b->dtype != XLA_FFI_DataType_S64 || !prix_ffi_is_i64(out->dtype) ||
+        !hq_b->data || !lo_b->data || !r0_b->data || !meta_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp invalid args");
+    }
+    size_t n = (size_t)c_b->dims[0];
+    if ((size_t)s_b->dims[1] != n || (size_t)blk_b->dims[1] != n || (size_t)out->dims[0] != n) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp dim mismatch");
+    }
+    if (n == 0) return NULL;
+    int has_q = (int)(*(const int64_t*)hq_b->data != 0);
+    if (!c_b->data || !s_b->data || !blk_b->data || !out->data || (has_q && (!q_b->data || (size_t)q_b->dims[0] != n))) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp null data");
+    }
+    int rc = prix_step_sum_r2_cmp(
+        (const int64_t*)c_b->data, s_b->data, prix_ffi_s_is_u32(s_b->dtype),
+        (const int64_t*)blk_b->data, has_q ? (const int64_t*)q_b->data : NULL, has_q,
+        (uint32_t)*(const int64_t*)lo_b->data, n, (int)(*(const int64_t*)r0_b->data != 0),
+        (const int64_t*)meta_b->data, (size_t)meta_b->dims[0], (int64_t*)out->data);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp failed");
+    return NULL;
+}
+
+XLA_FFI_Error* prix_step_sum_r2_ars_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 6 || cf->rets.size != 1) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars wrong arg count");
+    }
+    const XLA_FFI_Buffer* c_b = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* s_b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* blk_b = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* sh_b = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* meta_b = (const XLA_FFI_Buffer*)cf->args.args[5];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!c_b || !s_b || !blk_b || !sh_b || !r0_b || !meta_b || !out ||
+        c_b->rank != 1 || s_b->rank != 2 || blk_b->rank != 2 || sh_b->rank != 0 ||
+        r0_b->rank != 0 || meta_b->rank != 1 || out->rank != 1 ||
+        !prix_ffi_is_i64(c_b->dtype) || !prix_ffi_valid_s_dtype(s_b->dtype) ||
+        !prix_ffi_is_i64(blk_b->dtype) || !prix_ffi_is_i64(sh_b->dtype) ||
+        !prix_ffi_is_i64(r0_b->dtype) || meta_b->dtype != XLA_FFI_DataType_S64 || !prix_ffi_is_i64(out->dtype) ||
+        !sh_b->data || !r0_b->data || !meta_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars invalid args");
+    }
+    size_t n = (size_t)c_b->dims[0];
+    if ((size_t)s_b->dims[1] != n || (size_t)blk_b->dims[1] != n || (size_t)out->dims[0] != n) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars dim mismatch");
+    }
+    if (n == 0) return NULL;
+    if (!c_b->data || !s_b->data || !blk_b->data || !out->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars null data");
+    }
+    int rc = prix_step_sum_r2_ars(
+        (const int64_t*)c_b->data, s_b->data, prix_ffi_s_is_u32(s_b->dtype),
+        (const int64_t*)blk_b->data, *(const int64_t*)sh_b->data,
+        n, (int)(*(const int64_t*)r0_b->data != 0),
+        (const int64_t*)meta_b->data, (size_t)meta_b->dims[0], (int64_t*)out->data);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars failed");
+    return NULL;
+}
+
+XLA_FFI_Error* prix_step_sum_r2_relu_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 8 || cf->rets.size != 2) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu wrong arg count");
+    }
+    const XLA_FFI_Buffer* c_b = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* s_b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* blk_b = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* r_b = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* x_b = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* hx_b = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[6];
+    const XLA_FFI_Buffer* meta_b = (const XLA_FFI_Buffer*)cf->args.args[7];
+    XLA_FFI_Buffer* out_z = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    XLA_FFI_Buffer* out_relu = (XLA_FFI_Buffer*)cf->rets.rets[1];
+    if (!c_b || !s_b || !blk_b || !r_b || !x_b || !hx_b || !r0_b || !meta_b || !out_z || !out_relu ||
+        c_b->rank != 1 || s_b->rank != 2 || blk_b->rank != 2 || r_b->rank != 1 || x_b->rank != 1 ||
+        hx_b->rank != 0 || r0_b->rank != 0 || meta_b->rank != 1 || out_z->rank != 1 || out_relu->rank != 1 ||
+        !prix_ffi_is_i64(c_b->dtype) || !prix_ffi_valid_s_dtype(s_b->dtype) ||
+        !prix_ffi_is_i64(blk_b->dtype) || !prix_ffi_is_i64(r_b->dtype) || !prix_ffi_is_i64(x_b->dtype) ||
+        !prix_ffi_is_i64(hx_b->dtype) || !prix_ffi_is_i64(r0_b->dtype) ||
+        meta_b->dtype != XLA_FFI_DataType_S64 || !prix_ffi_is_i64(out_z->dtype) || !prix_ffi_is_i64(out_relu->dtype) ||
+        !hx_b->data || !r0_b->data || !meta_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu invalid args");
+    }
+    size_t n = (size_t)c_b->dims[0];
+    if ((size_t)s_b->dims[1] != n || (size_t)blk_b->dims[1] != n || (size_t)r_b->dims[0] != n ||
+        (size_t)out_z->dims[0] != n || (size_t)out_relu->dims[0] != n) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu dim mismatch");
+    }
+    if (n == 0) return NULL;
+    int has_x = (int)(*(const int64_t*)hx_b->data != 0);
+    if (!c_b->data || !s_b->data || !blk_b->data || !r_b->data || !out_z->data || !out_relu->data ||
+        (has_x && (!x_b->data || (size_t)x_b->dims[0] != n))) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu null data");
+    }
+    int rc = prix_step_sum_r2_relu(
+        (const int64_t*)c_b->data, s_b->data, prix_ffi_s_is_u32(s_b->dtype),
+        (const int64_t*)blk_b->data, (const int64_t*)r_b->data,
+        has_x ? (const int64_t*)x_b->data : NULL, has_x,
+        n, (int)(*(const int64_t*)r0_b->data != 0),
+        (const int64_t*)meta_b->data, (size_t)meta_b->dims[0],
+        (int64_t*)out_z->data, (int64_t*)out_relu->data);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu failed");
+    return NULL;
+}
+
+XLA_FFI_Error* prix_step_sum_r2_multi_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 7 || cf->rets.size != 1) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi wrong arg count");
+    }
+    const XLA_FFI_Buffer* c_b = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* off_b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* s_b = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* blk_b = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* st_b = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* meta_b = (const XLA_FFI_Buffer*)cf->args.args[6];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!c_b || !off_b || !s_b || !blk_b || !st_b || !r0_b || !meta_b || !out ||
+        off_b->rank != 1 || s_b->rank != 3 || blk_b->rank != 2 || st_b->rank != 0 ||
+        r0_b->rank != 0 || meta_b->rank != 1 || out->rank != 2 ||
+        !prix_ffi_is_i64(c_b->dtype) || !prix_ffi_is_i64(off_b->dtype) ||
+        !prix_ffi_valid_s_dtype(s_b->dtype) || !prix_ffi_is_i64(blk_b->dtype) ||
+        !prix_ffi_is_i64(st_b->dtype) || !prix_ffi_is_i64(r0_b->dtype) ||
+        meta_b->dtype != XLA_FFI_DataType_S64 || !prix_ffi_is_i64(out->dtype) ||
+        !st_b->data || !r0_b->data || !meta_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi invalid args");
+    }
+    int c_is_stack = (int)(*(const int64_t*)st_b->data != 0);
+    size_t k_thresh = (size_t)s_b->dims[0];
+    size_t n = (size_t)s_b->dims[2];
+    if ((c_is_stack && (c_b->rank != 2 || (size_t)c_b->dims[0] != k_thresh || (size_t)c_b->dims[1] != n)) ||
+        (!c_is_stack && (c_b->rank != 1 || (size_t)c_b->dims[0] != n || (size_t)off_b->dims[0] != k_thresh)) ||
+        (size_t)blk_b->dims[1] != n || (size_t)out->dims[0] != k_thresh || (size_t)out->dims[1] != n) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi dim mismatch");
+    }
+    if (n == 0 || k_thresh == 0) return NULL;
+    if (!c_b->data || !s_b->data || !blk_b->data || !out->data || (!c_is_stack && !off_b->data)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi null data");
+    }
+    int rc = prix_step_sum_r2_multi(
+        (const int64_t*)c_b->data, (const int64_t*)off_b->data,
+        s_b->data, prix_ffi_s_is_u32(s_b->dtype),
+        (const int64_t*)blk_b->data, n, k_thresh,
+        (int)(*(const int64_t*)r0_b->data != 0), c_is_stack,
+        (const int64_t*)meta_b->data, (size_t)meta_b->dims[0], (int64_t*)out->data);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi failed");
+    return NULL;
+}
+
+static XLA_FFI_Error* prix_step_sum_r2_gate_ffi_common(XLA_FFI_CallFrame* cf, int with_neg) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    const size_t expected_rets = with_neg ? 3u : 2u;
+    if (cf->args.size != 7 || cf->rets.size != expected_rets) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate wrong arg count");
+    }
+    const XLA_FFI_Buffer* c_b = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* w_b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* s_b = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* blk_b = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* r_b = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* meta_b = (const XLA_FFI_Buffer*)cf->args.args[6];
+    XLA_FFI_Buffer* out_z0 = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    XLA_FFI_Buffer* out_chk = (XLA_FFI_Buffer*)cf->rets.rets[1];
+    XLA_FFI_Buffer* out_neg = with_neg ? (XLA_FFI_Buffer*)cf->rets.rets[2] : NULL;
+    if (!c_b || !w_b || !s_b || !blk_b || !r_b || !r0_b || !meta_b || !out_z0 || !out_chk ||
+        (with_neg && !out_neg) ||
+        c_b->rank != 1 || w_b->rank != 0 || s_b->rank != 3 || blk_b->rank != 2 || r_b->rank != 1 ||
+        r0_b->rank != 0 || meta_b->rank != 1 || out_z0->rank != 1 || out_chk->rank != 1 ||
+        (with_neg && out_neg->rank != 1) ||
+        !prix_ffi_is_i64(c_b->dtype) || !prix_ffi_is_i64(w_b->dtype) || !prix_ffi_valid_s_dtype(s_b->dtype) ||
+        !prix_ffi_is_i64(blk_b->dtype) || !prix_ffi_is_i64(r_b->dtype) || !prix_ffi_is_i64(r0_b->dtype) ||
+        meta_b->dtype != XLA_FFI_DataType_S64 || !prix_ffi_is_i64(out_z0->dtype) || !prix_ffi_is_i64(out_chk->dtype) ||
+        (with_neg && !prix_ffi_is_i64(out_neg->dtype)) ||
+        !w_b->data || !r0_b->data || !meta_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate invalid args");
+    }
+    size_t n = (size_t)c_b->dims[0];
+    if (s_b->dims[0] != 3 || (size_t)s_b->dims[2] != n || (size_t)blk_b->dims[1] != n ||
+        (size_t)r_b->dims[0] != n || (size_t)out_z0->dims[0] != n || (size_t)out_chk->dims[0] != n ||
+        (with_neg && (size_t)out_neg->dims[0] != n)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate dim mismatch");
+    }
+    if (n == 0) return NULL;
+    if (!c_b->data || !s_b->data || !blk_b->data || !r_b->data || !out_z0->data || !out_chk->data ||
+        (with_neg && !out_neg->data)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate null data");
+    }
+    int rc = prix_step_sum_r2_gate(
+        (const int64_t*)c_b->data, s_b->data, prix_ffi_s_is_u32(s_b->dtype),
+        (const int64_t*)blk_b->data, (const int64_t*)r_b->data,
+        *(const int64_t*)w_b->data, n, (int)(*(const int64_t*)r0_b->data != 0), with_neg,
+        (const int64_t*)meta_b->data, (size_t)meta_b->dims[0],
+        (int64_t*)out_z0->data, (int64_t*)out_chk->data,
+        with_neg ? (int64_t*)out_neg->data : NULL);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate failed");
+    return NULL;
+}
+
+XLA_FFI_Error* prix_step_sum_r2_gate2_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_step_sum_r2_gate_ffi_common(cf, 0);
+}
+
+XLA_FFI_Error* prix_step_sum_r2_gate3_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_step_sum_r2_gate_ffi_common(cf, 1);
+}
+
+static size_t prix_ffi_dtype_bytes(XLA_FFI_DataType dt) {
+    switch (dt) {
+        case XLA_FFI_DataType_PRED:
+        case XLA_FFI_DataType_S8:
+        case XLA_FFI_DataType_U8:
+            return 1u;
+        case XLA_FFI_DataType_S16:
+        case XLA_FFI_DataType_U16:
+        case XLA_FFI_DataType_F16:
+        case XLA_FFI_DataType_BF16:
+            return 2u;
+        case XLA_FFI_DataType_S32:
+        case XLA_FFI_DataType_U32:
+        case XLA_FFI_DataType_F32:
+            return 4u;
+        case XLA_FFI_DataType_S64:
+        case XLA_FFI_DataType_U64:
+        case XLA_FFI_DataType_F64:
+            return 8u;
+        default:
+            return 0u;
+    }
+}
+
+XLA_FFI_Error* prix_copy_from_ptr_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 2 || cf->rets.size != 1) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_copy_from_ptr expects 2 args (src_ptr, nbytes) and 1 ret");
+    }
+    const XLA_FFI_Buffer* ptr_b = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* nb_b = (const XLA_FFI_Buffer*)cf->args.args[1];
+    XLA_FFI_Buffer* out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    if (!ptr_b || !nb_b || !out ||
+        ptr_b->rank != 0 || nb_b->rank != 0 || out->rank != 1 ||
+        !prix_ffi_is_i64(ptr_b->dtype) || !prix_ffi_is_i64(nb_b->dtype) ||
+        !ptr_b->data || !nb_b->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_copy_from_ptr invalid args");
+    }
+    size_t elem_sz = prix_ffi_dtype_bytes(out->dtype);
+    uint64_t nbytes_u = *(const uint64_t*)nb_b->data;
+    if (elem_sz == 0u || out->dims[0] < 0 ||
+        (uint64_t)out->dims[0] > UINT64_MAX / (uint64_t)elem_sz ||
+        (uint64_t)out->dims[0] * (uint64_t)elem_sz != nbytes_u) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_copy_from_ptr size mismatch");
+    }
+    if (nbytes_u == 0ULL) return NULL;
+    uint64_t src_addr = *(const uint64_t*)ptr_b->data;
+    if (src_addr == 0ULL || !out->data) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_copy_from_ptr null pointer");
+    }
+    const uint8_t* src = (const uint8_t*)(uintptr_t)src_addr;
+    uint8_t* dst = (uint8_t*)out->data;
+    size_t total = (size_t)nbytes_u;
+    size_t n_pages = (total + 4095u) >> 12;
+    PRIX_PARALLEL_RANGE_BEGIN(_p_beg, _p_end, (ptrdiff_t)n_pages,
+                              total >= (1u << 20) && n_pages > 1u) {
+        size_t lo = (size_t)_p_beg << 12;
+        size_t hi = (size_t)_p_end << 12;
+        if (hi > total) hi = total;
+        if (lo < hi) memcpy(dst + lo, src + lo, hi - lo);
+    } PRIX_PARALLEL_RANGE_END;
+    return NULL;
+}
+
+#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
 
 XLA_FFI_Error* prix_aes128_ctr_u64_ffi(XLA_FFI_CallFrame* cf) {
     if (prix_ffi_handle_metadata(cf)) return NULL;
@@ -5479,6 +7550,106 @@ XLA_FFI_Error* prix_aes128_sigma_tr_eval_ffi(XLA_FFI_CallFrame* cf) {
 
 XLA_FFI_Error* prix_aes128_sigma_ars_eval_ffi(XLA_FFI_CallFrame* cf) {
     return prix_aes128_dcf_eval_ffi_common(cf, 2);
+}
+
+XLA_FFI_Error* prix_step_sum_sim_aes_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 10 || cf->rets.size != 3) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes wrong arg count");
+    }
+    const XLA_FFI_Buffer* s_loc = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* c_loc = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* s0 = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* c0 = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* s1 = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* c1 = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[6];
+    const XLA_FFI_Buffer* km_b = (const XLA_FFI_Buffer*)cf->args.args[7];
+    const XLA_FFI_Buffer* wn_b = (const XLA_FFI_Buffer*)cf->args.args[8];
+    const XLA_FFI_Buffer* meta_b = (const XLA_FFI_Buffer*)cf->args.args[9];
+    XLA_FFI_Buffer* r_out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    XLA_FFI_Buffer* rho_out = (XLA_FFI_Buffer*)cf->rets.rets[1];
+    XLA_FFI_Buffer* blk_out = (XLA_FFI_Buffer*)cf->rets.rets[2];
+    if (!s_loc || !c_loc || !s0 || !c0 || !s1 || !c1 || !r0_b || !km_b || !wn_b || !meta_b ||
+        !r_out || !rho_out || !blk_out ||
+        s_loc->rank != 1 || s_loc->dims[0] != 2 || c_loc->rank != 0 ||
+        s0->rank != 1 || s0->dims[0] != 2 || c0->rank != 0 ||
+        s1->rank != 1 || s1->dims[0] != 2 || c1->rank != 0 ||
+        r0_b->rank != 0 || km_b->rank != 0 || wn_b->rank != 0 || meta_b->rank != 1 ||
+        r_out->rank != 1 || rho_out->rank != 3 || blk_out->rank != 2 ||
+        !prix_ffi_is_i64(s_loc->dtype) || !prix_ffi_is_i64(c_loc->dtype) ||
+        !prix_ffi_is_i64(s0->dtype) || !prix_ffi_is_i64(c0->dtype) ||
+        !prix_ffi_is_i64(s1->dtype) || !prix_ffi_is_i64(c1->dtype) ||
+        !prix_ffi_is_i64(r0_b->dtype) || !prix_ffi_is_i64(km_b->dtype) ||
+        !prix_ffi_is_i64(wn_b->dtype) || meta_b->dtype != XLA_FFI_DataType_S64 ||
+        !prix_ffi_is_i64(r_out->dtype) || !prix_ffi_is_i64(rho_out->dtype) || !prix_ffi_is_i64(blk_out->dtype) ||
+        !c_loc->data || !s0->data || !c0->data || !s1->data || !c1->data ||
+        !r0_b->data || !km_b->data || !wn_b->data || !meta_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes invalid args");
+    }
+    size_t n = (size_t)r_out->dims[0];
+    if (n == 0) return NULL;
+    int is_rank0 = (int)(*(const int64_t*)r0_b->data != 0);
+    if (!r_out->data || !rho_out->data || !blk_out->data || (is_rank0 && !s_loc->data)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes null data");
+    }
+    int rc = prix_step_sum_sim_aes(
+        (const uint64_t*)s_loc->data, *(const uint64_t*)c_loc->data,
+        (const uint64_t*)s0->data, *(const uint64_t*)c0->data,
+        (const uint64_t*)s1->data, *(const uint64_t*)c1->data,
+        is_rank0, n, (size_t)*(const int64_t*)km_b->data, (int)(*(const int64_t*)wn_b->data != 0),
+        (const int64_t*)meta_b->data, (size_t)meta_b->dims[0],
+        (int64_t*)r_out->data, (int64_t*)rho_out->data, (int64_t*)blk_out->data);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes failed");
+    return NULL;
+}
+
+XLA_FFI_Error* prix_one_hot_sim_aes_ffi(XLA_FFI_CallFrame* cf) {
+    if (prix_ffi_handle_metadata(cf)) return NULL;
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
+    if (cf->args.size != 7 || cf->rets.size != 2) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_one_hot_sim_aes wrong arg count");
+    }
+    const XLA_FFI_Buffer* s_loc = (const XLA_FFI_Buffer*)cf->args.args[0];
+    const XLA_FFI_Buffer* c_loc = (const XLA_FFI_Buffer*)cf->args.args[1];
+    const XLA_FFI_Buffer* s0 = (const XLA_FFI_Buffer*)cf->args.args[2];
+    const XLA_FFI_Buffer* c0 = (const XLA_FFI_Buffer*)cf->args.args[3];
+    const XLA_FFI_Buffer* s1 = (const XLA_FFI_Buffer*)cf->args.args[4];
+    const XLA_FFI_Buffer* c1 = (const XLA_FFI_Buffer*)cf->args.args[5];
+    const XLA_FFI_Buffer* r0_b = (const XLA_FFI_Buffer*)cf->args.args[6];
+    XLA_FFI_Buffer* r_out = (XLA_FFI_Buffer*)cf->rets.rets[0];
+    XLA_FFI_Buffer* oh_out = (XLA_FFI_Buffer*)cf->rets.rets[1];
+    if (!s_loc || !c_loc || !s0 || !c0 || !s1 || !c1 || !r0_b || !r_out || !oh_out ||
+        s_loc->rank != 1 || s_loc->dims[0] != 2 || c_loc->rank != 0 ||
+        s0->rank != 1 || s0->dims[0] != 2 || c0->rank != 0 ||
+        s1->rank != 1 || s1->dims[0] != 2 || c1->rank != 0 ||
+        r0_b->rank != 0 || r_out->rank != 1 || oh_out->rank != 2 ||
+        !prix_ffi_is_i64(s_loc->dtype) || !prix_ffi_is_i64(c_loc->dtype) ||
+        !prix_ffi_is_i64(s0->dtype) || !prix_ffi_is_i64(c0->dtype) ||
+        !prix_ffi_is_i64(s1->dtype) || !prix_ffi_is_i64(c1->dtype) ||
+        !prix_ffi_is_i64(r0_b->dtype) || !prix_ffi_is_i64(r_out->dtype) || !prix_ffi_is_i64(oh_out->dtype) ||
+        !c_loc->data || !s0->data || !c0->data || !s1->data || !c1->data || !r0_b->data) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_one_hot_sim_aes invalid args");
+    }
+    size_t n_elem = (size_t)oh_out->dims[0];
+    size_t lut_sz = (size_t)oh_out->dims[1];
+    if ((size_t)r_out->dims[0] != n_elem) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_one_hot_sim_aes dim mismatch");
+    }
+    if (n_elem == 0 || lut_sz == 0) return NULL;
+    int is_rank0 = (int)(*(const int64_t*)r0_b->data != 0);
+    if (!r_out->data || !oh_out->data || (is_rank0 && !s_loc->data)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_one_hot_sim_aes null data");
+    }
+    int rc = prix_one_hot_sim_aes(
+        (const uint64_t*)s_loc->data, *(const uint64_t*)c_loc->data,
+        (const uint64_t*)s0->data, *(const uint64_t*)c0->data,
+        (const uint64_t*)s1->data, *(const uint64_t*)c1->data,
+        is_rank0, n_elem, lut_sz,
+        (int64_t*)r_out->data, (int64_t*)oh_out->data);
+    if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_one_hot_sim_aes failed");
+    return NULL;
 }
 
 int prix_aes_has_ffi(void) { return 1; }
