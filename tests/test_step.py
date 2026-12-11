@@ -5147,6 +5147,193 @@ class TestStage3StepProtocols(unittest.TestCase):
             self.assertEqual(nb, est.online_bytes, label)
             self.assertLess(mae, 1.5e-2, label)
 
+    def test_stage4_online_ffi_parity(self):
+        """Bit-exact FFI vs JAX parity for bior2r, y0, and F2 XOR kernels."""
+        from prix.step import lut2r
+
+        rng = np.random.default_rng(2027)
+        lay_b = sum_kernels.resolve_sum_layout_custom(
+            13, "ars", k_masks=1, k_lut=3, base_words=6
+        )
+        w_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+        for n in (0, 1, 17, 4096):
+            a0 = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            )
+            dp = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            )
+            dq = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            )
+            dr = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(n,), dtype=np.int64)
+            )
+            sb = jnp.asarray(
+                np.stack(
+                    [
+                        rng.integers(0, 1 << lk, size=(n,), dtype=np.uint32)
+                        for lk in lay_b.l_ks
+                    ],
+                    axis=0,
+                )
+            )
+            blk = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(w_b, n), dtype=np.int64)
+            )
+            for r0 in (False, True):
+                ref = lut2r._bior2r_finish_win_jit(
+                    a0, dp, dq, dr, sb, blk, lay_b, r0
+                )
+                got = lut2r._bior2r_finish_win(
+                    a0, dp, dq, dr, sb, blk, lay_b, r0
+                )
+                np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+        lay_y = sum_kernels.resolve_sum_layout_custom(
+            30, "ltz", k_masks=2, k_lut=6, base_words=9
+        )
+        for one_sided in (False, True):
+            k_c = 1 if one_sided else 2
+            wx_opts = (False,) if one_sided else (False, True)
+            for with_x_mask in wx_opts:
+                ln_opts = (
+                    (False,) if (one_sided or with_x_mask) else (False, True)
+                )
+                w_y = (
+                    lay_y.cdf_words
+                    + (7 if with_x_mask else 5)
+                    + 3 * k_c * lay_y.lut_words
+                )
+                for n in (0, 1, 17, 4096):
+                    cf = jnp.asarray(
+                        rng.integers(
+                            -(1 << 29), 1 << 29, size=(n,), dtype=np.int64
+                        )
+                    )
+                    offs = jnp.asarray(
+                        rng.integers(
+                            -(1 << 28), 1 << 28, size=(k_c,), dtype=np.int64
+                        )
+                    )
+                    da = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                        )
+                    )
+                    db = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                        )
+                    )
+                    dx = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                        )
+                    )
+                    xs = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(n,), dtype=np.int64
+                        )
+                    )
+                    u32 = np.uint32
+                    sc = jnp.asarray(
+                        np.stack(
+                            [
+                                np.stack(
+                                    [
+                                        rng.integers(
+                                            0, 1 << lk, size=(n,), dtype=u32
+                                        )
+                                        for lk in lay_y.l_ks
+                                    ],
+                                    axis=0,
+                                )
+                                for _ in range(k_c)
+                            ],
+                            axis=0,
+                        )
+                    )
+                    cblk = jnp.asarray(
+                        rng.integers(
+                            -(1 << 62), 1 << 62, size=(w_y, n), dtype=np.int64
+                        )
+                    )
+                    for left_neg_one in ln_opts:
+                        for r0 in (False, True):
+                            ref = lut2r._y0_finish_jit(
+                                cf,
+                                offs,
+                                da,
+                                db,
+                                dx,
+                                xs,
+                                sc,
+                                cblk,
+                                lay_y,
+                                r0,
+                                one_sided,
+                                with_x_mask,
+                                left_neg_one,
+                                25,
+                            )
+                            got = lut2r._y0_finish(
+                                cf,
+                                offs,
+                                da,
+                                db,
+                                dx,
+                                xs,
+                                sc,
+                                cblk,
+                                lay_y,
+                                r0,
+                                one_sided,
+                                with_x_mask,
+                                left_neg_one,
+                                25,
+                            )
+                            np.testing.assert_array_equal(
+                                np.asarray(got), np.asarray(ref)
+                            )
+
+        lay_f = sum_kernels.resolve_sum_f2_layout(48, 0)
+        f2_w = sum_kernels.f2_lut_words(lay_f)
+        for n in (0, 1, 11, 64, 65, 4096):
+            c6 = jnp.asarray(
+                rng.integers(-(1 << 47), 1 << 47, size=(6, n), dtype=np.int64)
+            )
+            s6 = jnp.asarray(
+                np.stack(
+                    [
+                        np.stack(
+                            [
+                                rng.integers(
+                                    0, 1 << lk, size=(n,), dtype=np.uint32
+                                )
+                                for lk in lay_f.l_ks
+                            ],
+                            axis=0,
+                        )
+                        for _ in range(6)
+                    ],
+                    axis=0,
+                )
+            )
+            lut6 = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(6, f2_w, n), dtype=np.int64
+                )
+            )
+            for r0 in (False, True):
+                ref = sum_kernels._sum_f2_output_xor_bits_packed_jit(
+                    c6, s6, lut6, lay_f, r0
+                )
+                got = sum_kernels.sum_f2_output_xor_bits_packed(
+                    c6, s6, lut6, lay_f, r0
+                )
+                np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
 
 if __name__ == "__main__":
     unittest.main()
