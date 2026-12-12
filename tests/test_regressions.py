@@ -2173,6 +2173,8 @@ class TestSecurityMergeFixes(unittest.TestCase):
 def _embed_protocol_worker():
     from prix.dealer import get_preproc_stats
     from prix.dealer import reset_preproc_stats
+    from prix.step.embedding import f2_embed_online_bytes
+    from prix.step.embedding import f2_embed_preproc_bits
 
     c = prix.comm.get()
     c.set_verbosity(True)
@@ -2184,7 +2186,7 @@ def _embed_protocol_worker():
     idx_p0 = prix.array(idx_np, precision=0, src=1)
     idx_fp = prix.array(idx_np.astype(np.float32), src=1)
 
-    # 1. Public table under active mode (1 round, 80B online).
+    # 1. Public table under active mode ("fss" for sigma, "f2" otherwise).
     emb_pub = nn.Embedding(137, 12)
     emb_pub.weight = w_np.copy()
     reset_preproc_stats()
@@ -2195,7 +2197,7 @@ def _embed_protocol_worker():
     pub_pre = get_preproc_stats()["bytes_l128"]
     got_pub = np.asarray(y_pub.reconstruct())
 
-    # 2. Explicit method overrides ("fss" and "arithmetic") on public table.
+    # 2. Explicit method overrides ("fss", "f2", "arithmetic") on public table.
     reset_preproc_stats()
     c.reset_communication_stats()
     y_force_fss = idx_p0.evaluate_embed(w_np, method="fss")
@@ -2205,8 +2207,17 @@ def _embed_protocol_worker():
 
     reset_preproc_stats()
     c.reset_communication_stats()
+    y_force_f2 = idx_p0.evaluate_embed(w_np, method="f2")
+    force_f2_rounds = int(c.comm_rounds)
+    force_f2_bytes = int(c.comm_bytes)
+    force_f2_pre = get_preproc_stats()["bytes_l128"]
+    got_force_f2 = np.asarray(y_force_f2.reconstruct())
+
+    reset_preproc_stats()
+    c.reset_communication_stats()
     y_force_arith = idx_p0.evaluate_embed(w_np, method="arithmetic")
     force_arith_rounds = int(c.comm_rounds)
+    force_arith_bytes = int(c.comm_bytes)
     force_arith_pre = get_preproc_stats()["bytes_l128"]
     got_force_arith = np.asarray(y_force_arith.reconstruct())
 
@@ -2214,7 +2225,7 @@ def _embed_protocol_worker():
     emb_priv0 = nn.Embedding(137, 12)
     emb_priv0.weight = w_np.copy()
     emb_priv0.make_private(src=0)
-    # Warm up one-time masked-weight delta opening (online dealer) before stats.
+    # Warm up one-time masked-weight mask opening before online measurement.
     _ = emb_priv0(idx_p0)
     c.reset_communication_stats()
     y_priv0 = emb_priv0(idx_p0)
@@ -2227,7 +2238,13 @@ def _embed_protocol_worker():
     emb_priv1.make_private(src=1)
     got_priv1 = np.asarray(emb_priv1(idx_p0).reconstruct())
 
-    # 4. Fixed-point indices (precision > 0), scalar (), vocab_size=1, empty.
+    # 3b. Dynamic (non-_wview) private table cleanly falls back to arithmetic.
+    w_dyn = prix.array(w_np.copy(), src=0)
+    got_dyn_priv = np.asarray(
+        idx_p0.evaluate_embed(w_dyn, method="f2").reconstruct()
+    )
+
+    # 4. Fixed-point indices (precision > 0), scalar (), V=1, V=29 (<64), empty.
     got_fp = np.asarray(emb_pub(idx_fp).reconstruct())
     sc_idx = prix.array(np.array(73, dtype=np.int64), precision=0, src=1)
     got_scalar = np.asarray(emb_priv0(sc_idx).reconstruct())
@@ -2236,13 +2253,19 @@ def _embed_protocol_worker():
     idx1 = prix.array(np.zeros((3,), dtype=np.int64), precision=0, src=0)
     got_v1 = np.asarray(idx1.evaluate_embed(w1_np).reconstruct())
 
+    w29_np = rng.normal(0.0, 0.5, size=(29, 7)).astype(np.float32)
+    idx29_np = np.array([0, 28, 17, 2], dtype=np.int64)
+    idx29 = prix.array(idx29_np, precision=0, src=1)
+    got_v29 = np.asarray(
+        idx29.evaluate_embed(w29_np, method="f2").reconstruct()
+    )
+
     empty_idx = prix.array(np.zeros((0, 4), dtype=np.int64), precision=0, src=0)
     c.reset_communication_stats()
     got_empty = np.asarray(emb_priv0(empty_idx).reconstruct())
     empty_rounds = int(c.comm_rounds)
 
-    # 5. Multi-chunk full-domain DPF evaluation (J=16 -> chunk <= 128 < 135)
-    # and public jax.Array weight cache + N=1 decode fast path.
+    # 5. Large V=33000 + public jax.Array cache + N=1 decode fast path.
     w_big = rng.normal(0.0, 0.25, size=(33000, 4)).astype(np.float32)
     idx_big_np = rng.integers(0, 33000, size=(135,), dtype=np.int64)
     idx_big = prix.array(idx_big_np, precision=0, src=1)
@@ -2275,16 +2298,106 @@ def _embed_protocol_worker():
         "ref": ref,
         "pub": (pub_rounds, pub_bytes, pub_pre, got_pub),
         "force_fss": (force_fss_rounds, force_fss_pre, got_force_fss),
-        "force_arith": (force_arith_rounds, force_arith_pre, got_force_arith),
+        "force_f2": (
+            force_f2_rounds,
+            force_f2_bytes,
+            force_f2_pre,
+            got_force_f2,
+        ),
+        "force_arith": (
+            force_arith_rounds,
+            force_arith_bytes,
+            force_arith_pre,
+            got_force_arith,
+        ),
         "priv0": (priv0_rounds, priv0_bytes, got_priv0),
         "priv1": got_priv1,
+        "dyn_priv": got_dyn_priv,
         "fp": got_fp,
         "scalar": (got_scalar, w_np[73]),
         "v1": (got_v1, np.repeat(w1_np, 3, axis=0)),
+        "v29": (got_v29, w29_np[idx29_np]),
         "empty": (empty_rounds, got_empty.shape),
         "big": (big_rounds, big_bytes, got_big, w_big[idx_big_np]),
         "cache": (got_c1_a, got_c1_b, got_c2, w_c1[idx_1_np], w_c2[idx_1_np]),
         "bad_method_err": bad_method_err,
+        "f2_exp_pub_big": f2_embed_online_bytes(135, 33000, 4, 20, False, True),
+        "f2_exp_pub": (
+            f2_embed_online_bytes(10, 137, 12, 20, False, True),
+            f2_embed_preproc_bits(10, 137, 12, 20, False, True) / 8.0,
+        ),
+        "f2_exp_priv": f2_embed_online_bytes(10, 137, 12, 20, True, True),
+    }
+
+
+def _embed_f2_variants_worker():
+    """Verify F2 edge modes: direct, k=64, out-of-range error, JAX parity."""
+    rng = np.random.default_rng(77)
+    w_np = rng.normal(0.0, 0.5, size=(137, 10)).astype(np.float32)
+    idx_np = np.array([[0, 5, 64, 136], [13, 136, 1, 99]], np.int64)
+    ref = w_np[idx_np]
+    idx = prix.array(idx_np, precision=0, src=1)
+
+    emb_priv = nn.Embedding(137, 10, method="f2")
+    emb_priv.weight = w_np.copy()
+    emb_priv.make_private(src=0)
+
+    c = prix.comm.get()
+    c.set_verbosity(True)
+
+    # Direct B2A (2R public, 3R private).
+    with prix.cfg.temp_override({"mpc.embed_b2a": "direct"}):
+        _ = emb_priv(idx)
+        c.reset_communication_stats()
+        y_dir_pub = idx.evaluate_embed(w_np, method="f2")
+        dir_pub_r = int(c.comm_rounds)
+        dir_pub_b = int(c.comm_bytes)
+        got_dir_pub = np.asarray(y_dir_pub.reconstruct())
+
+        c.reset_communication_stats()
+        y_dir_priv = emb_priv(idx)
+        dir_priv_r = int(c.comm_rounds)
+        dir_priv_b = int(c.comm_bytes)
+        got_dir_priv = np.asarray(y_dir_priv.reconstruct())
+
+    # 64-bit embed_int_bits=None (2R public, 3R private).
+    w_huge = np.full((8, 4), 25.0, dtype=np.float32)
+    idx_small = prix.array(
+        np.array([0, 3, 7], dtype=np.int64), precision=0, src=1
+    )
+    with prix.cfg.temp_override({"mpc.embed_int_bits": None}):
+        got_k64 = np.asarray(
+            idx_small.evaluate_embed(w_huge, method="f2").reconstruct()
+        )
+
+    # Out-of-range ValueError under bounded embed_int_bits=4 (|E| < 8).
+    oob_raised = False
+    try:
+        idx_small.evaluate_embed(w_huge, method="f2")
+    except ValueError:
+        oob_raised = True
+
+    # Pure-JAX fallback bit-parity with CPU C FFI.
+    old_c = os.environ.get("PRIX_DISABLE_STEP_C")
+    os.environ["PRIX_DISABLE_STEP_C"] = "1"
+    try:
+        got_jax_pub = np.asarray(
+            idx.evaluate_embed(w_np, method="f2").reconstruct()
+        )
+        got_jax_priv = np.asarray(emb_priv(idx).reconstruct())
+    finally:
+        if old_c is None:
+            os.environ.pop("PRIX_DISABLE_STEP_C", None)
+        else:
+            os.environ["PRIX_DISABLE_STEP_C"] = old_c
+
+    return {
+        "ref": ref,
+        "dir_pub": (dir_pub_r, dir_pub_b, got_dir_pub),
+        "dir_priv": (dir_priv_r, dir_priv_b, got_dir_priv),
+        "k64": (got_k64, np.full((3, 4), 25.0, dtype=np.float32)),
+        "oob_raised": oob_raised,
+        "jax_parity": (got_jax_pub, got_jax_priv),
     }
 
 
@@ -2357,20 +2470,35 @@ def _embed_three_party_worker():
     emb.make_private(src=0)
     got_priv = np.asarray(emb(idx).reconstruct())
 
+    got_arith_pub = np.asarray(
+        idx.evaluate_embed(w_np, method="arithmetic").reconstruct()
+    )
+    emb_ar = nn.Embedding(29, 8, method="arithmetic")
+    emb_ar.weight = w_np.copy()
+    emb_ar.make_private(src=1)
+    got_arith_priv = np.asarray(emb_ar(idx).reconstruct())
+
     fss_rejected = False
     try:
         idx.evaluate_embed(w_np, method="fss")
     except ValueError:
         fss_rejected = True
-    return got_pub, got_priv, w_np[idx_np], fss_rejected
+    return (
+        got_pub,
+        got_priv,
+        got_arith_pub,
+        got_arith_priv,
+        w_np[idx_np],
+        fss_rejected,
+    )
 
 
 class TestEmbeddingProtocols(unittest.TestCase):
     def test_fss_and_arithmetic_embedding_public_and_private_tables(self):
         # J = ceil(log2(137)) = 8 -> FSS key = 8*16 + 16 = 144 B/elem (1440 B).
-        # Arithmetic one-hot = (137 + 1) * 8 = 1104 B/elem (11040 B).
+        # Arithmetic pads V=137 -> V_pad = 256 (B=8 bits): 8*(256+1) B/tok.
         fss_expected_pre = 10 * (8 * 16 + 16)
-        arith_expected_pre = 10 * (137 + 1) * 8
+        arith_expected_pre = 10 * (256 + 1) * 8
 
         configs = [
             ("sigma", {"mpc.dealer": "online"}, True),
@@ -2380,6 +2508,8 @@ class TestEmbeddingProtocols(unittest.TestCase):
                 {"mpc.dealer": "online", "mpc.fss_prg": "chacha12"},
                 True,
             ),
+            ("step", {"mpc.dealer": "online"}, False),
+            ("step", {"mpc.dealer": "simulated"}, False),
             ("crypten", {"mpc.dealer": "online"}, False),
         ]
         for mode, overrides, auto_is_fss in configs:
@@ -2387,14 +2517,17 @@ class TestEmbeddingProtocols(unittest.TestCase):
                 _embed_protocol_worker, mode, overrides, timeout=240
             )
             ref = res["ref"]
+            f2_pub_info, f2_pub_pre = res["f2_exp_pub"]
+            f2_priv_info = res["f2_exp_priv"]
             pub_rounds, pub_bytes, pub_pre, got_pub = res["pub"]
-            self.assertEqual(pub_rounds, 1, (mode, overrides))
-            self.assertEqual(pub_bytes, 10 * 8, (mode, overrides))
-            self.assertEqual(
-                pub_pre,
-                fss_expected_pre if auto_is_fss else arith_expected_pre,
-                (mode, overrides),
-            )
+            if auto_is_fss:
+                self.assertEqual(pub_rounds, 1, (mode, overrides))
+                self.assertEqual(pub_bytes, 10 * 8, (mode, overrides))
+                self.assertEqual(pub_pre, fss_expected_pre, (mode, overrides))
+            else:
+                self.assertEqual(pub_rounds, f2_pub_info[0], (mode, overrides))
+                self.assertEqual(pub_bytes, f2_pub_info[1], (mode, overrides))
+                self.assertEqual(pub_pre, f2_pub_pre, (mode, overrides))
             np.testing.assert_allclose(got_pub, ref, atol=1e-3)
 
             f_fss_rounds, f_fss_pre, got_f_fss = res["force_fss"]
@@ -2402,30 +2535,48 @@ class TestEmbeddingProtocols(unittest.TestCase):
             self.assertEqual(f_fss_pre, fss_expected_pre)
             np.testing.assert_allclose(got_f_fss, ref, atol=1e-3)
 
-            f_ar_rounds, f_ar_pre, got_f_ar = res["force_arith"]
+            f_f2_r, f_f2_b, f_f2_pre, got_f_f2 = res["force_f2"]
+            self.assertEqual(f_f2_r, f2_pub_info[0])
+            self.assertEqual(f_f2_b, f2_pub_info[1])
+            self.assertEqual(f_f2_pre, f2_pub_pre)
+            np.testing.assert_allclose(got_f_f2, ref, atol=1e-3)
+
+            f_ar_rounds, f_ar_bytes, f_ar_pre, got_f_ar = res["force_arith"]
             self.assertEqual(f_ar_rounds, 1)
+            self.assertEqual(f_ar_bytes, 16)  # 10 * 8 bits -> 2 u64 words
             self.assertEqual(f_ar_pre, arith_expected_pre)
             np.testing.assert_allclose(got_f_ar, ref, atol=1e-3)
 
             priv0_rounds, priv0_bytes, got_priv0 = res["priv0"]
-            self.assertEqual(priv0_rounds, 2)
-            self.assertEqual(priv0_bytes, 10 * 8 + 10 * 137 * 8)
+            if auto_is_fss:
+                self.assertEqual(priv0_rounds, 2)
+                self.assertEqual(priv0_bytes, 10 * 8 + 10 * 137 * 8)
+            else:
+                self.assertEqual(priv0_rounds, f2_priv_info[0])
+                self.assertEqual(priv0_bytes, f2_priv_info[1])
             np.testing.assert_allclose(got_priv0, ref, atol=1e-3)
             np.testing.assert_allclose(res["priv1"], ref, atol=1e-3)
+            np.testing.assert_allclose(res["dyn_priv"], ref, atol=1e-3)
             np.testing.assert_allclose(res["fp"], ref, atol=1e-3)
 
             got_sc, ref_sc = res["scalar"]
             np.testing.assert_allclose(got_sc, ref_sc, atol=1e-3)
             got_v1, ref_v1 = res["v1"]
             np.testing.assert_allclose(got_v1, ref_v1, atol=1e-3)
+            got_v29, ref_v29 = res["v29"]
+            np.testing.assert_allclose(got_v29, ref_v29, atol=1e-3)
 
             empty_rounds, empty_shape = res["empty"]
             self.assertEqual(empty_rounds, 0)
             self.assertEqual(empty_shape, (0, 4, 12))
 
             big_rounds, big_bytes, got_big, ref_big = res["big"]
-            self.assertEqual(big_rounds, 1)
-            self.assertEqual(big_bytes, 135 * 8)
+            if auto_is_fss:
+                self.assertEqual(big_rounds, 1)
+                self.assertEqual(big_bytes, 135 * 8)
+            else:
+                self.assertEqual(big_rounds, res["f2_exp_pub_big"][0])
+                self.assertEqual(big_bytes, res["f2_exp_pub_big"][1])
             np.testing.assert_allclose(got_big, ref_big, atol=1e-3)
             got_c1_a, got_c1_b, got_c2, ref_c1, ref_c2 = res["cache"]
             np.testing.assert_allclose(got_c1_a, ref_c1, atol=1e-3)
@@ -2433,63 +2584,158 @@ class TestEmbeddingProtocols(unittest.TestCase):
             np.testing.assert_allclose(got_c2, ref_c2, atol=1e-3)
             self.assertTrue(res["bad_method_err"])
 
+        # F2 direct B2A, k=64 unbounded, out-of-range error, and JAX parity.
+        from prix.step.embedding import f2_embed_online_bytes
+
+        vres = _run_preset(
+            _embed_f2_variants_worker,
+            "step",
+            {"mpc.dealer": "online"},
+            timeout=240,
+        )
+        ref_v = vres["ref"]
+        dr_p, db_p, got_dp = vres["dir_pub"]
+        dr_pr, db_pr, got_dpr = vres["dir_priv"]
+        self.assertEqual(
+            (dr_p, db_p), f2_embed_online_bytes(8, 137, 10, 20, False, False)
+        )
+        self.assertEqual(
+            (dr_pr, db_pr), f2_embed_online_bytes(8, 137, 10, 20, True, False)
+        )
+        np.testing.assert_allclose(got_dp, ref_v, atol=1e-3)
+        np.testing.assert_allclose(got_dpr, ref_v, atol=1e-3)
+        np.testing.assert_allclose(vres["k64"][0], vres["k64"][1], atol=1e-3)
+        self.assertTrue(vres["oob_raised"])
+        np.testing.assert_allclose(vres["jax_parity"][0], ref_v, atol=1e-3)
+        np.testing.assert_allclose(vres["jax_parity"][1], ref_v, atol=1e-3)
+
     def test_embedding_four_dealer_parity(self):
         import functools
         import tempfile
 
         import prix.dealer as dealer
+        from prix.step.embedding import f2_embed_online_bytes
 
-        tr = dealer.trace(
-            _embed_dealer_parity_trace, world_size=2, mode="sigma"
-        )
-        results = {}
-        results["online"] = _run_preset(
-            functools.partial(_embed_dealer_parity_worker, "online"),
-            "sigma",
-            {"mpc.dealer": "online"},
-            timeout=240,
-        )
-        results["simulated"] = _run_preset(
-            functools.partial(_embed_dealer_parity_worker, "simulated"),
-            "sigma",
-            {"mpc.dealer": "simulated"},
-            timeout=240,
-        )
-        results["offline"] = _run_preset(
-            functools.partial(_embed_dealer_parity_worker, "offline"),
-            "sigma",
-            {"mpc.dealer": "offline"},
-            timeout=240,
-            dealer=dealer.Job(tr, n=1),
-        )
-        with tempfile.TemporaryDirectory() as bdir:
-            with prix.cfg.temp_override({}):
-                prix.cfg.load_config("sigma")
-                setup, bundles = dealer.generate(tr, n=1)
-                dealer.write_bundles(setup, bundles, bdir)
-            results["files"] = _run_preset(
-                functools.partial(_embed_dealer_parity_worker, "files", bdir),
-                "sigma",
-                {"mpc.dealer": "files"},
+        f2_pub_r, f2_pub_b = f2_embed_online_bytes(6, 50, 8, 20, False, True)
+        f2_priv_r, f2_priv_b = f2_embed_online_bytes(6, 50, 8, 20, True, True)
+        mode_expectations = [
+            ("sigma", 3, 6 * 8 + (6 * 8 + 6 * 50 * 8)),
+            ("step", f2_pub_r + f2_priv_r, f2_pub_b + f2_priv_b),
+        ]
+        for mode, expected_rounds, expected_bytes in mode_expectations:
+            tr = dealer.trace(
+                _embed_dealer_parity_trace, world_size=2, mode=mode
+            )
+            results = {}
+            results["online"] = _run_preset(
+                functools.partial(_embed_dealer_parity_worker, "online"),
+                mode,
+                {"mpc.dealer": "online"},
                 timeout=240,
             )
+            results["simulated"] = _run_preset(
+                functools.partial(_embed_dealer_parity_worker, "simulated"),
+                mode,
+                {"mpc.dealer": "simulated"},
+                timeout=240,
+            )
+            results["offline"] = _run_preset(
+                functools.partial(_embed_dealer_parity_worker, "offline"),
+                mode,
+                {"mpc.dealer": "offline"},
+                timeout=240,
+                dealer=dealer.Job(tr, n=1),
+            )
+            with tempfile.TemporaryDirectory() as bdir:
+                with prix.cfg.temp_override({}):
+                    prix.cfg.load_config(mode)
+                    setup, bundles = dealer.generate(tr, n=1)
+                    dealer.write_bundles(setup, bundles, bdir)
+                results["files"] = _run_preset(
+                    functools.partial(
+                        _embed_dealer_parity_worker, "files", bdir
+                    ),
+                    mode,
+                    {"mpc.dealer": "files"},
+                    timeout=240,
+                )
 
-        expected_rounds = 3  # 1 round public DPF + 2 rounds private DPF
-        expected_bytes = 6 * 8 + (6 * 8 + 6 * 50 * 8)
-        for dlr, (rounds, nbytes, got, ref) in results.items():
-            self.assertEqual(rounds, expected_rounds, dlr)
-            self.assertEqual(nbytes, expected_bytes, dlr)
-            np.testing.assert_allclose(got, ref, atol=1e-3, err_msg=dlr)
+            for dlr, (rounds, nbytes, got, ref) in results.items():
+                self.assertEqual(rounds, expected_rounds, (mode, dlr))
+                self.assertEqual(nbytes, expected_bytes, (mode, dlr))
+                np.testing.assert_allclose(
+                    got, ref, atol=1e-3, err_msg=f"{mode}/{dlr}"
+                )
 
     def test_embedding_three_parties(self):
-        with prix.cfg.temp_override({"mpc.dealer": "online"}):
-            prix.cfg.load_config("curl")
-            got_pub, got_priv, ref, fss_rejected = prix.run(
-                _embed_three_party_worker, world_size=3, timeout=240
+        for dealer_ov in (
+            {"mpc.dealer": "online"},
+            {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+        ):
+            with prix.cfg.temp_override(dealer_ov):
+                prix.cfg.load_config("step")
+                (
+                    got_pub,
+                    got_priv,
+                    got_arith_pub,
+                    got_arith_priv,
+                    ref,
+                    fss_rejected,
+                ) = prix.run(
+                    _embed_three_party_worker, world_size=3, timeout=240
+                )
+            np.testing.assert_allclose(got_pub, ref, atol=1e-3)
+            np.testing.assert_allclose(got_priv, ref, atol=1e-3)
+            np.testing.assert_allclose(got_arith_pub, ref, atol=1e-3)
+            np.testing.assert_allclose(got_arith_priv, ref, atol=1e-3)
+            self.assertTrue(fss_rejected)
+
+    def test_embedding_non_pow2_no_wrap_around(self):
+        import jax.numpy as _jnp
+
+        from prix.protocols import _shift_one_hot_rows
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import shift_f2_one_hot_jit
+
+        vocab_size = 137
+        _, v_pad = embed_pad_bits(vocab_size)
+        r = np.full((vocab_size,), np.int64(-1 << 63), dtype=np.int64)
+        xs = np.arange(vocab_size, dtype=np.int64)
+        c = ((xs - r) & np.int64(v_pad - 1)).astype(np.uint64)
+
+        oh_arith = np.zeros((vocab_size, v_pad), dtype=np.int64)
+        oh_arith[xs, (r.astype(np.uint64) & np.uint64(v_pad - 1))] = 1
+        got_arith = np.asarray(
+            _shift_one_hot_rows(
+                _jnp.asarray(oh_arith), _jnp.asarray(c), vocab_size
             )
-        np.testing.assert_allclose(got_pub, ref, atol=1e-3)
-        np.testing.assert_allclose(got_priv, ref, atol=1e-3)
-        self.assertTrue(fss_rejected)
+        )
+        np.testing.assert_array_equal(
+            got_arith, np.eye(vocab_size, dtype=np.int64)
+        )
+
+        w_v = v_pad >> 6
+        oh_f2 = np.zeros((vocab_size, w_v), dtype=np.uint64)
+        rb = r.astype(np.uint64) & np.uint64(v_pad - 1)
+        oh_f2[xs, (rb >> np.uint64(6)).astype(np.intp)] = np.uint64(1) << (
+            rb & np.uint64(63)
+        )
+        got_f2 = np.asarray(
+            shift_f2_one_hot_jit(
+                _jnp.asarray(oh_f2.view(np.int64)),
+                _jnp.asarray(c.astype(np.uint32)),
+                v_pad,
+                vocab_size,
+            )
+        ).view(np.uint64)
+        for u in range(vocab_size):
+            w_idx = u >> 6
+            bit = (int(got_f2[u, w_idx]) >> (u & 63)) & 1
+            self.assertEqual(bit, 1, f"u={u}")
+            tot = sum(
+                int(got_f2[u, j]).bit_count() for j in range(got_f2.shape[1])
+            )
+            self.assertEqual(tot, 1, f"u={u}")
 
 
 def _window_parities_worker():

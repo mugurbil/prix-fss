@@ -363,6 +363,15 @@ def sigmoid(self):
         w = fusefss.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("sigmoid.fusefss", self, -w, w)
         return fusefss.dmpf_gate(self, "sigmoid", fusefss.params_from_cfg(fcfg))
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_gate(
+            self,
+            "sigmoid",
+            cfg.functions.sigmoid_tanh,
+            force_2r=(method == "step_spline_2r"),
+        )
     if method in _LUT_METHODS:
         fcfg = cfg.functions.sigmoid_tanh
         st_truncation = (
@@ -500,6 +509,15 @@ def tanh(self):
         w = fusefss.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("tanh.fusefss", self, -w, w)
         return fusefss.dmpf_gate(self, "tanh", fusefss.params_from_cfg(fcfg))
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_gate(
+            self,
+            "tanh",
+            cfg.functions.sigmoid_tanh,
+            force_2r=(method == "step_spline_2r"),
+        )
     if method in _LUT_METHODS:
         fcfg = cfg.functions.sigmoid_tanh
         st_truncation = (
@@ -624,6 +642,15 @@ def erf(self):
         w = fusefss.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("erf.fusefss", self, -w, w)
         return fusefss.dmpf_gate(self, "erf", fusefss.params_from_cfg(fcfg))
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_gate(
+            self,
+            "erf",
+            cfg.functions.erf,
+            force_2r=(method == "step_spline_2r"),
+        )
     if method in _LUT_METHODS:
         fcfg = cfg.functions.erf
         erf_truncation = (
@@ -797,6 +824,15 @@ def gelu(self):
         w = fusefss.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("gelu.fusefss", self, -w, w)
         return fusefss.dmpf_gate(self, "gelu", fusefss.params_from_cfg(fcfg))
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_gate(
+            self,
+            "gelu",
+            cfg.functions.gelu,
+            force_2r=(method == "step_spline_2r"),
+        )
     if method in _LUT_METHODS:
         luts = LookupTables(self.device)
         fcfg = cfg.functions.gelu
@@ -948,6 +984,51 @@ def gated_act_and_trunc_up(gate, up, act_name: str):
     up_prec = int(up.precision)
     fcfg = getattr(cfg.functions, fn_name)
     method = fcfg.method
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        if f <= 0 or up_prec <= f or comm.get().get_world_size() < 2:
+            return getattr(gate, fn_name)(), up
+        if method == "step_spline_2r" and int(gate.precision) == f:
+            with cost_scope(fn_name):
+                return run_concurrently(
+                    step_spline.step_spline_2r_gate_gen(
+                        gate, fn_name, exact=True
+                    ),
+                    protocols._trunc_shift_gen(
+                        up, up_prec - f, out_precision=f
+                    ),
+                )
+        if cfg.encoder.truncation == "prob" and (
+            int(gate.precision) == f
+            or step_spline.step_spline_accepts_precision(
+                fn_name,
+                int(gate.precision),
+                f,
+                fcfg,
+                requires_grad=bool(gate.requires_grad),
+            )
+        ):
+            with cost_scope(fn_name):
+                return run_concurrently(
+                    step_spline.step_spline_2r_gate_gen(gate, fn_name),
+                    protocols._trunc_shift_gen(
+                        up, up_prec - f, out_precision=f
+                    ),
+                )
+        if (
+            method == "step_spline"
+            and cfg.encoder.truncation != "prob"
+            and int(gate.precision) == f
+        ):
+            with cost_scope(fn_name):
+                return run_concurrently(
+                    step_spline.step_spline_f2_gate_gen(gate, fn_name),
+                    protocols._trunc_shift_gen(
+                        up, up_prec - f, out_precision=f
+                    ),
+                )
+        return getattr(gate, fn_name)(), up
     if (
         f <= 0
         or up_prec <= f
@@ -1012,6 +1093,15 @@ def silu(self):
         w = fusefss.valid_upper_bound(fcfg, int(self.precision))
         ringprobe.record_range("silu.fusefss", self, -w, w)
         return fusefss.dmpf_gate(self, "silu", fusefss.params_from_cfg(fcfg))
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_gate(
+            self,
+            "silu",
+            cfg.functions.silu,
+            force_2r=(method == "step_spline_2r"),
+        )
     if method in _LUT_METHODS:
         luts = LookupTables(self.device)
         fcfg = cfg.functions.silu
@@ -1443,6 +1533,28 @@ def softmax_matmul(scores, v, mask=None):
         cfg.encoder.lut_indexing == "prob" and cfg.encoder.truncation == "prob"
     )
     backend = comparisons.active_backend()
+
+    if (
+        rmethod == "step_spline_2r"
+        and get_approximation("reciprocal", rmethod) is None
+        and comm.get().get_world_size() >= 2
+    ):
+        from prix.step import spline as step_spline
+
+        nb = max(2, int(math.ceil(math.log2(t_k + 1))))
+        out_p = min(40, max(f, 56 - f))
+        if cfg.encoder.truncation == "step_tele_2":
+            out_p = min(out_p, 24)
+        ev, inv_d = run_concurrently(
+            protocols._beaver_matmul_trunc_gen(numerator, v, f),
+            step_spline.step_spline_power_2r_gen(
+                row_sum,
+                "reciprocal_ge1",
+                bound=float(1 << nb),
+                out_prec=out_p,
+            ),
+        )
+        return ev._mul_unit_bounded(inv_d)
 
     if (
         rmethod in ("bior_scaled", "spline_lut_scaled")
@@ -1962,6 +2074,180 @@ def _rms_normalize(diff, weight, eps, s):
             inv_std = drive(_inv_gen())
             return dw_arr, inv_std
 
+    def _try_spline2r_inv_sqrt(
+        sq_sum_arr, dw_arr, shift_dw: int, out_scale: float
+    ):
+        from prix.communicator.lockstep import drive
+        from prix.communicator.lockstep import run_concurrently
+        from prix.diagnostics.breakdown import cost_scope
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+        from prix.step import spline as step_spline
+
+        icfg = cfg.functions.inv_sqrt
+        if (
+            icfg.method != "step_spline_2r"
+            or get_approximation("inv_sqrt", icfg.method) is not None
+            or comm.get().get_world_size() < 2
+        ):
+            return None
+        sc_list = getattr(icfg, "range_scales", None)
+        sc0 = min(int(e) for e in sc_list) if sc_list else 0
+        mb = int(icfg.lut_max_bits)
+        in_p = 2 * f + m_d
+        raw_hi = float(2 ** max(1, mb - sc0))
+        x_hi = min(raw_hi, float(2 ** max(2, 60 - in_p)))
+        s_cap = min(20, max(0, 52 - 2 * f))
+        if cfg.encoder.truncation == "step_tele_2":
+            s_cap = min(s_cap, max(0, 24 - f))
+
+        if is_symbolic_mode() or isinstance(sq_sum_arr.share, _MetaShare):
+            sq_in_sh = _MetaShare(sq_sum_arr.shape, np.int64)
+        else:
+            eps_enc = int(round(eps_scaled * float(1 << in_p)))
+            is_r0 = comm.get().get_rank() == 0
+            sq_in_sh = (
+                sq_sum_arr.share + jnp.int64(eps_enc)
+                if is_r0
+                else sq_sum_arr.share
+            )
+        sq_in = Array.from_shares(
+            sq_in_sh, precision=in_p, device=diff_f.device
+        )
+
+        def _inv_gen():
+            return (
+                yield from step_spline.step_spline_power_2r_gen(
+                    sq_in,
+                    "inv_sqrt",
+                    bound=x_hi,
+                    out_prec=f + s_cap,
+                    out_scale=float(out_scale),
+                )
+            )
+
+        with cost_scope("inv_sqrt"):
+            if dw_arr is not None and shift_dw > 0:
+                inv_std, dw_trunc = run_concurrently(
+                    _inv_gen(),
+                    protocols._trunc_shift_gen(
+                        dw_arr, shift_dw, out_precision=f
+                    ),
+                )
+                return dw_trunc, inv_std
+            inv_std = drive(_inv_gen())
+            return dw_arr, inv_std
+
+    def _try_bior2r_tele_inv_sqrt(
+        sq_sum_arr, dw_arr, shift_dw: int, out_scale: float
+    ):
+        from prix.approximations import elementary
+        from prix.communicator.lockstep import drive
+        from prix.communicator.lockstep import run_concurrently
+        from prix.config.config import STEP_TELE_MODES
+        from prix.diagnostics.breakdown import cost_scope
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+        from prix.step import lut2r
+
+        if cfg.encoder.truncation not in STEP_TELE_MODES:
+            return None
+        icfg = cfg.functions.inv_sqrt
+        imethod = icfg.method
+        if (
+            imethod not in ("bior_scaled", "spline_lut_scaled")
+            or get_approximation("inv_sqrt", imethod) is not None
+            or not getattr(icfg, "saturate", True)
+            or getattr(icfg, "range_scales", None) is None
+        ):
+            return None
+
+        sc_t = tuple(sorted(set(int(e) for e in icfg.range_scales)))
+        mb = int(icfg.lut_max_bits)
+        b_s = int(_lut_size_bits(icfg, imethod))
+        t_i = mb + f - b_s
+        rem_s = f + m_d
+        x_hi = float(2 ** (mb - sc_t[0]))
+        c_nb = min(
+            62,
+            max(
+                lut2r._y0_cmp_nbits(float(1 << mb), 2 * f + m_d, True),
+                mb + 2 * f + m_d + 2,
+            ),
+        )
+
+        if is_symbolic_mode() or isinstance(sq_sum_arr.share, _MetaShare):
+            sq_in_sh = _MetaShare(sq_sum_arr.shape, np.int64)
+        else:
+            eps_enc = int(round(eps_scaled * float(1 << (2 * f + m_d))))
+            is_r0 = comm.get().get_rank() == 0
+            sq_in_sh = (
+                sq_sum_arr.share + jnp.int64(eps_enc)
+                if is_r0
+                else sq_sum_arr.share
+            )
+        sq_in = Array.from_shares(
+            sq_in_sh, precision=2 * f + m_d, device=diff_f.device
+        )
+        luts = LookupTables(sq_in.device)
+        out_s = float(out_scale)
+        kind = "bior" if imethod == "bior_scaled" else "spline_lut"
+        tables = elementary._get_scaled_lut_table(
+            luts.get_stacked_luts(
+                [f"inv_sqrt_{kind}_s{e}" for e in sc_t],
+                device=sq_in.device,
+            ),
+            out_s,
+            sq_in.device,
+        )
+        if not lut2r.step_bior2r_active(
+            sq_in, tables, t_i, scales=sc_t, rem_shift=rem_s
+        ):
+            return None
+
+        cmp_thrs = [
+            float(2 ** (mb - sc_t[k + 1])) for k in range(len(sc_t) - 1)
+        ]
+        cmp_thrs += [x_hi, 2.0 ** (-f)]
+        s_cap = max(0, 52 - 2 * f)
+        if cfg.encoder.truncation == "step_tele_2":
+            s_cap = min(s_cap, max(0, 24 - f))
+        ringprobe.record_range(f"inv_sqrt.{imethod}", sq_in, 2.0 ** (-f), x_hi)
+
+        def _inv_gen():
+            ys, lt = yield from lut2r.step_bior2r_gen(
+                sq_in,
+                tables,
+                t_i,
+                scales=sc_t,
+                cmp_thresholds=cmp_thrs,
+                cmp_nbits=c_nb,
+                s_out_cap=s_cap,
+                rem_shift=rem_s,
+            )
+            return (
+                yield from elementary._range_ext_select_output_gen(
+                    sq_in,
+                    ys,
+                    lt,
+                    (x_hi**-0.5) * out_s,
+                    (2.0 ** (f / 2.0)) * out_s,
+                    True,
+                )
+            )
+
+        with cost_scope("inv_sqrt"):
+            if dw_arr is not None and shift_dw > 0:
+                inv_std, dw_trunc = run_concurrently(
+                    _inv_gen(),
+                    protocols._trunc_shift_gen(
+                        dw_arr, shift_dw, out_precision=f
+                    ),
+                )
+                return dw_trunc, inv_std
+            inv_std = drive(_inv_gen())
+            return dw_arr, inv_std
+
     if has_weight and isinstance(weight, Array):
         w_f = _to_base_precision(weight)
         if w_f.precision < f:
@@ -1973,7 +2259,11 @@ def _rms_normalize(diff, weight, eps, s):
             precision=2 * f,
             device=diff_f.device,
         )
-        y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, f, alpha)
+        y0_res = _try_spline2r_inv_sqrt(sq_sum, dw_2f, f, alpha)
+        if y0_res is None:
+            y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, f, alpha)
+        if y0_res is None:
+            y0_res = _try_bior2r_tele_inv_sqrt(sq_sum, dw_2f, f, alpha)
         if y0_res is not None:
             dw_trunc, inv_std = y0_res
             return dw_trunc * inv_std
@@ -1998,7 +2288,11 @@ def _rms_normalize(diff, weight, eps, s):
         dw_2f = Array.from_shares(
             diff_f.share * w_enc, precision=2 * f, device=diff_f.device
         )
-        y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, f, 1.0)
+        y0_res = _try_spline2r_inv_sqrt(sq_sum, dw_2f, f, 1.0)
+        if y0_res is None:
+            y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, f, 1.0)
+        if y0_res is None:
+            y0_res = _try_bior2r_tele_inv_sqrt(sq_sum, dw_2f, f, 1.0)
         if y0_res is not None:
             dw_trunc, inv_std = y0_res
             return dw_trunc * inv_std
@@ -2017,7 +2311,11 @@ def _rms_normalize(diff, weight, eps, s):
             precision=f + s_alpha,
             device=diff_f.device,
         )
-        y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, s_alpha, 1.0)
+        y0_res = _try_spline2r_inv_sqrt(sq_sum, dw_2f, s_alpha, 1.0)
+        if y0_res is None:
+            y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, s_alpha, 1.0)
+        if y0_res is None:
+            y0_res = _try_bior2r_tele_inv_sqrt(sq_sum, dw_2f, s_alpha, 1.0)
         if y0_res is not None:
             dw_trunc, inv_std = y0_res
             return dw_trunc * inv_std
@@ -2029,7 +2327,11 @@ def _rms_normalize(diff, weight, eps, s):
         inv_std = (v_tilde + eps_scaled).inv_sqrt()
         return dw_trunc * inv_std
 
-    y0_res = _try_y0_multi_inv_sqrt(sq_sum, diff_f, 0, 1.0)
+    y0_res = _try_spline2r_inv_sqrt(sq_sum, diff_f, 0, 1.0)
+    if y0_res is None:
+        y0_res = _try_y0_multi_inv_sqrt(sq_sum, diff_f, 0, 1.0)
+    if y0_res is None:
+        y0_res = _try_bior2r_tele_inv_sqrt(sq_sum, diff_f, 0, 1.0)
     if y0_res is not None:
         _, inv_std = y0_res
         return diff_f * inv_std

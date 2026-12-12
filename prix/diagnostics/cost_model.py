@@ -894,6 +894,85 @@ class _SymbolicDealer(Dealer):
         _acct_preproc(64 * (n + n * lut_sz))
         return meta_array(s, precision=0), meta_array((n, lut_sz), precision=0)
 
+    def generate_f2_embed_public(
+        self,
+        n_tokens,
+        vocab_size,
+        embed_dim,
+        k_bits,
+        use_lift=True,
+        device=None,
+    ):
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import f2_embed_preproc_bits
+
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        _acct_compute(elem_ops=n * v + n_out * k)
+        _acct_preproc(
+            f2_embed_preproc_bits(n, v, d, k, private=False, use_lift=lift)
+        )
+        r_dt = np.uint32 if k <= 32 else np.uint64
+        return (
+            _MetaShare((n,), np.int64),
+            _MetaShare((n, w_v), np.int64),
+            _MetaShare((n_out,), r_dt),
+            _MetaShare((n_words, n_out), np.int64),
+            _MetaShare((n_out,), np.int64) if lift else None,
+            _MetaShare((n_out,), np.int64) if lift else None,
+        )
+
+    def generate_f2_embed_private(
+        self,
+        n_tokens,
+        vocab_size,
+        embed_dim,
+        k_bits,
+        use_lift=True,
+        device=None,
+        _w_plain=None,
+        _wview=None,
+        _w_src=0,
+    ):
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import f2_embed_preproc_bits
+
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        w_v_act = (v + 63) // 64
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        _acct_compute(elem_ops=n * v + n_out * k)
+        _acct_preproc(
+            f2_embed_preproc_bits(n, v, d, k, private=True, use_lift=lift)
+        )
+        r_dt = np.uint32 if k <= 32 else np.uint64
+        return (
+            _MetaShare((n,), np.int64),
+            _MetaShare((n, w_v), np.int64),
+            _MetaShare((n, w_v_act), np.int64),
+            _MetaShare((n, d), r_dt),
+            _MetaShare((n_words, n_out), np.int64),
+            _MetaShare((n_out,), np.int64) if lift else None,
+            _MetaShare((n_out,), np.int64) if lift else None,
+        )
+
     def generate_step(
         self,
         size,
@@ -950,6 +1029,21 @@ class _SymbolicDealer(Dealer):
                 precision=0,
                 ptype="arithmetic",
             ),
+            meta_array((width, n), precision=0, ptype="arithmetic"),
+        )
+
+    def generate_step_tele(self, size, shift, max_chunks=16, device=None):
+        from prix.step import tele_kernels
+
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = tele_kernels.resolve_tele_layout(
+            int(shift), max_chunks=int(max_chunks)
+        )
+        width = lay.width
+        _acct_compute(elem_ops=n * (lay.c_chunks + 4))
+        _acct_preproc(tele_kernels.preproc_bits(lay, n))
+        return (
+            meta_array((n,), precision=0, ptype="arithmetic"),
             meta_array((width, n), precision=0, ptype="arithmetic"),
         )
 
@@ -1010,6 +1104,7 @@ class _SymbolicDealer(Dealer):
         k_cmp=0,
         chunk_bits=0,
         device=None,
+        rem_shift=0,
     ):
         from prix.step import sum_kernels
 
@@ -1020,11 +1115,19 @@ class _SymbolicDealer(Dealer):
         c_nb = int(cmp_nbits)
         k_c = int(k_cmp)
         cb = int(chunk_bits)
+        rs_i = int(rem_shift)
+        k_lut_b = 4 if rs_i > 0 else 3
+        base_w_b = 7 if rs_i > 0 else 6
         act_j = [j for j in jd if j > 0]
         n_act = len(act_j)
         lays_b = [
             sum_kernels.resolve_sum_layout_custom(
-                j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=cb
+                j_k,
+                "ars",
+                k_masks=1,
+                k_lut=k_lut_b,
+                base_words=base_w_b,
+                chunk_bits=cb,
             )
             for j_k in act_j
         ]
@@ -1039,10 +1142,13 @@ class _SymbolicDealer(Dealer):
 
         preproc_bits = 64 * n_i * (1 + k_wins * s_sz + 3 * n_act)
         ops = 2 * n_i * k_wins * s_sz
+        if rs_i > 0:
+            preproc_bits += 64 * n_i * (rs_i + 1)
+            ops += 2 * n_i * (rs_i + 1)
         rho_b_metas = []
         bb_metas = []
         for lay_b in lays_b:
-            width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+            width_b = lay_b.cdf_words + k_lut_b * lay_b.lut_words + 3
             packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
             preproc_bits += n_i * (64 * width_b + lay_b.r2_bits)
             ops += 2 * n_i * width_b
@@ -1075,7 +1181,7 @@ class _SymbolicDealer(Dealer):
 
         _acct_compute(elem_ops=ops)
         _acct_preproc(preproc_bits)
-        return (
+        out = (
             meta_array((n_i,), precision=0, ptype="arithmetic"),
             meta_array((k_wins, n_i, s_sz), precision=0, ptype="arithmetic"),
             meta_array((n_act, 3, n_i), precision=0, ptype="arithmetic"),
@@ -1084,6 +1190,12 @@ class _SymbolicDealer(Dealer):
             cmp_rho_meta,
             cmp_blk_meta,
         )
+        if rs_i > 0:
+            return (
+                *out,
+                meta_array((rs_i + 1, n_i), precision=0, ptype="arithmetic"),
+            )
+        return out
 
     def generate_step_y0_gate(
         self,
@@ -1207,6 +1319,80 @@ class _SymbolicDealer(Dealer):
                 ptype="arithmetic",
             ),
             meta_array((width_c, n_i), precision=0, ptype="arithmetic"),
+            (
+                meta_array((n_i,), precision=0, ptype="arithmetic")
+                if s_in_i > 0
+                else None
+            ),
+        )
+
+    def generate_step_spline_f2(
+        self, n, cmp_nbits, k_thresh, max_chunk_bits=0, device=None
+    ):
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        k_t = int(k_thresh)
+        mcb = int(max_chunk_bits)
+        lay = step_spline.resolve_step_spline_f2_layout(c_nb, mcb)
+        _, _, _, n_f2w = step_spline.f2_spline_lut_packing(lay, k_t)
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        _acct_compute(elem_ops=2 * n_i * (lay.cdf_words + n_f2w + 2 * k_t))
+        _acct_preproc(
+            n_i
+            * (64 * (1 + lay.cdf_words + n_f2w + 2 * k_t) + k_t * lay.r2_bits)
+        )
+        return (
+            meta_array((n_i,), precision=0, ptype="arithmetic"),
+            meta_array((lay.cdf_words, n_i), precision=0, ptype="arithmetic"),
+            meta_array(
+                (k_t, lay.rho_words, packed_n), precision=0, ptype="arithmetic"
+            ),
+            meta_array((n_f2w, n_i), precision=0, ptype="binary"),
+            meta_array((k_t, n_i), precision=0, ptype="arithmetic"),
+            meta_array((k_t, n_i), precision=0, ptype="arithmetic"),
+        )
+
+    def generate_step_spline_2r(
+        self,
+        n,
+        cmp_nbits,
+        shift_idx,
+        k_thresh,
+        s_in=0,
+        max_chunk_bits=0,
+        device=None,
+    ):
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        k_t = int(k_thresh)
+        s_in_i = int(s_in)
+        mcb = int(max_chunk_bits)
+        k_scales = 3 if s_in_i > 0 else 2
+        lay = step_spline.resolve_step_spline_2r_layout(
+            c_nb, k_t, k_scales, mcb
+        )
+        width_c = lay.cdf_words + k_scales + k_t * k_scales * lay.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        extra_w = 2 if s_in_i > 0 else 0
+        _acct_compute(elem_ops=2 * n_i * width_c)
+        _acct_preproc(n_i * (64 * (1 + width_c + extra_w) + k_t * lay.r2_bits))
+        return (
+            meta_array((n_i,), precision=0, ptype="arithmetic"),
+            meta_array(
+                (k_t, lay.rho_words, packed_n), precision=0, ptype="arithmetic"
+            ),
+            meta_array((width_c, n_i), precision=0, ptype="arithmetic"),
+            (
+                meta_array((n_i,), precision=0, ptype="arithmetic")
+                if s_in_i > 0
+                else None
+            ),
             (
                 meta_array((n_i,), precision=0, ptype="arithmetic")
                 if s_in_i > 0

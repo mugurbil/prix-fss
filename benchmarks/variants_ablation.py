@@ -366,6 +366,57 @@ ABLATION_VARIANTS = {
         "cost comparison at similar accuracy",
     ),
     # ---------------- non-FSS truncation axis ----------------
+    "step_tele": (
+        "step",
+        {"encoder.truncation": "step_tele_bits"},
+        "step with 1-round Telescoping-Step unbiased probabilistic truncation "
+        "(C=16 chunked, 8 B/elem online, standard security): 42 rounds on "
+        "BERT-base Layer 6 with 3-round bior nonlinearities",
+    ),
+    "step_tele_pow2r": (
+        "step",
+        {
+            "encoder.truncation": "step_tele_bits",
+            "functions.reciprocal.method": "step_spline_2r",
+            "functions.inv_sqrt.method": "step_spline_2r",
+        },
+        "step_tele with exact 2-round Step spline power gates (reciprocal and "
+        "inv_sqrt): 39 rounds on BERT-base Layer 6 under standard security",
+    ),
+    "step_tele_fast": (
+        "step",
+        {
+            "encoder.truncation": "step_tele_bits",
+            "functions.exp.method": "step_spline_2r",
+            "functions.exp.spline_intervals": 12,
+            "functions.exp.spline_bound": 12.0,
+            "functions.gelu.method": "step_spline_2r",
+            "functions.gelu.spline_intervals": 16,
+            "functions.silu.method": "step_spline_2r",
+            "functions.silu.spline_intervals": 16,
+            "functions.reciprocal.method": "step_spline_2r",
+            "functions.inv_sqrt.method": "step_spline_2r",
+        },
+        "step_tele with exact 2-round Step splines on all activations, exp, "
+        "reciprocal, and inv_sqrt (compact intervals): 37 rounds on BERT-base "
+        "Layer 6 (matches TruncPr round-for-round, standard security)",
+    ),
+    "step_tele_hq": (
+        "step",
+        {
+            "encoder.truncation": "step_tele_bits",
+            "functions.exp.method": "step_spline_2r",
+            "functions.exp.spline_intervals": 16,
+            "functions.gelu.method": "step_spline_2r",
+            "functions.gelu.spline_intervals": 24,
+            "functions.silu.method": "step_spline_2r",
+            "functions.silu.spline_intervals": 24,
+            "functions.reciprocal.method": "step_spline_2r",
+            "functions.inv_sqrt.method": "step_spline_2r",
+        },
+        "step_tele with exact 2-round Step splines on all gates using higher "
+        "interval counts: 37 rounds on BERT-base Layer 6 with higher accuracy",
+    ),
     "step_prob": (
         "step",
         {"encoder.truncation": "prob", "encoder.matmul_defer_shift": True},

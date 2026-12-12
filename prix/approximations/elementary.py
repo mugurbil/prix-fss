@@ -189,11 +189,13 @@ def _nexp_lut(self, method):
                 int(cfg.functions.exp.lut_max_bits) + int(self.precision) + 2,
             )
         if lut_fn is _eval_bior_lut:
+            trunc_mode = str(getattr(cfg.encoder, "truncation", ""))
             exp_s_cap = (
                 min(8, max(0, 54 - 2 * int(cfg.encoder.precision_bits)))
                 if (
-                    str(getattr(cfg.encoder, "truncation", "")).startswith(
-                        "step_ars"
+                    (
+                        trunc_mode.startswith(("step_ars", "step_tele"))
+                        or cfg.functions.reciprocal.method == "step_spline_2r"
                     )
                     and bool(getattr(cfg.encoder, "lut_defer_shift", False))
                 )
@@ -272,6 +274,18 @@ def exp(self):
         w = float(2 ** int(fcfg.dmpf_input_bits))
         ringprobe.record_range("exp.fusefss", self, -w, 0.0)
         return fusefss.dmpf_gate(self, "exp", fusefss.params_from_cfg(fcfg))
+    if method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        fcfg = cfg.functions.exp
+        if not fcfg.all_neg:
+            raise ValueError(
+                f"functions.exp.method {method!r} evaluates exp on x <= 0 "
+                "(softmax inputs); set functions.exp.all_neg: True"
+            )
+        return step_spline.step_spline_gate(
+            self, "exp", fcfg, force_2r=(method == "step_spline_2r")
+        )
     if method in ("split", "haar", "bior", "spline_lut"):
         if cfg.functions.exp.all_neg:
             return _nexp_lut(-self, method)
@@ -497,6 +511,12 @@ def reciprocal(self, input_in_01=False, at_least_one=False):
         )
         name = "reciprocal_ge1" if at_least_one else "reciprocal"
         return spline.power_gate(self, name, fcfg)
+    elif method == "step_spline_2r":
+        from prix.step import spline as step_spline
+
+        fcfg = cfg.functions.reciprocal
+        name = "reciprocal_ge1" if at_least_one else "reciprocal"
+        return step_spline.step_spline_power_2r(self, name, fcfg)
     elif method == "fusefss":
         from prix.fss import fusefss
 
@@ -867,7 +887,8 @@ def inv_sqrt(self, *, _out_scale: float = 1.0):
         res = custom(self)
         return res * float(_out_scale) if float(_out_scale) != 1.0 else res
     if (
-        method not in ("spline", "bior_scaled", "spline_lut_scaled")
+        method
+        not in ("spline", "step_spline_2r", "bior_scaled", "spline_lut_scaled")
         and float(_out_scale) != 1.0
     ):
         return inv_sqrt(self) * float(_out_scale)
@@ -971,6 +992,15 @@ def inv_sqrt(self, *, _out_scale: float = 1.0):
             "inv_sqrt",
             cfg.functions.inv_sqrt,
             out_scale=_out_scale,
+        )
+    elif method == "step_spline_2r":
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_power_2r(
+            self,
+            "inv_sqrt",
+            cfg.functions.inv_sqrt,
+            out_scale=float(_out_scale),
         )
     elif method == "fusefss":
         from prix.fss import fusefss

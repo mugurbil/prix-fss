@@ -22,6 +22,7 @@ from prix.encoder import DATATYPE
 from prix.encoder import to_jax
 from prix.step import kernels as step_kernels
 from prix.step import sum_kernels
+from prix.step import tele_kernels
 
 _ARS_GAP_BITS = 62
 
@@ -462,6 +463,133 @@ def step_ars_batch_gen(
             r2_off += nb
         y_flat = step_kernels.cdf_ars_output_share(
             c_i, e_i, blk.share, lay, jnp.int64(m_i), is_rank0
+        )
+        outs.append(
+            Array.from_shares(
+                y_flat.reshape(x.size()),
+                precision=x.precision,
+                device=x.device,
+                ptype=Ptype.arithmetic,
+            )
+        )
+    return tuple(outs)
+
+
+def step_tele(x, shift: int, *, max_chunks: int = 16):
+    """Unbiased 1-round $N$-party Telescoping-Step probabilistic ARS."""
+    return step_tele_batch([(x, shift)], max_chunks=max_chunks)[0]
+
+
+def step_tele_batch(items, *, max_chunks: int = 16):
+    """Truncate `(x, m)` pairs together in 1 round via Telescoping-Step."""
+    from prix.communicator.lockstep import drive
+
+    return drive(step_tele_batch_gen(items, max_chunks=max_chunks))
+
+
+def step_tele_batch_gen(items, *, max_chunks: int = 16):
+    """Round generator for `step_tele_batch` (`prix.communicator.lockstep`)."""
+    import numpy as np
+
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    for x, m in items:
+        ringprobe.record("trunc_prob", x.share)
+        if int(m) > 62:
+            raise ValueError(
+                f"step_tele requires 0 < shift <= 62, got shift={m}"
+            )
+
+    if comm.get().get_world_size() == 1:
+        outs = []
+        for x, m in items:
+            m_i = int(m)
+            if m_i <= 0 or int(x.nelement()) == 0:
+                outs.append(x)
+                continue
+            if is_symbolic_mode() or isinstance(x.share, _MetaShare):
+                y_sh = _MetaShare(x.size(), np.int64)
+            else:
+                y_sh = jax.lax.shift_right_arithmetic(x.share, jnp.int64(m_i))
+            outs.append(
+                Array.from_shares(
+                    y_sh,
+                    precision=x.precision,
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                )
+            )
+        return tuple(outs)
+
+    dealer = get_dealer()
+    is_rank0 = comm.get().get_rank() == 0
+
+    if is_symbolic_mode():
+        total_r1 = 0
+        outs = []
+        for x, m in items:
+            m_i = int(m)
+            n_i = int(x.nelement())
+            if m_i <= 0 or n_i == 0:
+                outs.append(x)
+                continue
+            dealer.generate_step_tele(
+                n_i, m_i, max_chunks=int(max_chunks), device=x.device
+            )
+            total_r1 += n_i
+            outs.append(
+                Array.from_shares(
+                    _MetaShare(x.size(), np.int64),
+                    precision=x.precision,
+                    device=x.device,
+                    ptype=Ptype.arithmetic,
+                )
+            )
+        if total_r1 > 0:
+            yield comm.get().all_reduce(
+                _MetaShare((total_r1,), np.int64), op="sum", async_op=True
+            )
+        return tuple(outs)
+
+    msgs_r1 = []
+    meta = []
+    for x, m in items:
+        m_i = int(m)
+        x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
+        n_i = int(x_flat.size)
+        if m_i <= 0 or n_i == 0:
+            meta.append(("noop", x, None))
+            continue
+        lay = tele_kernels.resolve_tele_layout(m_i, max_chunks=int(max_chunks))
+        r_sh, blk_sh = dealer.generate_step_tele(
+            n_i, m_i, max_chunks=int(max_chunks), device=x.device
+        )
+        offset = (1 << _ARS_GAP_BITS) if is_rank0 else 0
+        msgs_r1.append(_ars_r1_mask_jit(x_flat, r_sh.share, jnp.int64(offset)))
+        meta.append(("tele", x, (n_i, lay, blk_sh)))
+
+    if not msgs_r1:
+        return tuple(x for _, x, _ in meta)
+
+    n_active = len(msgs_r1)
+    r1_msg = msgs_r1[0] if n_active == 1 else jnp.concatenate(msgs_r1, axis=0)
+    c_cat = yield comm.get().all_reduce(r1_msg, op="sum", async_op=True)
+    c_cat = to_jax(c_cat, dtype=DATATYPE)
+
+    outs = []
+    r1_off = 0
+    for kind, x, info in meta:
+        if kind == "noop":
+            outs.append(x)
+            continue
+        n_i, lay, blk_sh = info
+        c_i = c_cat if n_active == 1 else c_cat[r1_off : r1_off + n_i]
+        r1_off += n_i
+        y_flat = tele_kernels.tele_output_share(
+            c_i, blk_sh.share, lay, is_rank0
         )
         outs.append(
             Array.from_shares(

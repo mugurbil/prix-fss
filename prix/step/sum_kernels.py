@@ -1315,30 +1315,57 @@ def _dealer_arith_rows_from_slots(r, r_u, rho_slots, lay: SumLayout, mode: str):
         sign_q = 1 - 2 * q
         rows.append(q[None, :])
         tau_0 = None
-        for t in range(k_masks):
-            t_rows = []
-            for k, (lk, theta_k) in enumerate(
-                zip(lay.l_ks, lay.theta_ks, strict=True)
-            ):
-                t_rows.append(
-                    _build_lut_rows(
-                        rho_slots[t, k], lk, theta_k, False, scale=sign_q
-                    )
+        if k_masks > 8:
+
+            def _tau_for_t(rho_t):
+                return jnp.concatenate(
+                    [
+                        _build_lut_rows(
+                            rho_t[k], lk, theta_k, False, scale=sign_q
+                        )
+                        for k, (lk, theta_k) in enumerate(
+                            zip(lay.l_ks, lay.theta_ks, strict=True)
+                        )
+                    ],
+                    axis=0,
                 )
-            tau_t = jnp.concatenate(t_rows, axis=0)
-            if t == 0:
-                tau_0 = tau_t
-            rows.append(tau_t)
+
+            tau_all = jax.vmap(_tau_for_t)(rho_slots)
+            tau_0 = tau_all[0]
+            rows.append(tau_all.reshape(k_masks * lay.lut_words, -1))
+        else:
+            for t in range(k_masks):
+                t_rows = []
+                for k, (lk, theta_k) in enumerate(
+                    zip(lay.l_ks, lay.theta_ks, strict=True)
+                ):
+                    t_rows.append(
+                        _build_lut_rows(
+                            rho_slots[t, k], lk, theta_k, False, scale=sign_q
+                        )
+                    )
+                tau_t = jnp.concatenate(t_rows, axis=0)
+                if t == 0:
+                    tau_0 = tau_t
+                rows.append(tau_t)
         if with_neg:
             rows.append((r * q)[None, :])
             rows.append(tau_0 * r[None, :])
     elif lay.kind == "eqz":
-        for t in range(k_masks):
-            rows.append(
-                _build_lut_rows(
-                    rho_slots[t, 0], lay.l_ks[0], lay.theta_ks[0], True
+        if k_masks > 8:
+            tau_all = jax.vmap(
+                lambda rt: _build_lut_rows(
+                    rt[0], lay.l_ks[0], lay.theta_ks[0], True
                 )
-            )
+            )(rho_slots)
+            rows.append(tau_all.reshape(k_masks * lay.lut_words, -1))
+        else:
+            for t in range(k_masks):
+                rows.append(
+                    _build_lut_rows(
+                        rho_slots[t, 0], lay.l_ks[0], lay.theta_ks[0], True
+                    )
+                )
     else:
         for k, (lk, theta_k) in enumerate(
             zip(lay.l_ks, lay.theta_ks, strict=True)
@@ -2012,21 +2039,26 @@ def _sum_multi_masked_sums_core(
     k_thresh = c_stack.shape[0]
     word_bits = _sum_word_bits()
     planes_bp = _cdf_to_planes_bp(cdf_share, lay, word_bits)
+
+    def _one_t(ct, rt):
+        return jnp.stack(
+            _sum_masked_sums_list_from_planes_bp(
+                ct, planes_bp, rt, lay, is_rank0, word_bits
+            ),
+            axis=0,
+        )
+
+    if k_thresh > 8:
+        if k_thresh * int(c_stack.shape[1]) <= 262144:
+            return jax.vmap(_one_t)(c_stack, rho_multi_share)
+        _, out = jax.lax.scan(
+            lambda _, it: (None, _one_t(*it)),
+            None,
+            (c_stack, rho_multi_share),
+        )
+        return out
     return jnp.stack(
-        [
-            jnp.stack(
-                _sum_masked_sums_list_from_planes_bp(
-                    c_stack[t],
-                    planes_bp,
-                    rho_multi_share[t],
-                    lay,
-                    is_rank0,
-                    word_bits,
-                ),
-                axis=0,
-            )
-            for t in range(k_thresh)
-        ],
+        [_one_t(c_stack[t], rho_multi_share[t]) for t in range(k_thresh)],
         axis=0,
     )
 
@@ -2145,24 +2177,35 @@ def _sum_multi_masked_sums_wire_jit(
 
         def _row_words_blk(cb, tb, rb):
             planes_bp = _cdf_to_planes_bp(tb, lay, word_bits)
-            return [
-                _pack_slots_list_to_row_u32(
+
+            def _one_t(off_t, rt):
+                return _pack_slots_list_to_row_u32(
                     _sum_masked_sums_list_from_planes_bp(
-                        cb - offsets_i64[t],
+                        cb - off_t,
                         planes_bp,
-                        rb[t],
+                        rt,
                         lay,
                         is_rank0,
                         word_bits,
                     ),
                     lay.l_ks,
                 )
-                for t in range(k_thresh)
-            ]
+
+            if k_thresh > 8:
+                if k_thresh * int(cb.shape[0]) <= 262144:
+                    return jax.vmap(_one_t)(offsets_i64, rb)
+                return jax.lax.scan(
+                    lambda _, it: (None, _one_t(*it)),
+                    None,
+                    (offsets_i64, rb),
+                )[1]
+            return jnp.stack(
+                [_one_t(offsets_i64[t], rb[t]) for t in range(k_thresh)],
+                axis=0,
+            )
 
         if eff_chunk <= 0 or n <= eff_chunk:
-            row_ws = _row_words_blk(c, cdf_share, rho_multi_share)
-            rw = row_ws[0] if k_thresh == 1 else jnp.concatenate(row_ws, axis=0)
+            rw = _row_words_blk(c, cdf_share, rho_multi_share).reshape((-1,))
             return _pack_row_words_u32_block(rw, total_bits)
 
         n_full = n // eff_chunk
@@ -2180,7 +2223,7 @@ def _sum_multi_masked_sums_wire_jit(
             .transpose(2, 0, 1, 3),
         )
         _, ys = jax.lax.scan(
-            lambda _, item: (None, jnp.stack(_row_words_blk(*item), axis=0)),
+            lambda _, item: (None, _row_words_blk(*item)),
             None,
             xs,
         )
@@ -2192,7 +2235,7 @@ def _sum_multi_masked_sums_wire_jit(
                 cdf_share[: lay.cdf_words, n_main:],
                 rho_multi_share[:, :, rho_main:],
             )
-            rw_2d = jnp.concatenate([rw_2d, jnp.stack(tail_ws, axis=0)], axis=1)
+            rw_2d = jnp.concatenate([rw_2d, tail_ws], axis=1)
         rw = rw_2d.reshape((-1,))
         m_tot = k_thresh * n
         if m_tot <= eff_chunk:
@@ -2826,6 +2869,31 @@ def _sum_multi_output_core(
         if lay.kind == "ltz"
         else None
     )
+    if k_thresh > 8:
+        n_b = int(c_stack.shape[1])
+        lut_end = lut_base + k_thresh * lay.lut_words
+        lut_3d = blk_share[lut_base:lut_end].reshape(
+            k_thresh, lay.lut_words, n_b
+        )
+
+        def _one_out(ct, st, lt):
+            return _sum_output_share_core(
+                ct,
+                st,
+                lt,
+                lay,
+                is_rank0,
+                lut_offset=0,
+                q_share=q,
+            )
+
+        if k_thresh * n_b <= 262144:
+            return jax.vmap(_one_out)(c_stack, s_stack, lut_3d)
+        return jax.lax.scan(
+            lambda _, it: (None, _one_out(*it)),
+            None,
+            (c_stack, s_stack, lut_3d),
+        )[1]
     return jnp.stack(
         [
             _sum_output_share_core(

@@ -398,7 +398,7 @@ class _Replayer:
                 f"bundle has {_describe(rec_sig)} at this position"
             )
         w = kwargs.get("_w_plain")
-        if rec_fp == "masked":
+        if rec_fp in ("masked", "masked_f2"):
             # Dealer bundle: the masked-weight check happened at setup.
             pass
         elif (w is None) != (rec_fp is None) or (
@@ -414,6 +414,8 @@ class _Replayer:
         if kind == "masked":
             # Not converted at load time (`prepare`): convert now.
             return masked_to_linear(sig, payload)
+        if kind == "masked_f2":
+            return masked_f2_to_embed(sig, payload)
         return payload
 
 
@@ -647,6 +649,36 @@ def masked_to_linear(sig, payload):
     return a, c
 
 
+def masked_f2_to_embed(sig, payload):
+    """Fold ``a_bits ^T xor_delta`` into ``c_xor_rbit`` for replay."""
+    from prix.step.embedding import f2_xor_dot
+
+    _, args, kw = sig
+    kw = dict(kw)
+    wid, chain = kw["_wview"]
+    vocab_size = int(args[1] if len(args) > 1 else kw["vocab_size"])
+    k_bits = int(args[3] if len(args) > 3 else kw["k_bits"])
+
+    def _get_xor_delta(w_id):
+        ent = _weight_registry().get(w_id)
+        if ent is None or ent["xor_delta"].get(k_bits) is None:
+            raise BundleMismatch(
+                f"static weight {w_id!r} has no opened XOR mask for "
+                f"k={k_bits}: call prix.dealer.bind_setup(setup) after "
+                "make_private on the model"
+            )
+        if ent["base"].share is not ent["xor_share"]:
+            raise BundleMismatch(
+                f"static weight {w_id!r} changed after its XOR mask was opened"
+            )
+        return ent["xor_delta"][k_bits]
+
+    xor_delta = resolve_wview(wid, chain, _get_xor_delta)
+    r, oh_r, a_bits, c_xor_rbit, b2a_packed, r_lift, r_lift_msb = payload
+    c_xor_rbit = c_xor_rbit ^ f2_xor_dot(a_bits, xor_delta, vocab_size, k_bits)
+    return r, oh_r, a_bits, c_xor_rbit, b2a_packed, r_lift, r_lift_msb
+
+
 # ----------------------------------------------------------------------------
 # Serialization (no pickle)
 # ----------------------------------------------------------------------------
@@ -671,22 +703,57 @@ def bind_setup(setup):
     reg = _weight_registry()
     c = comm.get()
     for sig, _, (_, b) in setup.items:
-        _, wid, shape = sig
-        ent = reg.get(wid)
-        if ent is None:
-            raise BundleMismatch(
-                f"setup has static weight {wid!r} but this session has no "
-                "such weight (make_private the same model, in the same order, "
-                "before bind_setup)"
+        kind = sig[0]
+        if kind == "weight_mask":
+            _, wid, shape = sig
+            ent = reg.get(wid)
+            if ent is None:
+                raise BundleMismatch(
+                    f"setup has static weight {wid!r} but this session has "
+                    "no such weight (make_private the same model, in the "
+                    "same order, before bind_setup)"
+                )
+            if tuple(ent["base"].share.shape) != tuple(shape):
+                raise BundleMismatch(
+                    f"static weight {wid!r}: shape {ent['base'].share.shape} "
+                    f"!= {shape}"
+                )
+            b = _staging._unstage_device(b)
+            ent["delta"] = c.all_reduce(ent["base"].share - b.share, op="sum")
+            ent["share"] = ent["base"].share
+        elif kind == "weight_xor_mask":
+            from prix.communicator.bits import reveal_packed_row_bits
+            from prix.step.embedding import encode_embed_kbits
+
+            _, wid, shape, k_bits = sig
+            k_i = int(k_bits)
+            ent = reg.get(wid)
+            if ent is None:
+                raise BundleMismatch(
+                    f"setup has static weight {wid!r} but this session has "
+                    "no such weight (make_private the same model, in the "
+                    "same order, before bind_setup)"
+                )
+            if tuple(ent["base"].share.shape) != tuple(shape):
+                raise BundleMismatch(
+                    f"static weight {wid!r}: shape {ent['base'].share.shape} "
+                    f"!= {shape}"
+                )
+            b_xor = _staging._unstage_device(b)
+            w_src = int(getattr(ent["base"], "_w_src", 0) or 0)
+            if c.get_rank() == w_src:
+                e_bits = encode_embed_kbits(ent["base"]._plain_encoded, k_i)
+                msg = e_bits ^ b_xor
+            else:
+                msg = b_xor
+            xor_delta = reveal_packed_row_bits(msg, k_i, out_u32=(k_i <= 32))
+            ent["xor_delta"][k_i] = xor_delta
+            ent["xor_e_share"][k_i] = (
+                (xor_delta ^ b_xor) if c.get_rank() == 0 else b_xor
             )
-        if tuple(ent["base"].share.shape) != tuple(shape):
-            raise BundleMismatch(
-                f"static weight {wid!r}: shape {ent['base'].share.shape} "
-                f"!= {shape}"
-            )
-        b = _staging._unstage_device(b)
-        ent["delta"] = c.all_reduce(ent["base"].share - b.share, op="sum")
-        ent["share"] = ent["base"].share
+            ent["xor_share"] = ent["base"].share
+        else:
+            raise BundleMismatch(f"unknown setup item {kind!r}")
 
 
 def prepare(bundle):
@@ -700,6 +767,14 @@ def prepare(bundle):
             kind, payload = (
                 "plain",
                 masked_to_linear(sig, _staging._unstage_device(payload)),
+            )
+            if host_only:
+                spill = ram_held + _nbytes(payload) > ram_limit
+                payload = _stage_host(payload, spill=spill)
+        elif kind == "masked_f2":
+            kind, payload = (
+                "plain",
+                masked_f2_to_embed(sig, _staging._unstage_device(payload)),
             )
             if host_only:
                 spill = ram_held + _nbytes(payload) > ram_limit

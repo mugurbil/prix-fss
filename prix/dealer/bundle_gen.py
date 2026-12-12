@@ -16,10 +16,12 @@ import secrets
 import time
 
 import jax.numpy as jnp
+import numpy as np
 
 import prix.communicator as comm
 from prix.config import cfg
 from prix.dealer.base import FUSED_RANDOMNESS_METHODS
+from prix.dealer.base import _przs_np
 from prix.dealer.base import _share_batch
 from prix.dealer.base import _weight_registry
 from prix.dealer.base import check_prg_security
@@ -213,7 +215,98 @@ def _rebuild(v):
     return v
 
 
-def _gen_items(dealer, tr, rank, masks):
+def _base_wids_from_wview(wview):
+    """Return all base weight IDs referenced by `_wview` (including cat)."""
+    wid, chain = wview
+    if wid == "__cat__":
+        _, subviews = chain[0][1]
+        out = []
+        for sv in subviews:
+            out.extend(_base_wids_from_wview(sv))
+        return out
+    return [wid]
+
+
+def _collect_mask_specs(tr):
+    """Return `(arith_wids, xor_specs)` required by trace `tr`."""
+    arith_wids = set()
+    xor_specs = set()
+    for name, args, kw_pairs in tr.items:
+        kw = dict(kw_pairs)
+        wview = kw.get("_wview")
+        if wview is None:
+            continue
+        if name in ("generate_linear_triple", "generate_square_and_linear_mul"):
+            arith_wids.update(_base_wids_from_wview(wview))
+        elif name == "generate_f2_embed_private":
+            k_bits = int(args[3] if len(args) > 3 else kw["k_bits"])
+            for w_id in _base_wids_from_wview(wview):
+                xor_specs.add((w_id, k_bits))
+    xor_wids = {w for w, _ in xor_specs}
+    keep_arith = [
+        wid for wid in tr.weights if wid in arith_wids or wid not in xor_wids
+    ]
+    return keep_arith, sorted(xor_specs)
+
+
+def _init_masks(tr, gmask):
+    """Sample plaintext weight masks `masks` and F2 `xor_masks` on dealer."""
+    from prix.random import generate_kbit_random_tensor_np
+    from prix.random import generate_random_ring_element
+
+    keep_arith, xor_specs = _collect_mask_specs(tr)
+    masks = {
+        wid: generate_random_ring_element(
+            tuple(tr.weights[wid]), generator=gmask
+        )
+        for wid in keep_arith
+    }
+    xor_masks = {}
+    for wid, k_bits in xor_specs:
+        shape = tuple(tr.weights[wid])
+        raw = generate_kbit_random_tensor_np(
+            shape, bitlength=k_bits, generator=gmask
+        ).view(np.uint64)
+        xor_masks[(wid, k_bits)] = (
+            raw.astype(np.uint32) if k_bits <= 32 else raw
+        )
+    return keep_arith, xor_specs, masks, xor_masks
+
+
+def _build_setup_bundle(
+    tr, r, keep_arith, xor_specs, masks, xor_masks, meta, setup_id
+):
+    """Build party `r`'s setup bundle (arithmetic and F2 XOR weight masks)."""
+    s = Bundle()
+    for wid in keep_arith:
+        shape = tuple(tr.weights[wid])
+        (b,) = _share_batch(
+            [masks[wid] if r == 0 else None],
+            (shape,),
+            ("arithmetic",),
+        )
+        s.items.append((("weight_mask", wid, shape), None, ("plain", b)))
+        s.nbytes += _nbytes(b)
+    for wid, k_bits in xor_specs:
+        shape = tuple(tr.weights[wid])
+        raw_xor = _przs_np(shape, ptype="binary").view(np.uint64)
+        if k_bits < 64:
+            raw_xor = raw_xor & np.uint64((1 << k_bits) - 1)
+        if r == 0:
+            raw_xor = raw_xor ^ np.asarray(
+                xor_masks[(wid, k_bits)], dtype=np.uint64
+            )
+        b_xor = raw_xor.astype(np.uint32) if k_bits <= 32 else raw_xor
+        s.items.append(
+            (("weight_xor_mask", wid, shape, k_bits), None, ("plain", b_xor))
+        )
+        s.nbytes += _nbytes(b_xor)
+    s.n_requests = len(s.items)
+    s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
+    return s
+
+
+def _gen_items(dealer, tr, rank, masks, xor_masks):
     pre = Bundle()
     for sig in tr.items:
         name, args, kw = sig
@@ -229,6 +322,18 @@ def _gen_items(dealer, tr, rank, masks):
             )
             item = ("masked", _snapshot(out))
             fp = "masked"
+        elif name == "generate_f2_embed_private":
+            wid, chain = kw["_wview"]
+            k_bits = int(args[3] if len(args) > 3 else kw["k_bits"])
+            w = resolve_wview(
+                wid, chain, lambda w_id, _k=k_bits: xor_masks[(w_id, _k)]
+            )
+            holder = int(dict(kw).get("_w_src", 0) or 0)
+            out = dealer.generate_f2_embed_private(
+                *args, _w_plain=w if rank == holder else None, **kw
+            )
+            item = ("masked_f2", _snapshot(out))
+            fp = "masked_f2"
         else:
             out = getattr(dealer, name)(*args, **kw)
             if name in FUSED_RANDOMNESS_METHODS:
@@ -258,7 +363,6 @@ def generate(tr, n=1):
     from prix.random import SEED_BITS
     from prix.random import PRNGGenerator
     from prix.random import fresh_seed
-    from prix.random import generate_random_ring_element
     from prix.runtime.jit import sync_prng_mode
 
     if isinstance(tr, str):
@@ -279,10 +383,7 @@ def generate(tr, n=1):
             **{"global": fresh_seed()},
         )
         gmask = PRNGGenerator(seed=fresh_seed())
-        masks = {
-            wid: generate_random_ring_element(tuple(shape), generator=gmask)
-            for wid, shape in tr.weights.items()
-        }
+        keep_arith, xor_specs, masks, xor_masks = _init_masks(tr, gmask)
         meta = dict(
             world_size=ws,
             config_hash=tr.config_hash,
@@ -302,24 +403,22 @@ def generate(tr, n=1):
         for r in range(ws):
             with _as_party(r, ws, seeds):
                 sim = SimulatedDealer()
-                s = Bundle()
-                for wid, shape in tr.weights.items():
-                    (b,) = _share_batch(
-                        [masks[wid] if r == 0 else None],
-                        (tuple(shape),),
-                        ("arithmetic",),
+                setup.append(
+                    _build_setup_bundle(
+                        tr,
+                        r,
+                        keep_arith,
+                        xor_specs,
+                        masks,
+                        xor_masks,
+                        meta,
+                        setup_id,
                     )
-                    s.items.append(
-                        (("weight_mask", wid, tuple(shape)), None, ("plain", b))
-                    )
-                    s.nbytes += _nbytes(b)
-                s.n_requests = len(s.items)
-                s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
-                setup.append(s)
+                )
                 for i in range(n):
                     reset_preproc_stats()
                     ti = time.perf_counter()
-                    pre = _gen_items(sim, tr, r, masks)
+                    pre = _gen_items(sim, tr, r, masks, xor_masks)
                     _block_until_ready([p for _, _, (_, p) in pre.items])
                     gen_times[i] += time.perf_counter() - ti
                     ks = get_preproc_stats()
@@ -372,7 +471,6 @@ def generate_to_dir(tr, out_dir, n=1, compress=False):
     from prix.random import SEED_BITS
     from prix.random import PRNGGenerator
     from prix.random import fresh_seed
-    from prix.random import generate_random_ring_element
     from prix.runtime.jit import sync_prng_mode
 
     if isinstance(tr, str):
@@ -393,10 +491,7 @@ def generate_to_dir(tr, out_dir, n=1, compress=False):
             **{"global": fresh_seed()},
         )
         gmask = PRNGGenerator(seed=fresh_seed())
-        masks = {
-            wid: generate_random_ring_element(tuple(shape), generator=gmask)
-            for wid, shape in tr.weights.items()
-        }
+        keep_arith, xor_specs, masks, xor_masks = _init_masks(tr, gmask)
         meta = dict(
             world_size=ws,
             config_hash=tr.config_hash,
@@ -410,19 +505,16 @@ def generate_to_dir(tr, out_dir, n=1, compress=False):
         for r in range(ws):
             with _as_party(r, ws, seeds):
                 sim = SimulatedDealer()
-                s = Bundle()
-                for wid, shape in tr.weights.items():
-                    (b,) = _share_batch(
-                        [masks[wid] if r == 0 else None],
-                        (tuple(shape),),
-                        ("arithmetic",),
-                    )
-                    s.items.append(
-                        (("weight_mask", wid, tuple(shape)), None, ("plain", b))
-                    )
-                    s.nbytes += _nbytes(b)
-                s.n_requests = len(s.items)
-                s.meta = dict(meta, rank=r, kind="setup", bundle_id=setup_id)
+                s = _build_setup_bundle(
+                    tr,
+                    r,
+                    keep_arith,
+                    xor_specs,
+                    masks,
+                    xor_masks,
+                    meta,
+                    setup_id,
+                )
                 save(
                     s,
                     os.path.join(out_dir, f"setup_party{r}.prixpre"),
@@ -433,7 +525,7 @@ def generate_to_dir(tr, out_dir, n=1, compress=False):
                 for i in range(n):
                     reset_preproc_stats()
                     ti = time.perf_counter()
-                    pre = _gen_items(sim, tr, r, masks)
+                    pre = _gen_items(sim, tr, r, masks, xor_masks)
                     _block_until_ready([p for _, _, (_, p) in pre.items])
                     dt = time.perf_counter() - ti
                     ks = get_preproc_stats()

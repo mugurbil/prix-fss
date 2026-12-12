@@ -85,7 +85,7 @@
     "system": "SIGMA (sytorch/LLAMA CPU)",
     "threads": 32,
     "threat_model": "2PC semi-honest + trusted dealer (FSS keys)",
-    "timestamp_utc": "2026-12-10T08:16:03Z",
+    "timestamp_utc": "2026-12-11T20:52:16Z",
     "tree_clean": true,
     "net_profile": {
       "name": "lan",
@@ -95,7 +95,7 @@
       "lo_aggregate_rate": "20gbit",
       "netem_limit": 100000,
       "rtt_ms": 0.2,
-      "measured_rtt_ms": 0.352,
+      "measured_rtt_ms": 0.306,
       "method": "Linux tc netem on lo"
     }
   },
@@ -187,13 +187,13 @@
         "system": "SIGMA (sytorch/LLAMA CPU)",
         "threads": 32,
         "threat_model": "2PC semi-honest + trusted dealer (FSS keys)",
-        "timestamp_utc": "2026-12-10T08:16:03Z",
+        "timestamp_utc": "2026-12-11T20:52:16Z",
         "tree_clean": true
       },
       "models": {
         "bert_base_full": {
           "block_rounds": 588.0,
-          "block_time_s": 12.6975,
+          "block_time_s": 13.410833333333334,
           "bw": 50,
           "checkpoint": "textattack/bert-base-uncased-SST-2",
           "checkpoint_layer": 0,
@@ -262,38 +262,38 @@
           "scale": 12,
           "seq_len": 128,
           "server_key_bytes": 22380478496.0,
-          "time_offline_s": 183.28938302898314,
-          "time_offline_s_iqr": 8.358785332005937,
-          "time_offline_s_max": 184.2623648819863,
-          "time_offline_s_min": 167.5447942179744,
-          "time_offline_s_p10": 170.69371198017615,
-          "time_offline_s_p25": 175.41708862347878,
-          "time_offline_s_p75": 183.7758739554847,
-          "time_offline_s_p90": 184.06776851138565,
+          "time_offline_s": 168.20499041199218,
+          "time_offline_s_iqr": 8.731758390553296,
+          "time_offline_s_max": 168.9069527660031,
+          "time_offline_s_min": 151.4434359848965,
+          "time_offline_s_p10": 154.79574687031564,
+          "time_offline_s_p25": 159.82421319844434,
+          "time_offline_s_p75": 168.55597158899764,
+          "time_offline_s_p90": 168.76656029520092,
           "time_offline_samples": [
-            167.5447942179744,
-            184.2623648819863,
-            183.28938302898314
+            168.9069527660031,
+            151.4434359848965,
+            168.20499041199218
           ],
-          "time_s": 152.37,
-          "time_s_iqr": 6.8799999999999955,
-          "time_s_max": 155.635,
-          "time_s_min": 141.875,
-          "time_s_p10": 143.974,
-          "time_s_p25": 147.1225,
-          "time_s_p75": 154.0025,
-          "time_s_p90": 154.982,
+          "time_s": 160.93,
+          "time_s_iqr": 7.83299999999997,
+          "time_s_max": 163.196,
+          "time_s_min": 147.53,
+          "time_s_p10": 150.21,
+          "time_s_p25": 154.23000000000002,
+          "time_s_p75": 162.063,
+          "time_s_p90": 162.7428,
           "time_samples": [
-            155.635,
-            141.875,
-            152.37
+            147.53,
+            163.196,
+            160.93
           ],
           "total_key_gb_1p": 23.287234576,
           "total_online_gb_1p": 0.824958444,
           "total_online_gb_2p": 1.649916888,
           "total_rounds": 7056,
-          "total_time_offline_s": 183.28938302898314,
-          "total_time_s": 152.37
+          "total_time_offline_s": 168.20499041199218,
+          "total_time_s": 160.93
         }
       },
       "primitives": {},

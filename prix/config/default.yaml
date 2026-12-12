@@ -8,7 +8,7 @@ debug:
   trace_comm: False   # tag collectives with op/shape/callsite to fail fast on rank desyncs (debug only)
 encoder:
   precision_bits: 16
-  truncation: "step_ars_sum" # interactive truncation & product rescaling: prob (probabilistic TruncPr [CdH10, EGK+20], 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | step_ars_sum / step_ars_sum_floor (N-party 2-round weighted-sum Step-ARS, deterministic round-half-up / exact floor, standard security, 104.5 B storage at m=16) | step_ars / step_ars_floor (N-party 2-round ring-monomial Step-ARS, 128 B storage at m=16) | step_ars_3r / step_ars_3r_floor (N-party 3-round F2+daBit Step-ARS, 72 B storage at m=16)
+  truncation: "step_ars_sum" # interactive truncation & product rescaling: prob (probabilistic TruncPr [CdH10, EGK+20], 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | step_ars_sum / step_ars_sum_floor (N-party 2-round weighted-sum Step-ARS, deterministic round-half-up / exact floor, standard security, 104.5 B storage at m=16) | step_ars / step_ars_floor (N-party 2-round ring-monomial Step-ARS, 128 B storage at m=16) | step_ars_3r / step_ars_3r_floor (N-party 3-round F2+daBit Step-ARS, 72 B storage at m=16) | step_tele / step_tele_bits / step_tele_4 / step_tele_2 (N-party 1-round Telescoping-Step unbiased probabilistic ARS, standard security, 8 B online, 152/152/504/4104 B storage at m=16)
   lut_indexing: "exact"      # LUT input -> bin index (>> j) before lookup: exact | prob | wave | sigma
   haar_sampling: "left"      # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
   lut_scale_bits: null       # First-order LUTs (Wave spline_lut / bior, step step_bior2r, step_prob step_y0_gate): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
@@ -220,6 +220,8 @@ mpc:
   gate_input_bits: null    # activation tail-gate comparisons (GeLU/SiLU x < -w, x < w; erf/sigmoid/tanh x < 0, |x| < w), negative exp (max(gate_input_bits, lut_max_bits) + precision + 2), and Softmax/LogSoftmax max reductions (gate_input_bits + precision + 4) under mpc.cmp: step_sum / step_2r / step_3r; null = cmp_bits
   masked_weights: True     # static-weight products with masked-weight correlations (weight mask opened once per model; >= 2 computing parties)
   offload_plain_weights: False  # keep weight owner's _plain_encoded on CPU host RAM instead of accelerator HBM (cuts owner HBM from ~16 B/param to ~8 B/param for large models)
+  embed_int_bits: 4        # public bound |E| < 2^(embed_int_bits - 1) for N-party F2 embeddings (k = precision_bits + embed_int_bits = 20 covers [-8, 8) at f=16; null = 64-bit)
+  embed_b2a: "lift"        # N-party F2 embedding output B2A: "lift" (Z_{2^{k+1}} daBit + 1R linear MSB lift, compact offline) | "direct" (1R direct Z_{2^64} daBit, -1 round)
   fss_bits: 48             # effective bit-width for FSS comparisons (SIGMA Sec. 5.4.1): exact for |x| < 2^(fss_bits-2), i.e. |x| < 2^30 at f=16; early-terminated 128-bit CDF leaves cut 6 CW levels (-12.5% key size at 48b)
   # Hybrid HE-MPC linear layers: evaluate nn.Linear with BFV homomorphic
   # matmul (BOLT, IEEE S&P 2024; Cheetah, USENIX Security 2022). 2 parties;

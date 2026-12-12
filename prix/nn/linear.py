@@ -131,11 +131,12 @@ class MatMul(Module):
 
 
 class Embedding(Module):
-    """Embedding table supporting 2-party FSS DPF and arithmetic lookups.
+    """Embedding table supporting 2-party FSS DPF, F_2, and arithmetic lookups.
 
-    Supports both public (`emb = nn.Embedding(V, D)`, 1 online round on secret
-    indices) and secret-shared (`emb.make_private()`, 2 online rounds with
-    static-weight linear correlations) embedding tables.
+    Supports both public (`emb = nn.Embedding(V, D)`, 1 online round in
+    `"fss"` / `"arithmetic"`, 2–3 in `"f2"`) and secret-shared
+    (`emb.make_private()`, 2 online rounds with static-weight linear
+    correlations or 3–4 in `"f2"`) embedding tables.
     """
 
     _MAX_CACHED_PUBLIC_ELEMS = 1 << 26  # cache int64 table up to 512 MiB
@@ -146,6 +147,7 @@ class Embedding(Module):
         self.embed_dim = embed_dim
         self.method = method
         object.__setattr__(self, "_enc_cache", None)
+        object.__setattr__(self, "_enc_k_cache", None)
         w = (
             jax.random.normal(
                 _next_init_key(), (vocab_size, embed_dim), dtype=jnp.float32
@@ -176,16 +178,50 @@ class Embedding(Module):
         object.__setattr__(self, "_enc_cache", (w, prec, rep_dev, enc))
         return enc
 
+    def _encoded_public_kbits(self, x_device, enc_w):
+        if enc_w is None:
+            return None
+        from prix.step.embedding import embed_k_bits
+        from prix.step.embedding import encode_embed_kbits
+
+        prec = int(prix.cfg.encoder.precision_bits)
+        k_bits = embed_k_bits(prec)
+        rep_dev = prix.encoder.replicated_device(x_device)
+        w = self.weight
+        cache = self.__dict__.get("_enc_k_cache")
+        if (
+            cache is not None
+            and cache[0] is w
+            and cache[1] == prec
+            and cache[2] == k_bits
+            and cache[3] == rep_dev
+        ):
+            return cache[4]
+        k_enc = encode_embed_kbits(enc_w, k_bits)
+        object.__setattr__(
+            self, "_enc_k_cache", (w, prec, k_bits, rep_dev, k_enc)
+        )
+        return k_enc
+
     def forward(self, x):
         """Looks up embeddings for indices `x`."""
         if isinstance(x, prix.Array):
-            enc_w = (
-                None
-                if isinstance(self.weight, prix.Array)
-                else self._encoded_public_weight(x.device)
+            from prix.diagnostics.cost_model import is_symbolic_mode
+            from prix.protocols import _resolve_embed_method
+
+            if isinstance(self.weight, prix.Array) or is_symbolic_mode():
+                return x.evaluate_embed(self.weight, method=self.method)
+            enc_w = self._encoded_public_weight(x.device)
+            enc_k = (
+                self._encoded_public_kbits(x.device, enc_w)
+                if _resolve_embed_method(self.method) == "f2"
+                else None
             )
             return x.evaluate_embed(
-                self.weight, method=self.method, _encoded_table=enc_w
+                self.weight,
+                method=self.method,
+                _encoded_table=enc_w,
+                _encoded_kbits=enc_k,
             )
         return self.weight[jnp.asarray(x, dtype=jnp.int64)]
 

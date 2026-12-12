@@ -22,6 +22,10 @@ _BUILTIN_TRUNC_NAMES = frozenset(
         "step_ars_3r_floor",
         "step_ars_sum",
         "step_ars_sum_floor",
+        "step_tele",
+        "step_tele_bits",
+        "step_tele_4",
+        "step_tele_2",
     }
 )
 

@@ -755,6 +755,73 @@ def _sim_step_sum_ffi_jit(
     )
 
 
+@prng_jit(static_argnames=("n", "lay", "is_rank0"))
+def _sim_step_tele_jit(c_loc, c0, c1, s_loc, s0, s1, n, lay, is_rank0):
+    """Fused PRZS Telescoping-Step correlated randomness kernel (SoA)."""
+    from prix.step import tele_kernels
+
+    width = lay.width
+    n_u = lay.n_u_words
+    if n == 0:
+        return (
+            jnp.zeros((0,), dtype=DATATYPE),
+            jnp.zeros((width, 0), dtype=DATATYPE),
+        )
+    d_r = _przs_diff_chunked(s0, c0, s1, c1, 0, n)
+    val_fn = None
+    if is_rank0:
+        ru = _prg_raw_chunked(s_loc, c_loc, n * (1 + n_u))
+        r = ru[:n]
+        u_words = (
+            ru[n:].reshape(n_u, n)
+            if n_u > 0
+            else jnp.zeros((0, n), dtype=DATATYPE)
+        )
+
+        def val_fn(row0, rows):
+            return tele_kernels.dealer_material(
+                jax.lax.dynamic_slice_in_dim(r, row0, rows),
+                jax.lax.dynamic_slice_in_dim(u_words, row0, rows, axis=-1),
+                lay,
+            )
+
+    blk = _przs_block_chunked(s0, c0, s1, c1, n, n, width, 0, val_fn)
+    if is_rank0:
+        return d_r + r, blk
+    return d_r, blk
+
+
+@prng_jit(static_argnames=("n", "lay", "is_rank0", "prg_id"))
+def _sim_step_tele_ffi_jit(
+    c_loc, c0, c1, s_loc, s0, s1, n, lay, is_rank0, prg_id=0
+):
+    """Fused PRG-CTR + Telescoping-Step SoA correlation XLA FFI kernel."""
+    from prix.step import tele_kernels
+
+    k_loc = jnp.stack(_key_jax(s_loc))
+    k_0 = jnp.stack(_key_jax(s0))
+    k_1 = jnp.stack(_key_jax(s1))
+    meta = jnp.asarray(tele_kernels._tele_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_tele_sim_prg",
+        (
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            jax.ShapeDtypeStruct((lay.width, n), DATATYPE),
+        ),
+        vmap_method="sequential",
+    )(
+        k_loc,
+        _offset_jax(c_loc),
+        k_0,
+        _offset_jax(c0),
+        k_1,
+        _offset_jax(c1),
+        jnp.int64(is_rank0),
+        jnp.int64(int(prg_id)),
+        meta,
+    )
+
+
 @prng_jit(static_argnames=("t_shape", "lut_size", "is_rank0", "prg_id"))
 def _sim_one_hot_ffi_jit(
     c_loc, c0, c1, s_loc, s0, s1, t_shape, lut_size, is_rank0, prg_id=0
@@ -1318,6 +1385,7 @@ def _sim_step_radix4_max_jit(
         "k_cmp",
         "chunk_bits",
         "is_rank0",
+        "rem_shift",
     )
 )
 def _sim_step_bior2r_jit(
@@ -1334,18 +1402,28 @@ def _sim_step_bior2r_jit(
     k_cmp,
     chunk_bits,
     is_rank0,
+    rem_shift=0,
 ):
     """Fused PRZS 2-round NO-F Step bior LUT correlated randomness kernel."""
     from prix.step import sum_kernels
+    from prix.step import tele_kernels
 
     jd = tuple(int(j) for j in j_depths)
     k_wins = len(jd)
     s_sz = int(lut_size)
+    rs_i = int(rem_shift)
+    k_lut_b = 4 if rs_i > 0 else 3
+    base_w_b = 7 if rs_i > 0 else 6
     act_j = [j for j in jd if j > 0]
     n_act = len(act_j)
     lays_b = [
         sum_kernels.resolve_sum_layout_custom(
-            j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=chunk_bits
+            j_k,
+            "ars",
+            k_masks=1,
+            k_lut=k_lut_b,
+            base_words=base_w_b,
+            chunk_bits=chunk_bits,
         )
         for j_k in act_j
     ]
@@ -1359,7 +1437,7 @@ def _sim_step_bior2r_jit(
     cmp_mode = f"multi_{k_cmp}" if k_cmp > 0 else ""
 
     if n == 0:
-        return (
+        res = (
             jnp.zeros((0,), dtype=DATATYPE),
             jnp.zeros((k_wins, 0, s_sz), dtype=DATATYPE),
             jnp.zeros((n_act, 3, 0), dtype=DATATYPE),
@@ -1368,7 +1446,8 @@ def _sim_step_bior2r_jit(
             ),
             tuple(
                 jnp.zeros(
-                    (lb.cdf_words + 3 * lb.lut_words + 3, 0), dtype=DATATYPE
+                    (lb.cdf_words + k_lut_b * lb.lut_words + 3, 0),
+                    dtype=DATATYPE,
                 )
                 for lb in lays_b
             ),
@@ -1386,6 +1465,9 @@ def _sim_step_bior2r_jit(
                 else None
             ),
         )
+        if rs_i > 0:
+            return (*res, jnp.zeros((rs_i + 1, 0), dtype=DATATYPE))
+        return res
 
     c0_base = _offset_jax(c0)
     c1_base = _offset_jax(c1)
@@ -1459,6 +1541,27 @@ def _sim_step_bior2r_jit(
         u_out = jnp.zeros((0, 3, n), dtype=DATATYPE)
         u_loc = None
 
+    lay_t = (
+        tele_kernels.resolve_tele_layout(rs_i, max_chunks=0)
+        if rs_i > 0
+        else None
+    )
+    if rs_i > 0 and is_rank0:
+        u_t = _prg_raw_chunked(s_loc, c_loc_base + jnp.uint64(loc_off), n)
+        loc_off += n
+        n_ut = lay_t.n_u_words
+        u_tele_words = (
+            _prg_raw_chunked(
+                s_loc, c_loc_base + jnp.uint64(loc_off), n_ut * n
+            ).reshape(n_ut, n)
+            if n_ut > 0
+            else jnp.zeros((0, n), dtype=DATATYPE)
+        )
+        loc_off += n_ut * n
+    else:
+        u_t = None
+        u_tele_words = None
+
     rho_b_list = []
     bb_list = []
     for idx, (j_k, lay_b) in enumerate(zip(act_j, lays_b, strict=True)):
@@ -1478,7 +1581,7 @@ def _sim_step_bior2r_jit(
             sum_kernels.unpack_rho_jax(u0_rho, lay_b, n=n)
             - sum_kernels.unpack_rho_jax(u1_rho, lay_b, n=n)
         ) & slot_masks
-        width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+        width_b = lay_b.cdf_words + k_lut_b * lay_b.lut_words + 3
         if is_rank0:
             rho_loc_raw = _prg_raw_chunked(
                 s_loc, c_loc_base + jnp.uint64(loc_off), n_rho_b
@@ -1504,16 +1607,24 @@ def _sim_step_bior2r_jit(
                 rs_s = jax.lax.dynamic_slice_in_dim(
                     _rho_sl, row0, rows, axis=-1
                 )
-                plane0_b = sum_kernels._build_plane0_words(ru_s, _lay)
-                r_lo = jax.lax.bitcast_convert_type(
-                    ru_s & jnp.uint64((1 << _jk) - 1), DATATYPE
-                )
                 up = ul_s[0]
                 uq = ul_s[1]
                 ur = ul_s[2]
-                v = uq - ur * r_lo
-                u_pr = up * r_lo
-                t0, t1, t2 = [], [], []
+                if rs_i > 0:
+                    ut_s = jax.lax.dynamic_slice_in_dim(u_t, row0, rows)
+                    r_mid = jax.lax.bitcast_convert_type(
+                        (ru_s & jnp.uint64((1 << _jk) - 1)) >> jnp.uint64(rs_i),
+                        DATATYPE,
+                    )
+                    r_eff = r_mid + ut_s
+                else:
+                    r_eff = jax.lax.bitcast_convert_type(
+                        ru_s & jnp.uint64((1 << _jk) - 1), DATATYPE
+                    )
+                plane0_b = sum_kernels._build_plane0_words(ru_s, _lay)
+                v = uq - ur * r_eff
+                u_pr = up * r_eff
+                t0, t1, t2, t3 = [], [], [], []
                 for kb, (lk, theta_k) in enumerate(
                     zip(_lay.l_ks, _lay.theta_ks, strict=True)
                 ):
@@ -1524,7 +1635,7 @@ def _sim_step_bior2r_jit(
                     )
                     t1.append(
                         sum_kernels._build_lut_rows(
-                            rs_s[0, kb], lk, theta_k, False, scale=r_lo
+                            rs_s[0, kb], lk, theta_k, False, scale=r_eff
                         )
                     )
                     t2.append(
@@ -1532,8 +1643,18 @@ def _sim_step_bior2r_jit(
                             rs_s[0, kb], lk, theta_k, False, scale=v
                         )
                     )
+                    if rs_i > 0:
+                        t3.append(
+                            sum_kernels._build_lut_rows(
+                                rs_s[0, kb], lk, theta_k, False, scale=ur
+                            )
+                        )
                 arith_b_loc = jnp.concatenate(
-                    t0 + t1 + t2 + [r_lo[None, :], v[None, :], u_pr[None, :]],
+                    t0
+                    + t1
+                    + t2
+                    + t3
+                    + [r_eff[None, :], v[None, :], u_pr[None, :]],
                     axis=0,
                 )
                 return plane0_b, arith_b_loc
@@ -1612,8 +1733,9 @@ def _sim_step_bior2r_jit(
             lay_cmp,
             _cmp_parts,
         )
+        off += width_c * n
 
-    return (
+    res = (
         r_out,
         e_out,
         u_out,
@@ -1622,6 +1744,39 @@ def _sim_step_bior2r_jit(
         cmp_rho_out,
         cmp_blk_out,
     )
+    if rs_i > 0:
+        if is_rank0:
+
+            def _tele_parts(row0, rows):
+                r_s = jax.lax.dynamic_slice_in_dim(r_loc, row0, rows)
+                ut_s = jax.lax.dynamic_slice_in_dim(u_t, row0, rows)
+                uw_s = jax.lax.dynamic_slice_in_dim(
+                    u_tele_words, row0, rows, axis=-1
+                )
+                blk_t = tele_kernels.dealer_material(r_s, uw_s, lay_t)
+                ru_s = jax.lax.bitcast_convert_type(r_s, jnp.uint64)
+                r_hi_s = jax.lax.bitcast_convert_type(
+                    ru_s >> jnp.uint64(rs_i), DATATYPE
+                )
+                t0 = blk_t[0] - r_hi_s - ut_s
+                return jnp.concatenate([t0[None, :], blk_t[2:]], axis=0)
+
+        else:
+            _tele_parts = None
+
+        tele_out = _przs_block_chunked(
+            s0,
+            c0_base,
+            s1,
+            c1_base,
+            off,
+            n,
+            rs_i + 1,
+            0,
+            _tele_parts,
+        )
+        return (*res, tele_out)
+    return res
 
 
 @prng_jit(
@@ -2726,3 +2881,527 @@ def _sim_step_bior2r_ffi_jit(
         cmp_rho,
         cmp_blk,
     )
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "cmp_nbits",
+        "k_thresh",
+        "max_chunk_bits",
+        "is_rank0",
+    )
+)
+def _sim_step_spline_f2_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    n,
+    cmp_nbits,
+    k_thresh,
+    max_chunk_bits,
+    is_rank0,
+):
+    """Fused PRZS 3-round exact F2-Step Spline correlated randomness kernel."""
+    from prix.step import spline as step_spline
+    from prix.step import sum_kernels
+
+    n_i = int(n)
+    c_nb = int(cmp_nbits)
+    k_t = int(k_thresh)
+    mcb = int(max_chunk_bits)
+    lay = step_spline.resolve_step_spline_f2_layout(c_nb, mcb)
+    f2_b, f2_w1, per_w, n_f2w = step_spline.f2_spline_lut_packing(lay, k_t)
+    packed_n = sum_kernels.rho_packed_len(lay, n_i)
+    n_rho = k_t * lay.rho_words * packed_n
+    if n_i == 0:
+        return (
+            jnp.zeros((0,), dtype=DATATYPE),
+            jnp.zeros((lay.cdf_words, 0), dtype=DATATYPE),
+            jnp.zeros((k_t, lay.rho_words, 0), dtype=DATATYPE),
+            jnp.zeros((n_f2w, 0), dtype=DATATYPE),
+            jnp.zeros((k_t, 0), dtype=DATATYPE),
+            jnp.zeros((k_t, 0), dtype=DATATYPE),
+        )
+
+    c0_b = _offset_jax(c0)
+    c1_b = _offset_jax(c1)
+    cl_b = _offset_jax(c_loc)
+
+    # Stream: [r (n), rho (n_rho), cdf (cdf_w*n), f2 (n_f2w*n), m (k_t*n), rm]
+    cdf_off = n_i + n_rho
+    f2_off = cdf_off + lay.cdf_words * n_i
+    m_off = f2_off + n_f2w * n_i
+    rm_off = m_off + k_t * n_i
+
+    r_diff = _przs_diff_chunked(s0, c0_b, s1, c1_b, 0, n_i)
+    u0_rc = _prg_raw_chunked(s0, c0_b + jnp.uint64(n_i), n_rho).reshape(
+        k_t, lay.rho_words, packed_n
+    )
+    u1_rc = _prg_raw_chunked(s1, c1_b + jnp.uint64(n_i), n_rho).reshape(
+        k_t, lay.rho_words, packed_n
+    )
+    slot_masks = jnp.asarray(
+        [(1 << lk) - 1 for lk in lay.l_ks], dtype=jnp.uint64
+    )[None, :, None]
+    rho_diff = (
+        sum_kernels.unpack_rho_jax(u0_rc, lay, n=n_i)
+        - sum_kernels.unpack_rho_jax(u1_rc, lay, n=n_i)
+    ) & slot_masks
+    d_m = _przs_diff_chunked(
+        s0, c0_b + jnp.uint64(m_off), s1, c1_b + jnp.uint64(m_off), 0, k_t * n_i
+    ).reshape(k_t, n_i)
+    d_rm = _przs_diff_chunked(
+        s0,
+        c0_b + jnp.uint64(rm_off),
+        s1,
+        c1_b + jnp.uint64(rm_off),
+        0,
+        k_t * n_i,
+    ).reshape(k_t, n_i)
+
+    if is_rank0:
+        r_loc = _prg_raw_chunked(s_loc, cl_b, n_i)
+        rho_loc = _prg_raw_chunked(
+            s_loc, cl_b + jnp.uint64(n_i), n_rho
+        ).reshape(k_t, lay.rho_words, packed_n)
+        m_loc = _prg_raw_chunked(
+            s_loc, cl_b + jnp.uint64(n_i + n_rho), k_t * n_i
+        ).reshape(k_t, n_i) & jnp.int64(1)
+        r_u = jax.lax.bitcast_convert_type(r_loc, jnp.uint64)
+        rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay, n=n_i)
+        r_sh = r_diff + r_loc
+        rho_sh = sum_kernels.pack_rho_jax(
+            (rho_diff + rho_slots_loc) & slot_masks, lay
+        )
+        m_sh = d_m + m_loc
+        rm_sh = d_rm - r_loc[None, :] * m_loc
+
+        def _cdf_parts(row0, rows):
+            ru_s = jax.lax.dynamic_slice_in_dim(r_u, row0, rows)
+            plane0 = sum_kernels._build_plane0_words(ru_s, lay)
+            return plane0, jnp.zeros((0, rows), dtype=DATATYPE)
+
+        def _f2_parts(row0, rows):
+            ru_s = jax.lax.dynamic_slice_in_dim(r_u, row0, rows)
+            ms_s = jax.lax.dynamic_slice_in_dim(m_loc, row0, rows, axis=-1)
+            rs_s = jax.lax.dynamic_slice_in_dim(
+                rho_slots_loc, row0, rows, axis=-1
+            )
+            ru_rep = jnp.broadcast_to(ru_s[None, :], (k_t, rows)).reshape(-1)
+            ms_u = jax.lax.bitcast_convert_type(ms_s.reshape(-1), jnp.uint64)
+            rs_flat = rs_s.swapaxes(0, 1).reshape(len(lay.l_ks), k_t * rows)
+            f2_raw = (
+                sum_kernels.dealer_f2_lut_words_from_slots(
+                    ru_rep, ms_u, rs_flat, lay
+                )
+                .reshape(f2_w1, k_t, rows)
+                .swapaxes(0, 1)
+            )
+            packed = step_spline.pack_f2_spline_luts_jax(
+                f2_raw, f2_b, per_w, n_f2w
+            )
+            return jax.lax.bitcast_convert_type(packed, DATATYPE)
+
+    else:
+        r_sh = r_diff
+        rho_sh = sum_kernels.pack_rho_jax(rho_diff, lay)
+        m_sh = d_m
+        rm_sh = d_rm
+        _cdf_parts = None
+        _f2_parts = None
+
+    cdf_sh = _przs_sum_block_chunked(
+        s0, c0_b, s1, c1_b, cdf_off, n_i, lay.cdf_words, lay, _cdf_parts
+    )
+    f2_lut_sh = _przs_block_chunked(
+        s0, c0_b, s1, c1_b, f2_off, n_i, n_f2w, n_f2w, _f2_parts
+    )
+    return r_sh, cdf_sh, rho_sh, f2_lut_sh, m_sh, rm_sh
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "cmp_nbits",
+        "shift_idx",
+        "k_thresh",
+        "s_in",
+        "max_chunk_bits",
+        "is_rank0",
+    )
+)
+def _sim_step_spline_2r_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    n,
+    cmp_nbits,
+    shift_idx,
+    k_thresh,
+    s_in,
+    max_chunk_bits,
+    is_rank0,
+):
+    """Fused PRZS 2-round prob Ring Step Spline correlated randomness."""
+    from prix.step import spline as step_spline
+    from prix.step import sum_kernels
+
+    n_i = int(n)
+    c_nb = int(cmp_nbits)
+    sh_i = int(shift_idx)
+    k_t = int(k_thresh)
+    s_in_i = int(s_in)
+    mcb = int(max_chunk_bits)
+    k_scales = 3 if s_in_i > 0 else 2
+    lay = step_spline.resolve_step_spline_2r_layout(c_nb, k_t, k_scales, mcb)
+    width_c = lay.cdf_words + k_scales + k_t * k_scales * lay.lut_words
+    packed_n = sum_kernels.rho_packed_len(lay, n_i)
+    n_rho = k_t * lay.rho_words * packed_n
+    if n_i == 0:
+        z = jnp.zeros((0,), dtype=DATATYPE)
+        return (
+            z,
+            jnp.zeros((k_t, lay.rho_words, 0), dtype=DATATYPE),
+            jnp.zeros((width_c, 0), dtype=DATATYPE),
+            (z if s_in_i > 0 else None),
+            (z if s_in_i > 0 else None),
+        )
+
+    c0_b = _offset_jax(c0)
+    c1_b = _offset_jax(c1)
+    cl_b = _offset_jax(c_loc)
+
+    # Stream: [r (n), rho (n_rho), blk (width_c*n), extra (2*n if s_in > 0)]
+    rho_off = n_i
+    blk_off = rho_off + n_rho
+    extra_off = blk_off + width_c * n_i
+
+    d_r = _przs_diff_chunked(s0, c0_b, s1, c1_b, 0, n_i)
+    u0_rc = _prg_raw_chunked(s0, c0_b + jnp.uint64(rho_off), n_rho).reshape(
+        k_t, lay.rho_words, packed_n
+    )
+    u1_rc = _prg_raw_chunked(s1, c1_b + jnp.uint64(rho_off), n_rho).reshape(
+        k_t, lay.rho_words, packed_n
+    )
+    slot_masks = jnp.asarray(
+        [(1 << lk) - 1 for lk in lay.l_ks], dtype=jnp.uint64
+    )[None, :, None]
+    rho_diff = (
+        sum_kernels.unpack_rho_jax(u0_rc, lay, n=n_i)
+        - sum_kernels.unpack_rho_jax(u1_rc, lay, n=n_i)
+    ) & slot_masks
+
+    if is_rank0:
+        r_loc_raw = jax.lax.bitcast_convert_type(
+            _prg_raw_chunked(s_loc, cl_b, n_i), jnp.uint64
+        )
+        r_u = (
+            r_loc_raw & jnp.uint64((1 << (62 - s_in_i)) - 1)
+            if s_in_i > 0
+            else r_loc_raw
+        )
+        r_f = jax.lax.bitcast_convert_type(r_u, DATATYPE)
+        r_out = d_r + r_f
+        rho_loc = _prg_raw_chunked(
+            s_loc, cl_b + jnp.uint64(n_i), n_rho
+        ).reshape(k_t, lay.rho_words, packed_n)
+        rho_slots_loc = sum_kernels.unpack_rho_jax(rho_loc, lay, n=n_i)
+        rho_sh = sum_kernels.pack_rho_jax(
+            (rho_diff + rho_slots_loc) & slot_masks, lay
+        )
+        if s_in_i > 0:
+            ex_loc = jax.lax.bitcast_convert_type(
+                _prg_raw_chunked(
+                    s_loc, cl_b + jnp.uint64(n_i + n_rho), 2 * n_i
+                ).reshape(2, n_i),
+                jnp.uint64,
+            )
+            b_wrap_u = ex_loc[0] & jnp.uint64(1)
+            r_lo_in_u = ex_loc[1] & jnp.uint64((1 << s_in_i) - 1)
+        else:
+            b_wrap_u = None
+            r_lo_in_u = None
+
+        c_mask_u = jnp.uint64((1 << c_nb) - 1)
+
+        def _sp2r_parts(row0, rows):
+            ru_s = jax.lax.dynamic_slice_in_dim(r_u, row0, rows)
+            rs_s = jax.lax.dynamic_slice_in_dim(
+                rho_slots_loc, row0, rows, axis=-1
+            )
+            ridx_s = (ru_s >> jnp.uint64(sh_i)) & c_mask_u
+            plane0 = sum_kernels._build_plane0_words(ridx_s, lay)
+            q = ((ridx_s >> jnp.uint64(c_nb - 1)) & jnp.uint64(1)).astype(
+                DATATYPE
+            )
+            sign_q = 1 - 2 * q
+            neg_r = -jax.lax.bitcast_convert_type(ru_s, DATATYPE)
+            if s_in_i > 0:
+                bw_s = jax.lax.bitcast_convert_type(
+                    jax.lax.dynamic_slice_in_dim(b_wrap_u, row0, rows),
+                    DATATYPE,
+                )
+                bw_v = bw_s << jnp.int64(62 - s_in_i)
+                sc_list = (jnp.ones_like(q), neg_r, bw_v)
+                sc_rows = [q, neg_r * q, bw_v * q]
+            else:
+                sc_list = (jnp.ones_like(q), neg_r)
+                sc_rows = [q, neg_r * q]
+            a_rows = [row[None, :] for row in sc_rows]
+            sc_effs = tuple(sc * sign_q for sc in sc_list)
+            if k_t > 8:
+
+                def _lut_for_t(rs_t):
+                    return jnp.concatenate(
+                        [
+                            sum_kernels._build_lut_rows(
+                                rs_t[kb], lk, theta_k, False, scale=sc_eff
+                            )
+                            for sc_eff in sc_effs
+                            for kb, (lk, theta_k) in enumerate(
+                                zip(lay.l_ks, lay.theta_ks, strict=True)
+                            )
+                        ],
+                        axis=0,
+                    )
+
+                lut_all = jax.vmap(_lut_for_t)(rs_s)
+                a_rows.append(
+                    lut_all.reshape(k_t * k_scales * lay.lut_words, rows)
+                )
+            else:
+                for t in range(k_t):
+                    for sc_eff in sc_effs:
+                        for kb, (lk, theta_k) in enumerate(
+                            zip(lay.l_ks, lay.theta_ks, strict=True)
+                        ):
+                            a_rows.append(
+                                sum_kernels._build_lut_rows(
+                                    rs_s[t, kb],
+                                    lk,
+                                    theta_k,
+                                    False,
+                                    scale=sc_eff,
+                                )
+                            )
+            return plane0, jnp.concatenate(a_rows, axis=0)
+
+    else:
+        r_out = d_r
+        rho_sh = sum_kernels.pack_rho_jax(rho_diff, lay)
+        _sp2r_parts = None
+
+    blk_sh = _przs_sum_block_chunked(
+        s0, c0_b, s1, c1_b, blk_off, n_i, width_c, lay, _sp2r_parts
+    )
+    if s_in_i > 0:
+        d_ex = _przs_diff_chunked(
+            s0,
+            c0_b + jnp.uint64(extra_off),
+            s1,
+            c1_b + jnp.uint64(extra_off),
+            0,
+            2 * n_i,
+        ).reshape(2, n_i)
+        if is_rank0:
+            rmask_u = (
+                (b_wrap_u << jnp.uint64(62))
+                + (r_u << jnp.uint64(s_in_i))
+                + r_lo_in_u
+            )
+            r_mask_out = d_ex[0] + jax.lax.bitcast_convert_type(
+                rmask_u, DATATYPE
+            )
+            b_wrap_out = d_ex[1] + jax.lax.bitcast_convert_type(
+                b_wrap_u, DATATYPE
+            )
+        else:
+            r_mask_out = d_ex[0]
+            b_wrap_out = d_ex[1]
+    else:
+        r_mask_out = None
+        b_wrap_out = None
+
+    return r_out, rho_sh, blk_sh, r_mask_out, b_wrap_out
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "cmp_nbits",
+        "k_thresh",
+        "max_chunk_bits",
+        "is_rank0",
+        "prg_id",
+    )
+)
+def _sim_step_spline_f2_ffi_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    n,
+    cmp_nbits,
+    k_thresh,
+    max_chunk_bits,
+    is_rank0,
+    prg_id=0,
+):
+    """Fused PRG-CTR + 3r exact F2-Step Spline XLA FFI kernel on CPU."""
+    from prix.step import spline as step_spline
+    from prix.step import sum_kernels
+
+    n_i = int(n)
+    c_nb = int(cmp_nbits)
+    k_t = int(k_thresh)
+    mcb = int(max_chunk_bits)
+    lay = step_spline.resolve_step_spline_f2_layout(c_nb, mcb)
+    f2_b, f2_w1, per_w, n_f2w = step_spline.f2_spline_lut_packing(lay, k_t)
+    packed_n = sum_kernels.rho_packed_len(lay, n_i)
+    if n_i == 0:
+        return (
+            jnp.zeros((0,), dtype=DATATYPE),
+            jnp.zeros((lay.cdf_words, 0), dtype=DATATYPE),
+            jnp.zeros((k_t, lay.rho_words, 0), dtype=DATATYPE),
+            jnp.zeros((n_f2w, 0), dtype=DATATYPE),
+            jnp.zeros((k_t, 0), dtype=DATATYPE),
+            jnp.zeros((k_t, 0), dtype=DATATYPE),
+        )
+    k_loc = jnp.stack(_key_jax(s_loc))
+    k_0 = jnp.stack(_key_jax(s0))
+    k_1 = jnp.stack(_key_jax(s1))
+    flags = jnp.asarray(
+        [int(is_rank0), k_t, f2_b, f2_w1, per_w, int(prg_id)], dtype=DATATYPE
+    )
+    meta = jnp.asarray(sum_kernels._sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_spline_f2_sim_prg",
+        (
+            jax.ShapeDtypeStruct((n_i,), DATATYPE),
+            jax.ShapeDtypeStruct((lay.cdf_words, n_i), DATATYPE),
+            jax.ShapeDtypeStruct((k_t, lay.rho_words, packed_n), DATATYPE),
+            jax.ShapeDtypeStruct((n_f2w, n_i), DATATYPE),
+            jax.ShapeDtypeStruct((k_t, n_i), DATATYPE),
+            jax.ShapeDtypeStruct((k_t, n_i), DATATYPE),
+        ),
+        vmap_method="sequential",
+    )(
+        k_loc,
+        _offset_jax(c_loc),
+        k_0,
+        _offset_jax(c0),
+        k_1,
+        _offset_jax(c1),
+        flags,
+        meta,
+    )
+
+
+@prng_jit(
+    static_argnames=(
+        "n",
+        "cmp_nbits",
+        "shift_idx",
+        "k_thresh",
+        "s_in",
+        "max_chunk_bits",
+        "is_rank0",
+        "prg_id",
+    )
+)
+def _sim_step_spline_2r_ffi_jit(
+    c_loc,
+    c0,
+    c1,
+    s_loc,
+    s0,
+    s1,
+    n,
+    cmp_nbits,
+    shift_idx,
+    k_thresh,
+    s_in,
+    max_chunk_bits,
+    is_rank0,
+    prg_id=0,
+):
+    """Fused PRG-CTR + 2r prob Ring Step Spline XLA FFI kernel on CPU."""
+    from prix.step import spline as step_spline
+    from prix.step import sum_kernels
+
+    n_i = int(n)
+    c_nb = int(cmp_nbits)
+    sh_i = int(shift_idx)
+    k_t = int(k_thresh)
+    s_in_i = int(s_in)
+    mcb = int(max_chunk_bits)
+    k_scales = 3 if s_in_i > 0 else 2
+    lay = step_spline.resolve_step_spline_2r_layout(c_nb, k_t, k_scales, mcb)
+    width_c = lay.cdf_words + k_scales + k_t * k_scales * lay.lut_words
+    packed_n = sum_kernels.rho_packed_len(lay, n_i)
+    if n_i == 0:
+        z = jnp.zeros((0,), dtype=DATATYPE)
+        return (
+            z,
+            jnp.zeros((k_t, lay.rho_words, 0), dtype=DATATYPE),
+            jnp.zeros((width_c, 0), dtype=DATATYPE),
+            (z if s_in_i > 0 else None),
+            (z if s_in_i > 0 else None),
+        )
+    k_loc = jnp.stack(_key_jax(s_loc))
+    k_0 = jnp.stack(_key_jax(s0))
+    k_1 = jnp.stack(_key_jax(s1))
+    flags = jnp.asarray(
+        [int(is_rank0), sh_i, k_t, s_in_i, int(prg_id)], dtype=DATATYPE
+    )
+    meta = jnp.asarray(sum_kernels._sum_layout_meta_np(lay))
+    base_structs = (
+        jax.ShapeDtypeStruct((n_i,), DATATYPE),
+        jax.ShapeDtypeStruct((k_t, lay.rho_words, packed_n), DATATYPE),
+        jax.ShapeDtypeStruct((width_c, n_i), DATATYPE),
+    )
+    if s_in_i > 0:
+        r_out, rho_sh, blk_sh, rm_out, bw_out = jax.ffi.ffi_call(
+            "prix_step_spline_2r_sim_prg_sin",
+            base_structs
+            + (
+                jax.ShapeDtypeStruct((n_i,), DATATYPE),
+                jax.ShapeDtypeStruct((n_i,), DATATYPE),
+            ),
+            vmap_method="sequential",
+        )(
+            k_loc,
+            _offset_jax(c_loc),
+            k_0,
+            _offset_jax(c0),
+            k_1,
+            _offset_jax(c1),
+            flags,
+            meta,
+        )
+        return r_out, rho_sh, blk_sh, rm_out, bw_out
+
+    r_out, rho_sh, blk_sh = jax.ffi.ffi_call(
+        "prix_step_spline_2r_sim_prg",
+        base_structs,
+        vmap_method="sequential",
+    )(
+        k_loc,
+        _offset_jax(c_loc),
+        k_0,
+        _offset_jax(c0),
+        k_1,
+        _offset_jax(c1),
+        flags,
+        meta,
+    )
+    return r_out, rho_sh, blk_sh, None, None

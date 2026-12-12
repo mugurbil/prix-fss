@@ -24,6 +24,7 @@ import prix
 import prix.communicator as comm
 from prix.config import cfg
 from prix.config.config import STEP_ARS_MODES
+from prix.config.config import STEP_TELE_MODES
 from prix.encoder import DATATYPE
 from prix.encoder import to_jax
 
@@ -77,6 +78,12 @@ def _eval_haar_lut(x, lut_table, truncation):
     if cfg.encoder.lut_indexing == "exact":
         msb, _ = _exact_truncmod(x, truncation)
     elif cfg.encoder.lut_indexing == "prob":
+        tele_kw = STEP_TELE_MODES.get(cfg.encoder.truncation)
+        if tele_kw is not None and tele_kw["max_chunks"] != 2:
+            raise ValueError(
+                f"lut_indexing='prob' is incompatible with "
+                f"{cfg.encoder.truncation!r}; use 'exact' or 'step_tele_2'."
+            )
         msb = x.trunc_pr(62, truncation)
     else:
         raise ValueError(
@@ -100,6 +107,12 @@ def _eval_bior_lut(x, lut_table, truncation, s_out_cap: int | None = None):
             )
         msb, lsb = _exact_truncmod(x, truncation)
     elif cfg.encoder.lut_indexing == "prob":
+        tele_kw = STEP_TELE_MODES.get(cfg.encoder.truncation)
+        if tele_kw is not None and tele_kw["max_chunks"] != 2:
+            raise ValueError(
+                f"lut_indexing='prob' is incompatible with "
+                f"{cfg.encoder.truncation!r}; use 'exact' or 'step_tele_2'."
+            )
         msb, lsb = x.truncmod_pr(62, truncation)
     else:
         raise ValueError(
@@ -157,8 +170,10 @@ def _exact_truncmod(x, m):
 
     trunc_mode = cfg.encoder.truncation
     ars_mode = STEP_ARS_MODES.get(trunc_mode)
+    tele_mode = STEP_TELE_MODES.get(trunc_mode)
     if comparisons.step_active() or (
-        ars_mode is not None and comm.get().get_world_size() >= 2
+        (ars_mode is not None or tele_mode is not None)
+        and comm.get().get_world_size() >= 2
     ):
         from prix import step
 
@@ -166,6 +181,13 @@ def _exact_truncmod(x, m):
         q = step.step_ars(
             x, m_i, round_nearest=False, f2_monos=use_f2, sum_mode=use_sum
         )
+        rem = x.clone()
+        rem.share = x.share - q.share * jnp.int64(1 << m_i)
+        return q, rem
+    if comm.get().get_world_size() == 1 and tele_mode is not None:
+        from prix import step
+
+        q = step.step_tele(x, m_i, **tele_mode)
         rem = x.clone()
         rem.share = x.share - q.share * jnp.int64(1 << m_i)
         return q, rem
@@ -181,9 +203,11 @@ def _step_exact_index_active() -> bool:
     """True when `_exact_truncmod` takes its Step-ARS branch."""
     from prix import comparisons
 
-    ars_mode = STEP_ARS_MODES.get(cfg.encoder.truncation)
+    trunc_mode = cfg.encoder.truncation
+    ars_mode = STEP_ARS_MODES.get(trunc_mode)
     return comparisons.step_active() or (
-        ars_mode is not None and comm.get().get_world_size() >= 2
+        (ars_mode is not None or trunc_mode in STEP_TELE_MODES)
+        and comm.get().get_world_size() >= 2
     )
 
 

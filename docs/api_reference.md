@@ -96,7 +96,7 @@
 ### Shape & Indexing Operations
 - `reshape(*shape)`, `view(*shape)`, `transpose(dim0, dim1)`, `permute(*dims)`, `T`, `squeeze(dim=None)`, `unsqueeze(dim)`, `flatten(start_dim=0, end_dim=-1)`, `expand(*sizes)`, `repeat(*sizes)`, `roll(shifts, dims=None)`, `flip(dims)`, `pad(pad, mode="constant", value=0)`, `split(split_size, dim=0)`, `chunk(chunks, dim=0)`, `gather(dim, index)`, `take(index, dimension=None)`, `narrow(dim, start, length)`
 - **`evaluate_lut(lut)`** / **`evaluate_bior_lut(luts, scale, bias)`**: Evaluate 1D Haar or Biorthogonal `(5,3)` wavelet lookup tables on secret-shared indices (backed by `prix.protocols.lut_dot` / `bior_lut_dot` and Wave/SIGMA FSS paths when active).
-- **`evaluate_embed(embed, method=None)`**: Embedding lookup at secret-shared indices on a public (`jax.Array` / `np.ndarray`, 1 online round) or secret-shared (`prix.Array`, 2 online rounds) `(vocab_size, embed_dim)` table. `method` (`None` / `"auto"` | `"fss"` | `"arithmetic"`) selects between 2-party FSS full-domain arithmetic DPF ($O(N \log V)$ keys) and $n$-party arithmetic one-hot Beaver lookup ($O(NV)$ preprocessing).
+- **`evaluate_embed(embed, method=None)`**: Embedding lookup at secret-shared indices on a public (`jax.Array` / `np.ndarray`) or secret-shared (`prix.Array`) `(vocab_size, embed_dim)` table. `method` (`None` / `"auto"` | `"fss"` | `"f2"` | `"arithmetic"`) selects among 2-party FSS full-domain arithmetic DPF ($O(N \log V)$ keys, 1 round public / 2 rounds private), $N$-party perfectly secure $\mathbb{F}_2$ 1-bit one-hot with output-only B2A (default for non-FSS modes and $N \ge 3$; controlled by `mpc.embed_int_bits` and `mpc.embed_b2a`), and $N$-party 64-bit arithmetic one-hot Beaver lookup ($O(NV)$ preprocessing).
 
 ---
 
@@ -105,7 +105,7 @@
 All modules inherit from `prix.nn.Module` and support `.make_private(src=0)`, `.make_public()`, `.state_dict()`, `.load_state_dict(state_dict)`, `.parameters()`, and `__call__(*args, **kwargs)`. `src` names the party that owns the weights (0 or 1; under the real dealers static weights cost a one-time opening of $W - b$ per weight, see [Offline dealer](dealer.md#static-weights)); HE linear layers (`mpc.he_linear: True`) require `.make_private(src=1)` (the HE server owns the weights).
 
 - **Containers**: `nn.Module`, `nn.Sequential`, `nn.ModuleList`, `nn.ModuleDict`
-- **Linear & Embeddings**: `nn.Linear(in_features, out_features, bias=True)`, `nn.Embedding(vocab_size, embed_dim, method=None)` (supports both 2-party FSS DPF and arithmetic one-hot lookups on public or `.make_private()` tables)
+- **Linear & Embeddings**: `nn.Linear(in_features, out_features, bias=True)`, `nn.Embedding(vocab_size, embed_dim, method=None)` (supports 2-party FSS DPF, $N$-party $\mathbb{F}_2$ one-hot, and arithmetic one-hot lookups on public or `.make_private()` tables)
 - **Convolutions & Pooling**: `nn.Conv1d`, `nn.Conv2d`, `nn.AvgPool2d`, `nn.MaxPool2d`, `nn.AdaptiveAvgPool2d`, `nn.AdaptiveMaxPool2d`
 - **Normalizations**: `nn.LayerNorm(normalized_shape, eps=1e-5, bias=True)`, `nn.RMSNorm(dim, eps=1e-5)`
 - **Attention**: `nn.MultiheadAttention(embed_dim, num_heads, bias=True)`: `forward(query, key=None, value=None, attn_mask=None)` takes `(batch, seq, embed_dim)` inputs and returns only the attention output; `attn_mask` is a public additive mask. Inference only (no attention dropout).

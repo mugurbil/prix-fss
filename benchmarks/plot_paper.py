@@ -14,6 +14,8 @@ shows a placeholder for it.
 Figures produced (paper/figures/):
 - fig_range.pdf: norm-input distributions of real checkpoints against each
   preset's accurate inv_sqrt domain (range_study)
+- fig_step_range.pdf: PriX 9-protocol counterpart (without SplineX) of
+  fig_range.pdf
 - fig_sweep.pdf: error vs input magnitude for inv_sqrt and GeLU per preset
   (range_study)
 - fig_depth.pdf: per-layer hidden-state error of whole decoder LMs
@@ -572,8 +574,15 @@ def _octave_worst(x, rel_err):
     return uniq.astype(float), np.clip(worst, 1e-6, 1e2)
 
 
-def plot_fig_range():
-    """Norm-input distribution/span per model vs preset inv_sqrt domains."""
+def _plot_fig_range_impl(
+    preset_specs,
+    filename,
+    *,
+    divider_y,
+    panel_b_title,
+    label_map=None,
+):
+    """Shared implementation for norm-input range vs inv_sqrt domain plots."""
     d = load_json("range_study_cpu.json")
     if not d or not d.get("stats") or not d.get("sweep"):
         return False
@@ -591,7 +600,7 @@ def plot_fig_range():
     models = [m for m in m_order if m in stats] + [
         m for m in stats if m not in m_order
     ]
-    presets = [p for p in PRESETS if p[0] in sweep]
+    presets = [p for p in preset_specs if p[0] in sweep]
     fig, (ax, axd) = plt.subplots(
         1,
         2,
@@ -719,8 +728,8 @@ def plot_fig_range():
                 edgecolor="#333333",
                 linewidth=0.35,
             )
-    if len(presets) > 5:
-        axd.axhline(4.5, color="#cccccc", linestyle="--", linewidth=0.7)
+    if len(presets) > divider_y + 0.5:
+        axd.axhline(divider_y, color="#cccccc", linestyle="--", linewidth=0.7)
     axd.axvline(16.0, color="#2a78d6", ls="--", lw=1.0, alpha=0.85)
     if len(presets) >= 7:
         axd.text(
@@ -734,7 +743,10 @@ def plot_fig_range():
             fontweight="bold",
         )
     axd.set_yticks(range(len(presets)))
-    axd.set_yticklabels([p[1] for p in presets], fontsize=7.6)
+    axd.set_yticklabels(
+        [(label_map or {}).get(p[0], p[1]) for p in presets],
+        fontsize=7.6,
+    )
     axd.invert_yaxis()
     xticks = [-24, -16, -8, 0, 8, 16, 24]
     xtick_labels = [
@@ -752,7 +764,7 @@ def plot_fig_range():
         panel.set_xticklabels(xtick_labels, fontsize=7.4)
         panel.set_xlabel("Norm-input variance / mean square", fontsize=8.0)
     axd.set_title(
-        r"(b) Presets: $<1\%$ accurate $x^{-1/2}$ domain",
+        panel_b_title,
         fontsize=8.0,
         fontweight="bold",
         pad=4,
@@ -761,8 +773,29 @@ def plot_fig_range():
     for side in ("top", "right"):
         axd.spines[side].set_visible(False)
     fig.tight_layout(w_pad=1.2)
-    _save(fig, "fig_range.pdf")
+    _save(fig, filename)
     return True
+
+
+def plot_fig_range():
+    """Norm-input distribution/span per model vs preset inv_sqrt domains."""
+    return _plot_fig_range_impl(
+        PRESETS,
+        "fig_range.pdf",
+        divider_y=4.5,
+        panel_b_title=r"(b) Presets: $<1\%$ accurate $x^{-1/2}$ domain",
+    )
+
+
+def plot_fig_step_range():
+    """Norm-input distribution/span per model vs PriX 9-protocol domains."""
+    return _plot_fig_range_impl(
+        PRESETS_NO_SPLINE,
+        "fig_step_range.pdf",
+        divider_y=3.5,
+        panel_b_title=r"(b) Protocols: $<1\%$ accurate $x^{-1/2}$ domain",
+        label_map={"step": "PriX"},
+    )
 
 
 def plot_fig_sweep():
@@ -4113,6 +4146,7 @@ def plot_fig_prix_throughput():
 
 FIGURES = {
     "fig_range.pdf": plot_fig_range,
+    "fig_step_range.pdf": plot_fig_step_range,
     "fig_sweep.pdf": plot_fig_sweep,
     "fig_depth.pdf": plot_fig_depth,
     "fig_tradeoff.pdf": plot_fig_tradeoff,

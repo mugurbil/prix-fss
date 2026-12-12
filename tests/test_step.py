@@ -435,6 +435,7 @@ def _party_step_ars_record_replay():
     rep_rounds = comm.get().comm_rounds
     rep_bytes = comm.get().comm_bytes
     return {
+        "vals": vals,
         "live": np.asarray(comm.get().all_reduce(live.share), dtype=np.int64),
         "rep": np.asarray(comm.get().all_reduce(rep.share), dtype=np.int64),
         "live_rounds": live_rounds,
@@ -7755,6 +7756,775 @@ class TestStage8ChaChaAndAccelKernels(unittest.TestCase):
                 np.testing.assert_allclose(res["sm_v"], res["sm_r"], atol=5e-3)
                 np.testing.assert_allclose(res["ex_v"], res["ex_r"], atol=1e-2)
                 np.testing.assert_allclose(res["mx_v"], res["mx_r"], atol=2e-3)
+
+
+def _tele_extreme_ints(m: int) -> np.ndarray:
+    """Gap-valid signed int64 inputs for Telescoping-Step tests."""
+    rng = np.random.default_rng(2026 + m)
+    full = 1 << m
+    edge = list(_ars_test_ints(m)) + [
+        -(1 << 62),
+        -(1 << 62) + 1,
+        -(1 << 62) + full,
+        (1 << 62) - 1,
+        ((1 << 62) - 1) & ~(full - 1),
+    ]
+    rand_hi = rng.integers(-(1 << 62), 1 << 62, size=64, dtype=np.int64)
+    multiples = (
+        rng.integers(
+            -(1 << max(0, 61 - m)),
+            1 << max(0, 61 - m),
+            size=32,
+            dtype=np.int64,
+        )
+        << m
+    )
+    return np.asarray(
+        edge + rand_hi.tolist() + multiples.tolist(), dtype=np.int64
+    )
+
+
+def _party_tele_sweep(mode: str, max_chunks: int):
+    from prix.step import tele_kernels
+
+    if max_chunks == 2:
+        shifts = (1, 12, 16, 20)
+    elif max_chunks == 4:
+        shifts = (1, 12, 16, 32, 42)
+    else:
+        shifts = (1, 12, 16, 42, 62)
+    out = {}
+    for m in shifts:
+        vals = _tele_extreme_ints(m)
+        x = prix.Array.from_shares(
+            vals if comm.get().get_rank() == 0 else np.zeros_like(vals),
+            precision=0,
+        )
+        comm.get().reset_communication_stats()
+        reset_preproc_stats()
+        y = x.trunc_pr(62, m)
+        rds = comm.get().comm_rounds
+        bts = comm.get().comm_bytes
+        pre = get_preproc_stats()
+        y_rec = np.asarray(comm.get().all_reduce(y.share), dtype=np.int64)
+        lay = tele_kernels.resolve_tele_layout(m, max_chunks=max_chunks)
+        out[m] = {
+            "vals": vals,
+            "got": y_rec,
+            "rounds": rds,
+            "bytes": bts,
+            "pre_bits": round(pre.get("bytes", 0.0) * 8),
+            "exp_bits": tele_kernels.preproc_bits(lay, vals.shape[0]),
+            "c_chunks": lay.c_chunks,
+        }
+    return out
+
+
+def _party_tele_stats():
+    from prix.dealer import get_dealer
+    from prix.step import tele_kernels
+    from prix.step.truncation import _ARS_GAP_BITS
+
+    n = 4096
+    m = 16
+    vals = np.full((n,), (17 << m) + 16384, dtype=np.int64)
+    vals[n // 2 :] = -(3 << m) - 49152
+    x_share = vals if comm.get().get_rank() == 0 else np.zeros_like(vals)
+    max_chunks = 16 if cfg.encoder.truncation == "step_tele" else 4
+    lay = tele_kernels.resolve_tele_layout(m, max_chunks=max_chunks)
+    r_sh, blk_sh = get_dealer().generate_step_tele(n, m, max_chunks=max_chunks)
+    off = (1 << _ARS_GAP_BITS) if comm.get().get_rank() == 0 else 0
+    c_u = np.asarray(
+        comm.get().all_reduce(
+            (x_share.astype(np.int64) + np.int64(off)) + np.asarray(r_sh.share),
+            op="sum",
+        ),
+        dtype=np.uint64,
+    )
+    y_sh = tele_kernels.tele_output_share(
+        jnp.asarray(c_u.astype(np.int64)),
+        blk_sh.share,
+        lay,
+        comm.get().get_rank() == 0,
+    )
+    y = np.asarray(comm.get().all_reduce(y_sh), dtype=np.int64)
+    return {
+        "vals": vals,
+        "y": y,
+        "c_lo": (c_u & np.uint64((1 << m) - 1)).astype(np.float64),
+        "c_chunks": lay.c_chunks,
+    }
+
+
+def _party_tele_dealer_parity():
+    from prix.step import tele_kernels
+
+    vals = _tele_extreme_ints(16)[:32]
+    x = prix.Array.from_shares(
+        vals if comm.get().get_rank() == 0 else np.zeros_like(vals),
+        precision=0,
+    )
+
+    def fn(inp):
+        return inp.trunc_pr(62, 16)
+
+    comm.get().reset_communication_stats()
+    reset_preproc_stats()
+    live = fn(x)
+    live_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+    live_pre = round(get_preproc_stats()["bytes"] * 8)
+
+    pre = bundle_replay.record(fn, x)
+    comm.get().reset_communication_stats()
+    with bundle_replay.replay(pre):
+        rep = fn(x)
+    rep_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+
+    return {
+        "vals": vals,
+        "live": np.asarray(comm.get().all_reduce(live.share), dtype=np.int64),
+        "rep": np.asarray(comm.get().all_reduce(rep.share), dtype=np.int64),
+        "live_stats": live_stats,
+        "rep_stats": rep_stats,
+        "live_pre": live_pre,
+        "n": int(vals.size),
+        "width": tele_kernels.resolve_tele_layout(16, max_chunks=16).width,
+    }
+
+
+def _trace_tele_step():
+    x = prix.array(np.zeros(8, dtype=np.float64), src=0)
+    return x.trunc_pr(62, 16)
+
+
+def _party_tele_file_replay(bundle_dir):
+    x_np = np.asarray(
+        [-5.25, -1.5, -0.25, 0.0, 0.25, 1.5, 9.75, 127.125], dtype=np.float64
+    )
+    x = prix.array(x_np, src=0)
+    r = comm.get().get_rank()
+    pre = bundle_gen.prepare(
+        bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+    )
+    comm.get().reset_communication_stats()
+    with bundle_replay.replay(pre):
+        out = x.trunc_pr(62, 16)
+    rds = comm.get().comm_rounds
+    bts = comm.get().comm_bytes
+    return (
+        np.asarray(out.reconstruct()),
+        rds,
+        bts,
+    )
+
+
+def _party_tele_batch_and_pipeline():
+    from prix.protocols import _trunc_pr_batch
+
+    rng = np.random.default_rng(77)
+    a_np = rng.uniform(-50.0, 50.0, size=(3, 4))
+    b_np = rng.uniform(-20.0, 20.0, size=(2, 5))
+    a = prix.array(a_np, src=0)
+    b = prix.array(b_np, src=1)
+
+    comm.get().reset_communication_stats()
+    ya_same, yb_same = _trunc_pr_batch([(a, 16), (b, 16)], 62)
+    r_same = comm.get().comm_rounds
+    comm.get().reset_communication_stats()
+    ya_mix, yb_mix = _trunc_pr_batch([(a, 12), (b, 20)], 62)
+    r_mix = comm.get().comm_rounds
+
+    x_mbs = [
+        prix.array(np.ones((3, 8), dtype=np.float64) * 1.5, src=0)
+        for _ in range(2)
+    ]
+    w = prix.array(np.ones((4, 8), dtype=np.float64) * -0.5, src=1)
+    bias = prix.array(np.ones((4,), dtype=np.float64) * 0.25, src=0)
+    pipe_outs = pipelined_linear(x_mbs, w, bias=bias)
+    pipe_cat = prix.cat(pipe_outs, axis=0)
+    return {
+        "ya_same": np.asarray(ya_same.reconstruct()),
+        "yb_same": np.asarray(yb_same.reconstruct()),
+        "r_same": r_same,
+        "ya_mix": np.asarray(ya_mix.reconstruct()),
+        "yb_mix": np.asarray(yb_mix.reconstruct()),
+        "r_mix": r_mix,
+        "pipe": np.asarray(pipe_cat.reconstruct()),
+        "a_np": a_np,
+        "b_np": b_np,
+    }
+
+
+def _trace_tele_layernorm():
+    return _party_tele_layernorm_live(offline=False)
+
+
+def _party_tele_layernorm_live(offline: bool = True):
+    from prix import dealer
+    from prix.approximations import activations
+
+    rng = np.random.default_rng(123)
+    x_np = rng.normal(0.0, 1.5, size=(2, 768)).astype(np.float64)
+    w_np = rng.uniform(0.5, 1.5, size=(768,)).astype(np.float64)
+    b_np = rng.normal(0.0, 0.25, size=(768,)).astype(np.float64)
+    x = prix.array(x_np, src=0)
+    w = prix.array(w_np, src=1)
+    b = prix.array(b_np, src=0)
+    if offline:
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        comm.get().reset_communication_stats()
+        with dealer.replay(pre):
+            out = activations.layernorm(x, w, b, eps=1e-12)
+    else:
+        comm.get().reset_communication_stats()
+        out = activations.layernorm(x, w, b, eps=1e-12)
+    rds = comm.get().comm_rounds
+    bts = comm.get().comm_bytes
+    return (
+        np.asarray(out.reconstruct()),
+        rds,
+        bts,
+        x_np,
+        w_np,
+        b_np,
+    )
+
+
+def _party_tele_layernorm_offline(bundle_dir):
+    from prix.approximations import activations
+
+    rng = np.random.default_rng(123)
+    x_np = rng.normal(0.0, 1.5, size=(2, 768)).astype(np.float64)
+    w_np = rng.uniform(0.5, 1.5, size=(768,)).astype(np.float64)
+    b_np = rng.normal(0.0, 0.25, size=(768,)).astype(np.float64)
+    x = prix.array(x_np, src=0)
+    w = prix.array(w_np, src=1)
+    b = prix.array(b_np, src=0)
+    r = comm.get().get_rank()
+    pre = bundle_gen.prepare(
+        bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+    )
+    comm.get().reset_communication_stats()
+    with bundle_replay.replay(pre):
+        out = activations.layernorm(x, w, b, eps=1e-12)
+    rds = comm.get().comm_rounds
+    bts = comm.get().comm_bytes
+    return (
+        np.asarray(out.reconstruct()),
+        rds,
+        bts,
+        x_np,
+        w_np,
+        b_np,
+    )
+
+
+def _party_tele_layernorm_suite():
+    from prix.approximations import activations
+
+    rng = np.random.default_rng(321)
+    x_np = rng.normal(0.0, 1.5, size=(2, 768)).astype(np.float64)
+    w_np = rng.uniform(0.5, 1.5, size=(768,)).astype(np.float64)
+    b_np = rng.normal(0.0, 0.25, size=(768,)).astype(np.float64)
+    x = prix.array(x_np, src=0)
+    w_priv = prix.array(w_np, src=1)
+    b_priv = prix.array(b_np, src=0)
+
+    comm.get().reset_communication_stats()
+    y_priv = activations.layernorm(x, w_priv, b_priv, eps=1e-12)
+    r_priv, b_priv_bytes = comm.get().comm_rounds, comm.get().comm_bytes
+
+    comm.get().reset_communication_stats()
+    y_pub = activations.layernorm(x, w_np, b_np, eps=1e-12)
+    r_pub, b_pub_bytes = comm.get().comm_rounds, comm.get().comm_bytes
+
+    comm.get().reset_communication_stats()
+    y_none = activations.layernorm(x, None, None, eps=1e-12)
+    r_none, b_none_bytes = comm.get().comm_rounds, comm.get().comm_bytes
+
+    xr_np = rng.normal(0.0, 1.5, size=(2, 512)).astype(np.float64)
+    wr_np = rng.uniform(0.5, 1.5, size=(512,)).astype(np.float64)
+    xr = prix.array(xr_np, src=0)
+    wr = prix.array(wr_np, src=1)
+    rn = prix.nn.RMSNorm(512, 1e-12)
+    rn.weight = wr
+    comm.get().reset_communication_stats()
+    y_rms = rn(xr)
+    r_rms, b_rms_bytes = comm.get().comm_rounds, comm.get().comm_bytes
+
+    return {
+        "y_priv": np.asarray(y_priv.reconstruct()),
+        "r_priv": r_priv,
+        "b_priv": b_priv_bytes,
+        "y_pub": np.asarray(y_pub.reconstruct()),
+        "r_pub": r_pub,
+        "b_pub": b_pub_bytes,
+        "y_none": np.asarray(y_none.reconstruct()),
+        "r_none": r_none,
+        "b_none": b_none_bytes,
+        "y_rms": np.asarray(y_rms.reconstruct()),
+        "r_rms": r_rms,
+        "b_rms": b_rms_bytes,
+        "x_np": x_np,
+        "w_np": w_np,
+        "b_np": b_np,
+        "xr_np": xr_np,
+        "wr_np": wr_np,
+    }
+
+
+def _party_tele_lut_check(trunc_mode: str, lut_indexing: str, cmp_mode: str):
+    x = prix.array(np.asarray([-2.5, -0.5, 0.5, 2.5], dtype=np.float64), src=0)
+    with cfg.temp_override(
+        {
+            "encoder.truncation": trunc_mode,
+            "encoder.lut_indexing": lut_indexing,
+            "mpc.cmp": cmp_mode,
+        }
+    ):
+        return np.asarray(x.gelu().reconstruct())
+
+
+class TestStepTeleTruncation(unittest.TestCase):
+    """Tests for 1-round Telescoping-Step unbiased probabilistic truncation."""
+
+    def test_2pc_and_3pc_bounds_across_modes_and_shifts(self):
+        from prix.config.config import STEP_TELE_MODES
+
+        for ws in (2, 3):
+            for mode, kw in STEP_TELE_MODES.items():
+                res = _run_step(
+                    _party_tele_sweep,
+                    mode,
+                    kw["max_chunks"],
+                    world_size=ws,
+                    overrides={"encoder.truncation": mode},
+                )
+                for m, info in res.items():
+                    vals = info["vals"]
+                    got = info["got"]
+                    c_chunks = info["c_chunks"]
+                    self.assertEqual(info["rounds"], 1, f"ws={ws} {mode} m={m}")
+                    self.assertEqual(
+                        info["bytes"],
+                        (ws - 1) * 8 * vals.size,
+                        f"ws={ws} {mode} m={m}",
+                    )
+                    self.assertEqual(
+                        info["pre_bits"],
+                        info["exp_bits"],
+                        f"ws={ws} {mode} m={m}",
+                    )
+                    q_floor = np.asarray(
+                        [int(v) >> m for v in vals], dtype=np.int64
+                    )
+                    err = got - q_floor
+                    max_float_err = float(
+                        max(
+                            abs(int(g) - int(v) / (1 << m))
+                            for g, v in zip(got, vals, strict=True)
+                        )
+                    )
+                    self.assertLessEqual(
+                        max_float_err,
+                        c_chunks / 2.0 + 1.0,
+                        f"ws={ws} {mode} m={m}",
+                    )
+                    if mode == "step_tele_2":
+                        self.assertTrue(
+                            np.all((err == 0) | (err == 1)),
+                            f"ws={ws} step_tele_2 m={m} err={err}",
+                        )
+                        mult_mask = (vals & ((1 << m) - 1)) == 0
+                        self.assertTrue(np.all(err[mult_mask] == 0))
+
+    def test_step_tele_2_rejects_large_shift(self):
+        from prix.step import tele_kernels
+
+        with self.assertRaises(ValueError):
+            tele_kernels.resolve_tele_layout(25, max_chunks=2)
+        with self.assertRaises(ValueError):
+            tele_kernels.resolve_tele_layout(49, max_chunks=4)
+
+    def test_unbiased_and_independent_of_opening(self):
+        for mode in ("step_tele", "step_tele_4"):
+            res = _run_step(
+                _party_tele_stats,
+                world_size=2,
+                overrides={"encoder.truncation": mode},
+            )
+            vals = res["vals"]
+            y = res["y"]
+            c_lo = res["c_lo"]
+            c_chunks = res["c_chunks"]
+            n = vals.size
+            true_frac = np.full(n, 0.25, dtype=np.float64)
+            q_floor = np.asarray([int(v) >> 16 for v in vals], dtype=np.int64)
+            err = (y - q_floor).astype(np.float64)
+            bias = float(np.mean(err - true_frac))
+            se = math.sqrt((c_chunks / 12.0) / n)
+            self.assertLess(abs(bias), 4.0 * se, f"{mode} bias={bias}")
+            var = float(np.var(err - true_frac))
+            expected_var = 0.25 * 0.75 + (c_chunks - 1) / 12.0
+            self.assertLess(
+                abs(var - expected_var),
+                max(0.35, 0.35 * expected_var),
+                f"{mode} var={var} vs {expected_var}",
+            )
+            corr = float(np.corrcoef(err - true_frac, c_lo)[0, 1])
+            self.assertLess(abs(corr), 0.08, f"{mode} corr={corr}")
+
+    def test_all_four_dealers_and_symbolic_cost_parity(self):
+        from prix.config.config import STEP_TELE_MODES
+        from prix.step import tele_kernels
+
+        expected_pre_bytes = {
+            "step_tele": 152,
+            "step_tele_bits": 152,
+            "step_tele_4": 504,
+            "step_tele_2": 4104,
+        }
+        for mode, exp_b in expected_pre_bytes.items():
+            lay = tele_kernels.resolve_tele_layout(
+                16, max_chunks=STEP_TELE_MODES[mode]["max_chunks"]
+            )
+            self.assertEqual(tele_kernels.preproc_bits(lay, 1) // 8, exp_b)
+
+        on = _run_step(
+            _party_tele_dealer_parity,
+            world_size=2,
+            overrides={"encoder.truncation": "step_tele"},
+        )
+        sim = _run_step(
+            _party_tele_dealer_parity,
+            world_size=2,
+            overrides={
+                "encoder.truncation": "step_tele",
+                "mpc.dealer": "simulated",
+                "mpc.simulated_dealer": True,
+            },
+        )
+        for tag, res in (("online", on), ("simulated", sim)):
+            for key_name in ("live", "rep"):
+                errs = [
+                    abs(int(g) - int(v) / (1 << 16))
+                    for g, v in zip(res[key_name], res["vals"], strict=True)
+                ]
+                self.assertLessEqual(
+                    max(errs), 16 / 2.0 + 1.0, f"{tag}/{key_name}"
+                )
+        self.assertEqual(on["live_stats"], (1, 8 * on["n"]))
+        self.assertEqual(on["rep_stats"], (1, 8 * on["n"]))
+        self.assertEqual(on["live_pre"], 152 * 8 * on["n"])
+        self.assertEqual(sim["live_stats"], on["live_stats"])
+        self.assertEqual(sim["rep_stats"], on["rep_stats"])
+        self.assertEqual(sim["live_pre"], on["live_pre"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg.set_mode("step")
+            with cfg.temp_override(
+                {
+                    "communicator.verbose": True,
+                    "encoder.truncation": "step_tele",
+                }
+            ):
+                tr = bundle_gen.trace(_trace_tele_step, world_size=2)
+                setup, bundles = bundle_gen.generate(tr, n=1)
+                bundle_gen.write_bundles(setup, bundles, tmp)
+            got, rds, bts = _run_step(
+                _party_tele_file_replay,
+                tmp,
+                world_size=2,
+                overrides={
+                    "mpc.dealer": "files",
+                    "encoder.truncation": "step_tele",
+                },
+            )
+            self.assertEqual(rds, 1)
+            self.assertEqual(bts, 8 * 8)
+            self.assertEqual(got.shape, (8,))
+
+        def _sym_fn():
+            x = cost_model.meta_array((1, 64), precision=32)
+            return x.trunc_pr(62, 16)
+
+        est = cost_model.estimate_cost(
+            _sym_fn,
+            world_size=2,
+            mode="step",
+            overrides={"encoder.truncation": "step_tele"},
+        )
+        self.assertEqual(est.rounds, 1)
+        self.assertEqual(est.online_bytes, 64 * 8)
+        self.assertEqual(est.preproc_bytes, 64 * 152)
+
+    def test_c_ffi_vs_jax_and_chacha_parity(self):
+        from prix.dealer import kernels as dk
+        from prix.runtime.csrc_loader import ensure_step_sum_prg_ffi
+        from prix.step import tele_kernels
+
+        os.environ.pop("PRIX_DISABLE_STEP_C", None)
+        self.assertTrue(ensure_step_sum_prg_ffi())
+
+        rng = np.random.default_rng(909)
+        s_loc = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        s0 = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        s1 = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        c_open = jnp.asarray(
+            rng.integers(-(1 << 60), 1 << 60, size=67, dtype=np.int64)
+        )
+        try:
+            for prg_name, prg_id in (("aes128-ni", 0), ("chacha12", 1)):
+                cases = ((16, 16), (0, 42), (4, 32), (2, 16), (16, 1), (16, 62))
+                for max_chunks, m in cases:
+                    lay = tele_kernels.resolve_tele_layout(
+                        m, max_chunks=max_chunks
+                    )
+                    for is_r0 in (False, True):
+                        os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                        with cfg.temp_override({"mpc.prng": prg_name}):
+                            r_c, b_c = dk._sim_step_tele_ffi_jit(
+                                13,
+                                107,
+                                211,
+                                s_loc,
+                                s0,
+                                s1,
+                                67,
+                                lay,
+                                is_r0,
+                                prg_id=prg_id,
+                            )
+                            r_j, b_j = dk._sim_step_tele_jit(
+                                13,
+                                107,
+                                211,
+                                s_loc,
+                                s0,
+                                s1,
+                                67,
+                                lay,
+                                is_r0,
+                            )
+                            np.testing.assert_array_equal(
+                                np.asarray(r_c), np.asarray(r_j)
+                            )
+                            np.testing.assert_array_equal(
+                                np.asarray(b_c), np.asarray(b_j)
+                            )
+                            y_c = np.asarray(
+                                tele_kernels.tele_output_share(
+                                    c_open, b_c, lay, is_r0
+                                )
+                            )
+                            os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                            y_j = np.asarray(
+                                tele_kernels.tele_output_share(
+                                    c_open, b_c, lay, is_r0
+                                )
+                            )
+                            np.testing.assert_array_equal(y_c, y_j)
+
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                with cfg.temp_override({"mpc.prng": prg_name}):
+                    srv_c = _make_seeded_online_dealer(3, seed_base=915)
+                    out_c = srv_c.step_tele(65, 16, 16)
+                    os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                    srv_py = _make_seeded_online_dealer(3, seed_base=915)
+                    out_py = srv_py.step_tele(65, 16, 16)
+                    np.testing.assert_array_equal(
+                        np.asarray(out_c), np.asarray(out_py)
+                    )
+        finally:
+            os.environ.pop("PRIX_DISABLE_STEP_C", None)
+
+    def test_batch_pipeline_and_lut_guards(self):
+        res = _run_step(
+            _party_tele_batch_and_pipeline,
+            world_size=2,
+            overrides={"encoder.truncation": "step_tele"},
+        )
+        self.assertEqual(res["r_same"], 1)
+        self.assertEqual(res["r_mix"], 1)
+        np.testing.assert_allclose(
+            res["ya_same"], res["a_np"] / (1 << 16), atol=2e-3
+        )
+        np.testing.assert_allclose(
+            res["yb_same"], res["b_np"] / (1 << 16), atol=2e-3
+        )
+        np.testing.assert_allclose(
+            res["ya_mix"], res["a_np"] / (1 << 12), atol=2e-3
+        )
+        np.testing.assert_allclose(
+            res["yb_mix"], res["b_np"] / (1 << 20), atol=2e-3
+        )
+        # (6, 8) of 1.5 @ (8, 4) of -0.5 + 0.25 = -6.0 + 0.25 = -5.75
+        np.testing.assert_allclose(res["pipe"], -5.75, atol=1e-3)
+
+        for bad_mode in ("step_tele", "step_tele_bits", "step_tele_4"):
+            with self.assertRaises(ValueError):
+                _run_step(_party_tele_lut_check, bad_mode, "prob", "step_sum")
+        g2 = _run_step(_party_tele_lut_check, "step_tele_2", "prob", "step_sum")
+        self.assertEqual(g2.shape, (4,))
+        g_gmw = _run_step(_party_tele_lut_check, "step_tele", "exact", "gmw")
+        self.assertEqual(g_gmw.shape, (4,))
+
+    def test_layernorm_rmsnorm_6rounds_and_bert42_parity(self):
+        from prix import dealer
+        from prix.models.bert import BertLayer
+
+        def _ref_ln(x_np, w_np, b_np, eps=1e-12):
+            m = x_np.mean(axis=-1, keepdims=True)
+            v = np.mean((x_np - m) ** 2, axis=-1, keepdims=True)
+            y = (x_np - m) / np.sqrt(v + eps)
+            if w_np is not None:
+                y = y * w_np
+            if b_np is not None:
+                y = y + b_np
+            return y
+
+        def _ref_rms(x_np, w_np, eps=1e-12):
+            v = np.mean(x_np**2, axis=-1, keepdims=True)
+            return (x_np / np.sqrt(v + eps)) * w_np
+
+        for ws, extra_ov in (
+            (2, {}),
+            (
+                2,
+                {
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            ),
+            (
+                3,
+                {
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            ),
+        ):
+            res = _run_step(
+                _party_tele_layernorm_suite,
+                world_size=ws,
+                overrides={"encoder.truncation": "step_tele", **extra_ov},
+            )
+            for key, exp_r in (
+                ("r_priv", 7),
+                ("r_pub", 7),
+                ("r_none", 7),
+                ("r_rms", 6),
+            ):
+                self.assertEqual(res[key], exp_r, f"ws={ws} {extra_ov} {key}")
+            ref_priv = _ref_ln(res["x_np"], res["w_np"], res["b_np"])
+            ref_none = _ref_ln(res["x_np"], None, None)
+            ref_rms = _ref_rms(res["xr_np"], res["wr_np"])
+            np.testing.assert_allclose(res["y_priv"], ref_priv, atol=2e-3)
+            np.testing.assert_allclose(res["y_pub"], ref_priv, atol=2e-3)
+            np.testing.assert_allclose(res["y_none"], ref_none, atol=2e-3)
+            np.testing.assert_allclose(res["y_rms"], ref_rms, atol=2e-3)
+
+            if ws == 2 and not extra_ov:
+                ln_mod = prix.nn.LayerNorm(768, eps=1e-12)
+                ln_mod.weight = res["w_np"]
+                ln_mod.bias = res["b_np"]
+                est_pub = cost_model.estimate_cost(
+                    ln_mod,
+                    (2, 768),
+                    world_size=2,
+                    mode="step",
+                    overrides={"encoder.truncation": "step_tele"},
+                )
+                self.assertEqual(est_pub.rounds, 7)
+                self.assertEqual(est_pub.online_bytes, res["b_pub"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger.db")
+            try:
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {
+                        "communicator.verbose": True,
+                        "encoder.truncation": "step_tele",
+                    }
+                ):
+                    tr_off = dealer.trace(_trace_tele_layernorm, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {
+                        "communicator.verbose": True,
+                        "encoder.truncation": "step_tele",
+                        "mpc.dealer": "offline",
+                    }
+                ):
+                    y_dlr_off, r_dlr_off, _, x_np, w_np, b_np = prix.run(
+                        _party_tele_layernorm_live,
+                        world_size=2,
+                        dealer=dealer.Job(tr_off, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+        self.assertEqual(r_dlr_off, 7)
+        np.testing.assert_allclose(
+            y_dlr_off, _ref_ln(x_np, w_np, b_np), atol=2e-3
+        )
+
+        with tempfile.TemporaryDirectory() as bdir:
+            cfg.set_mode("step")
+            with cfg.temp_override(
+                {
+                    "communicator.verbose": True,
+                    "encoder.truncation": "step_tele",
+                }
+            ):
+                tr = bundle_gen.trace(_trace_tele_layernorm, world_size=2)
+                setup, bundles = bundle_gen.generate(tr, n=1)
+                bundle_gen.write_bundles(setup, bundles, bdir)
+            y_off, r_off, _, x_np, w_np, b_np = _run_step(
+                _party_tele_layernorm_offline,
+                bdir,
+                world_size=2,
+                overrides={
+                    "encoder.truncation": "step_tele",
+                    "mpc.dealer": "files",
+                },
+            )
+            self.assertEqual(r_off, 7)
+            np.testing.assert_allclose(
+                y_off, _ref_ln(x_np, w_np, b_np), atol=2e-3
+            )
+
+        est_42 = cost_model.estimate_cost(
+            BertLayer(768, 12, eps=1e-12),
+            (1, 128, 768),
+            world_size=2,
+            mode="step",
+            overrides={"encoder.truncation": "step_tele"},
+        )
+        est_54 = cost_model.estimate_cost(
+            BertLayer(768, 12, eps=1e-12),
+            (1, 128, 768),
+            world_size=2,
+            mode="step",
+        )
+        self.assertEqual(est_42.rounds, 42)
+        self.assertEqual(est_54.rounds, 54)
+        rds, nb, mae = _run_step(
+            _party_stage3_bert_layer,
+            world_size=2,
+            overrides={
+                "encoder.truncation": "step_tele",
+                "mpc.dealer": "simulated",
+                "mpc.simulated_dealer": True,
+            },
+        )
+        self.assertEqual(rds, 42)
+        self.assertEqual(rds, est_42.rounds)
+        self.assertEqual(nb, est_42.online_bytes)
+        self.assertLess(mae, 1.5e-2)
 
 
 if __name__ == "__main__":

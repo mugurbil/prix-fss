@@ -62,6 +62,8 @@ METHOD_KEYS = {
     "exp": {
         "split": ("all_neg", "neg_lut_size", "haar_size_bits", "lut_max_bits"),
         "spline": ("all_neg",) + _SPLINE,
+        "step_spline": ("all_neg",) + _SPLINE,
+        "step_spline_2r": ("all_neg",) + _SPLINE,
         "fusefss": ("all_neg",) + _DMPF,
         "haar": ("all_neg",) + _HAAR,
         "bior": ("all_neg",) + _BIOR,
@@ -106,6 +108,7 @@ METHOD_KEYS = {
             "lut_max_bits",
         ),
         "spline": ("all_pos", "lut_max_bits", "spline_input_bits"),
+        "step_spline_2r": ("all_pos", "lut_max_bits", "spline_input_bits"),
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
         "fusefss": (
@@ -158,6 +161,7 @@ METHOD_KEYS = {
         ),
         "float_lut": ("mantissa_bits", "float_max_bits"),
         "spline": ("lut_max_bits", "spline_input_bits"),
+        "step_spline_2r": ("lut_max_bits", "spline_input_bits"),
         "fusefss": (
             "lut_max_bits",
             "dmpf_intervals",
@@ -179,6 +183,8 @@ METHOD_KEYS = {
         "reciprocal": (),
         "fourier": _ST_FS,
         "spline": _SPLINE,
+        "step_spline": _SPLINE,
+        "step_spline_2r": _SPLINE,
         "fusefss": _DMPF,
     },
     "trigonometry": {
@@ -202,6 +208,8 @@ METHOD_KEYS = {
         "poly": (),
         "fourier": _FS,
         "spline": _SPLINE,
+        "step_spline": _SPLINE,
+        "step_spline_2r": _SPLINE,
         "fusefss": _DMPF,
     },
     "gelu": {
@@ -213,6 +221,8 @@ METHOD_KEYS = {
         "bior-wave": _BIOR,
         "spline_lut-lut-only": _SPLINE_LUT,
         "spline": _SPLINE,
+        "step_spline": _SPLINE,
+        "step_spline_2r": _SPLINE,
         "fusefss": _DMPF,
         "poly": (),
         "erf": (),
@@ -228,6 +238,8 @@ METHOD_KEYS = {
         "bior-wave": _BIOR,
         "spline_lut-lut-only": _SPLINE_LUT,
         "spline": _SPLINE,
+        "step_spline": _SPLINE,
+        "step_spline_2r": _SPLINE,
         "fusefss": _DMPF,
         "poly": (),
         "sigmoid": (),
@@ -280,7 +292,18 @@ STEP_ARS_MODES = {
         "sum_mode": True,
     },
 }
-TRUNCATION_MODES = ("prob", *SIGMA_ARS_MODES, *STEP_ARS_MODES)
+STEP_TELE_MODES = {
+    "step_tele": {"max_chunks": 16},
+    "step_tele_bits": {"max_chunks": 0},
+    "step_tele_4": {"max_chunks": 4},
+    "step_tele_2": {"max_chunks": 2},
+}
+TRUNCATION_MODES = (
+    "prob",
+    *SIGMA_ARS_MODES,
+    *STEP_ARS_MODES,
+    *STEP_TELE_MODES,
+)
 LUT_INDEXING_MODES = ("exact", "prob", "wave", "sigma")
 
 

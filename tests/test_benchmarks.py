@@ -5320,7 +5320,10 @@ def test_benchmark_embedding_models_and_analytical_costs():
     """Verify benchmark_embedding defines models, presets, and cost formulas."""
     import benchmark_embedding as be
 
-    assert set(be.METHOD_PRESETS) == {"fss", "arithmetic"}
+    from prix.step.embedding import f2_embed_online_bytes
+    from prix.step.embedding import f2_embed_preproc_bits
+
+    assert set(be.METHOD_PRESETS) == {"fss", "f2", "arithmetic"}
     for key in (
         "tiny",
         "bert_base",
@@ -5334,16 +5337,34 @@ def test_benchmark_embedding_models_and_analytical_costs():
         assert v >= 1 and d >= 1 and label
 
     # Gemma-3-270M: V = 262144 -> J = 18; FSS key = 16*(18+1) = 304 B/tok vs
-    # arithmetic 8*(262144+1) = 2,097,160 B/tok (~6,898x smaller).
-    c_fss = be.analytical_costs("fss", 262144, 128, private_table=False)
-    c_ar = be.analytical_costs("arithmetic", 262144, 128, private_table=False)
+    # arithmetic 8*(262144+1) = 2,097,160 B/tok.
+    c_fss = be.analytical_costs(
+        "fss", 262144, 128, private_table=False, embed_dim=640
+    )
+    c_f2 = be.analytical_costs(
+        "f2", 262144, 128, private_table=False, embed_dim=640
+    )
+    c_ar = be.analytical_costs(
+        "arithmetic", 262144, 128, private_table=False, embed_dim=640
+    )
     assert c_fss["dpf_bits"] == 18
     assert c_fss["expected_rounds"] == 1 and c_ar["expected_rounds"] == 1
     assert c_fss["expected_online_bytes_1p"] == 128 * 8
+    assert c_ar["expected_online_bytes_1p"] == ((128 * 18 + 63) // 64) * 8
     assert c_fss["one_hot_key_bytes_1p_l128"] == 128 * 16 * 19
     assert c_ar["one_hot_key_bytes_1p_l128"] == 128 * 8 * 262145
+    assert c_f2["expected_rounds"] == 3
+    assert (
+        c_f2["expected_online_bytes_1p"]
+        == (f2_embed_online_bytes(128, 262144, 640, 20, False, True)[1])
+    )
+    assert c_f2["one_hot_key_bytes_1p_l128"] == (
+        f2_embed_preproc_bits(128, 262144, 640, 20, False, True) // 8
+    )
 
-    c_priv = be.analytical_costs("fss", 256, 4, private_table=True)
+    c_priv = be.analytical_costs(
+        "fss", 256, 4, private_table=True, embed_dim=64
+    )
     assert c_priv["expected_rounds"] == 2
     assert c_priv["expected_online_bytes_1p"] == 4 * 8 + 4 * 256 * 8
 
@@ -5369,7 +5390,7 @@ def test_benchmark_embedding_online_dealer_smoke():
     import provenance as p
 
     out = be.run_benchmark(
-        methods=["fss", "arithmetic"],
+        methods=["fss", "f2", "arithmetic"],
         models=["tiny"],
         tables=["public", "private"],
         seq_lens=[1, 4],
@@ -5378,7 +5399,7 @@ def test_benchmark_embedding_online_dealer_smoke():
         dealer_mode="online",
         online_only=False,
     )
-    for method in ("fss", "arithmetic"):
+    for method in ("fss", "f2", "arithmetic"):
         mres = out["methods"][method]
         assert mres["_env"]["simulated_dealer"] is False
         ok, _ = p.env_prg_secure(mres["_env"])
@@ -5387,15 +5408,22 @@ def test_benchmark_embedding_online_dealer_smoke():
         for seq_len in (1, 4):
             pub = cases[f"public_L{seq_len}"]
             priv = cases[f"private_L{seq_len}"]
-            assert pub["rounds"] == 1
-            assert pub["online_bytes_1p"] == seq_len * 8
-            exp_pub = be.analytical_costs(method, 256, seq_len, False)
+            exp_pub = be.analytical_costs(
+                method, 256, seq_len, False, embed_dim=64
+            )
+            exp_priv = be.analytical_costs(
+                method, 256, seq_len, True, embed_dim=64
+            )
+            assert pub["rounds"] == exp_pub["expected_rounds"]
+            assert pub["online_bytes_1p"] == exp_pub["expected_online_bytes_1p"]
             assert (
                 pub["key_bytes_1p_l128"] == exp_pub["one_hot_key_bytes_1p_l128"]
             )
             assert pub["mae"] < 1e-3
-            assert priv["rounds"] == 2
-            assert priv["online_bytes_1p"] == seq_len * 8 + seq_len * 256 * 8
+            assert priv["rounds"] == exp_priv["expected_rounds"]
+            assert (
+                priv["online_bytes_1p"] == exp_priv["expected_online_bytes_1p"]
+            )
             assert priv["mae"] < 1e-3
 
 
@@ -6006,7 +6034,7 @@ def test_step2_benchmark_fixes(tmp_path, monkeypatch):
         text=True,
     )
     variants = out.strip().splitlines()[-1].split(",")
-    assert len(variants) == 37
+    assert len(variants) == 41
 
     monkeypatch.setattr(mt, "TABLES", str(tmp_path))
     monkeypatch.setattr(mt, "MACROS", {})
@@ -8441,6 +8469,10 @@ def test_ext128_plaintext_schema_and_provenance_and_table(
     assert r"64$\times$" in tex
     assert mt.MACROS["ExtBertCpuPlaintextPytorchMs"] == "50.0"
     assert mt.MACROS["ExtBertCpuStepLanVsPlainX"] == "64"
+    assert "ExtBertCpuPlaintextPytorchNmae" not in mt.MACROS
+    assert "ExtBertCpuPlaintextJaxNmae" not in mt.MACROS
+    assert r"1.0$\times$ & -- \\" in tex
+    assert r"1.1$\times$ & -- \\" in tex
     step_tex_path = tdir / "step_ext128_cpu.tex"
     assert step_tex_path.exists()
     step_tex = step_tex_path.read_text()
@@ -8449,10 +8481,14 @@ def test_ext128_plaintext_schema_and_provenance_and_table(
     assert "Local (s)" not in step_tex
     assert "Local (s)" not in tex
     assert "0.050" in step_tex
+    assert r"1.0$\times$ & -- \\" in step_tex
+    assert r"1.1$\times$ & -- \\" in step_tex
     assert "ExtBertCpuSigmaVsStepLanX" in mt.MACROS
     assert "ExtBertCpuStepVsSigmaKeyPct" in mt.MACROS
     assert "vs. Plain" in md_by_dev["cpu"]
     assert "64x" in md_by_dev["cpu"]
+    assert "| 1.0x | — |" in md_by_dev["cpu"]
+    assert "| 1.1x | — |" in md_by_dev["cpu"]
 
     # Dirty or missing-meta plaintext triggers refusal in provenance check.
     dirty_plain = json.loads(json.dumps(plain_doc))
@@ -9109,3 +9145,107 @@ def test_pytorch_times_cached_vs_inline():
         "time": pytest.approx(0.25),
         "total": pytest.approx(0.4),
     }
+
+
+def test_prix_single_paper_consolidation(tmp_path, monkeypatch):
+    """Flagship paper/prix.tex and its range artifacts stay SplineX-free."""
+    sys.path.insert(0, BENCH)
+    import make_tables as mt
+    import matplotlib.pyplot as plt
+    import plot_paper as pp
+
+    prix_tex = open(os.path.join(ROOT, "paper", "prix.tex")).read()
+    assert "spline" not in prix_tex.lower()
+    assert "ugurbil2026spline" not in prix_tex
+    for needle in (
+        "step_range_stats",
+        "fig_step_range",
+        r"\label{sec:diagnosis}",
+        r"\label{prop:bias}",
+        r"\label{sec:security}",
+    ):
+        assert needle in prix_tex
+
+    agents_md = open(os.path.join(ROOT, "AGENTS.md")).read()
+    assert (
+        "`spline.tex`, `system.tex`, and `comparison.tex` are unpublished"
+        in agents_md
+    )
+
+    sample = {
+        "stats": {
+            "bert_base_sst2": {
+                "norm_input": {
+                    "min": 2.3e-3,
+                    "p50": 0.965,
+                    "max": 1828.0,
+                    "log2_edges": [-4.0, 0.0, 4.0],
+                    "counts": [1, 2],
+                    "quantiles": {
+                        "min": 0.25,
+                        "p1": 0.25,
+                        "p50": 1.0,
+                        "p99": 4.0,
+                        "max": 8.0,
+                    },
+                },
+                "act_input": {"quantiles": {"p99.9": 7.89, "max": 138.0}},
+                "fss_domain": {
+                    "act_frac_ge_2p12": 0.0,
+                    "norm_frac_ge_2p16": 0.0,
+                    "norm_frac_ge_2p16_prescaled": 0.0,
+                },
+            }
+        },
+        "sweep": {
+            "step": {
+                "functions": {
+                    "inv_sqrt": {
+                        "x": [2.0**-16, 1.0, 2.0**15],
+                        "rel_err": [1e-3, 1e-3, 1e-3],
+                    }
+                }
+            },
+            "sigma": {
+                "functions": {
+                    "inv_sqrt": {
+                        "x": [2.0**-16, 1.0, 2.0**16],
+                        "rel_err": [1e-3, 1e-3, 1e-3],
+                    }
+                }
+            },
+        },
+    }
+    tdir = tmp_path / "tables"
+    fdir = tmp_path / "figures"
+    tdir.mkdir()
+    fdir.mkdir()
+
+    monkeypatch.setattr(mt, "load", lambda name: sample)
+    monkeypatch.setattr(mt, "guard", lambda *a, **k: True)
+    monkeypatch.setattr(mt, "prov_row", lambda *a, **k: None)
+    monkeypatch.setattr(mt, "TABLES", str(tdir))
+    monkeypatch.setattr(mt, "WRITTEN", set())
+    monkeypatch.setattr(mt, "MACROS", {})
+    monkeypatch.setattr(mt, "CHECK_OUTPUTS", None)
+    mt.range_study_tables()
+    step_tbl = (tdir / "step_range_stats.tex").read_text()
+    assert r"Outside PriX domain (\%)" in step_tbl
+    assert "spline" not in step_tbl.lower()
+
+    saved = []
+
+    def _capture(fig, name):
+        saved.append((name, fig))
+        fig.savefig(fdir / name)
+
+    monkeypatch.setattr(pp, "load_json", lambda name: sample)
+    monkeypatch.setattr(pp, "FIGS", str(fdir))
+    monkeypatch.setattr(pp, "_save", _capture)
+    assert pp.plot_fig_step_range() is True
+    name, fig = saved[-1]
+    assert name == "fig_step_range.pdf"
+    labs = [t.get_text() for t in fig.axes[1].get_yticklabels()]
+    assert "PriX" in labs
+    assert "SplineX" not in labs
+    plt.close(fig)

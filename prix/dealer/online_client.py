@@ -349,6 +349,110 @@ class OnlineDealer(Dealer):
         one_hot_r = Array.from_shares(one_hot_r, precision=0, device=dev_oh)
         return r, one_hot_r
 
+    def generate_f2_embed_public(
+        self,
+        n_tokens,
+        vocab_size,
+        embed_dim,
+        k_bits,
+        use_lift=True,
+        device=None,
+    ):
+        """Generate public-table F_2 embedding correlation via online dealer."""
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import f2_embed_preproc_bits
+
+        if device is None:
+            device = self.device
+        dev = replicated_device(device)
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        oh_bl = v_pad if v_pad < 64 else 64
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        r_dt = jnp.uint32 if k <= 32 else jnp.uint64
+        _acct_preproc(
+            f2_embed_preproc_bits(n, v, d, k, private=False, use_lift=lift)
+        )
+
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=dev)
+        if comm.get().get_rank() == 0:
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    (n,), generator=generator, device=dev
+                )
+                r_b = generate_kbit_random_tensor(
+                    (n_out,), bitlength=k, generator=generator, device=dev
+                )
+                local["r_bit"] = (
+                    r_b.astype(jnp.uint32)
+                    if k <= 32
+                    else jax.lax.bitcast_convert_type(r_b, jnp.uint64)
+                )
+
+            rep = cli.request(
+                "f2_embed_public",
+                dev,
+                n,
+                v,
+                d,
+                k,
+                lift,
+                _overlap_fn=_overlap,
+            )
+            r = local["r"]
+            r_bit = local["r_bit"]
+            if lift:
+                oh_r, b2a_packed, r_lift, r_lift_msb = rep
+            else:
+                oh_r, b2a_packed = rep
+                r_lift = r_lift_msb = None
+        else:
+            r = generate_random_ring_element(
+                (n,), generator=generator, device=dev
+            )
+            r_b = generate_kbit_random_tensor(
+                (n_out,), bitlength=k, generator=generator, device=dev
+            )
+            r_bit = (
+                r_b.astype(jnp.uint32)
+                if k <= 32
+                else jax.lax.bitcast_convert_type(r_b, jnp.uint64)
+            )
+            oh_r = generate_kbit_random_tensor(
+                (n, w_v), bitlength=oh_bl, generator=generator, device=dev
+            )
+            b2a_packed = generate_kbit_random_tensor(
+                (n_words, n_out), bitlength=64, generator=generator, device=dev
+            )
+            if lift:
+                r_lift = generate_random_ring_element(
+                    (n_out,), generator=generator, device=dev
+                )
+                r_lift_msb = generate_random_ring_element(
+                    (n_out,), generator=generator, device=dev
+                )
+            else:
+                r_lift = r_lift_msb = None
+
+        oh_r = to_jax(oh_r, device=dev, dtype=DATATYPE)
+        b2a_packed = to_jax(b2a_packed, device=dev, dtype=DATATYPE)
+        r_bit = to_jax(r_bit, device=dev, dtype=r_dt)
+        if lift:
+            r_lift = to_jax(r_lift, device=dev, dtype=DATATYPE)
+            r_lift_msb = to_jax(r_lift_msb, device=dev, dtype=DATATYPE)
+        return r, oh_r, r_bit, b2a_packed, r_lift, r_lift_msb
+
     def generate_step(
         self,
         n,
@@ -468,6 +572,50 @@ class OnlineDealer(Dealer):
         return (
             Array.from_shares(r, precision=0, device=device),
             Array.from_shares(rho, precision=0, device=device),
+            Array.from_shares(blk, precision=0, device=device),
+        )
+
+    def generate_step_tele(self, size, shift, max_chunks=16, device=None):
+        """Generate 1-round Telescoping-Step material via online dealer."""
+        from prix.array import Array
+        from prix.step import tele_kernels
+
+        if device is None:
+            device = self.device
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = tele_kernels.resolve_tele_layout(
+            int(shift), max_chunks=int(max_chunks)
+        )
+        width = lay.width
+        _acct_preproc(tele_kernels.preproc_bits(lay, n))
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
+        if comm.get().get_rank() == 0:
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    (n,), generator=generator, device=device
+                )
+
+            blk = cli.request(
+                "step_tele",
+                device,
+                (n,),
+                int(shift),
+                int(max_chunks),
+                _overlap_fn=_overlap,
+            )
+            r = local["r"]
+        else:
+            r = generate_random_ring_element(
+                (n,), generator=generator, device=device
+            )
+            blk = generate_random_ring_element(
+                (width, n), generator=generator, device=device
+            )
+        return (
+            Array.from_shares(r, precision=0, device=device),
             Array.from_shares(blk, precision=0, device=device),
         )
 
@@ -648,6 +796,7 @@ class OnlineDealer(Dealer):
         k_cmp=0,
         chunk_bits=0,
         device=None,
+        rem_shift=0,
     ):
         """Generate 2-round NO-F Step bior LUT material via online dealer."""
         from prix.array import Array
@@ -663,12 +812,20 @@ class OnlineDealer(Dealer):
         c_nb = int(cmp_nbits)
         k_c = int(k_cmp)
         cb = int(chunk_bits)
+        rs_i = int(rem_shift)
+        k_lut_b = 4 if rs_i > 0 else 3
+        base_w_b = 7 if rs_i > 0 else 6
         act_j = [j for j in jd if j > 0]
         n_act = len(act_j)
 
         lays_b = [
             sum_kernels.resolve_sum_layout_custom(
-                j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=cb
+                j_k,
+                "ars",
+                k_masks=1,
+                k_lut=k_lut_b,
+                base_words=base_w_b,
+                chunk_bits=cb,
             )
             for j_k in act_j
         ]
@@ -682,8 +839,10 @@ class OnlineDealer(Dealer):
         cmp_mode = f"multi_{k_c}" if k_c > 0 else ""
 
         preproc_bits = 64 * n_i * (1 + k_wins * s_sz + 3 * n_act)
+        if rs_i > 0:
+            preproc_bits += 64 * n_i * (rs_i + 1)
         for lay_b in lays_b:
-            width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+            width_b = lay_b.cdf_words + k_lut_b * lay_b.lut_words + 3
             preproc_bits += n_i * (64 * width_b + lay_b.r2_bits)
         if lay_cmp is not None:
             width_c = sum_kernels.block_width(lay_cmp, cmp_mode)
@@ -738,17 +897,32 @@ class OnlineDealer(Dealer):
                     )
                 local["cmp_rho"] = cmp_rho
 
-            e_all, bb_list_raw, cmp_blk_raw = cli.request(
-                "step_bior2r",
-                device,
-                n_i,
-                jd,
-                s_sz,
-                c_nb,
-                k_c,
-                cb,
-                _overlap_fn=_overlap,
-            )
+            if rs_i > 0:
+                e_all, bb_list_raw, cmp_blk_raw, tele_raw = cli.request(
+                    "step_bior2r",
+                    device,
+                    n_i,
+                    jd,
+                    s_sz,
+                    c_nb,
+                    k_c,
+                    cb,
+                    rs_i,
+                    _overlap_fn=_overlap,
+                )
+            else:
+                e_all, bb_list_raw, cmp_blk_raw = cli.request(
+                    "step_bior2r",
+                    device,
+                    n_i,
+                    jd,
+                    s_sz,
+                    c_nb,
+                    k_c,
+                    cb,
+                    _overlap_fn=_overlap,
+                )
+                tele_raw = None
             r = local["r"]
             u_pqr_all = local["u_pqr_all"]
             rho_b_list = local["rho_b_list"]
@@ -770,7 +944,7 @@ class OnlineDealer(Dealer):
             rho_b_list = []
             bb_list_raw = []
             for lay_b in lays_b:
-                width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+                width_b = lay_b.cdf_words + k_lut_b * lay_b.lut_words + 3
                 packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
                 rho_b_list.append(
                     Array.from_shares(
@@ -807,8 +981,15 @@ class OnlineDealer(Dealer):
                 cmp_blk_raw = generate_random_ring_element(
                     (width_c, n_i), generator=generator, device=device
                 )
+            tele_raw = (
+                generate_random_ring_element(
+                    (rs_i + 1, n_i), generator=generator, device=device
+                )
+                if rs_i > 0
+                else None
+            )
 
-        return (
+        out = (
             Array.from_shares(
                 r, precision=0, device=device, ptype=Ptype.arithmetic
             ),
@@ -837,6 +1018,14 @@ class OnlineDealer(Dealer):
                 else None
             ),
         )
+        if rs_i > 0:
+            return (
+                *out,
+                Array.from_shares(
+                    tele_raw, precision=0, device=device, ptype=Ptype.arithmetic
+                ),
+            )
+        return out
 
     def generate_step_y0_gate(
         self,
@@ -1148,6 +1337,219 @@ class OnlineDealer(Dealer):
             ),
         )
 
+    def generate_step_spline_f2(
+        self, n, cmp_nbits, k_thresh, max_chunk_bits=0, device=None
+    ):
+        """Generate 3r exact F2-Step Spline material via online dealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        k_t = int(k_thresh)
+        mcb = int(max_chunk_bits)
+        lay = step_spline.resolve_step_spline_f2_layout(c_nb, mcb)
+        _, _, _, n_f2w = step_spline.f2_spline_lut_packing(lay, k_t)
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        _acct_preproc(
+            n_i
+            * (64 * (1 + lay.cdf_words + n_f2w + 2 * k_t) + k_t * lay.r2_bits)
+        )
+
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
+        if comm.get().get_rank() == 0:
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                local["rho"] = generate_random_ring_element(
+                    (k_t, lay.rho_words, packed_n),
+                    generator=generator,
+                    device=device,
+                )
+
+            cdf_sh, f2_sh, m_sh, rm_sh = cli.request(
+                "step_spline_f2",
+                device,
+                n_i,
+                c_nb,
+                k_t,
+                mcb,
+                _overlap_fn=_overlap,
+            )
+            r_sh = local["r"]
+            rho_sh = local["rho"]
+        else:
+            r_sh = generate_random_ring_element(
+                (n_i,), generator=generator, device=device
+            )
+            rho_sh = generate_random_ring_element(
+                (k_t, lay.rho_words, packed_n),
+                generator=generator,
+                device=device,
+            )
+            cdf_sh = generate_random_ring_element(
+                (lay.cdf_words, n_i), generator=generator, device=device
+            )
+            f2_sh = generate_random_ring_element(
+                (n_f2w, n_i), generator=generator, device=device
+            )
+            m_sh = generate_random_ring_element(
+                (k_t, n_i), generator=generator, device=device
+            )
+            rm_sh = generate_random_ring_element(
+                (k_t, n_i), generator=generator, device=device
+            )
+
+        return (
+            Array.from_shares(
+                r_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cdf_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                rho_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                f2_sh, precision=0, device=device, ptype=Ptype.binary
+            ),
+            Array.from_shares(
+                m_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                rm_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+        )
+
+    def generate_step_spline_2r(
+        self,
+        n,
+        cmp_nbits,
+        shift_idx,
+        k_thresh,
+        s_in=0,
+        max_chunk_bits=0,
+        device=None,
+    ):
+        """Generate 2r prob Ring Step Spline material via online dealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        sh_i = int(shift_idx)
+        k_t = int(k_thresh)
+        s_in_i = int(s_in)
+        mcb = int(max_chunk_bits)
+        k_scales = 3 if s_in_i > 0 else 2
+        lay = step_spline.resolve_step_spline_2r_layout(
+            c_nb, k_t, k_scales, mcb
+        )
+        width_c = lay.cdf_words + k_scales + k_t * k_scales * lay.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        extra_w = 2 if s_in_i > 0 else 0
+        _acct_preproc(n_i * (64 * (1 + width_c + extra_w) + k_t * lay.r2_bits))
+
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
+        r_mask = None
+        b_wrap = None
+        if comm.get().get_rank() == 0:
+            local = {}
+
+            def _overlap():
+                local["rho"] = generate_random_ring_element(
+                    (k_t, lay.rho_words, packed_n),
+                    generator=generator,
+                    device=device,
+                )
+                if s_in_i == 0:
+                    local["r"] = generate_random_ring_element(
+                        (n_i,), generator=generator, device=device
+                    )
+
+            reply = cli.request(
+                "step_spline_2r",
+                device,
+                n_i,
+                c_nb,
+                sh_i,
+                k_t,
+                s_in_i,
+                mcb,
+                _overlap_fn=_overlap,
+            )
+            rho_sh = local["rho"]
+            if s_in_i == 0:
+                r_sh = local["r"]
+                blk_sh = reply
+            else:
+                blk_sh, r_sh, r_mask, b_wrap = reply
+        else:
+            rho_sh = generate_random_ring_element(
+                (k_t, lay.rho_words, packed_n),
+                generator=generator,
+                device=device,
+            )
+            if s_in_i == 0:
+                r_sh = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                blk_sh = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+            else:
+                blk_sh = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+                r_sh = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                r_mask = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                b_wrap = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+
+        return (
+            Array.from_shares(
+                r_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                rho_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                blk_sh, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            (
+                Array.from_shares(
+                    r_mask, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                if r_mask is not None
+                else None
+            ),
+            (
+                Array.from_shares(
+                    b_wrap, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                if b_wrap is not None
+                else None
+            ),
+        )
+
     def prob_trunc_rng(self, size, l_bits, m, device=None):
         """Generate probabilistic truncation masks via the online dealer."""
         from prix.array import Array
@@ -1250,6 +1652,194 @@ class OnlineDealer(Dealer):
                 ent["delta"] = comm.get().all_reduce(base.share - b, op="sum")
             ent["share"] = base.share
         return ent["delta"]
+
+    def _weight_xor_setup(self, wid, k_bits, w_src, device):
+        """Open ``xor_delta = E_bits ^ B_xor`` once per `(wid, k)`."""
+        from prix.communicator.bits import reveal_packed_row_bits
+        from prix.distributed.pipeline import no_pipeline_yield
+        from prix.step.embedding import encode_embed_kbits
+
+        k_i = int(k_bits)
+        ent = _weight_entry(wid)
+        if k_i in ent["xor_delta"]:
+            return ent["xor_delta"][k_i], ent["xor_e_share"][k_i]
+        base = ent["base"]
+        w_dev = (
+            device
+            if (device is not None and not isinstance(device, (tuple, list)))
+            else getattr(base, "device", None)
+        )
+        rep_dev = replicated_device(w_dev)
+        out_dt = jnp.uint32 if k_i <= 32 else jnp.uint64
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=w_dev)
+        b_xor_sh = generate_kbit_random_tensor(
+            tuple(base.share.shape),
+            bitlength=k_i,
+            generator=generator,
+            device=rep_dev,
+        )
+        b_xor_u = (
+            b_xor_sh.astype(jnp.uint32)
+            if k_i <= 32
+            else jax.lax.bitcast_convert_type(b_xor_sh, jnp.uint64)
+        )
+        if comm.get().get_rank() == 0:
+            cli.request(
+                "weight_xor_mask", None, wid, tuple(base.share.shape), k_i
+            )
+        if comm.get().get_rank() == int(w_src or 0):
+            e_bits = to_jax(
+                encode_embed_kbits(base._plain_encoded, k_i),
+                device=rep_dev,
+                dtype=out_dt,
+            )
+            msg = e_bits ^ b_xor_u
+        else:
+            msg = b_xor_u
+        with no_pipeline_yield():
+            xor_delta = reveal_packed_row_bits(msg, k_i, out_u32=(k_i <= 32))
+        ent["xor_delta"][k_i] = xor_delta
+        ent["xor_e_share"][k_i] = (
+            (xor_delta ^ b_xor_u) if comm.get().get_rank() == 0 else b_xor_u
+        )
+        ent["xor_share"] = base.share
+        return ent["xor_delta"][k_i], ent["xor_e_share"][k_i]
+
+    def generate_f2_embed_private(
+        self,
+        n_tokens,
+        vocab_size,
+        embed_dim,
+        k_bits,
+        use_lift=True,
+        device=None,
+        _w_plain=None,
+        _wview=None,
+        _w_src=0,
+    ):
+        """Generate masked static-weight F_2 correlation via dealer."""
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import f2_embed_preproc_bits
+        from prix.step.embedding import f2_xor_dot
+
+        if _wview is None:
+            raise RuntimeError(
+                "online dealer static-weight F_2 embeddings need _wview"
+            )
+        if device is None:
+            device = self.device
+        dev = replicated_device(device)
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        w_v_act = (v + 63) // 64
+        oh_bl = v_pad if v_pad < 64 else 64
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        c_dt = jnp.uint32 if k <= 32 else jnp.uint64
+        tail_bits = v & 63
+        tail_mask = jnp.uint64((1 << tail_bits) - 1) if tail_bits else None
+
+        wid, chain = _wview
+        w_src_i = int(_w_src or 0)
+        xor_delta_view = resolve_wview(
+            wid,
+            chain,
+            lambda w: self._weight_xor_setup(w, k, w_src_i, dev)[0],
+        )
+        xor_delta_view = to_jax(xor_delta_view, device=dev, dtype=c_dt)
+        _acct_preproc(
+            f2_embed_preproc_bits(n, v, d, k, private=True, use_lift=lift)
+        )
+
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=dev)
+
+        def _draw_a():
+            a_raw = generate_kbit_random_tensor(
+                (n, w_v_act), bitlength=64, generator=generator, device=dev
+            )
+            if tail_mask is not None and n > 0:
+                a_u = jax.lax.bitcast_convert_type(a_raw, jnp.uint64)
+                a_u = a_u.at[:, -1].set(a_u[:, -1] & tail_mask)
+                return jax.lax.bitcast_convert_type(a_u, DATATYPE)
+            return a_raw
+
+        if comm.get().get_rank() == 0:
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    (n,), generator=generator, device=dev
+                )
+                a_v = _draw_a()
+                local["a"] = a_v
+                local["a_delta"] = f2_xor_dot(a_v, xor_delta_view, v, k)
+
+            rep = cli.request(
+                "f2_embed_private",
+                dev,
+                n,
+                v,
+                d,
+                k,
+                lift,
+                wid,
+                chain,
+                _overlap_fn=_overlap,
+            )
+            r = local["r"]
+            a_bits = local["a"]
+            if lift:
+                oh_r, c_0, b2a_packed, r_lift, r_lift_msb = rep
+            else:
+                oh_r, c_0, b2a_packed = rep
+                r_lift = r_lift_msb = None
+            c_xor_rbit = to_jax(c_0, device=dev, dtype=c_dt) ^ local["a_delta"]
+        else:
+            r = generate_random_ring_element(
+                (n,), generator=generator, device=dev
+            )
+            a_bits = _draw_a()
+            oh_r = generate_kbit_random_tensor(
+                (n, w_v), bitlength=oh_bl, generator=generator, device=dev
+            )
+            c_raw = generate_kbit_random_tensor(
+                (n, d), bitlength=k, generator=generator, device=dev
+            )
+            c_base = (
+                c_raw.astype(jnp.uint32)
+                if k <= 32
+                else jax.lax.bitcast_convert_type(c_raw, jnp.uint64)
+            )
+            b2a_packed = generate_kbit_random_tensor(
+                (n_words, n_out), bitlength=64, generator=generator, device=dev
+            )
+            if lift:
+                r_lift = generate_random_ring_element(
+                    (n_out,), generator=generator, device=dev
+                )
+                r_lift_msb = generate_random_ring_element(
+                    (n_out,), generator=generator, device=dev
+                )
+            else:
+                r_lift = r_lift_msb = None
+            a_delta = f2_xor_dot(a_bits, xor_delta_view, v, k)
+            c_xor_rbit = c_base ^ a_delta
+
+        oh_r = to_jax(oh_r, device=dev, dtype=DATATYPE)
+        b2a_packed = to_jax(b2a_packed, device=dev, dtype=DATATYPE)
+        if lift:
+            r_lift = to_jax(r_lift, device=dev, dtype=DATATYPE)
+            r_lift_msb = to_jax(r_lift_msb, device=dev, dtype=DATATYPE)
+        return r, oh_r, a_bits, c_xor_rbit, b2a_packed, r_lift, r_lift_msb
 
     def generate_linear_triple(
         self,

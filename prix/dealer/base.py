@@ -276,11 +276,16 @@ BUILTIN_RANDOMNESS_METHODS = frozenset(
         "generate_spk_triples",
         "B2A_rng",
         "generate_one_hot",
+        "generate_f2_embed_public",
+        "generate_f2_embed_private",
         "generate_step",
         "generate_step_sum",
+        "generate_step_tele",
         "generate_step_bior2r",
         "generate_step_y0_gate",
         "generate_step_y0_multi_gate",
+        "generate_step_spline_f2",
+        "generate_step_spline_2r",
         "generate_step_radix4_max",
         "generate_step_radix8_max",
         "prob_trunc_rng",
@@ -397,7 +402,14 @@ def register_weight(arr):
         nid += 1
     wid = f"w{nid}"
     _WREG.next_id = nid + 1
-    reg[wid] = {"base": arr, "delta": None, "share": None}
+    reg[wid] = {
+        "base": arr,
+        "delta": None,
+        "share": None,
+        "xor_delta": {},
+        "xor_e_share": {},
+        "xor_share": None,
+    }
     arr._wview = (wid, ())
     return wid
 
@@ -504,6 +516,14 @@ def _weight_entry(wid):
     if ent["share"] is not None and ent["base"].share is not ent["share"]:
         raise RuntimeError(
             f"static weight {wid!r} changed after its mask was opened; "
+            "call make_private on the model again"
+        )
+    if (
+        ent.get("xor_share") is not None
+        and ent["base"].share is not ent["xor_share"]
+    ):
+        raise RuntimeError(
+            f"static weight {wid!r} changed after its XOR mask was opened; "
             "call make_private on the model again"
         )
     return ent

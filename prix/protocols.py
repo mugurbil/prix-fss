@@ -17,6 +17,7 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.config.config import SIGMA_ARS_MODES
 from prix.config.config import STEP_ARS_MODES
+from prix.config.config import STEP_TELE_MODES
 from prix.config.config import TRUNCATION_MODES
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
@@ -766,18 +767,39 @@ def _trunc_pr(x, ring_bits, m, impl_fn=None):
     fn = _trunc_pr_impl if impl_fn is None else impl_fn
     y = fn(x, ring_bits, m)
     if ringprobe.enabled():
+        tele_kw = STEP_TELE_MODES.get(cfg.encoder.truncation)
         sig = (
             cfg.encoder.truncation in SIGMA_ARS_MODES
             and comm.get().get_world_size() == 2
         ) or cfg.encoder.truncation in STEP_ARS_MODES
-        ringprobe.record_trunc_outcome(
-            ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_prob"),
-            x.share,
-            y.share,
-            int(m),
-            bits=True,
-            l=(ringprobe.SIGMA_ARS_L if sig else int(ring_bits)),
-        )
+        if (
+            tele_kw is not None
+            and comm.get().get_world_size() >= 2
+            and int(m) > 0
+        ):
+            from prix.step import tele_kernels
+
+            lay = tele_kernels.resolve_tele_layout(
+                int(m), max_chunks=tele_kw["max_chunks"]
+            )
+            ringprobe.record_trunc_outcome(
+                ringprobe.trunc_tag("trunc_prob"),
+                x.share,
+                y.share,
+                int(m),
+                bits=True,
+                l=ringprobe.SIGMA_ARS_L,
+                tol=max(ringprobe.TRUNC_TOL, lay.c_chunks / 2.0 + 1.0),
+            )
+        else:
+            ringprobe.record_trunc_outcome(
+                ringprobe.trunc_tag("trunc_sigma" if sig else "trunc_prob"),
+                x.share,
+                y.share,
+                int(m),
+                bits=True,
+                l=(ringprobe.SIGMA_ARS_L if sig else int(ring_bits)),
+            )
     return y
 
 
@@ -800,6 +822,10 @@ def _trunc_pr_impl(x, ring_bits, m):
         from prix import step
 
         return step.step_ars(x, int(m), **STEP_ARS_MODES[trunc_mode])
+    if trunc_mode in STEP_TELE_MODES:
+        from prix import step
+
+        return step.step_tele(x, int(m), **STEP_TELE_MODES[trunc_mode])
     if comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
         from prix import fss
 
@@ -892,6 +918,29 @@ def _trunc_pr_batch(items, ring_bits=62):
                         int(m),
                         bits=True,
                         l=ringprobe.SIGMA_ARS_L,
+                    )
+        return outs
+    if trunc_mode in STEP_TELE_MODES:
+        from prix import step
+        from prix.step import tele_kernels
+
+        tele_kw = STEP_TELE_MODES[trunc_mode]
+        outs = step.step_tele_batch(items, **tele_kw)
+        if ringprobe.enabled():
+            tag = ringprobe.trunc_tag("trunc_prob")
+            for (x, m), y in zip(items, outs, strict=True):
+                if int(m) > 0:
+                    lay = tele_kernels.resolve_tele_layout(
+                        int(m), max_chunks=tele_kw["max_chunks"]
+                    )
+                    ringprobe.record_trunc_outcome(
+                        tag,
+                        x.share,
+                        y.share,
+                        int(m),
+                        bits=True,
+                        l=ringprobe.SIGMA_ARS_L,
+                        tol=max(ringprobe.TRUNC_TOL, lay.c_chunks / 2.0 + 1.0),
                     )
         return outs
     use_sigma_ars = comm.fss_active(trunc_mode in SIGMA_ARS_MODES)
@@ -1234,6 +1283,12 @@ def _trunc_shift_gen(x, shift: int, out_precision: int | None = None):
 
         (out,) = yield from step_truncation.step_ars_batch_gen(
             [(x, s_i)], **STEP_ARS_MODES[trunc_mode]
+        )
+    elif trunc_mode in STEP_TELE_MODES:
+        from prix.step import truncation as step_truncation
+
+        (out,) = yield from step_truncation.step_tele_batch_gen(
+            [(x, s_i)], **STEP_TELE_MODES[trunc_mode]
         )
     elif comm.fss_active(trunc_mode in SIGMA_ARS_MODES):
         out = yield from _sigma_ars_gen(
@@ -1939,7 +1994,7 @@ def _evaluate_bior_lut(x, luts, scale, bias, s_out_cap: int | None = None):
 
 
 def _resolve_embed_method(method):
-    """Return True if embedding lookup should use 2-party FSS DPF."""
+    """Return embedding mode: ``'fss'``, ``'f2'``, or ``'arithmetic'``."""
     if method is None:
         m = "auto"
     elif isinstance(method, str):
@@ -1947,17 +2002,24 @@ def _resolve_embed_method(method):
     else:
         raise ValueError(
             f"Unknown embedding method {method!r}; "
-            "expected 'auto', 'fss', or 'arithmetic'"
+            "expected 'auto', 'fss', 'f2', or 'arithmetic'"
         )
     if m == "auto":
-        return comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+        return (
+            "fss"
+            if comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+            else "f2"
+        )
     if m in ("fss", "dpf"):
-        return comm.fss_active(True)
+        comm.fss_active(True)
+        return "fss"
+    if m in ("f2", "binary"):
+        return "f2"
     if m in ("arithmetic", "one_hot", "beaver"):
-        return False
+        return "arithmetic"
     raise ValueError(
         f"Unknown embedding method {method!r}; "
-        "expected 'auto', 'fss', or 'arithmetic'"
+        "expected 'auto', 'fss', 'f2', or 'arithmetic'"
     )
 
 
@@ -1988,19 +2050,18 @@ def _unscale_embed_indices(x, use_fss: bool):
     return unscaled
 
 
-@jax.jit
-def _shift_one_hot_rows(one_hot_share, shift_amount):
-    size = int(one_hot_share.shape[1])
-    arange = jnp.arange(size, dtype=jnp.int32)
-    sh = (
-        (shift_amount & jnp.int64(size - 1)).astype(jnp.int32)
-        if (size & (size - 1)) == 0
-        else (shift_amount % size).astype(jnp.int32)
-    )
-    if (size & (size - 1)) == 0:
-        indices = (arange[None, :] - sh[:, None]) & jnp.int32(size - 1)
+@functools.partial(jax.jit, static_argnames=("vocab_size",))
+def _shift_one_hot_rows(one_hot_share, shift_amount, vocab_size=None):
+    v_pad = int(one_hot_share.shape[1])
+    v_out = v_pad if vocab_size is None else int(vocab_size)
+    arange = jnp.arange(v_out, dtype=jnp.int32)
+    sh_i64 = shift_amount.astype(jnp.int64)
+    if (v_pad & (v_pad - 1)) == 0:
+        sh = (sh_i64 & jnp.int64(v_pad - 1)).astype(jnp.int32)
+        indices = (arange[None, :] - sh[:, None]) & jnp.int32(v_pad - 1)
     else:
-        indices = (arange[None, :] - sh[:, None]) % size
+        sh = (sh_i64 % v_pad).astype(jnp.int32)
+        indices = (arange[None, :] - sh[:, None]) % v_pad
     return jnp.take_along_axis(one_hot_share, indices, axis=1)
 
 
@@ -2229,33 +2290,76 @@ def _finish_embed_lookup(
     return out
 
 
+def _arithmetic_embed(
+    x,
+    table,
+    return_one_hot: bool = False,
+    encoded_table=None,
+):
+    """Evaluate wrap-free arithmetic one-hot lookup (padded to 2^B)."""
+    from prix.array import IgnoreEncodings
+    from prix.communicator.bits import reveal_packed_mod
+    from prix.step.embedding import embed_pad_bits
+
+    meta, empty = _prepare_embed_lookup(x, table, return_one_hot)
+    if meta is None:
+        return empty
+    _, size, _, _, _, n_elems = meta
+    x_idx = _unscale_embed_indices(x, False)
+    dealer = get_dealer()
+    x_flat = x_idx.flatten()
+    b_bits, v_pad = embed_pad_bits(size)
+    r, one_hot_r = dealer.generate_one_hot(
+        x_flat.size(), v_pad, device=x.device
+    )
+
+    with IgnoreEncodings([x_flat, r]):
+        shift_flat = reveal_packed_mod(
+            ((x_flat.share - r.share) & jnp.int64(v_pad - 1))[None, :],
+            (b_bits,),
+        )[0].reshape(-1)
+
+    chunk = max(16, _EMBED_ARITH_CHUNK_ELEMS // max(1, v_pad))
+    oh_r_sh = one_hot_r.share
+    return _finish_embed_lookup(
+        n_elems,
+        chunk,
+        lambda s, e: _shift_one_hot_rows(oh_r_sh[s:e], shift_flat[s:e], size),
+        table,
+        meta,
+        x.device,
+        return_one_hot=return_one_hot,
+        encoded_table=encoded_table,
+    )
+
+
 def _evaluate_embed(
     x,
     embed,
     method=None,
     return_one_hot=False,
     encoded_table=None,
+    encoded_kbits=None,
 ):
     """Evaluate an embedding lookup on secret-shared indices `x`.
 
-    Dispatches between 2-party FSS (BGI16 arithmetic-leaf DPF, `O(N log V)`
-    preprocessing) and `n`-party arithmetic one-hot Beaver lookup (`O(N V)`
-    preprocessing), supporting both secret-shared (`Array`) and public
-    (`jax.Array` / `np.ndarray`, 1 online round) embedding tables.
+    Dispatches between 2-party FSS (BGI16 arithmetic-leaf DPF, ``O(N log V)``
+    preprocessing), ``n``-party binary F_2 lookup (``method='f2'``: bit-packed
+    one-hot + F_2 XOR-dot + output-only B2A), and ``n``-party wrap-free
+    arithmetic one-hot Beaver lookup (``method='arithmetic'``), supporting both
+    secret-shared (``Array``) and public (``jax.Array`` / ``np.ndarray``)
+    tables.
     """
-    from prix.array import IgnoreEncodings
-
     table = embed
-
     meta, empty = _prepare_embed_lookup(x, table, return_one_hot)
-    use_fss = _resolve_embed_method(method)
+    resolved = _resolve_embed_method(method)
     if meta is None:
         return empty
 
-    x_idx = _unscale_embed_indices(x, use_fss)
-    if use_fss:
+    if resolved == "fss":
         from prix import fss
 
+        x_idx = _unscale_embed_indices(x, True)
         return fss.fss_embed(
             x_idx,
             table,
@@ -2263,29 +2367,31 @@ def _evaluate_embed(
             encoded_table=encoded_table,
         )
 
-    _, size, _, _, _, n_elems = meta
-    dealer = get_dealer()
-    x_flat = x_idx.flatten()
-    r, one_hot_r = dealer.generate_one_hot(x_flat.size(), size, device=x.device)
+    is_private, _, _, _, _, _ = meta
+    if (
+        resolved == "f2"
+        and not return_one_hot
+        and (
+            not is_private
+            or (
+                masked_weights_active()
+                and getattr(table, "_is_parameter", False)
+                and getattr(table, "_wview", None) is not None
+            )
+        )
+    ):
+        from prix.step.embedding import f2_embed
 
-    with IgnoreEncodings([x_flat, r]):
-        z = x_flat - r
-        z_rev = z.reveal()
-        shift_flat = (
-            z_rev & jnp.int64(size - 1)
-            if (size & (size - 1)) == 0
-            else z_rev % size
-        ).reshape(-1)
+        return f2_embed(
+            x,
+            table,
+            encoded_table=encoded_table,
+            encoded_kbits=encoded_kbits,
+        )
 
-    chunk = max(16, _EMBED_ARITH_CHUNK_ELEMS // max(1, size))
-    oh_r_sh = one_hot_r.share
-    return _finish_embed_lookup(
-        n_elems,
-        chunk,
-        lambda s, e: _shift_one_hot_rows(oh_r_sh[s:e], shift_flat[s:e]),
+    return _arithmetic_embed(
+        x,
         table,
-        meta,
-        x.device,
         return_one_hot=return_one_hot,
         encoded_table=encoded_table,
     )

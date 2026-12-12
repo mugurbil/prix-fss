@@ -5,7 +5,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Benchmark 2-party FSS DPF vs. arithmetic one-hot embedding lookups.
+"""Benchmark 2-party FSS DPF, N-party F_2, and arithmetic embedding lookups.
 
 Embedding lookups in PriX depend only on the sharing/lookup family, not on the
 downstream nonlinearity preset:
@@ -13,20 +13,16 @@ downstream nonlinearity preset:
     `mpc.protocol: "fss"`, `encoder.precision_bits: 16`, and run the exact same
     BGI16 full-domain arithmetic-leaf DPF lookup (`prix.fss.fss_embed`,
     `O(N log V)` key size).
-  - All four Beaver presets (`curl`, `poly`, `shaft`, `crypten`) have
-    `mpc.protocol: "beaver"`, `encoder.precision_bits: 16`, and run the exact
-    same arithmetic one-hot lookup (`dealer.generate_one_hot`, `O(N V)`
-    preprocessing).
-  - Because one-hot shares have `precision == 0`, even secret-shared tables
-    (`oh.matmul(embed)`) require no fixed-point truncation (`truncation` and
-    `matmul_defer_shift` are never invoked), and all nine presets share
-    `mpc.masked_weights: True` (opening `W - B` once at setup, so online matmul
-    sends only `oh - A` of size `8 N V` bytes).
+  - Non-FSS presets (`step`, `curl`, `poly`, `shaft`, `crypten`) default to
+    `method="f2"` (`prix.step.f2_embed`: bit-packed F_2 one-hot, F_2 XOR-dot on
+    `k`-bit encodings, output-only B2A).
+  - Explicit `method="arithmetic"` runs wrap-free `V_pad = 2^B` arithmetic
+    one-hot Beaver lookup (`dealer.generate_one_hot`, `O(N V_pad)` keys).
 
-Benchmarking `method="fss"` vs. `method="arithmetic"` across model `(vocab_size,
-embed_dim)` shapes, public vs. secret-shared tables, and decode (`L=1`) vs.
-prefill (`L=32`) regimes therefore characterizes the embedding cost for every
-protocol family without repeating full end-to-end model sweeps.
+Benchmarking `method="fss"` vs. `method="f2"` vs. `method="arithmetic"` across
+model `(vocab_size, embed_dim)` shapes, public vs. secret-shared tables, and
+decode (`L=1`) vs. prefill (`L=32`) regimes therefore characterizes the
+embedding cost for every protocol family.
 
 Usage:
   JAX_PLATFORMS=cpu python benchmarks/benchmark_embedding.py
@@ -56,6 +52,9 @@ from prix.dealer import get_preproc_stats  # noqa: E402
 from prix.dealer import reset_preproc_stats  # noqa: E402
 from prix.fss import embed_dpf_bits  # noqa: E402
 import prix.nn as nn  # noqa: E402
+from prix.step.embedding import embed_pad_bits  # noqa: E402
+from prix.step.embedding import f2_embed_online_bytes  # noqa: E402
+from prix.step.embedding import f2_embed_preproc_bits  # noqa: E402
 
 # Model vocabulary and hidden dimensions from released checkpoints:
 #   key -> (vocab_size, embed_dim, human_label)
@@ -78,11 +77,11 @@ MODELS = {
 # via `--models`, with an automatic host-RAM guard preventing OOM crashes.
 DEFAULT_MODELS = "bert_tiny,bert_base,smollm2_135m,gpt2"
 
-# Canonical preset for each embedding family (identical embedding execution
-# across all presets in the same family: `spline`/`fusefss`/`sigma`/`wave` for
-# `fss`, and `curl`/`poly`/`shaft`/`crypten` for `arithmetic`).
+# Canonical preset for each embedding family (`spline` for `fss`, `step` for
+# `f2`, and `curl` for explicit `arithmetic`).
 METHOD_PRESETS = {
     "fss": "spline",
+    "f2": "step",
     "arithmetic": "curl",
 }
 
@@ -122,6 +121,10 @@ def estimate_peak_bytes(
     if method == "arithmetic":
         oh_copies = 3 if (online_only or private_table) else 2
         oh_b = n_procs * oh_copies * n * v * 8
+    elif method == "f2":
+        w_v_act = (v + 63) // 64
+        table_b = 2 * v * d * (12 if private_table else 8)
+        oh_b = n_procs * 2 * n * w_v_act * 8 + n_procs * 4 * n * d * 8
     else:
         eff_n = n if (private_table or online_only) else min(n, 128)
         oh_b = 2 * (2 if private_table else 1) * eff_n * v * 8
@@ -129,18 +132,36 @@ def estimate_peak_bytes(
 
 
 def analytical_costs(
-    method: str, vocab_size: int, n_tokens: int, private_table: bool
+    method: str,
+    vocab_size: int,
+    n_tokens: int,
+    private_table: bool,
+    embed_dim: int | None = None,
+    k_bits: int = 20,
+    use_lift: bool = True,
 ) -> dict:
     """Return exact analytical round, online-byte, and key-byte counts (1P)."""
     v = int(vocab_size)
     n = int(n_tokens)
+    d = 0 if embed_dim is None else int(embed_dim)
     j = embed_dpf_bits(v)
-    rounds = 2 if private_table else 1
-    online_bytes_1p = n * 8 + (n * v * 8 if private_table else 0)
     if method == "fss":
+        rounds = 2 if private_table else 1
+        online_bytes_1p = n * 8 + (n * v * 8 if private_table else 0)
         base_key_1p = n * 16 * (j + 1)
+    elif method == "f2":
+        rounds, online_bytes_1p = f2_embed_online_bytes(
+            n, v, d, k_bits, private_table, use_lift
+        )
+        base_key_1p = (
+            f2_embed_preproc_bits(n, v, d, k_bits, private_table, use_lift) // 8
+        )
     elif method == "arithmetic":
-        base_key_1p = n * 8 * (v + 1)
+        b_bits, v_pad = embed_pad_bits(v)
+        rounds = 2 if private_table else 1
+        r1_b = ((n * b_bits + 63) // 64) * 8
+        online_bytes_1p = r1_b + (n * v * 8 if private_table else 0)
+        base_key_1p = n * 8 * (v_pad + 1)
     else:
         raise ValueError(f"Unknown method {method!r}")
     return {
@@ -434,6 +455,7 @@ def run_benchmark(
                                 vocab_size,
                                 n_tokens,
                                 private_table=(table_kind == "private"),
+                                embed_dim=embed_dim,
                             ),
                         }
                     else:
@@ -526,8 +548,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument(
         "--methods",
-        default="fss,arithmetic",
-        help="comma-separated lookup methods: fss,arithmetic",
+        default="fss,f2,arithmetic",
+        help="comma-separated lookup methods: fss,f2,arithmetic",
     )
     ap.add_argument(
         "--models",

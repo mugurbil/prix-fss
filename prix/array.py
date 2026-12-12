@@ -1278,18 +1278,29 @@ class Array(TensorOpsMixin):
             result.precision = out.precision
         return result
 
-    def evaluate_embed(self, embed, method=None, *, _encoded_table=None):
+    def evaluate_embed(
+        self,
+        embed,
+        method=None,
+        *,
+        _encoded_table=None,
+        _encoded_kbits=None,
+    ):
         """Evaluate an embedding table lookup at secret-shared indices `self`.
 
         Args:
             embed: Embedding table `(vocab_size, embed_dim)`, either a
                 secret-shared `Array` or a public `jax.Array` / `np.ndarray`.
             method: Lookup protocol (`None` / `"auto"` dispatches to `"fss"`
-                when 2-party FSS is active and `"arithmetic"` otherwise; or
-                explicit `"fss"` / `"arithmetic"`).
+                when 2-party FSS is active and `"f2"` otherwise; or explicit
+                `"fss"` / `"f2"` / `"arithmetic"`).
         """
         return _evaluate_embed(
-            self, embed, method=method, encoded_table=_encoded_table
+            self,
+            embed,
+            method=method,
+            encoded_table=_encoded_table,
+            encoded_kbits=_encoded_kbits,
         )
 
     def __ixor__(self, y):
@@ -1493,6 +1504,16 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
             int(cfg.encoder.precision_bits),
             fcfg,
             fcfg.method,
+            requires_grad=bool(x.requires_grad),
+        )
+    if fcfg.method == "step_spline":
+        from prix.step import spline as step_spline
+
+        return step_spline.step_spline_accepts_precision(
+            name,
+            int(x.precision),
+            int(cfg.encoder.precision_bits),
+            fcfg,
             requires_grad=bool(x.requires_grad),
         )
     if (

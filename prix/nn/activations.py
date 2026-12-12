@@ -44,6 +44,11 @@ def _activation_bound(fn_name, precision_bits):
         from prix.fss import spline as gates
     elif fcfg.method == "fusefss":
         from prix.fss import fusefss as gates
+    elif fcfg.method in ("step_spline", "step_spline_2r"):
+        from prix.step import spline as step_spline
+
+        params = step_spline.default_step_spline_params(fn_name, fcfg)
+        return float(2 ** int(params["input_bits"]))
     else:
         return None
     return gates.valid_upper_bound(fcfg, int(precision_bits))

@@ -53,8 +53,14 @@ from prix.dealer.kernels import _sim_step_jit
 from prix.dealer.kernels import _sim_step_radix4_max_ffi_jit
 from prix.dealer.kernels import _sim_step_radix4_max_jit
 from prix.dealer.kernels import _sim_step_radix8_max_jit
+from prix.dealer.kernels import _sim_step_spline_2r_ffi_jit
+from prix.dealer.kernels import _sim_step_spline_2r_jit
+from prix.dealer.kernels import _sim_step_spline_f2_ffi_jit
+from prix.dealer.kernels import _sim_step_spline_f2_jit
 from prix.dealer.kernels import _sim_step_sum_ffi_jit
 from prix.dealer.kernels import _sim_step_sum_jit
+from prix.dealer.kernels import _sim_step_tele_ffi_jit
+from prix.dealer.kernels import _sim_step_tele_jit
 from prix.dealer.kernels import _sim_step_y0_gate_ffi_jit
 from prix.dealer.kernels import _sim_step_y0_gate_jit
 from prix.dealer.kernels import _sim_step_y0_multi_gate_jit
@@ -441,6 +447,238 @@ class SimulatedDealer(Dealer):
             device=(device, replicated_device(device)),
         )
 
+    def generate_f2_embed_public(
+        self,
+        n_tokens,
+        vocab_size,
+        embed_dim,
+        k_bits,
+        use_lift=True,
+        device=None,
+    ):
+        """Generate public F_2 embedding correlation via simulated dealer."""
+        import prix
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import f2_embed_preproc_bits
+        from prix.step.embedding import sim_b2a_lanes_np
+
+        if device is None:
+            device = self.device
+        dev = replicated_device(device)
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        r_dt = jnp.uint32 if k <= 32 else jnp.uint64
+        _acct_preproc(
+            f2_embed_preproc_bits(n, v, d, k, private=False, use_lift=lift)
+        )
+
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        g_loc = prix.generators.get("local")
+        is_holder = self.rank == 0
+
+        mask_k = (
+            np.uint64((1 << k) - 1) if k < 64 else np.uint64(0xFFFFFFFFFFFFFFFF)
+        )
+        if is_holder:
+            r_loc = g_loc.next_uint64((n,))
+            r_bit_loc = g_loc.next_uint64((n_out,)) & mask_k
+            r_y_loc = (
+                g_loc.next_uint64((n_out,)) & np.uint64((1 << m) - 1)
+                if lift
+                else None
+            )
+        else:
+            r_loc = r_bit_loc = r_y_loc = None
+
+        u0_r, u1_r = g0.next_uint64((n,)), g1.next_uint64((n,))
+        u0_oh, u1_oh = g0.next_uint64((n, w_v)), g1.next_uint64((n, w_v))
+        u0_rb, u1_rb = g0.next_uint64((n_out,)), g1.next_uint64((n_out,))
+        u0_b2a = g0.next_uint64((n_words, n_out))
+        u1_b2a = g1.next_uint64((n_words, n_out))
+        if lift:
+            u0_rl, u1_rl = g0.next_uint64((n_out,)), g1.next_uint64((n_out,))
+            u0_rm, u1_rm = g0.next_uint64((n_out,)), g1.next_uint64((n_out,))
+
+        with np.errstate(over="ignore", under="ignore"):
+            r_np = (u0_r - u1_r + (r_loc if is_holder else 0)).view(np.int64)
+            oh_np = u0_oh ^ u1_oh
+            if v_pad < 64:
+                oh_np &= np.uint64((1 << v_pad) - 1)
+            if is_holder and n > 0:
+                rb = r_loc & np.uint64(v_pad - 1)
+                rows = np.arange(n, dtype=np.intp)
+                oh_np[rows, (rb >> np.uint64(6)).astype(np.intp)] ^= np.uint64(
+                    1
+                ) << (rb & np.uint64(63))
+            r_bit_u = ((u0_rb ^ u1_rb) & mask_k) ^ (
+                r_bit_loc if is_holder else np.uint64(0)
+            )
+            r_bit_np = r_bit_u.astype(np.uint32) if k <= 32 else r_bit_u
+            b2a_np = sim_b2a_lanes_np(
+                r_bit_loc, u0_b2a, u1_b2a, k, m, is_holder
+            )
+            if lift:
+                r_msb_loc = (
+                    (r_y_loc >> np.uint64(m - 1)) & np.uint64(1)
+                    if is_holder
+                    else np.uint64(0)
+                )
+                rl_np = (u0_rl - u1_rl + (r_y_loc if is_holder else 0)).view(
+                    np.int64
+                )
+                rm_np = (u0_rm - u1_rm + r_msb_loc).view(np.int64)
+
+        return (
+            to_jax(r_np, device=dev, dtype=DATATYPE),
+            to_jax(oh_np.view(np.int64), device=dev, dtype=DATATYPE),
+            to_jax(r_bit_np, device=dev, dtype=r_dt),
+            to_jax(b2a_np, device=dev, dtype=DATATYPE),
+            to_jax(rl_np, device=dev, dtype=DATATYPE) if lift else None,
+            to_jax(rm_np, device=dev, dtype=DATATYPE) if lift else None,
+        )
+
+    def generate_f2_embed_private(
+        self,
+        n_tokens,
+        vocab_size,
+        embed_dim,
+        k_bits,
+        use_lift=True,
+        device=None,
+        _w_plain=None,
+        _wview=None,
+        _w_src=0,
+    ):
+        """Generate private F_2 embedding correlation via simulated dealer."""
+        import prix
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import encode_embed_kbits
+        from prix.step.embedding import encode_embed_kbits_np
+        from prix.step.embedding import f2_embed_preproc_bits
+        from prix.step.embedding import f2_xor_dot_np
+        from prix.step.embedding import sim_b2a_lanes_np
+
+        if device is None:
+            device = self.device
+        dev = replicated_device(device)
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        w_v_act = (v + 63) // 64
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        c_dt = np.uint32 if k <= 32 else np.uint64
+        j_dt = jnp.uint32 if k <= 32 else jnp.uint64
+        tail_bits = v & 63
+        tail_mask = np.uint64((1 << tail_bits) - 1) if tail_bits else None
+        _acct_preproc(
+            f2_embed_preproc_bits(n, v, d, k, private=True, use_lift=lift)
+        )
+
+        g0 = prix.generators.get("prev")
+        g1 = prix.generators.get("next")
+        g_loc = prix.generators.get("local")
+        is_holder = self.rank == int(_w_src or 0)
+
+        mask_k = (
+            np.uint64((1 << k) - 1) if k < 64 else np.uint64(0xFFFFFFFFFFFFFFFF)
+        )
+        if is_holder:
+            r_loc = g_loc.next_uint64((n,))
+            a_loc = g_loc.next_uint64((n, w_v_act))
+            if tail_mask is not None and w_v_act > 0 and n > 0:
+                a_loc[:, -1] &= tail_mask
+            r_bit_loc = g_loc.next_uint64((n_out,)) & mask_k
+            r_y_loc = (
+                g_loc.next_uint64((n_out,)) & np.uint64((1 << m) - 1)
+                if lift
+                else None
+            )
+            if _w_plain is None:
+                w_k_np = np.zeros((v, d), dtype=c_dt)
+            elif getattr(_w_plain, "dtype", None) in (
+                np.uint32,
+                np.uint64,
+                jnp.uint32,
+                jnp.uint64,
+            ):
+                w_k_np = np.asarray(_w_plain, dtype=c_dt)
+            elif isinstance(_w_plain, jax.Array):
+                w_k_np = np.asarray(encode_embed_kbits(_w_plain, k), dtype=c_dt)
+            else:
+                w_k_np = encode_embed_kbits_np(np.asarray(_w_plain), k)
+            c_b_loc = f2_xor_dot_np(a_loc.view(np.int64), w_k_np, v, k)
+            c_loc = c_b_loc ^ r_bit_loc.astype(c_dt).reshape(n, d)
+        else:
+            r_loc = a_loc = r_bit_loc = r_y_loc = c_loc = None
+
+        u0_r, u1_r = g0.next_uint64((n,)), g1.next_uint64((n,))
+        u0_oh, u1_oh = g0.next_uint64((n, w_v)), g1.next_uint64((n, w_v))
+        u0_a, u1_a = g0.next_uint64((n, w_v_act)), g1.next_uint64((n, w_v_act))
+        u0_c, u1_c = g0.next_uint64((n, d)), g1.next_uint64((n, d))
+        u0_b2a = g0.next_uint64((n_words, n_out))
+        u1_b2a = g1.next_uint64((n_words, n_out))
+        if lift:
+            u0_rl, u1_rl = g0.next_uint64((n_out,)), g1.next_uint64((n_out,))
+            u0_rm, u1_rm = g0.next_uint64((n_out,)), g1.next_uint64((n_out,))
+
+        with np.errstate(over="ignore", under="ignore"):
+            r_np = (u0_r - u1_r + (r_loc if is_holder else 0)).view(np.int64)
+            oh_np = u0_oh ^ u1_oh
+            if v_pad < 64:
+                oh_np &= np.uint64((1 << v_pad) - 1)
+            if is_holder and n > 0:
+                rb = r_loc & np.uint64(v_pad - 1)
+                rows = np.arange(n, dtype=np.intp)
+                oh_np[rows, (rb >> np.uint64(6)).astype(np.intp)] ^= np.uint64(
+                    1
+                ) << (rb & np.uint64(63))
+            a_np = (u0_a ^ u1_a) ^ (a_loc if is_holder else np.uint64(0))
+            if tail_mask is not None and w_v_act > 0 and n > 0:
+                a_np[:, -1] &= tail_mask
+            c_u = ((u0_c ^ u1_c) & mask_k).astype(c_dt)
+            if is_holder:
+                c_u ^= c_loc
+            b2a_np = sim_b2a_lanes_np(
+                r_bit_loc, u0_b2a, u1_b2a, k, m, is_holder
+            )
+            if lift:
+                r_msb_loc = (
+                    (r_y_loc >> np.uint64(m - 1)) & np.uint64(1)
+                    if is_holder
+                    else np.uint64(0)
+                )
+                rl_np = (u0_rl - u1_rl + (r_y_loc if is_holder else 0)).view(
+                    np.int64
+                )
+                rm_np = (u0_rm - u1_rm + r_msb_loc).view(np.int64)
+
+        return (
+            to_jax(r_np, device=dev, dtype=DATATYPE),
+            to_jax(oh_np.view(np.int64), device=dev, dtype=DATATYPE),
+            to_jax(a_np.view(np.int64), device=dev, dtype=DATATYPE),
+            to_jax(c_u, device=dev, dtype=j_dt),
+            to_jax(b2a_np, device=dev, dtype=DATATYPE),
+            to_jax(rl_np, device=dev, dtype=DATATYPE) if lift else None,
+            to_jax(rm_np, device=dev, dtype=DATATYPE) if lift else None,
+        )
+
     def generate_step(
         self,
         n,
@@ -532,6 +770,47 @@ class SimulatedDealer(Dealer):
         return _wrap_shares(
             shares, ("arithmetic", "arithmetic", "arithmetic"), device=device
         )
+
+    def generate_step_tele(self, size, shift, max_chunks=16, device=None):
+        """Generate 1-round Telescoping-Step truncation material."""
+        from prix.step import tele_kernels
+
+        if device is None:
+            device = self.device
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = tele_kernels.resolve_tele_layout(
+            int(shift), max_chunks=int(max_chunks)
+        )
+        width = lay.width
+        is_rank0 = self.rank == 0
+        _acct_preproc(tele_kernels.preproc_bits(lay, n))
+        tot = n * (1 + width)
+        tot_loc = n * (1 + lay.n_u_words) if is_rank0 else 0
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(tot, tot_loc)
+        prg_id = _c_sim_prg_id()
+        if (
+            prg_id is not None
+            and n > 0
+            and tele_kernels._tele_c_compatible(lay)
+            and ensure_step_sum_prg_ffi()
+        ):
+            shares = _sim_step_tele_ffi_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n,
+                lay,
+                is_rank0,
+                prg_id=prg_id,
+            )
+        else:
+            shares = _sim_step_tele_jit(
+                c_loc, c0, c1, s_loc, sd0, sd1, n, lay, is_rank0
+            )
+        return _wrap_shares(shares, ("arithmetic", "arithmetic"), device=device)
 
     def generate_step_radix4_max(self, shape, nbits, chunk_bits=0, device=None):
         """Generate 3-round Step F2 radix-4 max correlation material."""
@@ -661,11 +940,13 @@ class SimulatedDealer(Dealer):
         k_cmp=0,
         chunk_bits=0,
         device=None,
+        rem_shift=0,
     ):
         """Generate 2-round NO-F Step bior LUT material in SimulatedDealer."""
         from prix.array import Array
         from prix.array import Ptype
         from prix.step import sum_kernels
+        from prix.step import tele_kernels
 
         if device is None:
             device = self.device
@@ -676,11 +957,19 @@ class SimulatedDealer(Dealer):
         c_nb = int(cmp_nbits)
         k_c = int(k_cmp)
         cb = int(chunk_bits)
+        rs_i = int(rem_shift)
+        k_lut_b = 4 if rs_i > 0 else 3
+        base_w_b = 7 if rs_i > 0 else 6
         act_j = [j for j in jd if j > 0]
         n_act = len(act_j)
         lays_b = [
             sum_kernels.resolve_sum_layout_custom(
-                j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=cb
+                j_k,
+                "ars",
+                k_masks=1,
+                k_lut=k_lut_b,
+                base_words=base_w_b,
+                chunk_bits=cb,
             )
             for j_k in act_j
         ]
@@ -696,8 +985,13 @@ class SimulatedDealer(Dealer):
         preproc_bits = 64 * n_i * (1 + k_wins * s_sz + 3 * n_act)
         tot = n_i + k_wins * n_i * s_sz + n_act * 3 * n_i
         loc_tot = n_i + n_act * 3 * n_i
+        if rs_i > 0:
+            lay_t = tele_kernels.resolve_tele_layout(rs_i, max_chunks=0)
+            preproc_bits += 64 * n_i * (rs_i + 1)
+            tot += (rs_i + 1) * n_i
+            loc_tot += (1 + lay_t.n_u_words) * n_i
         for lay_b in lays_b:
-            width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+            width_b = lay_b.cdf_words + k_lut_b * lay_b.lut_words + 3
             packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
             n_rho_b = lay_b.rho_words * packed_n
             preproc_bits += n_i * (64 * width_b + lay_b.r2_bits)
@@ -728,7 +1022,8 @@ class SimulatedDealer(Dealer):
             )
         )
         use_ffi = (
-            prg_id is not None
+            rs_i == 0
+            and prg_id is not None
             and n_i > 0
             and all(
                 sum_kernels._sum_layout_c_compatible(lb, dealer=True)
@@ -760,24 +1055,31 @@ class SimulatedDealer(Dealer):
                     prg_id=prg_id,
                 )
             )
+            tele_sh = None
         else:
-            r_sh, e_sh, u_sh, rb_shs, bb_shs, cr_sh, cb_sh = (
-                _sim_step_bior2r_jit(
-                    c_loc,
-                    c0,
-                    c1,
-                    s_loc,
-                    sd0,
-                    sd1,
-                    n_i,
-                    jd,
-                    s_sz,
-                    c_nb,
-                    k_c,
-                    cb,
-                    is_rank0,
-                )
+            sim_out = _sim_step_bior2r_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n_i,
+                jd,
+                s_sz,
+                c_nb,
+                k_c,
+                cb,
+                is_rank0,
+                rem_shift=rs_i,
             )
+            if rs_i > 0:
+                r_sh, e_sh, u_sh, rb_shs, bb_shs, cr_sh, cb_sh, tele_sh = (
+                    sim_out
+                )
+            else:
+                r_sh, e_sh, u_sh, rb_shs, bb_shs, cr_sh, cb_sh = sim_out
+                tele_sh = None
 
         def _wrap_arr(sh):
             return Array.from_shares(
@@ -787,7 +1089,7 @@ class SimulatedDealer(Dealer):
                 ptype=Ptype.arithmetic,
             )
 
-        return (
+        out = (
             _wrap_arr(r_sh),
             _wrap_arr(e_sh),
             _wrap_arr(u_sh),
@@ -796,6 +1098,9 @@ class SimulatedDealer(Dealer):
             _wrap_arr(cr_sh) if cr_sh is not None else None,
             _wrap_arr(cb_sh) if cb_sh is not None else None,
         )
+        if rs_i > 0:
+            return (*out, _wrap_arr(tele_sh))
+        return out
 
     def generate_step_y0_gate(
         self,
@@ -990,6 +1295,187 @@ class SimulatedDealer(Dealer):
             cb,
             is_rank0,
         )
+
+        def _wrap_a(sh):
+            return (
+                Array.from_shares(
+                    to_jax(sh, device=device, dtype=DATATYPE),
+                    precision=0,
+                    device=device,
+                    ptype=Ptype.arithmetic,
+                )
+                if sh is not None
+                else None
+            )
+
+        return tuple(_wrap_a(s) for s in outs)
+
+    def generate_step_spline_f2(
+        self, n, cmp_nbits, k_thresh, max_chunk_bits=0, device=None
+    ):
+        """Generate 3r exact F2-Step Spline material in SimulatedDealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        k_t = int(k_thresh)
+        mcb = int(max_chunk_bits)
+        lay = step_spline.resolve_step_spline_f2_layout(c_nb, mcb)
+        _, _, _, n_f2w = step_spline.f2_spline_lut_packing(lay, k_t)
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        n_rho = k_t * lay.rho_words * packed_n
+        _acct_preproc(
+            n_i
+            * (64 * (1 + lay.cdf_words + n_f2w + 2 * k_t) + k_t * lay.r2_bits)
+        )
+        tot = n_i + n_rho + (lay.cdf_words + n_f2w + 2 * k_t) * n_i
+        loc_tot = n_i + n_rho + k_t * n_i
+        is_rank0 = self.rank == 0
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, loc_tot if is_rank0 else 0
+        )
+        prg_id = _c_sim_prg_id()
+        use_ffi = (
+            prg_id is not None
+            and n_i > 0
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and ensure_step_sum_prg_ffi()
+        )
+        if use_ffi:
+            r_sh, cdf_sh, rho_sh, f2_lut_sh, m_sh, rm_sh = (
+                _sim_step_spline_f2_ffi_jit(
+                    c_loc,
+                    c0,
+                    c1,
+                    s_loc,
+                    sd0,
+                    sd1,
+                    n_i,
+                    c_nb,
+                    k_t,
+                    mcb,
+                    is_rank0,
+                    prg_id=prg_id,
+                )
+            )
+        else:
+            r_sh, cdf_sh, rho_sh, f2_lut_sh, m_sh, rm_sh = (
+                _sim_step_spline_f2_jit(
+                    c_loc,
+                    c0,
+                    c1,
+                    s_loc,
+                    sd0,
+                    sd1,
+                    n_i,
+                    c_nb,
+                    k_t,
+                    mcb,
+                    is_rank0,
+                )
+            )
+
+        def _wrap(sh, ptype=Ptype.arithmetic):
+            return Array.from_shares(
+                to_jax(sh, device=device, dtype=DATATYPE),
+                precision=0,
+                device=device,
+                ptype=ptype,
+            )
+
+        return (
+            _wrap(r_sh),
+            _wrap(cdf_sh),
+            _wrap(rho_sh),
+            _wrap(f2_lut_sh, Ptype.binary),
+            _wrap(m_sh),
+            _wrap(rm_sh),
+        )
+
+    def generate_step_spline_2r(
+        self,
+        n,
+        cmp_nbits,
+        shift_idx,
+        k_thresh,
+        s_in=0,
+        max_chunk_bits=0,
+        device=None,
+    ):
+        """Generate 2r prob Ring Step Spline material in SimulatedDealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        sh_i = int(shift_idx)
+        k_t = int(k_thresh)
+        s_in_i = int(s_in)
+        mcb = int(max_chunk_bits)
+        k_scales = 3 if s_in_i > 0 else 2
+        lay = step_spline.resolve_step_spline_2r_layout(
+            c_nb, k_t, k_scales, mcb
+        )
+        width_c = lay.cdf_words + k_scales + k_t * k_scales * lay.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        n_rho = k_t * lay.rho_words * packed_n
+        extra_w = 2 if s_in_i > 0 else 0
+        _acct_preproc(n_i * (64 * (1 + width_c + extra_w) + k_t * lay.r2_bits))
+        tot = n_i + n_rho + (width_c + extra_w) * n_i
+        loc_tot = n_i + n_rho + extra_w * n_i
+        is_rank0 = self.rank == 0
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, loc_tot if is_rank0 else 0
+        )
+        prg_id = _c_sim_prg_id()
+        use_ffi = (
+            prg_id is not None
+            and n_i > 0
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and ensure_step_sum_prg_ffi()
+        )
+        if use_ffi:
+            outs = _sim_step_spline_2r_ffi_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n_i,
+                c_nb,
+                sh_i,
+                k_t,
+                s_in_i,
+                mcb,
+                is_rank0,
+                prg_id=prg_id,
+            )
+        else:
+            outs = _sim_step_spline_2r_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n_i,
+                c_nb,
+                sh_i,
+                k_t,
+                s_in_i,
+                mcb,
+                is_rank0,
+            )
 
         def _wrap_a(sh):
             return (

@@ -43,6 +43,7 @@ from prix.communicator.communicator import set_pipeline_lane
 from prix.config import cfg
 from prix.config.config import SIGMA_ARS_MODES
 from prix.config.config import STEP_ARS_MODES
+from prix.config.config import STEP_TELE_MODES
 from prix.dealer import get_dealer
 from prix.diagnostics import ringprobe
 from prix.distributed.sharding import infer_triple_devices
@@ -806,6 +807,89 @@ class PipelinedLinearExecutor:
                         y_out.precision = out.precision
                         return ("done", y_out)
                     return ("step_ars_r1", gen, h1, out.precision)
+                if cfg.encoder.truncation in STEP_TELE_MODES:
+                    import numpy as np
+
+                    from prix.diagnostics.cost_model import _MetaShare
+                    from prix.diagnostics.cost_model import is_symbolic_mode
+                    from prix.step import tele_kernels
+                    from prix.step.truncation import _ARS_GAP_BITS
+                    from prix.step.truncation import _ars_r1_mask_jit
+
+                    if m <= 0 or int(out.share.size) == 0:
+                        return ("done", out)
+                    if comm.get().get_world_size() == 1:
+                        y_sh = (
+                            _MetaShare(out.size(), np.int64)
+                            if (
+                                is_symbolic_mode()
+                                or isinstance(out.share, _MetaShare)
+                            )
+                            else jax.lax.shift_right_arithmetic(
+                                out.share, jnp.int64(m)
+                            )
+                        )
+                        return (
+                            "done",
+                            Array.from_shares(
+                                y_sh,
+                                precision=out.precision,
+                                device=out.device,
+                            ),
+                        )
+                    ringprobe.record("trunc_prob", out.share)
+                    max_chunks = STEP_TELE_MODES[cfg.encoder.truncation][
+                        "max_chunks"
+                    ]
+                    lay = tele_kernels.resolve_tele_layout(
+                        m, max_chunks=max_chunks
+                    )
+                    out_shape = out.size()
+                    if is_symbolic_mode():
+                        dealer.generate_step_tele(
+                            int(out.nelement()),
+                            m,
+                            max_chunks=max_chunks,
+                            device=out.device,
+                        )
+                        t_handle = comm.get().all_reduce(
+                            _MetaShare((int(out.nelement()),), np.int64),
+                            op="sum",
+                            async_op=True,
+                        )
+                        return (
+                            "step_tele_async",
+                            out,
+                            t_handle,
+                            None,
+                            lay,
+                            m,
+                            is_rank0,
+                            out_shape,
+                        )
+                    x_flat = to_jax(out.share, dtype=DATATYPE).reshape(-1)
+                    r_sh, blk_sh = dealer.generate_step_tele(
+                        int(x_flat.size),
+                        m,
+                        max_chunks=max_chunks,
+                        device=out.device,
+                    )
+                    offset = (1 << _ARS_GAP_BITS) if is_rank0 else 0
+                    t_handle = comm.get().all_reduce(
+                        _ars_r1_mask_jit(x_flat, r_sh.share, jnp.int64(offset)),
+                        op="sum",
+                        async_op=True,
+                    )
+                    return (
+                        "step_tele_async",
+                        out,
+                        t_handle,
+                        blk_sh,
+                        lay,
+                        m,
+                        is_rank0,
+                        out_shape,
+                    )
                 return (
                     "sync_trunc",
                     out,
@@ -887,6 +971,34 @@ class PipelinedLinearExecutor:
                     m,
                     bits=True,
                     l=ringprobe.SIGMA_ARS_L,
+                )
+                out = Array.from_shares(
+                    y_share, precision=out.precision, device=out.device
+                )
+            elif tag == "step_tele_async":
+                import numpy as np
+
+                from prix.diagnostics.cost_model import _MetaShare
+                from prix.diagnostics.cost_model import is_symbolic_mode
+                from prix.step import tele_kernels
+
+                _, out, t_handle, blk_sh, lay, m, is_rank0, out_shape = r3_item
+                c_rev = t_handle.wait()
+                if is_symbolic_mode():
+                    y_share = _MetaShare(out_shape, np.int64)
+                else:
+                    c_rev = to_jax(c_rev, dtype=DATATYPE)
+                    y_share = tele_kernels.tele_output_share(
+                        c_rev, blk_sh.share, lay, is_rank0
+                    ).reshape(out_shape)
+                ringprobe.record_trunc_outcome(
+                    ringprobe.trunc_tag("trunc_prob"),
+                    out.share,
+                    y_share,
+                    m,
+                    bits=True,
+                    l=ringprobe.SIGMA_ARS_L,
+                    tol=max(ringprobe.TRUNC_TOL, lay.c_chunks / 2.0 + 1.0),
                 )
                 out = Array.from_shares(
                     y_share, precision=out.precision, device=out.device

@@ -37,7 +37,12 @@ _Y0_MULTI_TABLE_CACHE: dict = {}
 
 
 def step_bior2r_active(
-    x, luts, truncation: int, scales: tuple[int, ...] | None = None
+    x,
+    luts,
+    truncation: int,
+    scales: tuple[int, ...] | None = None,
+    *,
+    rem_shift: int = 0,
 ) -> bool:
     """Return True if NO-F Pi^2r_LUT can evaluate `(x, luts)`."""
     import prix
@@ -63,6 +68,9 @@ def step_bior2r_active(
     extra_p = max(0, int(x.precision) - f)
     if extra_p > 0 and not bool(getattr(cfg.encoder, "lut_defer_shift", False)):
         return False
+    rs_i = int(rem_shift)
+    if rs_i < 0 or rs_i > 62:
+        return False
     t_i = int(truncation)
     base_jd = (t_i,) if scales is None else tuple(t_i - int(e) for e in scales)
     if extra_p > 0 and any(j < 0 for j in base_jd):
@@ -70,12 +78,20 @@ def step_bior2r_active(
     j_depths = tuple(j + extra_p for j in base_jd)
     if any(j < 0 or j > 62 for j in j_depths):
         return False
+    if rs_i > 0 and any(0 < j < rs_i for j in j_depths):
+        return False
     return True
 
 
 @functools.partial(
     jax.jit,
-    static_argnames=("j_depths", "bias", "extra_bits", "act_indices"),
+    static_argnames=(
+        "j_depths",
+        "bias",
+        "extra_bits",
+        "act_indices",
+        "rem_shift",
+    ),
 )
 def _scale_bior2r_tables_jit(
     luts_k,
@@ -83,6 +99,7 @@ def _scale_bior2r_tables_jit(
     bias: int,
     extra_bits: int,
     act_indices: tuple[int, ...],
+    rem_shift: int = 0,
 ):
     """Build `(len(act_indices), 4, S)` active and `(K, S)` constant tables."""
     k_wins = len(j_depths)
@@ -102,10 +119,12 @@ def _scale_bior2r_tables_jit(
         c0_list.append(c0_eff)
 
         if k in act_set:
-            j_k = j_depths[k]
-            sh1 = j_k + bias - extra_bits
+            j_base = j_depths[k] - rem_shift if rem_shift > 0 else j_depths[k]
+            sh1 = j_base + bias - extra_bits
             dl = l1 - l0
-            if sh1 > 0:
+            if rem_shift > 0 and j_base == 0:
+                ds_eff = jnp.zeros_like(dl)
+            elif sh1 > 0:
                 if sh1 >= 64:
                     ds_eff = jnp.zeros_like(dl)
                 else:
@@ -135,11 +154,14 @@ def _get_bior2r_tables(
     j_depths: tuple[int, ...],
     s_out_cap: int | None = None,
     extra_p: int = 0,
+    rem_shift: int = 0,
 ):
     """Scale public bior LUT rows into active 4-table + constant tensors."""
     dev = replicated_device(x.device)
     bias_i = int(bias)
     ep_i = max(0, int(extra_p))
+    rs_i = max(0, int(rem_shift))
+    ep_eff = max(0, ep_i - rs_i)
     jd = tuple(int(j) for j in j_depths)
     act_indices = tuple(k for k, j in enumerate(jd) if j > 0)
     n_act = len(act_indices)
@@ -152,10 +174,10 @@ def _get_bior2r_tables(
         from prix.fss.wave import _lut_scale_bits
 
         s_raw = _lut_scale_bits(bias_i) if bias_i > 0 else 0
-        extra_bits = ep_i + s_raw
+        extra_bits = ep_eff + s_raw
         if s_out_cap is not None:
             extra_bits = min(extra_bits, max(0, int(s_out_cap)))
-        s_out = max(0, extra_bits - ep_i)
+        s_out = max(0, extra_bits - ep_eff)
         defer_eff = True
     else:
         defer_eff = False
@@ -163,7 +185,7 @@ def _get_bior2r_tables(
         s_out = 0
 
     use_cache = isinstance(luts, jax.Array)
-    cache_key = (id(luts), jd, bias_i, extra_bits, dev)
+    cache_key = (id(luts), jd, bias_i, extra_bits, rs_i, dev)
     if use_cache:
         cached = _BIOR2R_TABLE_CACHE.get(cache_key)
         if cached is not None and cached[0] is luts:
@@ -182,7 +204,7 @@ def _get_bior2r_tables(
     else:
         luts_k = luts_j
     c0_all, act_tbls = _scale_bior2r_tables_jit(
-        luts_k, jd, bias_i, extra_bits, act_indices
+        luts_k, jd, bias_i, extra_bits, act_indices, rs_i
     )
     if use_cache:
         if len(_BIOR2R_TABLE_CACHE) >= 64:
@@ -253,6 +275,7 @@ def _slice_e_act_jax(e_all_sh, act_indices: tuple[int, ...], n: int, s_sz: int):
         "is_rank0",
         "use_lut_ffi",
         "raw_thr_t",
+        "rem_shift",
     ),
 )
 def _bior2r_r1_all_jit(
@@ -263,6 +286,7 @@ def _bior2r_r1_all_jit(
     u_pqr_sh,
     rho_b_shs,
     bb_shs,
+    tele_t_sh,
     cmp_rho_sh,
     cmp_blk_sh,
     jd: tuple[int, ...],
@@ -276,10 +300,12 @@ def _bior2r_r1_all_jit(
     is_rank0: bool,
     use_lut_ffi: bool,
     raw_thr_t: tuple[int, ...],
+    rem_shift: int = 0,
 ):
     """Fused Round-1 `step_bior2r` computation across all LUT + cmp windows."""
     n = int(c.shape[0])
     n_act = len(act_indices)
+    rs_i = int(rem_shift)
     c_lut = (c + jnp.int64(shift_raw)) if shift_raw != 0 else c
     c_lut_u = jax.lax.bitcast_convert_type(c_lut, jnp.uint64)
 
@@ -309,10 +335,11 @@ def _bior2r_r1_all_jit(
 
     has_cmp = lay_cmp is not None
     if n_act == 0 and not has_cmp:
-        return tuple(zero_res), (), None
+        return tuple(zero_res), (), (), None
 
     wire_segs = []
     a0_list = []
+    d0_list = []
     if n_act > 0:
         e_act = _slice_e_act_jax(e_all_sh, act_indices, n, s_sz)
         c_hi_act = _bior2r_c_hi_jit(
@@ -323,10 +350,20 @@ def _bior2r_r1_all_jit(
         ).reshape((4, n_act, n))
         for idx, k in enumerate(act_indices):
             a0_k, dp_k, dq_k, dr_k = _bior2r_r1_prep_jit(
-                c_lut, dot4_all[:, idx, :], u_pqr_sh[idx], jd[k]
+                c_lut, dot4_all[:, idx, :], u_pqr_sh[idx], jd[k], rs_i
             )
             a0_list.append(a0_k)
+            if rs_i > 0:
+                d0_list.append(dot4_all[1, idx, :])
             wire_segs.extend([dp_k, dq_k, dr_k])
+        if rs_i > 0:
+            acc_t = tele_t_sh[0]
+            for h in range(rs_i):
+                bit_h = jax.lax.bitcast_convert_type(
+                    -((c_lut_u >> jnp.uint64(h)) & jnp.uint64(1)), DATATYPE
+                )
+                acc_t = acc_t + (tele_t_sh[1 + h] & bit_h)
+            wire_segs.append(acc_t)
         for rho_b, bb_b, lay_b in zip(rho_b_shs, bb_shs, lays_b, strict=True):
             wire_segs.append(
                 sum_kernels.sum_masked_sums_wire(
@@ -347,7 +384,7 @@ def _bior2r_r1_all_jit(
         if len(wire_segs) == 1
         else jnp.concatenate(wire_segs, axis=0)
     )
-    return tuple(zero_res), tuple(a0_list), r2_wire
+    return tuple(zero_res), tuple(a0_list), tuple(d0_list), r2_wire
 
 
 @functools.partial(
@@ -362,6 +399,7 @@ def _bior2r_r1_all_jit(
         "k_cmp",
         "is_rank0",
         "raw_thr_t",
+        "rem_shift",
     ),
 )
 def _bior2r_r2_all_jit(
@@ -369,6 +407,8 @@ def _bior2r_r2_all_jit(
     gathered_t: tuple,
     zero_res: tuple,
     a0_tuple: tuple,
+    d0_tuple: tuple,
+    u_pqr_sh,
     bb_shs: tuple,
     cmp_blk_sh,
     shape: tuple[int, ...],
@@ -380,20 +420,28 @@ def _bior2r_r2_all_jit(
     k_cmp: int,
     is_rank0: bool,
     raw_thr_t: tuple[int, ...],
+    rem_shift: int = 0,
 ):
     """Fused Round-2 `step_bior2r` unpack + finish over all LUT/cmp windows."""
     n = int(c.shape[0])
     n_act = len(act_indices)
-    seg_pos = 3 * n_act * n
-    opened_pqr = (
+    rs_i = int(rem_shift)
+    has_tele = rs_i > 0 and n_act > 0
+    n_arith_segs = 3 * n_act + (1 if has_tele else 0)
+    seg_pos = n_arith_segs * n
+    opened_arith = (
         _sum_gathered_segs_jit(
             tuple(p_arr[:seg_pos] for p_arr in gathered_t),
-            3 * n_act,
+            n_arith_segs,
             n,
-        ).reshape((n_act, 3, n))
+        )
         if n_act > 0
         else None
     )
+    opened_pqr = (
+        opened_arith[: 3 * n_act].reshape((n_act, 3, n)) if n_act > 0 else None
+    )
+    d_t = opened_arith[3 * n_act] if has_tele else None
 
     win_results: list = [None] * k_wins
     for z_idx, k in enumerate(zero_ks):
@@ -409,16 +457,32 @@ def _bior2r_r2_all_jit(
             lay_b.l_ks,
         )
         seg_pos += wb
-        win_results[k] = _bior2r_finish_win(
-            a0_tuple[idx],
-            opened_pqr[idx, 0],
-            opened_pqr[idx, 1],
-            opened_pqr[idx, 2],
-            sb,
-            bb_b,
-            lay_b,
-            is_rank0,
-        )
+        if has_tele:
+            win_results[k] = _bior2r_finish_win_rem_jit(
+                a0_tuple[idx],
+                d0_tuple[idx],
+                opened_pqr[idx, 0],
+                opened_pqr[idx, 1],
+                opened_pqr[idx, 2],
+                d_t,
+                u_pqr_sh[idx, 2],
+                sb,
+                bb_b,
+                lay_b,
+                is_rank0,
+                sum_kernels._step_eval_chunk(),
+            )
+        else:
+            win_results[k] = _bior2r_finish_win(
+                a0_tuple[idx],
+                opened_pqr[idx, 0],
+                opened_pqr[idx, 1],
+                opened_pqr[idx, 2],
+                sb,
+                bb_b,
+                lay_b,
+                is_rank0,
+            )
 
     ys_sh = (
         win_results[0].reshape(shape)
@@ -441,16 +505,22 @@ def _bior2r_r2_all_jit(
     return ys_sh, None
 
 
-@functools.partial(jax.jit, static_argnames=("j_k",))
-def _bior2r_r1_prep_jit(c_lut, dot4, u_pqr_k, j_k: int):
+@functools.partial(jax.jit, static_argnames=("j_k", "rem_shift"))
+def _bior2r_r1_prep_jit(c_lut, dot4, u_pqr_k, j_k: int, rem_shift: int = 0):
     """Compute `(A0, dP_sh, dQ_sh, dR_sh)` for one active window."""
-    c_lo = (
-        jax.lax.bitcast_convert_type(c_lut, jnp.uint64)
-        & jnp.uint64((1 << j_k) - 1)
-    ).astype(DATATYPE)
+    c_u = jax.lax.bitcast_convert_type(c_lut, jnp.uint64)
+    if rem_shift > 0:
+        j_base = j_k - rem_shift
+        c_lo = (
+            (c_u & jnp.uint64((1 << j_k) - 1)) >> jnp.uint64(rem_shift)
+        ).astype(DATATYPE)
+        step_lo = jnp.int64(1 << j_base)
+    else:
+        c_lo = (c_u & jnp.uint64((1 << j_k) - 1)).astype(DATATYPE)
+        step_lo = jnp.int64(1 << j_k)
     c0_v, d0_v, c1_v, d1_v = dot4[0], dot4[1], dot4[2], dot4[3]
     a0 = c0_v + c_lo * d0_v
-    a1 = c1_v + (c_lo + jnp.int64(1 << j_k)) * d1_v
+    a1 = c1_v + (c_lo + step_lo) * d1_v
     return (
         a0,
         d0_v - u_pqr_k[0],
@@ -556,6 +626,84 @@ def _bior2r_finish_win_ffi(
     )(a0, d_p, d_q, d_r, s_borrow, borrow_blk, jnp.int64(is_rank0), meta)
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
+def _bior2r_finish_win_rem_jit(
+    a0,
+    d0,
+    d_p,
+    d_q,
+    d_r,
+    d_t,
+    u_r,
+    s_borrow,
+    borrow_blk,
+    lay: sum_kernels.SumLayout,
+    is_rank0: bool,
+    chunk_size: int = 0,
+):
+    """Assemble Round-2 share with `d_t` low-bit `step_tele` masking."""
+    n = a0.shape[0]
+    cdf_w = lay.cdf_words
+    lw = lay.lut_words
+    cols = 4 * lw + 3
+    sub_all = borrow_blk[cdf_w : cdf_w + cols]
+    m_blocks = len(lay.l_ks)
+    one_r0 = jnp.int64(1) if is_rank0 else jnp.int64(0)
+
+    def _one(a0_b, d0_b, dp_b, dq_b, dr_b, dt_b, ur_b, s_b, sub):
+        r_eff = sub[4 * lw]
+        v = sub[4 * lw + 1]
+        u_pr = sub[4 * lw + 2]
+        one_vec = jnp.full((a0_b.shape[0],), one_r0, dtype=DATATYPE)
+        z_coeffs = jnp.stack([one_vec, r_eff, v, ur_b], axis=0)
+        vals = sum_kernels._eval_lut_sum_batched(s_b, sub, lay, 0, z_coeffs)
+        return (
+            a0_b
+            - dt_b * d0_b
+            - dp_b * r_eff
+            - u_pr
+            + (dq_b - dt_b * dr_b) * vals[0]
+            - dr_b * vals[1]
+            + vals[2]
+            - dt_b * vals[3]
+        )
+
+    if chunk_size <= 0 or n <= chunk_size:
+        return _one(a0, d0, d_p, d_q, d_r, d_t, u_r, s_borrow, sub_all)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        a0[:n_main].reshape((n_full, chunk_size)),
+        d0[:n_main].reshape((n_full, chunk_size)),
+        d_p[:n_main].reshape((n_full, chunk_size)),
+        d_q[:n_main].reshape((n_full, chunk_size)),
+        d_r[:n_main].reshape((n_full, chunk_size)),
+        d_t[:n_main].reshape((n_full, chunk_size)),
+        u_r[:n_main].reshape((n_full, chunk_size)),
+        s_borrow[:, :n_main]
+        .reshape((m_blocks, n_full, chunk_size))
+        .swapaxes(0, 1),
+        sub_all[:, :n_main].reshape((cols, n_full, chunk_size)).swapaxes(0, 1),
+    )
+    _, ys = jax.lax.scan(lambda _, it: (None, _one(*it)), None, xs)
+    out = ys.reshape((n_main,))
+    if tail > 0:
+        res = _one(
+            a0[n_main:],
+            d0[n_main:],
+            d_p[n_main:],
+            d_q[n_main:],
+            d_r[n_main:],
+            d_t[n_main:],
+            u_r[n_main:],
+            s_borrow[:, n_main:],
+            sub_all[:, n_main:],
+        )
+        out = jnp.concatenate([out, res], axis=0)
+    return out
+
+
 def _bior2r_finish_win(
     a0,
     d_p,
@@ -596,6 +744,7 @@ def step_bior2r_gen(
     cmp_thresholds=None,
     cmp_nbits=None,
     s_out_cap: int | None = None,
+    rem_shift: int = 0,
 ):
     """Round generator: 2-round NO-F Step first-order LUT (+ lt_multi)."""
     from prix.array import Array
@@ -607,6 +756,7 @@ def step_bior2r_gen(
     n = int(x.nelement())
     f = int(cfg.encoder.precision_bits)
     t_i = int(truncation)
+    rs_i = int(rem_shift)
     extra_p = max(0, int(x.precision) - f)
     if scales is None:
         jd = (t_i + extra_p,)
@@ -619,7 +769,13 @@ def step_bior2r_gen(
     b_s = s_sz.bit_length() - 1
     c0_all, act_tbls, act_indices, defer_eff, s_out, extra_bits = (
         _get_bior2r_tables(
-            x, luts, t_i, jd, s_out_cap=s_out_cap, extra_p=extra_p
+            x,
+            luts,
+            t_i,
+            jd,
+            s_out_cap=s_out_cap,
+            extra_p=extra_p,
+            rem_shift=rs_i,
         )
     )
     n_act = len(act_indices)
@@ -630,11 +786,8 @@ def step_bior2r_gen(
     k_cmp = len(cmp_thresholds) if has_cmp else 0
     if has_cmp:
         ringprobe.record("cmp", x.share)
-        c_nb = (
-            int(getattr(cfg.mpc, "cmp_bits", 48))
-            if cmp_nbits is None
-            else min(int(getattr(cfg.mpc, "cmp_bits", 48)), int(cmp_nbits))
-        )
+        cmp_cap = 62 if rs_i > 0 else int(getattr(cfg.mpc, "cmp_bits", 48))
+        c_nb = cmp_cap if cmp_nbits is None else min(cmp_cap, int(cmp_nbits))
         raw_thr = [
             int(round(float(t) * float(1 << int(x.precision))))
             for t in cmp_thresholds
@@ -670,25 +823,33 @@ def step_bior2r_gen(
 
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
     dealer = get_dealer()
-    r, e_all, u_pqr_all, rho_b_list, bb_list, cmp_rho, cmp_blk = (
-        dealer.generate_step_bior2r(
-            n,
-            jd,
-            s_sz,
-            cmp_nbits=c_nb,
-            k_cmp=k_cmp,
-            chunk_bits=chunk_bits,
-            device=x.device,
-        )
+    dlr_out = dealer.generate_step_bior2r(
+        n,
+        jd,
+        s_sz,
+        cmp_nbits=c_nb,
+        k_cmp=k_cmp,
+        chunk_bits=chunk_bits,
+        device=x.device,
+        rem_shift=rs_i,
     )
+    if rs_i > 0:
+        r, e_all, u_pqr_all, rho_b_list, bb_list, cmp_rho, cmp_blk, tele_t = (
+            dlr_out
+        )
+    else:
+        r, e_all, u_pqr_all, rho_b_list, bb_list, cmp_rho, cmp_blk = dlr_out
+        tele_t = None
     open_bits = min(64, max([c_nb] + [j_k + b_s for j_k in jd]))
+    k_lut_b = 4 if rs_i > 0 else 3
+    base_w_b = 7 if rs_i > 0 else 6
     lays_b = [
         sum_kernels.resolve_sum_layout_custom(
             jd[k],
             "ars",
             k_masks=1,
-            k_lut=3,
-            base_words=6,
+            k_lut=k_lut_b,
+            base_words=base_w_b,
             chunk_bits=chunk_bits,
         )
         for k in act_indices
@@ -708,6 +869,8 @@ def step_bior2r_gen(
         )
         if need_r2:
             r2_words = 3 * n_act * n
+            if rs_i > 0 and n_act > 0:
+                r2_words += n
             for lay_b in lays_b:
                 r2_words += (n * sum(lay_b.l_ks) + 63) // 64
             if lay_cmp is not None:
@@ -746,7 +909,7 @@ def step_bior2r_gen(
         e_all.share, c, c0_all, act_tbls
     ) and not isinstance(x.device, jax.sharding.NamedSharding)
 
-    zero_res, a0_tuple, r2_wire = _bior2r_r1_all_jit(
+    zero_res, a0_tuple, d0_tuple, r2_wire = _bior2r_r1_all_jit(
         c,
         e_all.share,
         c0_all,
@@ -754,6 +917,7 @@ def step_bior2r_gen(
         u_pqr_all.share,
         tuple(rb.share for rb in rho_b_list),
         tuple(bb.share for bb in bb_list),
+        tele_t.share if rs_i > 0 else None,
         cmp_rho.share if has_cmp else None,
         cmp_blk.share if has_cmp else None,
         jd,
@@ -767,6 +931,7 @@ def step_bior2r_gen(
         is_rank0,
         use_lut_ffi,
         raw_thr_t,
+        rs_i,
     )
 
     if need_r2:
@@ -776,6 +941,8 @@ def step_bior2r_gen(
             tuple(gathered),
             zero_res,
             a0_tuple,
+            d0_tuple,
+            u_pqr_all.share,
             tuple(bb.share for bb in bb_list),
             cmp_blk.share if has_cmp else None,
             shape,
@@ -787,6 +954,7 @@ def step_bior2r_gen(
             k_cmp,
             is_rank0,
             raw_thr_t,
+            rs_i,
         )
         lt_arr = (
             Array.from_shares(
@@ -839,6 +1007,7 @@ def step_bior2r(
     cmp_thresholds=None,
     cmp_nbits=None,
     s_out_cap: int | None = None,
+    rem_shift: int = 0,
 ):
     """Evaluate 2-round NO-F Step first-order LUT (+ optional `lt_multi`)."""
     from prix.communicator.lockstep import drive
@@ -853,6 +1022,7 @@ def step_bior2r(
             cmp_thresholds=cmp_thresholds,
             cmp_nbits=cmp_nbits,
             s_out_cap=s_out_cap,
+            rem_shift=rem_shift,
         )
     )
 

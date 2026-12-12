@@ -135,17 +135,23 @@ class OnlineDealerServer:
             "one_hot",
             "step",
             "step_sum",
+            "step_tele",
             "step_bior2r",
             "step_y0_gate",
             "step_y0_multi_gate",
+            "step_spline_f2",
+            "step_spline_2r",
             "step_radix4_max",
             "step_radix8_max",
             "prob_trunc",
             "trig_triple",
             "weight_mask",
+            "weight_xor_mask",
             "masked_linear",
             "square_and_masked_linear",
             "square_and_mul",
+            "f2_embed_public",
+            "f2_embed_private",
             "dcf_key",
             "radix4_max_key",
             "wave_key",
@@ -167,6 +173,8 @@ class OnlineDealerServer:
         # weight id -> b (the dealer never receives the weights)
         self._weight_masks = {}
         self._weight_view_cache = {}
+        self._weight_xor_masks = {}
+        self._weight_xor_view_cache = {}
         self._pending_fusefss_r = []
         self._out_pool = {}
         self._local_gen = PRNGGenerator(seed=seed_to_key(fresh_seed()))
@@ -289,6 +297,19 @@ class OnlineDealerServer:
                 size, bitlength=bitlength, generator=g
             )
             result = elem if idx == 0 else result ^ elem
+        return result
+
+    def _get_binary_prss_np(self, size, bitlength=None, remove_rank=False):
+        from prix.random import generate_kbit_random_tensor_np
+
+        gens = self.generators[1:] if remove_rank else self.generators
+        result = generate_kbit_random_tensor_np(
+            size, bitlength=bitlength, generator=gens[0]
+        )
+        for g in gens[1:]:
+            result = result ^ generate_kbit_random_tensor_np(
+                size, bitlength=bitlength, generator=g
+            )
         return result
 
     def _draw_kbit(self, size, exp):
@@ -679,6 +700,176 @@ class OnlineDealerServer:
         out.setflags(write=False)
         return out
 
+    def f2_embed_public(
+        self, n_tokens, vocab_size, embed_dim, k_bits, use_lift
+    ):
+        """Generate party 0's F_2 embedding correlation (public table)."""
+        from prix.random import generate_kbit_random_tensor_np
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import pack_b2a_lanes_np
+
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        oh_bl = v_pad if v_pad < 64 else 64
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+
+        # Draw order must stay in strict per-party lockstep with OnlineDealer.
+        r_sum = self._get_additive_prss_np((n,))
+        r_bit_xor = self._get_binary_prss_np((n_out,), bitlength=k)
+        oh_others = np.zeros((n, w_v), dtype=np.uint64)
+        b2a_others = []
+        r_lift_others = np.zeros((n_out,), dtype=np.uint64)
+        r_lift_msb_others = np.zeros((n_out,), dtype=np.uint64)
+        with np.errstate(over="ignore", under="ignore"):
+            for g in self.generators[1:]:
+                oh_i = generate_kbit_random_tensor_np(
+                    (n, w_v), bitlength=oh_bl, generator=g
+                ).view(np.uint64)
+                oh_others ^= oh_i
+                b2a_i = generate_kbit_random_tensor_np(
+                    (n_words, n_out), bitlength=64, generator=g
+                ).view(np.uint64)
+                b2a_others.append(b2a_i)
+                if lift:
+                    r_lift_others += generate_random_ring_element_np(
+                        (n_out,), generator=g
+                    ).view(np.uint64)
+                    r_lift_msb_others += generate_random_ring_element_np(
+                        (n_out,), generator=g
+                    ).view(np.uint64)
+
+        oh_0 = oh_others.copy()
+        if n > 0:
+            rb = r_sum.view(np.uint64) & np.uint64(v_pad - 1)
+            rows = np.arange(n, dtype=np.intp)
+            oh_0[rows, (rb >> np.uint64(6)).astype(np.intp)] ^= np.uint64(
+                1
+            ) << (rb & np.uint64(63))
+        b2a_0 = pack_b2a_lanes_np(r_bit_xor.view(np.uint64), b2a_others, k, m)
+        if not lift:
+            return (np.ascontiguousarray(oh_0.view(np.int64)), b2a_0)
+        with np.errstate(over="ignore", under="ignore"):
+            r_y = self._local_gen.next_uint64((n_out,)) & np.uint64(
+                (1 << m) - 1
+            )
+            r_msb = (r_y >> np.uint64(m - 1)) & np.uint64(1)
+            r_lift_0 = (r_y - r_lift_others).view(np.int64)
+            r_lift_msb_0 = (r_msb - r_lift_msb_others).view(np.int64)
+        return (
+            np.ascontiguousarray(oh_0.view(np.int64)),
+            b2a_0,
+            np.ascontiguousarray(r_lift_0),
+            np.ascontiguousarray(r_lift_msb_0),
+        )
+
+    def f2_embed_private(
+        self, n_tokens, vocab_size, embed_dim, k_bits, use_lift, wid, chain
+    ):
+        """Generate party 0's F_2 embedding correlation (static private)."""
+        from prix.random import generate_kbit_random_tensor_np
+        from prix.step.embedding import b2a_slot_layout
+        from prix.step.embedding import embed_pad_bits
+        from prix.step.embedding import f2_xor_dot_np
+        from prix.step.embedding import pack_b2a_lanes_np
+
+        n = int(n_tokens)
+        v = int(vocab_size)
+        d = int(embed_dim)
+        k = int(k_bits)
+        lift = bool(use_lift)
+        _, v_pad = embed_pad_bits(v)
+        w_v = max(1, v_pad >> 6)
+        w_v_act = (v + 63) // 64
+        oh_bl = v_pad if v_pad < 64 else 64
+        m = (k + 1) if lift else 64
+        n_words, _ = b2a_slot_layout(k, m)
+        n_out = n * d
+        c_dt = np.uint32 if k <= 32 else np.uint64
+
+        # Draw order must stay in strict per-party lockstep with OnlineDealer.
+        r_sum = self._get_additive_prss_np((n,))
+        a_xor = self._get_binary_prss_np((n, w_v_act), bitlength=64).view(
+            np.uint64
+        )
+        tail_bits = v & 63
+        if tail_bits and w_v_act > 0 and n > 0:
+            a_xor[:, -1] &= np.uint64((1 << tail_bits) - 1)
+
+        oh_others = np.zeros((n, w_v), dtype=np.uint64)
+        c_others = np.zeros((n, d), dtype=c_dt)
+        b2a_others = []
+        r_lift_others = np.zeros((n_out,), dtype=np.uint64)
+        r_lift_msb_others = np.zeros((n_out,), dtype=np.uint64)
+        with np.errstate(over="ignore", under="ignore"):
+            for g in self.generators[1:]:
+                oh_i = generate_kbit_random_tensor_np(
+                    (n, w_v), bitlength=oh_bl, generator=g
+                ).view(np.uint64)
+                oh_others ^= oh_i
+                c_i = (
+                    generate_kbit_random_tensor_np(
+                        (n, d), bitlength=k, generator=g
+                    )
+                    .view(np.uint64)
+                    .astype(c_dt)
+                )
+                c_others ^= c_i
+                b2a_i = generate_kbit_random_tensor_np(
+                    (n_words, n_out), bitlength=64, generator=g
+                ).view(np.uint64)
+                b2a_others.append(b2a_i)
+                if lift:
+                    r_lift_others += generate_random_ring_element_np(
+                        (n_out,), generator=g
+                    ).view(np.uint64)
+                    r_lift_msb_others += generate_random_ring_element_np(
+                        (n_out,), generator=g
+                    ).view(np.uint64)
+
+        r_bit = self._local_gen.next_uint64((n_out,))
+        if k < 64:
+            r_bit = r_bit & np.uint64((1 << k) - 1)
+        b_xor = self._resolve_weight_xor_view(wid, chain, k)
+        c_b = f2_xor_dot_np(a_xor.view(np.int64), b_xor, v, k)
+        c_xor_rbit_0 = c_b ^ r_bit.astype(c_dt).reshape(n, d) ^ c_others
+
+        oh_0 = oh_others.copy()
+        if n > 0:
+            rb = r_sum.view(np.uint64) & np.uint64(v_pad - 1)
+            rows = np.arange(n, dtype=np.intp)
+            oh_0[rows, (rb >> np.uint64(6)).astype(np.intp)] ^= np.uint64(
+                1
+            ) << (rb & np.uint64(63))
+        b2a_0 = pack_b2a_lanes_np(r_bit, b2a_others, k, m)
+        if not lift:
+            return (
+                np.ascontiguousarray(oh_0.view(np.int64)),
+                np.ascontiguousarray(c_xor_rbit_0),
+                b2a_0,
+            )
+        with np.errstate(over="ignore", under="ignore"):
+            r_y = self._local_gen.next_uint64((n_out,)) & np.uint64(
+                (1 << m) - 1
+            )
+            r_msb = (r_y >> np.uint64(m - 1)) & np.uint64(1)
+            r_lift_0 = (r_y - r_lift_others).view(np.int64)
+            r_lift_msb_0 = (r_msb - r_lift_msb_others).view(np.int64)
+        return (
+            np.ascontiguousarray(oh_0.view(np.int64)),
+            np.ascontiguousarray(c_xor_rbit_0),
+            b2a_0,
+            np.ascontiguousarray(r_lift_0),
+            np.ascontiguousarray(r_lift_msb_0),
+        )
+
     def step(self, size, kind, nbits, chunk_bits=0, mode="cmp", f2_monos=True):
         """Generate party 0's share of Step comparison / ARS material."""
         from prix.random import prng_tag
@@ -873,6 +1064,111 @@ class OnlineDealerServer:
                     arith_part -= arith_blk.view(np.int64)
             out[:cdf_w, row0 : row0 + rows] = cdf_part.view(np.int64)
             out[cdf_w:, row0 : row0 + rows] = arith_part
+        out.setflags(write=False)
+        return out
+
+    def step_tele(self, size, shift, max_chunks=16):
+        """Generate party 0's share of Telescoping-Step table blocks."""
+        import ctypes
+
+        from prix.random import prng_tag
+        from prix.random import stream_np
+        from prix.random import stream_soa_np
+        from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.csrc_loader import check_aes_rc
+        from prix.runtime.csrc_loader import step_c_enabled
+        from prix.step import tele_kernels
+
+        n = int(size[0]) if isinstance(size, (tuple, list)) else int(size)
+        lay = tele_kernels.resolve_tele_layout(
+            int(shift), max_chunks=int(max_chunks)
+        )
+        width = lay.width
+        if n == 0:
+            return jnp.zeros((width, 0), dtype=DATATYPE)
+        tag = prng_tag()
+        ws = len(self.generators)
+        if (
+            (prg_id := _c_dealer_prg_id(tag)) is not None
+            and ws >= 2
+            and step_c_enabled()
+            and tele_kernels._tele_c_compatible(lay)
+            and (lib := _get_aes_lib())
+        ):
+            r_gens = [gen.next_offset(n) for gen in self.generators]
+            blk_gens = [
+                gen.next_offset(n * width) for gen in self.generators[1:]
+            ]
+            u_key, u_off = self._local_gen.next_offset(lay.n_u_words * n)
+            keys = np.ascontiguousarray(
+                np.concatenate([k for k, _ in r_gens]), dtype=np.uint64
+            )
+            r_offs = np.asarray([int(o) for _, o in r_gens], dtype=np.uint64)
+            blk_offs = np.asarray(
+                [int(o) for _, o in blk_gens], dtype=np.uint64
+            )
+            u_key_np = np.ascontiguousarray(u_key, dtype=np.uint64)
+            meta = tele_kernels._tele_layout_meta_np(lay)
+            out, p_out = self._alloc_out("step_tele_out", (width, n), np.int64)
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
+            rc = lib.prix_step_tele_dealer_prg(
+                keys.ctypes.data_as(u64_p),
+                r_offs.ctypes.data_as(u64_p),
+                blk_offs.ctypes.data_as(u64_p),
+                u_key_np.ctypes.data_as(u64_p),
+                ctypes.c_uint64(int(u_off)),
+                ctypes.c_size_t(ws),
+                ctypes.c_size_t(n),
+                meta.ctypes.data_as(i64_p),
+                ctypes.c_size_t(meta.shape[0]),
+                out.ctypes.data_as(i64_p),
+                ctypes.c_int(prg_id),
+            )
+            check_aes_rc(rc, "prix_step_tele_dealer_prg")
+            if not p_out:
+                out.setflags(write=False)
+            return out
+
+        r = self._get_additive_prss((n,))
+        u_key, u_off = self._local_gen.next_offset(lay.n_u_words * n)
+        if lay.n_u_words > 0:
+            u_words = stream_np(tag, u_key, u_off, (lay.n_u_words, n)).view(
+                np.int64
+            )
+        else:
+            u_words = np.zeros((0, n), dtype=np.int64)
+        prss_gens = [gen.next_offset(n * width) for gen in self.generators[1:]]
+        chunk_rows = max(1, (1 << 22) // max(1, width))
+        out = np.empty((width, n), dtype=np.int64)
+        for row0 in range(0, n, chunk_rows):
+            rows = min(chunk_rows, n - row0)
+            blk_part = np.array(
+                tele_kernels.dealer_material_np(
+                    r[row0 : row0 + rows],
+                    u_words[:, row0 : row0 + rows],
+                    lay,
+                ),
+                dtype=np.int64,
+                copy=True,
+            )
+            with np.errstate(over="ignore"):
+                for key, off0 in prss_gens:
+                    if tag in ("aes128-ni", "chacha12"):
+                        sub = stream_soa_np(
+                            tag, key, off0, n, row0, width, rows
+                        ).view(np.int64)
+                    else:
+                        sub = np.empty((width, rows), dtype=np.int64)
+                        for rw in range(width):
+                            sub[rw] = stream_np(
+                                tag,
+                                key,
+                                off0 + np.uint64(rw * n + row0),
+                                (rows,),
+                            ).view(np.int64)
+                    blk_part -= sub
+            out[:, row0 : row0 + rows] = blk_part
         out.setflags(write=False)
         return out
 
@@ -1273,7 +1569,14 @@ class OnlineDealerServer:
         return cdf_out, f2_out, e127_part, re127_part
 
     def step_bior2r(
-        self, n, j_depths, lut_size, cmp_nbits=0, k_cmp=0, chunk_bits=0
+        self,
+        n,
+        j_depths,
+        lut_size,
+        cmp_nbits=0,
+        k_cmp=0,
+        chunk_bits=0,
+        rem_shift=0,
     ):
         """Generate party 0's shares for 2-round NO-F Step bior LUT."""
         import ctypes
@@ -1285,6 +1588,7 @@ class OnlineDealerServer:
         from prix.runtime.csrc_loader import check_aes_rc
         from prix.runtime.csrc_loader import step_c_enabled
         from prix.step import sum_kernels
+        from prix.step import tele_kernels
 
         n_i = int(n)
         jd = tuple(int(j) for j in j_depths)
@@ -1293,12 +1597,20 @@ class OnlineDealerServer:
         c_nb = int(cmp_nbits)
         k_c = int(k_cmp)
         cb = int(chunk_bits)
+        rs_i = int(rem_shift)
+        k_lut_b = 4 if rs_i > 0 else 3
+        base_w_b = 7 if rs_i > 0 else 6
         act_j = [j for j in jd if j > 0]
         n_act = len(act_j)
 
         lays_b = [
             sum_kernels.resolve_sum_layout_custom(
-                j_k, "ars", k_masks=1, k_lut=3, base_words=6, chunk_bits=cb
+                j_k,
+                "ars",
+                k_masks=1,
+                k_lut=k_lut_b,
+                base_words=base_w_b,
+                chunk_bits=cb,
             )
             for j_k in act_j
         ]
@@ -1315,7 +1627,8 @@ class OnlineDealerServer:
             e_empty = jnp.zeros((k_wins, 0, s_sz), dtype=DATATYPE)
             bb_list = tuple(
                 jnp.zeros(
-                    (lay.cdf_words + 3 * lay.lut_words + 3, 0), dtype=DATATYPE
+                    (lay.cdf_words + k_lut_b * lay.lut_words + 3, 0),
+                    dtype=DATATYPE,
                 )
                 for lay in lays_b
             )
@@ -1327,12 +1640,20 @@ class OnlineDealerServer:
                 if lay_cmp is not None
                 else None
             )
+            if rs_i > 0:
+                return (
+                    e_empty,
+                    bb_list,
+                    cmp_empty,
+                    jnp.zeros((rs_i + 1, 0), dtype=DATATYPE),
+                )
             return e_empty, bb_list, cmp_empty
 
         tag = prng_tag()
         ws = len(self.generators)
         use_c = (
-            (prg_id := _c_dealer_prg_id(tag)) is not None
+            rs_i == 0
+            and (prg_id := _c_dealer_prg_id(tag)) is not None
             and ws >= 2
             and step_c_enabled()
             and all(
@@ -1498,12 +1819,27 @@ class OnlineDealerServer:
         e_out_i64 = e_out.view(np.int64)
         e_out_i64.setflags(write=False)
 
+        u_t_np = None
+        u_tele_words = None
+        lay_t = None
+        if rs_i > 0:
+            lay_t = tele_kernels.resolve_tele_layout(rs_i, max_chunks=0)
+            uk_t, uo_t = self._local_gen.next_offset(n_i)
+            u_t_np = stream_np(tag, uk_t, uo_t, (n_i,)).view(np.int64)
+            if lay_t.n_u_words > 0:
+                uk_w, uo_w = self._local_gen.next_offset(lay_t.n_u_words * n_i)
+                u_tele_words = stream_np(
+                    tag, uk_w, uo_w, (lay_t.n_u_words, n_i)
+                ).view(np.int64)
+            else:
+                u_tele_words = np.zeros((0, n_i), dtype=np.int64)
+
         bb_list = []
         if n_act > 0:
             u_all = self._get_additive_prss((n_act, 3, n_i))
             u_all_np = np.asarray(u_all, dtype=np.int64).view(np.uint64)
             for idx, (j_k, lay_b) in enumerate(zip(act_j, lays_b, strict=True)):
-                width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+                width_b = lay_b.cdf_words + k_lut_b * lay_b.lut_words + 3
                 packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
                 n_rho_b = lay_b.rho_words * packed_n
                 rho_acc = np.zeros((1, len(lay_b.l_ks), n_i), dtype=np.uint64)
@@ -1528,18 +1864,26 @@ class OnlineDealerServer:
                 for b, off_b in enumerate(lay_b.block_plane_offsets):
                     cdf_part[off_b] = plane0_np[b]
 
-                r_lo = jnp.asarray(
-                    r_u & np.uint64((1 << j_k) - 1), dtype=DATATYPE
-                )
+                if rs_i > 0:
+                    with np.errstate(over="ignore"):
+                        r_eff_np = (
+                            (r_u & np.uint64((1 << j_k) - 1)) >> np.uint64(rs_i)
+                        ).view(np.int64) + u_t_np
+                    r_eff_j = jnp.asarray(r_eff_np, dtype=DATATYPE)
+                else:
+                    r_eff_j = jnp.asarray(
+                        r_u & np.uint64((1 << j_k) - 1), dtype=DATATYPE
+                    )
                 up = jnp.asarray(u_all_np[idx, 0], dtype=DATATYPE)
                 uq = jnp.asarray(u_all_np[idx, 1], dtype=DATATYPE)
                 ur = jnp.asarray(u_all_np[idx, 2], dtype=DATATYPE)
-                v = uq - ur * r_lo
-                u_pr = up * r_lo
+                v = uq - ur * r_eff_j
+                u_pr = up * r_eff_j
 
                 t0_rows = []
                 t1_rows = []
                 t2_rows = []
+                t3_rows = []
                 for k_b, (lk, theta_k) in enumerate(
                     zip(lay_b.l_ks, lay_b.theta_ks, strict=True)
                 ):
@@ -1550,7 +1894,7 @@ class OnlineDealerServer:
                     )
                     t1_rows.append(
                         sum_kernels._build_lut_rows(
-                            rho_slots[0, k_b], lk, theta_k, False, scale=r_lo
+                            rho_slots[0, k_b], lk, theta_k, False, scale=r_eff_j
                         )
                     )
                     t2_rows.append(
@@ -1558,11 +1902,22 @@ class OnlineDealerServer:
                             rho_slots[0, k_b], lk, theta_k, False, scale=v
                         )
                     )
+                    if rs_i > 0:
+                        t3_rows.append(
+                            sum_kernels._build_lut_rows(
+                                rho_slots[0, k_b],
+                                lk,
+                                theta_k,
+                                False,
+                                scale=ur,
+                            )
+                        )
                 arith_j = jnp.concatenate(
                     t0_rows
                     + t1_rows
                     + t2_rows
-                    + [r_lo[None, :], v[None, :], u_pr[None, :]],
+                    + t3_rows
+                    + [r_eff_j[None, :], v[None, :], u_pr[None, :]],
                     axis=0,
                 )
                 arith_part = np.array(arith_j, dtype=np.int64, copy=True)
@@ -1639,6 +1994,27 @@ class OnlineDealerServer:
             cmp_out[lay_cmp.cdf_words :] = arith_c_part
             cmp_out.setflags(write=False)
 
+        if rs_i > 0:
+            blk_t = np.array(
+                tele_kernels.dealer_material_np(r, u_tele_words, lay_t),
+                dtype=np.int64,
+                copy=True,
+            )
+            r_hi_np = (r_u >> np.uint64(rs_i)).view(np.int64)
+            tele_out = np.empty((rs_i + 1, n_i), dtype=np.int64)
+            with np.errstate(over="ignore"):
+                tele_out[0] = blk_t[0] - r_hi_np - u_t_np
+                tele_out[1:] = blk_t[2:]
+                t_gens = [
+                    gen.next_offset((rs_i + 1) * n_i)
+                    for gen in self.generators[1:]
+                ]
+                for key_t, off_t in t_gens:
+                    tele_out -= stream_np(
+                        tag, key_t, off_t, (rs_i + 1, n_i)
+                    ).view(np.int64)
+            tele_out.setflags(write=False)
+            return e_out_i64, tuple(bb_list), cmp_out, tele_out
         return e_out_i64, tuple(bb_list), cmp_out
 
     def step_y0_gate(
@@ -2222,6 +2598,470 @@ class OnlineDealerServer:
 
         return e_out_i64, blk_out
 
+    def step_spline_f2(self, n, cmp_nbits, k_thresh, max_chunk_bits=0):
+        """Generate party 0's shares for 3r exact F2-Step Spline Gate."""
+        from prix.random import prng_tag
+        from prix.random import stream_np
+        from prix.random import stream_soa_np
+        from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.csrc_loader import check_aes_rc
+        from prix.runtime.csrc_loader import step_c_enabled
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        k_t = int(k_thresh)
+        mcb = int(max_chunk_bits)
+        lay = step_spline.resolve_step_spline_f2_layout(c_nb, mcb)
+        f2_b, f2_w1, per_w, n_f2w = step_spline.f2_spline_lut_packing(lay, k_t)
+        if n_i == 0:
+            return (
+                jnp.zeros((lay.cdf_words, 0), dtype=DATATYPE),
+                jnp.zeros((n_f2w, 0), dtype=DATATYPE),
+                jnp.zeros((k_t, 0), dtype=DATATYPE),
+                jnp.zeros((k_t, 0), dtype=DATATYPE),
+            )
+
+        tag = prng_tag()
+        ws = len(self.generators)
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        n_rho = k_t * lay.rho_words * packed_n
+        use_c = (
+            (prg_id := _c_dealer_prg_id(tag)) is not None
+            and ws >= 2
+            and step_c_enabled()
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and (lib := _get_aes_lib())
+        )
+        if use_c:
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
+            r_gens = [gen.next_offset(n_i) for gen in self.generators]
+            rho_gens = [gen.next_offset(n_rho) for gen in self.generators]
+            m_key, m_off = self._local_gen.next_offset(k_t * n_i)
+            cdf_gens = [
+                gen.next_offset(lay.cdf_words * n_i)
+                for gen in self.generators[1:]
+            ]
+            f2_gens = [
+                gen.next_offset(n_f2w * n_i) for gen in self.generators[1:]
+            ]
+            m_out_gens = [
+                gen.next_offset(k_t * n_i) for gen in self.generators[1:]
+            ]
+            rm_out_gens = [
+                gen.next_offset(k_t * n_i) for gen in self.generators[1:]
+            ]
+            keys = np.ascontiguousarray(
+                np.concatenate([k for k, _ in r_gens]), dtype=np.uint64
+            )
+            r_offs = np.asarray([int(o) for _, o in r_gens], dtype=np.uint64)
+            rho_offs = np.asarray(
+                [int(o) for _, o in rho_gens], dtype=np.uint64
+            )
+            m_key_np = np.ascontiguousarray(m_key, dtype=np.uint64)
+            cdf_offs = np.asarray(
+                [int(o) for _, o in cdf_gens], dtype=np.uint64
+            )
+            f2_offs = np.asarray([int(o) for _, o in f2_gens], dtype=np.uint64)
+            m_out_offs = np.asarray(
+                [int(o) for _, o in m_out_gens], dtype=np.uint64
+            )
+            rm_out_offs = np.asarray(
+                [int(o) for _, o in rm_out_gens], dtype=np.uint64
+            )
+            cdf_out, p_cdf = self._alloc_out(
+                "sp_f2_cdf", (lay.cdf_words, n_i), np.int64
+            )
+            f2_out, p_f2 = self._alloc_out("sp_f2_lut", (n_f2w, n_i), np.int64)
+            m_part, p_m = self._alloc_out("sp_f2_m", (k_t, n_i), np.int64)
+            rm_part, p_rm = self._alloc_out("sp_f2_rm", (k_t, n_i), np.int64)
+            meta_c = sum_kernels._sum_layout_meta_np(lay)
+            rc = lib.prix_step_spline_f2_dealer_prg(
+                keys.ctypes.data_as(u64_p),
+                r_offs.ctypes.data_as(u64_p),
+                rho_offs.ctypes.data_as(u64_p),
+                m_key_np.ctypes.data_as(u64_p),
+                ctypes.c_uint64(int(m_off)),
+                cdf_offs.ctypes.data_as(u64_p),
+                f2_offs.ctypes.data_as(u64_p),
+                m_out_offs.ctypes.data_as(u64_p),
+                rm_out_offs.ctypes.data_as(u64_p),
+                ctypes.c_size_t(ws),
+                ctypes.c_size_t(n_i),
+                ctypes.c_size_t(k_t),
+                ctypes.c_uint32(f2_b),
+                ctypes.c_uint32(f2_w1),
+                ctypes.c_uint32(per_w),
+                ctypes.c_size_t(n_f2w),
+                meta_c.ctypes.data_as(i64_p),
+                ctypes.c_size_t(meta_c.shape[0]),
+                cdf_out.ctypes.data_as(i64_p),
+                f2_out.ctypes.data_as(i64_p),
+                m_part.ctypes.data_as(i64_p),
+                rm_part.ctypes.data_as(i64_p),
+                ctypes.c_int(prg_id),
+            )
+            check_aes_rc(rc, "prix_step_spline_f2_dealer_prg")
+            for arr, pooled in (
+                (cdf_out, p_cdf),
+                (f2_out, p_f2),
+                (m_part, p_m),
+                (rm_part, p_rm),
+            ):
+                if not pooled:
+                    arr.setflags(write=False)
+            return cdf_out, f2_out, m_part, rm_part
+
+        r_np = np.asarray(self._get_additive_prss((n_i,)), dtype=np.int64)
+        r_j = jnp.asarray(r_np, dtype=DATATYPE)
+        r_u_j = jax.lax.bitcast_convert_type(r_j, jnp.uint64)
+
+        rho_acc = np.zeros((k_t, len(lay.l_ks), n_i), dtype=np.uint64)
+        with np.errstate(over="ignore"):
+            for gen in self.generators:
+                key, off0 = gen.next_offset(n_rho)
+                raw = stream_np(
+                    tag, key, off0, (k_t, lay.rho_words, packed_n)
+                ).view(np.int64)
+                rho_acc += sum_kernels.unpack_rho_np(raw, lay, n=n_i)
+        slot_masks = np.asarray(
+            [(1 << lk) - 1 for lk in lay.l_ks], dtype=np.uint64
+        )
+        rho_slots = jnp.asarray(
+            rho_acc & slot_masks[None, :, None], dtype=jnp.uint64
+        )
+        m_full = np.asarray(self._draw_kbit((k_t, n_i), 1), dtype=np.int64)
+
+        plane0_np = np.asarray(
+            sum_kernels._build_plane0_words(r_u_j, lay), dtype=np.uint64
+        )
+        cdf_part = np.zeros((lay.cdf_words, n_i), dtype=np.uint64)
+        for b, off_b in enumerate(lay.block_plane_offsets):
+            cdf_part[off_b] = plane0_np[b]
+
+        ru_rep = jnp.broadcast_to(r_u_j[None, :], (k_t, n_i)).reshape(-1)
+        m_u64 = jnp.asarray(m_full, dtype=jnp.uint64).reshape(-1) & jnp.uint64(
+            1
+        )
+        rs_flat = rho_slots.swapaxes(0, 1).reshape(len(lay.l_ks), k_t * n_i)
+        f2_raw = (
+            sum_kernels.dealer_f2_lut_words_from_slots(
+                ru_rep, m_u64, rs_flat, lay
+            )
+            .reshape(f2_w1, k_t, n_i)
+            .swapaxes(0, 1)
+        )
+        f2_full = step_spline.pack_f2_spline_luts_np(
+            np.asarray(f2_raw, dtype=np.uint64), f2_b, per_w, n_f2w
+        )
+        with np.errstate(over="ignore"):
+            rm_part = np.array(
+                -r_np[None, :] * m_full, dtype=np.int64, copy=True
+            )
+
+        cdf_gens = [
+            gen.next_offset(lay.cdf_words * n_i) for gen in self.generators[1:]
+        ]
+        f2_gens = [gen.next_offset(n_f2w * n_i) for gen in self.generators[1:]]
+        with np.errstate(over="ignore"):
+            for (k_c, o_c), (k_f, o_f) in zip(cdf_gens, f2_gens, strict=True):
+                if tag in ("aes128-ni", "chacha12"):
+                    cdf_blk = stream_soa_np(
+                        tag, k_c, o_c, n_i, 0, lay.cdf_words, n_i
+                    )
+                else:
+                    cdf_blk = stream_np(tag, k_c, o_c, (lay.cdf_words, n_i))
+                cdf_part = sum_kernels.sub_blocks_mod2l_np(
+                    cdf_part, cdf_blk, lay
+                )
+                f2_full ^= stream_np(tag, k_f, o_f, (n_f2w, n_i))
+            m_part = np.array(
+                m_full
+                - np.asarray(
+                    self._get_additive_prss((k_t, n_i), remove_rank=True),
+                    dtype=np.int64,
+                ),
+                dtype=np.int64,
+                copy=True,
+            )
+            rm_part -= np.asarray(
+                self._get_additive_prss((k_t, n_i), remove_rank=True),
+                dtype=np.int64,
+            )
+
+        cdf_out = cdf_part.view(np.int64)
+        f2_out = f2_full.view(np.int64)
+        for arr in (cdf_out, f2_out, m_part, rm_part):
+            arr.setflags(write=False)
+        return cdf_out, f2_out, m_part, rm_part
+
+    def step_spline_2r(
+        self, n, cmp_nbits, shift_idx, k_thresh, s_in=0, max_chunk_bits=0
+    ):
+        """Generate party 0's shares for 2r prob Ring Step Spline Gate."""
+        from prix.random import generate_random_ring_element
+        from prix.random import prng_tag
+        from prix.random import stream_np
+        from prix.random import stream_soa_np
+        from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.csrc_loader import check_aes_rc
+        from prix.runtime.csrc_loader import step_c_enabled
+        from prix.step import spline as step_spline
+        from prix.step import sum_kernels
+
+        n_i = int(n)
+        c_nb = int(cmp_nbits)
+        sh_i = int(shift_idx)
+        k_t = int(k_thresh)
+        s_in_i = int(s_in)
+        mcb = int(max_chunk_bits)
+        k_scales = 3 if s_in_i > 0 else 2
+        lay = step_spline.resolve_step_spline_2r_layout(
+            c_nb, k_t, k_scales, mcb
+        )
+        width_c = lay.cdf_words + k_scales + k_t * k_scales * lay.lut_words
+        if n_i == 0:
+            blk_z = jnp.zeros((width_c, 0), dtype=DATATYPE)
+            if s_in_i > 0:
+                z = jnp.zeros((0,), dtype=DATATYPE)
+                return blk_z, z, z, z
+            return blk_z
+
+        tag = prng_tag()
+        ws = len(self.generators)
+        packed_n = sum_kernels.rho_packed_len(lay, n_i)
+        n_rho = k_t * lay.rho_words * packed_n
+        use_c = (
+            (prg_id := _c_dealer_prg_id(tag)) is not None
+            and ws >= 2
+            and step_c_enabled()
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and (lib := _get_aes_lib())
+        )
+        if use_c:
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
+            rho_gens = [gen.next_offset(n_rho) for gen in self.generators]
+            keys = np.ascontiguousarray(
+                np.concatenate([k for k, _ in rho_gens]), dtype=np.uint64
+            )
+            rho_offs = np.asarray(
+                [int(o) for _, o in rho_gens], dtype=np.uint64
+            )
+            if s_in_i == 0:
+                r_gens = [gen.next_offset(n_i) for gen in self.generators]
+                r_offs = np.asarray(
+                    [int(o) for _, o in r_gens], dtype=np.uint64
+                )
+                r_offs_p = r_offs.ctypes.data_as(u64_p)
+                m_key_np = np.zeros((2,), dtype=np.uint64)
+                m_key_p = ctypes.POINTER(ctypes.c_uint64)()
+                m_off = 0
+            else:
+                r_offs_p = ctypes.POINTER(ctypes.c_uint64)()
+                m_key, m_off = self._local_gen.next_offset(3 * n_i)
+                m_key_np = np.ascontiguousarray(m_key, dtype=np.uint64)
+                m_key_p = m_key_np.ctypes.data_as(u64_p)
+            blk_gens = [
+                gen.next_offset(width_c * n_i) for gen in self.generators[1:]
+            ]
+            blk_offs = np.asarray(
+                [int(o) for _, o in blk_gens], dtype=np.uint64
+            )
+            blk_out, p_blk = self._alloc_out(
+                "sp2r_blk", (width_c, n_i), np.int64
+            )
+            if s_in_i > 0:
+                r_out_gens = [
+                    gen.next_offset(n_i) for gen in self.generators[1:]
+                ]
+                rmask_gens = [
+                    gen.next_offset(n_i) for gen in self.generators[1:]
+                ]
+                bwrap_gens = [
+                    gen.next_offset(n_i) for gen in self.generators[1:]
+                ]
+                r_out_offs = np.asarray(
+                    [int(o) for _, o in r_out_gens], dtype=np.uint64
+                )
+                rmask_offs = np.asarray(
+                    [int(o) for _, o in rmask_gens], dtype=np.uint64
+                )
+                bwrap_offs = np.asarray(
+                    [int(o) for _, o in bwrap_gens], dtype=np.uint64
+                )
+                r_out, p_ro = self._alloc_out("sp2r_ro", (n_i,), np.int64)
+                rmask_out, p_rm = self._alloc_out("sp2r_rm", (n_i,), np.int64)
+                bwrap_out, p_bw = self._alloc_out("sp2r_bw", (n_i,), np.int64)
+                ro_offs_p = r_out_offs.ctypes.data_as(u64_p)
+                rm_offs_p = rmask_offs.ctypes.data_as(u64_p)
+                bw_offs_p = bwrap_offs.ctypes.data_as(u64_p)
+                ro_p = r_out.ctypes.data_as(i64_p)
+                rm_p = rmask_out.ctypes.data_as(i64_p)
+                bw_p = bwrap_out.ctypes.data_as(i64_p)
+            else:
+                ro_offs_p = ctypes.POINTER(ctypes.c_uint64)()
+                rm_offs_p = ctypes.POINTER(ctypes.c_uint64)()
+                bw_offs_p = ctypes.POINTER(ctypes.c_uint64)()
+                ro_p = ctypes.POINTER(ctypes.c_int64)()
+                rm_p = ctypes.POINTER(ctypes.c_int64)()
+                bw_p = ctypes.POINTER(ctypes.c_int64)()
+            meta_c = sum_kernels._sum_layout_meta_np(lay)
+            rc = lib.prix_step_spline_2r_dealer_prg(
+                keys.ctypes.data_as(u64_p),
+                rho_offs.ctypes.data_as(u64_p),
+                r_offs_p,
+                m_key_p,
+                ctypes.c_uint64(int(m_off)),
+                blk_offs.ctypes.data_as(u64_p),
+                ro_offs_p,
+                rm_offs_p,
+                bw_offs_p,
+                ctypes.c_size_t(ws),
+                ctypes.c_size_t(n_i),
+                ctypes.c_uint32(sh_i),
+                ctypes.c_size_t(k_t),
+                ctypes.c_uint32(s_in_i),
+                meta_c.ctypes.data_as(i64_p),
+                ctypes.c_size_t(meta_c.shape[0]),
+                blk_out.ctypes.data_as(i64_p),
+                ro_p,
+                rm_p,
+                bw_p,
+                ctypes.c_int(prg_id),
+            )
+            check_aes_rc(rc, "prix_step_spline_2r_dealer_prg")
+            if not p_blk:
+                blk_out.setflags(write=False)
+            if s_in_i > 0:
+                for arr, pooled in (
+                    (r_out, p_ro),
+                    (rmask_out, p_rm),
+                    (bwrap_out, p_bw),
+                ):
+                    if not pooled:
+                        arr.setflags(write=False)
+                return blk_out, r_out, rmask_out, bwrap_out
+            return blk_out
+
+        rho_acc = np.zeros((k_t, len(lay.l_ks), n_i), dtype=np.uint64)
+        with np.errstate(over="ignore"):
+            for gen in self.generators:
+                key, off0 = gen.next_offset(n_rho)
+                raw = stream_np(
+                    tag, key, off0, (k_t, lay.rho_words, packed_n)
+                ).view(np.int64)
+                rho_acc += sum_kernels.unpack_rho_np(raw, lay, n=n_i)
+        slot_masks = np.asarray(
+            [(1 << lk) - 1 for lk in lay.l_ks], dtype=np.uint64
+        )
+        rho_slots = jnp.asarray(
+            rho_acc & slot_masks[None, :, None], dtype=jnp.uint64
+        )
+        if s_in_i == 0:
+            r = self._get_additive_prss((n_i,))
+            r_u = np.asarray(r, dtype=np.int64).view(np.uint64)
+            r_j = jnp.asarray(r, dtype=DATATYPE)
+            b_wrap = None
+            r_mask_u = None
+        else:
+            raw_m = np.asarray(
+                generate_random_ring_element(
+                    (3, n_i), generator=self._local_gen
+                ),
+                dtype=np.int64,
+            ).view(np.uint64)
+            r_u = raw_m[0] & np.uint64((1 << (62 - s_in_i)) - 1)
+            b_wrap = raw_m[1] & np.uint64(1)
+            r_lo_in = raw_m[2] & np.uint64((1 << s_in_i) - 1)
+            r_mask_u = (
+                (b_wrap << np.uint64(62)) + (r_u << np.uint64(s_in_i)) + r_lo_in
+            )
+            r_j = jnp.asarray(r_u.view(np.int64), dtype=DATATYPE)
+
+        r_u_j = jax.lax.bitcast_convert_type(r_j, jnp.uint64)
+        r_idx_j = (r_u_j >> jnp.uint64(sh_i)) & jnp.uint64((1 << c_nb) - 1)
+        plane0_np = np.asarray(
+            sum_kernels._build_plane0_words(r_idx_j, lay), dtype=np.uint64
+        )
+        cdf_part = np.zeros((lay.cdf_words, n_i), dtype=np.uint64)
+        for b, off_b in enumerate(lay.block_plane_offsets):
+            cdf_part[off_b] = plane0_np[b]
+
+        q = ((r_idx_j >> jnp.uint64(c_nb - 1)) & jnp.uint64(1)).astype(DATATYPE)
+        sign_q = 1 - 2 * q
+        neg_r = -r_j
+        if s_in_i > 0:
+            bw_v = jnp.asarray(
+                b_wrap.view(np.int64), dtype=DATATYPE
+            ) << jnp.int64(62 - s_in_i)
+            sc_list = (jnp.ones_like(q), neg_r, bw_v)
+            sc_rows = [q, neg_r * q, bw_v * q]
+        else:
+            sc_list = (jnp.ones_like(q), neg_r)
+            sc_rows = [q, neg_r * q]
+        rows = [row[None, :] for row in sc_rows]
+        for t in range(k_t):
+            for sc in sc_list:
+                sc_eff = sc * sign_q
+                for kb, (lk, theta_k) in enumerate(
+                    zip(lay.l_ks, lay.theta_ks, strict=True)
+                ):
+                    rows.append(
+                        sum_kernels._build_lut_rows(
+                            rho_slots[t, kb], lk, theta_k, False, scale=sc_eff
+                        )
+                    )
+        arith_part = np.array(
+            jnp.concatenate(rows, axis=0), dtype=np.int64, copy=True
+        )
+        blk_gens = [
+            gen.next_offset(width_c * n_i) for gen in self.generators[1:]
+        ]
+        with np.errstate(over="ignore"):
+            for key_b, off_b in blk_gens:
+                if tag in ("aes128-ni", "chacha12"):
+                    blk = stream_soa_np(tag, key_b, off_b, n_i, 0, width_c, n_i)
+                else:
+                    blk = stream_np(tag, key_b, off_b, (width_c, n_i))
+                cdf_part = sum_kernels.sub_blocks_mod2l_np(
+                    cdf_part, blk[: lay.cdf_words], lay
+                )
+                arith_part -= blk[lay.cdf_words :].view(np.int64)
+        blk_out = np.empty((width_c, n_i), dtype=np.int64)
+        blk_out[: lay.cdf_words] = cdf_part.view(np.int64)
+        blk_out[lay.cdf_words :] = arith_part
+        blk_out.setflags(write=False)
+
+        if s_in_i > 0:
+            r_out = np.array(r_u.view(np.int64), dtype=np.int64, copy=True)
+            rmask_out = np.array(
+                r_mask_u.view(np.int64), dtype=np.int64, copy=True
+            )
+            bwrap_out = np.array(
+                b_wrap.view(np.int64), dtype=np.int64, copy=True
+            )
+            with np.errstate(over="ignore"):
+                r_out -= np.asarray(
+                    self._get_additive_prss((n_i,), remove_rank=True),
+                    dtype=np.int64,
+                )
+                rmask_out -= np.asarray(
+                    self._get_additive_prss((n_i,), remove_rank=True),
+                    dtype=np.int64,
+                )
+                bwrap_out -= np.asarray(
+                    self._get_additive_prss((n_i,), remove_rank=True),
+                    dtype=np.int64,
+                )
+            for arr in (r_out, rmask_out, bwrap_out):
+                arr.setflags(write=False)
+            return blk_out, r_out, rmask_out, bwrap_out
+
+        return blk_out
+
     def prob_trunc(self, size, l_bits, m):
         """Generate party 0's shares `(r_0, rp_0, b_0)` for prob truncation."""
         from prix.random import prng_tag
@@ -2364,6 +3204,44 @@ class OnlineDealerServer:
         self._weight_masks[swid] = self._get_additive_prss(tuple(shape))
         self._weight_view_cache = {
             k: v for k, v in self._weight_view_cache.items() if k[0] != swid
+        }
+        return jnp.zeros((), dtype=DATATYPE)
+
+    def _resolve_weight_xor_view(self, wid, chain, k_bits):
+        k_i = int(k_bits)
+        frozen_chain = self._freeze_chain(chain)
+        key = (str(wid), frozen_chain, k_i)
+        try:
+            cached = self._weight_xor_view_cache.get(key)
+        except TypeError:
+            cached = None
+        if cached is None:
+            w_jax = resolve_wview(
+                wid,
+                frozen_chain,
+                lambda w: self._weight_xor_masks[(str(w), k_i)],
+            )
+            out_dt = np.uint32 if k_i <= 32 else np.uint64
+            cached = np.ascontiguousarray(np.asarray(w_jax, dtype=out_dt))
+            try:
+                self._weight_xor_view_cache[key] = cached
+            except TypeError:
+                pass
+        return cached
+
+    def weight_xor_mask(self, wid, shape, k_bits):
+        """Record the XOR sum of parties' F_2 mask shares for weight `wid`."""
+        swid = str(wid)
+        k_i = int(k_bits)
+        b_xor = self._get_binary_prss_np(tuple(shape), bitlength=k_i).view(
+            np.uint64
+        )
+        out_dt = jnp.uint32 if k_i <= 32 else jnp.uint64
+        self._weight_xor_masks[(swid, k_i)] = jnp.asarray(b_xor, dtype=out_dt)
+        self._weight_xor_view_cache = {
+            key: val
+            for key, val in self._weight_xor_view_cache.items()
+            if not (key[0] == swid and key[2] == k_i)
         }
         return jnp.zeros((), dtype=DATATYPE)
 

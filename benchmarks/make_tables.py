@@ -4476,6 +4476,20 @@ def range_study_tables():
             os.path.join(TABLES, "range_stats.tex"),
             tabular("lrrrrrrrr", header + "\n".join(stats) + "\n"),
         )
+        step_header = (
+            r"\textbf{Model} & \multicolumn{3}{c}{\textbf{Norm input "
+            r"(variance / mean square)}} & \multicolumn{2}{c}{\textbf{"
+            r"Activation input} $|x|$} & \multicolumn{3}{c}{\textbf{"
+            r"Outside PriX domain (\%)}} \\"
+            "\n"
+            r" & min & median & max & p99.9 & max & $|x| \ge 2^{12}$ & "
+            r"norm $\ge 2^{16}$ & prescaled \\"
+            "\n\\midrule\n"
+        )
+        write(
+            os.path.join(TABLES, "step_range_stats.tex"),
+            tabular("lrrrrrrrr", step_header + "\n".join(stats) + "\n"),
+        )
 
 
 def llm_fidelity_tables():
@@ -5413,13 +5427,13 @@ def ext128_tables():
                         ratio_tex.append("--")
                         ratio_md.append("—")
 
-                nmae = base_m.get("nmae")
+                nmae = None if is_plain else base_m.get("nmae")
                 if nmae is None:
                     nmae_tex = "--"
                     nmae_md = "—"
                 else:
                     ns = sci(nmae)
-                    if emit_macros and not is_plain:
+                    if emit_macros:
                         macro(f"ExtBert{dev_macro}{macro_sys}Nmae", ns)
                     if not math.isfinite(float(nmae)) or float(nmae) >= 0.05:
                         nmae_tex = f"\\textbf{{{ns}}}"
