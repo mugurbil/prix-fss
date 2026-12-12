@@ -993,6 +993,191 @@ def _radix4_diff6_jit(d_hat):
     )
 
 
+# 28 ordered pairs (a, b) with 0 <= a < b <= 7:
+# first (0, 1..7), then (a, b) for 1 <= a < b <= 7.
+_RADIX8_PAIRS: tuple[tuple[int, int], ...] = tuple(
+    (a, b) for a in range(8) for b in range(a + 1, 8)
+)
+_RADIX8_PAIR_INDEX: dict[tuple[int, int], int] = {
+    pair: idx for idx, pair in enumerate(_RADIX8_PAIRS)
+}
+_RADIX8_WIN_PAIRS: tuple[tuple[int, ...], ...] = tuple(
+    tuple(
+        _RADIX8_PAIR_INDEX[(min(i, j), max(i, j))] for j in range(8) if j != i
+    )
+    for i in range(1, 8)
+)
+# Winner i requires b_{(j, i)} = [x_j < x_i] = 1 for j < i, and
+# b_{(i, j)} = [x_i < x_j] = 0 for j > i.
+_RADIX8_WIN_TARGET: tuple[int, ...] = tuple(
+    sum((1 << bit_pos) for bit_pos in range(i)) for i in range(1, 8)
+)
+
+
+@jax.jit
+def _radix8_diff_mask_jit(x0, x1, x2, x3, x4, x5, x6, x7, r_in_sh):
+    f0 = x0.reshape(-1)
+    xs = (x1, x2, x3, x4, x5, x6, x7)
+    d_sh = jnp.stack([xi.reshape(-1) - f0 for xi in xs], axis=0)
+    return d_sh + r_in_sh.reshape(7, -1)
+
+
+@jax.jit
+def _radix8_diff28_jit(d_hat):
+    """Build `(28 * n,)` query diffs corresponding to `[x_a < x_b]`."""
+    segs = [-d_hat[b - 1] for b in range(1, 8)]
+    for a in range(1, 8):
+        for b in range(a + 1, 8):
+            segs.append(d_hat[a - 1] - d_hat[b - 1])
+    return jnp.concatenate(segs, axis=0)
+
+
+@jax.jit
+def _radix8_priv_idx_jit(m28):
+    """Compute `(7, n)` secret 7-bit winner keys from `(28, n)` mask bits."""
+    m = m28 & jnp.int64(1)
+    idxs = []
+    for i in range(7):
+        wp = _RADIX8_WIN_PAIRS[i]
+        acc = m[wp[0]]
+        for bit_pos in range(1, 7):
+            acc = acc | (m[wp[bit_pos]] << jnp.int64(bit_pos))
+        idxs.append(acc)
+    return jnp.stack(idxs, axis=0)
+
+
+@jax.jit
+def _radix8_r2_combine_jit(
+    x0_share,
+    d_hat,
+    r_in_sh,
+    packed_h,
+    e127_sh,
+    re127_sh,
+    is_rank0: bool,
+):
+    from prix.fss.comparisons import _unpack_bits_1d_jit
+
+    n = int(d_hat.shape[1])
+    h28 = _unpack_bits_1d_jit(packed_h, 28 * n).reshape(28, n)
+    one_r0 = jnp.where(is_rank0, jnp.int64(1), jnp.int64(0))
+    r_in_flat = r_in_sh.reshape(7, n)
+    acc = x0_share.reshape(-1)
+    for i in range(7):
+        wp = _RADIX8_WIN_PAIRS[i]
+        pub = h28[wp[0]]
+        for bit_pos in range(1, 7):
+            pub = pub | (h28[wp[bit_pos]] << jnp.int64(bit_pos))
+        idx_i = pub ^ jnp.int64(_RADIX8_WIN_TARGET[i])
+        in_tbl = idx_i < jnp.int64(127)
+        safe_idx = jnp.minimum(idx_i, jnp.int64(126)).astype(jnp.int32)[None, :]
+        w_i = jnp.where(
+            in_tbl,
+            jnp.take_along_axis(e127_sh[i], safe_idx, axis=0)[0],
+            one_r0 - jnp.sum(e127_sh[i], axis=0),
+        )
+        rw_i = jnp.where(
+            in_tbl,
+            jnp.take_along_axis(re127_sh[i], safe_idx, axis=0)[0],
+            r_in_flat[i] - jnp.sum(re127_sh[i], axis=0),
+        )
+        acc = acc + (w_i * d_hat[i] - rw_i)
+    return acc.reshape(x0_share.shape)
+
+
+def step_max_radix8(x0, x1, x2, x3, x4, x5, x6, x7, nbits=None):
+    """Evaluate 3-round N-party Step F2 radix-8 max `max(x0..x7)`."""
+    from prix import comparisons
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    shape = x0.size()
+    xs = (x0, x1, x2, x3, x4, x5, x6, x7)
+    if any(xi.size() != shape or xi.precision != x0.precision for xi in xs[1:]):
+        return comparisons.max_pairwise(
+            step_max_radix4(x0, x1, x2, x3, nbits=nbits),
+            step_max_radix4(x4, x5, x6, x7, nbits=nbits),
+            nbits=nbits,
+        )
+    if int(x0.nelement()) == 0:
+        return x0.clone()
+
+    for xi in xs:
+        ringprobe.record("cmp", xi.share)
+
+    cfg_bits = int(getattr(cfg.mpc, "cmp_bits", 48))
+    nb = cfg_bits if nbits is None else min(cfg_bits, int(nbits))
+    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
+    lay = sum_kernels.resolve_sum_f2_layout(nb, chunk_bits)
+    n = int(x0.nelement())
+    dealer = get_dealer()
+    r_in, rho, cdf, f2_lut, e127, re127 = dealer.generate_step_radix8_max(
+        shape, nb, chunk_bits, device=x0.device
+    )
+
+    if is_symbolic_mode():
+        comm.get().all_reduce(_MetaShare((7, n), np.int64), op="sum")
+        reveal_packed_mod(
+            _MetaShare((len(lay.l_ks), 28 * n), np.int64), lay.l_ks
+        )
+        n_words = (28 * n + 63) // 64
+        comm.get().all_reduce(_MetaShare((n_words,), np.int64), op="bxor")
+        return Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=x0.precision,
+            device=x0.device,
+            ptype=Ptype.arithmetic,
+        )
+
+    is_rank0 = comm.get().get_rank() == 0
+    d_hat = comm.get().all_reduce(
+        _radix8_diff_mask_jit(
+            x0.share,
+            x1.share,
+            x2.share,
+            x3.share,
+            x4.share,
+            x5.share,
+            x6.share,
+            x7.share,
+            r_in.share,
+        ),
+        op="sum",
+    )
+    c_flat = _radix8_diff28_jit(d_hat)
+    s_flat = reveal_packed_mod(
+        sum_kernels.sum_masked_sums_wire(
+            c_flat, cdf.share, rho.share, lay, is_rank0
+        ),
+        lay.l_ks,
+        already_packed=True,
+        prefix_shape=(28 * n,),
+    )
+    s28 = s_flat.reshape(len(lay.l_ks), 28, n).swapaxes(0, 1)
+    c28 = c_flat.reshape(28, n)
+    bxor_packed = sum_kernels.sum_f2_output_xor_bits_packed(
+        c28, s28, f2_lut.share, lay, is_rank0
+    )
+    packed_h = comm.get().all_reduce(bxor_packed, op="bxor")
+    out_share = _radix8_r2_combine_jit(
+        x0.share,
+        d_hat,
+        r_in.share,
+        packed_h,
+        e127.share,
+        re127.share,
+        is_rank0,
+    )
+    return Array.from_shares(
+        out_share,
+        precision=x0.precision,
+        device=x0.device,
+        ptype=Ptype.arithmetic,
+    )
+
+
 def step_max_radix4(x0, x1, x2, x3, nbits=None):
     """Evaluate 3-round N-party Step F2 radix-4 max `max(x0, x1, x2, x3)`."""
     from prix import comparisons

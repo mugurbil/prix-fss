@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 import prix
 import prix.nn as nn
@@ -21,6 +22,14 @@ import prix.nn as nn
 
 def _is_private(x):
     return isinstance(x, prix.Array)
+
+
+def _has_named_sharding(arr):
+    return isinstance(
+        getattr(arr, "device", None), jax.sharding.NamedSharding
+    ) or isinstance(
+        getattr(arr.share, "sharding", None), jax.sharding.NamedSharding
+    )
 
 
 @dataclass
@@ -67,17 +76,129 @@ class RotaryEmbedding(nn.Module):
         freqs = jnp.outer(t, freqs)
         return jnp.stack([jnp.cos(freqs), jnp.sin(freqs)], axis=-1)
 
-    def forward(self, q, start_pos=0):
-        """Apply rotary position embeddings starting at ``start_pos``."""
-        seq_len = q.shape[1]
+    @staticmethod
+    def _apply_batched(rot_tensors, c, d, extra_trunc=()):
+        """Compute private RoPE with one batched truncation across tensors."""
+        from prix import protocols
+        from prix.array import Array
+        from prix.config import cfg
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+        from prix.encoder import encode
+
+        f = int(cfg.encoder.precision_bits)
+        p_max = max(int(t.precision) for t in rot_tensors)
+        f_rot = min(f, 47 - p_max)
+        if f_rot < 12:
+            to_norm = [
+                (t, int(t.precision) - f)
+                for t in (*rot_tensors, *extra_trunc)
+                if _is_private(t) and int(t.precision) > f
+            ]
+            if to_norm:
+                normed = protocols._trunc_pr_batch(to_norm)
+                for o in normed:
+                    o.precision = f
+                it = iter(normed)
+                rot_tensors = tuple(
+                    next(it) if int(t.precision) > f else t for t in rot_tensors
+                )
+                extra_trunc = tuple(
+                    next(it) if (_is_private(t) and int(t.precision) > f) else t
+                    for t in extra_trunc
+                )
+            f_rot = f
+
+        sym = is_symbolic_mode() or any(
+            isinstance(t.share, _MetaShare) for t in rot_tensors
+        )
+        c_by_dev = {}
+        batch = []
+        rot_slots = []
+        for t in rot_tensors:
+            p_t = int(t.precision)
+            p_out = p_t + f_rot
+            if sym:
+                raw_sh = _MetaShare(t.shape, np.int64)
+            else:
+                dev = t.device
+                if dev not in c_by_dev:
+                    c_by_dev[dev] = (
+                        encode(c, precision=f_rot, device=dev),
+                        encode(d, precision=f_rot, device=dev),
+                    )
+                c_enc, d_enc = c_by_dev[dev]
+                sh = t.share.reshape(*t.shape[:-1], -1, 2)
+                a_sh = sh[..., 0]
+                b_sh = sh[..., 1]
+                r0 = a_sh * c_enc - b_sh * d_enc
+                r1 = b_sh * c_enc + a_sh * d_enc
+                raw_sh = jnp.stack([r0, r1], axis=-1).reshape(t.shape)
+            raw_arr = Array.from_shares(
+                raw_sh, precision=p_out, device=t.device
+            )
+            rot_slots.append(len(batch))
+            batch.append((raw_arr, p_out - f))
+
+        extra_slots = []
+        for v in extra_trunc:
+            if _is_private(v) and int(v.precision) > f:
+                extra_slots.append(len(batch))
+                batch.append((v, int(v.precision) - f))
+            else:
+                extra_slots.append(None)
+
+        outs = protocols._trunc_pr_batch(batch)
+        res = []
+        for slot in rot_slots:
+            o = outs[slot]
+            o.precision = f
+            res.append(o)
+        for v, slot in zip(extra_trunc, extra_slots, strict=True):
+            if slot is None:
+                res.append(v)
+            else:
+                o = outs[slot]
+                o.precision = f
+                res.append(o)
+        return tuple(res)
+
+    def _freqs_for(self, seq_len: int, start_pos: int):
         end_pos = start_pos + seq_len
         if start_pos < 0 or end_pos > self.max_seq_len:
             raise ValueError(
                 f"RoPE range [{start_pos}, {end_pos}) exceeds "
                 f"max_seq_len={self.max_seq_len}"
             )
-        c = self.freqs_cis[start_pos:end_pos, None, :, 0]
-        d = self.freqs_cis[start_pos:end_pos, None, :, 1]
+        return (
+            self.freqs_cis[start_pos:end_pos, None, :, 0],
+            self.freqs_cis[start_pos:end_pos, None, :, 1],
+        )
+
+    @staticmethod
+    def _can_batch_rope(*tensors) -> bool:
+        from prix.config import cfg
+
+        if int(cfg.encoder.precision_bits) <= 0:
+            return False
+        if any(
+            not _is_private(t)
+            or int(t.precision) <= 0
+            or _has_named_sharding(t)
+            for t in tensors
+        ):
+            return False
+        if prix.is_grad_enabled() and any(
+            getattr(t, "requires_grad", False) for t in tensors
+        ):
+            return False
+        return True
+
+    def forward(self, q, start_pos=0):
+        """Apply rotary position embeddings starting at ``start_pos``."""
+        c, d = self._freqs_for(q.shape[1], start_pos)
+        if self._can_batch_rope(q):
+            return self._apply_batched((q,), c, d)[0]
         if _is_private(q):
             q_split = q.view(*q.shape[:-1], -1, 2)
             a = q_split[..., 0]
@@ -89,6 +210,24 @@ class RotaryEmbedding(nn.Module):
         b = q_split[..., 1]
         q_rotated = jnp.stack([a * c - b * d, b * c + a * d], axis=-1)
         return jnp.reshape(q_rotated, q.shape)
+
+    def apply_pair(self, q, k, start_pos=0, extra_trunc=()):
+        """Apply RoPE to ``(q, k)`` in one batched trunc (+ ``extra_trunc``)."""
+        c, d = self._freqs_for(q.shape[1], start_pos)
+        if (
+            self._can_batch_rope(q, k)
+            and not (
+                prix.is_grad_enabled()
+                and any(getattr(v, "requires_grad", False) for v in extra_trunc)
+            )
+            and not any(
+                _is_private(v) and _has_named_sharding(v) for v in extra_trunc
+            )
+        ):
+            return self._apply_batched((q, k), c, d, extra_trunc=extra_trunc)
+        return (self.forward(q, start_pos), self.forward(k, start_pos)) + tuple(
+            extra_trunc
+        )
 
 
 def repeat_kv(x, n_rep):
@@ -169,8 +308,13 @@ class Attention(nn.Module):
             if self.cache and self.cache_k is not None
             else 0
         )
-        xq = self.rope(xq, start_pos=start_pos)
-        xk = self.rope(xk, start_pos=start_pos)
+        if is_private:
+            xq, xk, xv = self.rope.apply_pair(
+                xq, xk, start_pos=start_pos, extra_trunc=(xv,)
+            )
+        else:
+            xq = self.rope(xq, start_pos=start_pos)
+            xk = self.rope(xk, start_pos=start_pos)
 
         if self.cache:
             if self.cache_k is None:
@@ -238,7 +382,12 @@ class FeedForward(nn.Module):
         """Apply SwiGLU MLP transformation."""
         gate, x_v = nn.coalesced_linear(x, (self.w1, self.w3))
         nn.observe_activation_input("silu", gate)
-        swish = gate.silu() if _is_private(gate) else jax.nn.silu(gate)
+        if _is_private(gate):
+            swish, x_v = prix.approximations.activations.gated_act_and_trunc_up(
+                gate, x_v, "silu"
+            )
+        else:
+            swish = jax.nn.silu(gate)
         return self.w2(swish * x_v)
 
 

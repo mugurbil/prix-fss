@@ -36,6 +36,80 @@ def use_fused_kernels():
 
 
 DATATYPE = jnp.int64
+_FAST_COPY_MIN_BYTES = 2 << 20
+_FAST_COPY_DTYPES = frozenset(
+    (
+        np.dtype(np.int64),
+        np.dtype(np.uint64),
+        np.dtype(np.int32),
+        np.dtype(np.uint32),
+        np.dtype(np.int16),
+        np.dtype(np.uint16),
+        np.dtype(np.int8),
+        np.dtype(np.uint8),
+        np.dtype(np.float32),
+        np.dtype(np.float64),
+        np.dtype(np.bool_),
+    )
+)
+
+
+@functools.partial(jax.jit, static_argnames=("n_elem", "dtype"))
+def _copy_from_ptr_1d_ffi(ptr_u64, nbytes_u64, n_elem: int, dtype):
+    return jax.ffi.ffi_call(
+        "prix_copy_from_ptr",
+        jax.ShapeDtypeStruct((n_elem,), dtype),
+        vmap_method="sequential",
+    )(ptr_u64, nbytes_u64)
+
+
+def _cpu_fast_device_put(arr, device):
+    """Copy a large contiguous host ndarray into CPU JAX memory in parallel."""
+    from prix.runtime.csrc_loader import ensure_host_copy_ffi
+    from prix.runtime.csrc_loader import step_c_enabled
+
+    if (
+        not isinstance(arr, np.ndarray)
+        or arr.ndim == 0
+        or arr.nbytes < _FAST_COPY_MIN_BYTES
+        or not arr.flags.c_contiguous
+        or arr.dtype not in _FAST_COPY_DTYPES
+        or jax.default_backend() != "cpu"
+    ):
+        return None
+    if (
+        arr.dtype
+        in (
+            np.dtype(np.int64),
+            np.dtype(np.uint64),
+            np.dtype(np.float64),
+        )
+        and not jax.config.jax_enable_x64
+    ):
+        return None
+    if device is not None and not (
+        isinstance(device, jax.Device)
+        and device.platform == "cpu"
+        and device == jax.devices("cpu")[0]
+    ):
+        return None
+    if (
+        not step_c_enabled()
+        or not ensure_host_copy_ffi()
+        or isinstance(jnp.uint64(0), jax.core.Tracer)
+    ):
+        return None
+    out = _copy_from_ptr_1d_ffi(
+        jnp.uint64(arr.ctypes.data),
+        jnp.uint64(arr.nbytes),
+        int(arr.size),
+        arr.dtype,
+    )
+    out.block_until_ready()
+    _ = (
+        arr.ctypes.data
+    )  # keep source ndarray alive until parallel memcpy finishes
+    return out if arr.ndim == 1 else out.reshape(arr.shape)
 
 
 @functools.cache
@@ -208,10 +282,12 @@ def to_jax(arr, device=None, dtype=DATATYPE):
                     arr = jax.device_put(arr, dev)
         return arr
     arr_np = np.asarray(arr, dtype=dtype)
-    if device is not None:
-        dev = adapt_sharding(device, arr_np.shape)
-        if dev is not None and dev != _default_device():
-            return jax.device_put(arr_np, dev)
+    dev = adapt_sharding(device, arr_np.shape) if device is not None else None
+    fast = _cpu_fast_device_put(arr_np, dev)
+    if fast is not None:
+        return fast
+    if dev is not None and dev != _default_device():
+        return jax.device_put(arr_np, dev)
     if jax.default_backend() != "cpu":
         return jax.device_put(arr_np)
     return jnp.asarray(arr_np, dtype=dtype)

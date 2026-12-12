@@ -353,6 +353,94 @@ class TestAppleSiliconCpuAndAmx(unittest.TestCase):
             np.testing.assert_array_equal(got, ref)
             np.testing.assert_array_equal(got_jit, ref)
 
+    def test_arm64_neon_matmul_lut_dot_and_aes_ctr_bit_exact(self):
+        self.assertEqual(csrc_loader.cpu_matmul_isa(), 1)
+        rng = np.random.default_rng(2026)
+
+        # 1. NEON mod-2^64 matmul across decode, odd tails, and 3D batches.
+        shapes = [
+            ((1, 259), (259, 13)),
+            ((5, 65), (65, 7)),
+            ((3, 5, 33), (3, 33, 9)),
+        ]
+        for sa, sb in shapes:
+            a = rng.integers(-(1 << 63), (1 << 63) - 1, size=sa, dtype=np.int64)
+            b = rng.integers(-(1 << 63), (1 << 63) - 1, size=sb, dtype=np.int64)
+            ref = _exact_matmul_ref(a, b)
+            with mock.patch.dict(os.environ, {"PRIX_MATMUL_IMPL": "simd"}):
+                got = np.asarray(_int64_matmul(jnp.asarray(a), jnp.asarray(b)))
+                got_jit = np.asarray(
+                    jax.jit(_int64_matmul)(jnp.asarray(a), jnp.asarray(b))
+                )
+            np.testing.assert_array_equal(got, ref)
+            np.testing.assert_array_equal(got_jit, ref)
+
+        # 2. NEON Step non-FSS rotated LUT dot across pow2 & non-pow2 tables.
+        from prix.protocols import _lut_dot_cpu_ffi
+
+        self.assertTrue(csrc_loader.ensure_step_sum_ffi())
+        k_wins = 2
+        n_rows = 8
+        w_rows = n_rows // k_wins
+        for size in (64, 19):
+            oh = rng.integers(
+                -(1 << 60), 1 << 60, size=(n_rows, size), dtype=np.int64
+            )
+            z_rev = rng.integers(
+                -size, 3 * size, size=(n_rows,), dtype=np.int64
+            )
+            for m_tables in (1, 2, 4):
+                tbls = rng.integers(
+                    -(1 << 60),
+                    1 << 60,
+                    size=(k_wins, m_tables, size),
+                    dtype=np.int64,
+                )
+                ref = np.zeros((m_tables, n_rows), dtype=np.int64)
+                for i in range(n_rows):
+                    win = i // w_rows
+                    sh = int(z_rev[i]) % size
+                    for m in range(m_tables):
+                        acc = 0
+                        for j in range(size):
+                            acc += int(oh[i, j]) * int(
+                                tbls[win, m, (j + sh) % size]
+                            )
+                        ref[m, i] = np.uint64(acc & ((1 << 64) - 1)).view(
+                            np.int64
+                        )
+                got = np.asarray(
+                    _lut_dot_cpu_ffi(
+                        jnp.asarray(oh),
+                        jnp.asarray(z_rev),
+                        jnp.asarray(tbls),
+                        n_rows,
+                        k_wins,
+                        m_tables,
+                        size,
+                    )
+                )
+                np.testing.assert_array_equal(got, ref)
+
+        # 3. Fused 8-way ARMv8 Crypto AES-128-CTR across odd offsets & tails.
+        if csrc_loader.aes_available():
+            lib = csrc_loader._get_aes_lib()
+            orig_threads = csrc_loader.aes_info()["threads"]
+            seed = (0x0123456789ABCDEF, 0xFEDCBA9876543210)
+            try:
+                for off in (0, 1, 3, 17):
+                    for n in (1, 5, 16, 17, 33, 1029):
+                        lib.prix_aes_set_threads(1)
+                        out1 = rand._aes128_ctr_np(seed, off, (n,))
+                        lib.prix_aes_set_threads(max(2, orig_threads))
+                        out_mt = rand._aes128_ctr_np(seed, off, (n,))
+                        np.testing.assert_array_equal(out1, out_mt)
+                        if off > 0:
+                            base = rand._aes128_ctr_np(seed, 0, (off + n,))
+                            np.testing.assert_array_equal(out1, base[off:])
+            finally:
+                lib.prix_aes_set_threads(orig_threads)
+
 
 # -----------------------------------------------------------------------------
 # Apple Silicon Metal GPU kernel & end-to-end MPC tests
@@ -857,7 +945,7 @@ class TestMetalEndToEndMpc(unittest.TestCase):
             os.environ,
             {"PRIX_METAL_MIN_ELEMS": "0", "PRIX_METAL_MIN_OPS": "0"},
         ):
-            for mode in ("spline", "sigma", "wave", "crypten"):
+            for mode in ("spline", "step", "sigma", "wave", "crypten"):
                 y, prof = prix.run(
                     _mpc_mode_smoke,
                     world_size=2,
@@ -867,6 +955,17 @@ class TestMetalEndToEndMpc(unittest.TestCase):
                 self.assertEqual(y.shape, (4,))
                 self.assertTrue(prof["metal"].get("active"))
                 self.assertEqual(prof["runtime"]["accelerator"], "metal")
+
+            with cfg.temp_override({"encoder.truncation": "prob"}):
+                y_sp, prof_sp = prix.run(
+                    _mpc_mode_smoke,
+                    world_size=2,
+                    mode="step",
+                    device="metal",
+                )
+                self.assertEqual(y_sp.shape, (4,))
+                self.assertTrue(prof_sp["metal"].get("active"))
+                self.assertEqual(prof_sp["runtime"]["accelerator"], "metal")
 
             with cfg.temp_override(
                 {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
@@ -969,6 +1068,174 @@ class TestMetalRuntimeGuards(unittest.TestCase):
                 2, _noop, device="cpu", transport="shm"
             )
             self.assertEqual(launcher.start_method, "spawn")
+
+    def test_metal_32x32_gemm_and_neon_u64_mac_algorithm_bit_exact(self):
+        rng = np.random.default_rng(9001)
+        # 1. Exactness of 32x32 output tile, 8x8 threadgroup (4x4 block),
+        # TILE_K=16 with a_batch_stride=0 broadcast on non-multiple shapes.
+        B_b, M, K, N = 3, 37, 35, 33
+        a = rng.integers(
+            -(1 << 63), (1 << 63) - 1, size=(1, M, K), dtype=np.int64
+        )
+        b = rng.integers(
+            -(1 << 63), (1 << 63) - 1, size=(B_b, K, N), dtype=np.int64
+        )
+        ref = _exact_matmul_ref(a, b)
+
+        mask64 = np.uint64((1 << 64) - 1)
+        a_u = a.view(np.uint64)
+        b_u = b.view(np.uint64)
+        out_u = np.zeros((B_b, M, N), dtype=np.uint64)
+        TILE_M, TILE_N, TILE_K = 32, 32, 16
+        for bi in range(B_b):
+            a_mat = a_u[0]  # a_batch_stride == 0 broadcast
+            b_mat = b_u[bi]
+            for m0 in range(0, M, TILE_M):
+                for n0 in range(0, N, TILE_N):
+                    acc = np.zeros((TILE_M, TILE_N), dtype=np.uint64)
+                    for k0 in range(0, K, TILE_K):
+                        As = np.zeros((TILE_M, TILE_K), dtype=np.uint64)
+                        Bs = np.zeros((TILE_K, TILE_N), dtype=np.uint64)
+                        for flat in range(64):
+                            for s in range(8):
+                                idx = flat + s * 64
+                                ar, ak = idx >> 4, idx & 15
+                                if m0 + ar < M and k0 + ak < K:
+                                    As[ar, ak] = a_mat[m0 + ar, k0 + ak]
+                                bk, bc = idx >> 5, idx & 31
+                                if k0 + bk < K and n0 + bc < N:
+                                    Bs[bk, bc] = b_mat[k0 + bk, n0 + bc]
+                        for ty in range(8):
+                            for tx in range(8):
+                                r0, c0 = ty * 4, tx * 4
+                                for t in range(TILE_K):
+                                    with np.errstate(over="ignore"):
+                                        acc[r0 : r0 + 4, c0 : c0 + 4] += (
+                                            As[r0 : r0 + 4, t : t + 1]
+                                            * Bs[t : t + 1, c0 : c0 + 4]
+                                        ) & mask64
+                    dm = min(TILE_M, M - m0)
+                    dn = min(TILE_N, N - n0)
+                    out_u[bi, m0 : m0 + dm, n0 : n0 + dn] = acc[:dm, :dn]
+        np.testing.assert_array_equal(out_u.view(np.int64), ref)
+
+        # 2. Exactness of NEON vmlal_u32 64-bit split MAC accumulation across
+        # arbitrary 2^32 / 2^63 boundary integers.
+        vec_len = 97
+        va = rng.integers(0, 1 << 64, size=(vec_len,), dtype=np.uint64)
+        vb = rng.integers(0, 1 << 64, size=(vec_len,), dtype=np.uint64)
+        lo = np.uint64(0)
+        hi = np.uint64(0)
+        with np.errstate(over="ignore"):
+            for x, y in zip(va, vb, strict=True):
+                xlo, xhi = x & np.uint64(0xFFFFFFFF), x >> np.uint64(32)
+                ylo, yhi = y & np.uint64(0xFFFFFFFF), y >> np.uint64(32)
+                lo += xlo * ylo
+                hi += xlo * yhi
+                hi += xhi * ylo
+            got = int(
+                (lo + ((hi & np.uint64(0xFFFFFFFF)) << np.uint64(32))) & mask64
+            )
+        py_ref = sum(int(x) * int(y) for x, y in zip(va, vb, strict=True)) & (
+            (1 << 64) - 1
+        )
+        self.assertEqual(got, py_ref)
+
+    def test_metal_small_and_decode_routing_uses_cpu_simd_and_chacha_ffi(self):
+        import prix.protocols as proto
+        import prix.ring as ring_mod
+
+        with (
+            mock.patch.object(
+                ring_mod.jax, "default_backend", return_value="cpu"
+            ),
+            mock.patch.object(ring_mod, "metal_active", return_value=True),
+            mock.patch.object(ring_mod, "cpu_matmul_isa", return_value=1),
+            mock.patch.object(
+                ring_mod, "metal_matmul_min_ops", return_value=1 << 18
+            ),
+            mock.patch.object(
+                ring_mod, "_native_cpu_simd_matmul", return_value="cpu_simd"
+            ) as mock_simd,
+            mock.patch.object(
+                ring_mod, "_native_int64_matmul", return_value="metal"
+            ) as mock_mtl,
+        ):
+            with mock.patch.dict(os.environ, {"PRIX_MATMUL_IMPL": "auto"}):
+                self.assertTrue(ring_mod._use_cpu_simd_matmul())
+                res_dec = ring_mod._int64_matmul(
+                    jnp.zeros((1, 512), dtype=jnp.int64),
+                    jnp.zeros((512, 512), dtype=jnp.int64),
+                )
+                self.assertEqual(res_dec, "cpu_simd")
+                res_small = ring_mod._int64_matmul(
+                    jnp.zeros((4, 128), dtype=jnp.int64),
+                    jnp.zeros((128, 128), dtype=jnp.int64),
+                )
+                self.assertEqual(res_small, "cpu_simd")
+                self.assertEqual(mock_simd.call_count, 2)
+                self.assertEqual(mock_mtl.call_count, 0)
+
+                res_large = ring_mod._int64_matmul(
+                    jnp.zeros((16, 128), dtype=jnp.int64),
+                    jnp.zeros((128, 128), dtype=jnp.int64),
+                )
+                self.assertEqual(res_large, "metal")
+                mock_mtl.assert_called_once()
+
+        ffi_calls = []
+
+        def _fake_ffi(target, out_struct, vmap_method="sequential"):
+            ffi_calls.append(target)
+            return lambda *args: jnp.zeros(out_struct.shape, out_struct.dtype)
+
+        with (
+            mock.patch.object(rand.jax, "default_backend", return_value="cpu"),
+            mock.patch.object(rand, "metal_active", return_value=True),
+            mock.patch.object(rand, "metal_min_elems", return_value=4096),
+            mock.patch.object(rand, "step_c_enabled", return_value=True),
+            mock.patch.object(
+                rand, "ensure_chacha12_ctr_ffi", return_value=True
+            ),
+            mock.patch.object(rand.jax.ffi, "ffi_call", side_effect=_fake_ffi),
+        ):
+            out = rand._chacha12_raw((1, 2), 0, (4, 16))
+            self.assertEqual(out.shape, (4, 16))
+            self.assertEqual(ffi_calls, ["prix_chacha12_ctr_u64"])
+
+        enc_tbl = jnp.zeros((3000, 4), dtype=jnp.int64)
+        with (
+            mock.patch.object(
+                ring_mod.jax, "default_backend", return_value="cpu"
+            ),
+            mock.patch.object(metal_loader, "metal_active", return_value=True),
+            mock.patch.object(ring_mod, "_use_int8_matmul", return_value=False),
+            mock.patch.object(
+                ring_mod, "_use_cpu_simd_matmul", return_value=False
+            ),
+            mock.patch.object(
+                ring_mod, "_int64_matmul_presplit16"
+            ) as mock_pre16,
+            mock.patch.object(
+                proto,
+                "_int64_matmul",
+                side_effect=lambda x, y: jnp.zeros(
+                    (x.shape[0], y.shape[1]), jnp.int64
+                ),
+            ) as mock_mm,
+        ):
+            y = proto._public_embed_matmul_chunks(
+                n_elems=10,
+                chunk_size=4,
+                oh_chunk_fn=lambda s, e: jnp.zeros((e - s, 3000), jnp.int64),
+                table=None,
+                out_prec=None,
+                device=None,
+                encoded_table=enc_tbl,
+            )
+            self.assertEqual(y.shape, (10, 4))
+            mock_pre16.assert_not_called()
+            self.assertEqual(mock_mm.call_count, 3)
 
 
 if __name__ == "__main__":

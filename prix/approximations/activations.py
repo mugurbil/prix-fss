@@ -161,6 +161,10 @@ def _two_sided_gate(
     centered optimal-tangent `step_y0_gate`.
     """
     act_s_cap = max(0, 41 - 2 * int(cfg.encoder.precision_bits))
+    if str(getattr(cfg.encoder, "truncation", "")).startswith(
+        "step_ars"
+    ) and bool(getattr(cfg.encoder, "lut_defer_shift", False)):
+        act_s_cap = min(8, act_s_cap)
     if eval_fn is _eval_bior_lut and fn_name is not None:
         from prix.step import lut2r
 
@@ -917,6 +921,73 @@ def gelu(self):
         raise ValueError(f"Unrecognized method {method} for gelu")
 
 
+def gated_act_and_trunc_up(gate, up, act_name: str):
+    """Evaluate `act(gate)` and truncate deferred `up` in lockstep."""
+    from prix.array import Array
+    from prix.communicator.lockstep import run_concurrently
+    from prix.diagnostics.breakdown import cost_scope
+    from prix.step import lut2r
+
+    fn_name = "gelu" if act_name == "gelu_tanh" else act_name
+    if (
+        fn_name not in ("gelu", "silu")
+        or not isinstance(gate, Array)
+        or not isinstance(up, Array)
+        or (prix.is_grad_enabled() and (gate.requires_grad or up.requires_grad))
+        or _has_named_sharding(gate)
+        or _has_named_sharding(up)
+        or getattr(cfg.mpc, "active_security", False)
+        or get_approximation(fn_name, getattr(cfg.functions, fn_name).method)
+        is not None
+    ):
+        return getattr(gate, fn_name)(), up
+
+    f = int(cfg.encoder.precision_bits)
+    up_prec = int(up.precision)
+    fcfg = getattr(cfg.functions, fn_name)
+    method = fcfg.method
+    if (
+        f <= 0
+        or up_prec <= f
+        or method not in _FIRST_ORDER_LUT_METHODS
+        or comm.fss_active(getattr(cfg.mpc, "protocol", "beaver") == "fss")
+    ):
+        return getattr(gate, fn_name)(), up
+
+    w = float(2 ** int(fcfg.lut_max_bits))
+    size_bits = _lut_size_bits(fcfg, method)
+    lut_size = 1 << (size_bits + 1)
+    truncation = int(fcfg.lut_max_bits) + f - size_bits
+    if not lut2r.step_y0_gate_active(
+        gate, fn_name, lut_size, truncation, width=w
+    ):
+        return getattr(gate, fn_name)(), up
+
+    ringprobe.record_range(f"{fn_name}.{method}", gate, -w, w)
+    act_s_cap = max(0, 41 - 2 * f)
+
+    def _act_gen():
+        return (
+            yield from lut2r.step_y0_gate_gen(
+                gate,
+                fn_name,
+                w,
+                lut_size,
+                truncation,
+                left_tail="zero",
+                right_tail="x",
+                one_sided=False,
+                s_out_cap=act_s_cap,
+            )
+        )
+
+    with cost_scope(fn_name):
+        return run_concurrently(
+            _act_gen(),
+            protocols._trunc_shift_gen(up, up_prec - f, out_precision=f),
+        )
+
+
 @scoped("silu")
 def silu(self):
     """Approximates the SiLU (Swish) function of the input tensor."""
@@ -1398,22 +1469,65 @@ def softmax_matmul(scores, v, mask=None):
             size_bits = _lut_size_bits(rcfg, kind)
             truncation = max(0, int(rcfg.lut_max_bits) + f - size_bits)
             luts = LookupTables(row_sum.device)
+            from prix.step import lut2r
+
+            s_cap = max(0, min(22, 54 - 2 * f))
+            rs_extra_p = max(0, int(row_sum.precision) - f)
+            if (
+                str(getattr(cfg.encoder, "truncation", "")).startswith(
+                    "step_ars"
+                )
+                and rs_extra_p > 0
+            ):
+                s_cap = min(s_cap, rs_extra_p + 10)
+            cmp_max = int(getattr(cfg.mpc, "cmp_bits", 48))
+            defer_lut = bool(getattr(cfg.encoder, "lut_defer_shift", False))
+
+            def _direct_bior2r_hp_ok(rs, tbl_obj, sc_tuple):
+                extra_p = max(0, int(rs.precision) - f)
+                if extra_p == 0:
+                    return True
+                return (
+                    defer_lut
+                    and extra_p <= s_cap - 6
+                    and nb + int(rs.precision) + 2 <= cmp_max
+                    and lut2r.step_bior2r_active(
+                        rs, tbl_obj, truncation, scales=sc_tuple
+                    )
+                )
+
             if len(scales) == 1:
                 e = scales[0]
 
                 def _inv_d_single_gen():
-                    from prix.step import lut2r
-
                     rs = row_sum
+                    tbl = luts.get_lut(f"reciprocal_{kind}_ge1_s{e}", rs.device)
+                    if _direct_bior2r_hp_ok(rs, tbl, (e,)) and (
+                        lut2r.step_bior2r_active(
+                            rs, tbl, truncation, scales=(e,)
+                        )
+                    ):
+                        return (
+                            yield from lut2r.step_bior2r_gen(
+                                rs,
+                                tbl,
+                                truncation,
+                                scales=(e,),
+                                s_out_cap=s_cap,
+                            )
+                        )
                     if rs.precision > f:
                         rs = yield from protocols._to_base_precision_gen(rs)
-                    tbl = luts.get_lut(f"reciprocal_{kind}_ge1_s{e}", rs.device)
                     if lut2r.step_bior2r_active(
                         rs, tbl, truncation, scales=(e,)
                     ):
                         return (
                             yield from lut2r.step_bior2r_gen(
-                                rs, tbl, truncation, scales=(e,)
+                                rs,
+                                tbl,
+                                truncation,
+                                scales=(e,),
+                                s_out_cap=s_cap,
                             )
                         )
                     x_s = _shl(rs, e)
@@ -1442,21 +1556,72 @@ def softmax_matmul(scores, v, mask=None):
                 x_hi = float(2 ** (nb - scales[0]))
 
                 def _inv_d_multi_gen():
-                    from prix.step import lut2r
-
                     rs = row_sum
-                    if rs.precision > f:
-                        rs = yield from protocols._to_base_precision_gen(rs)
-                    if lut2r.step_bior2r_active(
-                        rs, tables, truncation, scales=tuple(scales)
+                    sc_t = tuple(scales)
+                    size_s = 1 << size_bits
+                    jd_m = tuple(truncation - e for e in sc_t)
+                    y0_nb = min(
+                        cmp_max,
+                        max(lut2r._y0_cmp_nbits(x_hi, f, True), nb + f + 2),
+                    )
+                    y0_cap = min(12, max(0, 54 - 2 * f))
+                    if lut2r.step_y0_multi_gate_active(
+                        rs,
+                        "reciprocal",
+                        size_s,
+                        jd_m,
+                        y0_nb,
+                        k_cmp=len(cmp_thresholds),
+                    ):
+                        return (
+                            yield from lut2r.step_y0_multi_gate_gen(
+                                rs,
+                                "reciprocal",
+                                nb,
+                                sc_t,
+                                size_s,
+                                cmp_thresholds,
+                                y0_nb,
+                                x_hi_out=1.0 / x_hi,
+                                x_lo_out=1.0,
+                                saturate=False,
+                                out_scale=1.0,
+                                at_least_one=True,
+                                s_out_cap=y0_cap,
+                            )
+                        )
+                    if _direct_bior2r_hp_ok(rs, tables, sc_t) and (
+                        lut2r.step_bior2r_active(
+                            rs, tables, truncation, scales=sc_t
+                        )
                     ):
                         ys, lt = yield from lut2r.step_bior2r_gen(
                             rs,
                             tables,
                             truncation,
-                            scales=tuple(scales),
+                            scales=sc_t,
                             cmp_thresholds=cmp_thresholds,
-                            cmp_nbits=None,
+                            cmp_nbits=nb + int(rs.precision) + 2,
+                            s_out_cap=s_cap,
+                        )
+                        return (
+                            yield from elementary._range_ext_select_output_gen(
+                                rs, ys, lt, 1.0 / x_hi, 1.0, False
+                            )
+                        )
+                    if rs.precision > f:
+                        rs = yield from protocols._to_base_precision_gen(rs)
+                    if lut2r.step_bior2r_active(
+                        rs, tables, truncation, scales=sc_t
+                    ):
+                        ys, lt = yield from lut2r.step_bior2r_gen(
+                            rs,
+                            tables,
+                            truncation,
+                            scales=sc_t,
+                            cmp_thresholds=cmp_thresholds,
+                            cmp_nbits=nb + int(rs.precision) + 2,
+                            s_out_cap=s_cap,
                         )
                     else:
                         if exact_step:
@@ -1493,7 +1658,7 @@ def softmax_matmul(scores, v, mask=None):
                     protocols._beaver_matmul_trunc_gen(numerator, v, f),
                     _inv_d_multi_gen(),
                 )
-        return ev * inv_d
+        return ev._mul_unit_bounded(inv_d)
 
     if rmethod in _FIRST_ORDER_LUT_METHODS and (exact_step or prob_step):
         rcfg = cfg.functions.reciprocal
@@ -1701,6 +1866,100 @@ def _rms_normalize(diff, weight, eps, s):
     s_alpha = min(f, 14)
     eps_scaled = (float(eps) * ratio) / (4.0**s)
 
+    def _try_y0_multi_inv_sqrt(
+        sq_sum_arr, dw_arr, shift_dw: int, out_scale: float
+    ):
+        from prix.communicator.lockstep import run_concurrently
+        from prix.diagnostics.breakdown import cost_scope
+        from prix.diagnostics.cost_model import _MetaShare
+        from prix.diagnostics.cost_model import is_symbolic_mode
+        from prix.step import lut2r
+
+        icfg = cfg.functions.inv_sqrt
+        imethod = icfg.method
+        if (
+            imethod not in ("bior_scaled", "spline_lut_scaled")
+            or get_approximation("inv_sqrt", imethod) is not None
+            or not getattr(icfg, "saturate", True)
+            or getattr(icfg, "range_scales", None) is None
+        ):
+            return None
+        sc_t = tuple(sorted(set(int(e) for e in icfg.range_scales)))
+        mb = int(icfg.lut_max_bits)
+        b_s = int(_lut_size_bits(icfg, imethod))
+        size_s = 1 << b_s
+        jd_m = tuple(mb + f - b_s - e for e in sc_t)
+        c_nb = min(
+            int(getattr(cfg.mpc, "cmp_bits", 48)),
+            max(lut2r._y0_cmp_nbits(float(1 << mb), f, True), mb + f + 2),
+        )
+        s_in = f + m_d
+        if not lut2r.step_y0_multi_gate_active(
+            sq_sum_arr,
+            "inv_sqrt",
+            size_s,
+            jd_m,
+            c_nb,
+            k_cmp=len(sc_t) + 1,
+            s_in=s_in,
+        ):
+            return None
+
+        x_hi = float(2 ** (mb - sc_t[0]))
+        cmp_thrs = [
+            float(2 ** (mb - sc_t[k + 1])) for k in range(len(sc_t) - 1)
+        ]
+        cmp_thrs += [x_hi, 2.0 ** (-f)]
+        s_cap = max(0, 52 - 2 * f)
+
+        if is_symbolic_mode() or isinstance(sq_sum_arr.share, _MetaShare):
+            sq_in_sh = _MetaShare(sq_sum_arr.shape, np.int64)
+        else:
+            eps_enc = int(round(eps_scaled * float(1 << (2 * f + m_d))))
+            is_r0 = comm.get().get_rank() == 0
+            sq_in_sh = (
+                sq_sum_arr.share + jnp.int64(eps_enc)
+                if is_r0
+                else sq_sum_arr.share
+            )
+        sq_in = Array.from_shares(
+            sq_in_sh, precision=2 * f + m_d, device=diff_f.device
+        )
+        ringprobe.record_range(f"inv_sqrt.{imethod}", sq_in, 2.0 ** (-f), x_hi)
+
+        def _inv_gen():
+            return (
+                yield from lut2r.step_y0_multi_gate_gen(
+                    sq_in,
+                    "inv_sqrt",
+                    mb,
+                    sc_t,
+                    size_s,
+                    cmp_thrs,
+                    c_nb,
+                    x_hi_out=x_hi**-0.5,
+                    x_lo_out=2.0 ** (f / 2.0),
+                    saturate=True,
+                    out_scale=out_scale,
+                    at_least_one=False,
+                    s_out_cap=s_cap,
+                )
+            )
+
+        with cost_scope("inv_sqrt"):
+            if dw_arr is not None and shift_dw > 0:
+                inv_std, dw_trunc = run_concurrently(
+                    _inv_gen(),
+                    protocols._trunc_shift_gen(
+                        dw_arr, shift_dw, out_precision=f
+                    ),
+                )
+                return dw_trunc, inv_std
+            from prix.communicator.lockstep import drive
+
+            inv_std = drive(_inv_gen())
+            return dw_arr, inv_std
+
     if has_weight and isinstance(weight, Array):
         w_f = _to_base_precision(weight)
         if w_f.precision < f:
@@ -1712,6 +1971,10 @@ def _rms_normalize(diff, weight, eps, s):
             precision=2 * f,
             device=diff_f.device,
         )
+        y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, f, alpha)
+        if y0_res is not None:
+            dw_trunc, inv_std = y0_res
+            return dw_trunc * inv_std
         v_tilde, dw_trunc = protocols._trunc_pr_batch(
             [(sq_sum, f + m_d), (dw_2f, f)]
         )
@@ -1733,6 +1996,10 @@ def _rms_normalize(diff, weight, eps, s):
         dw_2f = Array.from_shares(
             diff_f.share * w_enc, precision=2 * f, device=diff_f.device
         )
+        y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, f, 1.0)
+        if y0_res is not None:
+            dw_trunc, inv_std = y0_res
+            return dw_trunc * inv_std
         v_tilde, dw_trunc = protocols._trunc_pr_batch(
             [(sq_sum, f + m_d), (dw_2f, f)]
         )
@@ -1748,6 +2015,10 @@ def _rms_normalize(diff, weight, eps, s):
             precision=f + s_alpha,
             device=diff_f.device,
         )
+        y0_res = _try_y0_multi_inv_sqrt(sq_sum, dw_2f, s_alpha, 1.0)
+        if y0_res is not None:
+            dw_trunc, inv_std = y0_res
+            return dw_trunc * inv_std
         v_tilde, dw_trunc = protocols._trunc_pr_batch(
             [(sq_sum, f + m_d), (dw_2f, s_alpha)]
         )
@@ -1756,6 +2027,10 @@ def _rms_normalize(diff, weight, eps, s):
         inv_std = (v_tilde + eps_scaled).inv_sqrt()
         return dw_trunc * inv_std
 
+    y0_res = _try_y0_multi_inv_sqrt(sq_sum, diff_f, 0, 1.0)
+    if y0_res is not None:
+        _, inv_std = y0_res
+        return diff_f * inv_std
     v_tilde = sq_sum.trunc_pr(62, f + m_d)
     v_tilde.precision = f
     inv_std = (v_tilde + eps_scaled).inv_sqrt()

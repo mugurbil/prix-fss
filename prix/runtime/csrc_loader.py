@@ -25,9 +25,10 @@ _AES_INFO = {}
 _AES_LOCK = threading.Lock()
 _FFI_REGISTERED = False
 _AES_CTR_FFI_REGISTERED = False
+_CHACHA_CTR_FFI_REGISTERED = False
 _AES_FSS_FFI_REGISTERED = False
 _STEP_SUM_FFI_REGISTERED = False
-_STEP_SUM_AES_FFI_REGISTERED = False
+_STEP_SUM_PRG_FFI_REGISTERED = False
 _HOST_COPY_FFI_REGISTERED = False
 _CPU_MALLOC_CONFIGURED = False
 
@@ -167,11 +168,13 @@ def _compile_aes(c_path, so_path, ffi_inc=None):
 
 def _bind_aes(lib):
     u64_p = ctypes.POINTER(ctypes.c_uint64)
+    u32_p = ctypes.POINTER(ctypes.c_uint32)
     i64_p = ctypes.POINTER(ctypes.c_int64)
     sz, ci = ctypes.c_size_t, ctypes.c_int
     sigs = {
         "prix_aes_supported": ([], ci),
         "prix_aes_vaes": ([], ci),
+        "prix_chacha12_isa": ([], ci),
         "prix_aes_openmp": ([], ci),
         "prix_aes_pthreads": ([], ci),
         "prix_aes_init": ([], None),
@@ -182,6 +185,23 @@ def _bind_aes(lib):
             None,
         ),
         "prix_aes128_ctr_soa_u64": (
+            [
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                u64_p,
+                sz,
+                sz,
+            ],
+            None,
+        ),
+        "prix_chacha12_ctr_u64": (
+            [ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, u64_p, sz],
+            None,
+        ),
+        "prix_chacha12_ctr_soa_u64": (
             [
                 ctypes.c_uint64,
                 ctypes.c_uint64,
@@ -311,15 +331,31 @@ def _bind_aes(lib):
             [u64_p, u64_p, u64_p, sz, i64_p, sz],
             ci,
         ),
-        "prix_step_sum_dealer_aes": (
-            [u64_p, u64_p, u64_p, u64_p, sz, sz, sz, ci, i64_p, sz, i64_p],
+        "prix_step_sum_dealer_prg": (
+            [u64_p, u64_p, u64_p, u64_p, sz, sz, sz, ci, i64_p, sz, i64_p, ci],
             ci,
         ),
-        "prix_one_hot_dealer_aes": (
-            [u64_p, u64_p, u64_p, sz, sz, sz, i64_p],
+        "prix_step_tele_dealer_prg": (
+            [
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                ctypes.c_uint64,
+                sz,
+                sz,
+                i64_p,
+                sz,
+                i64_p,
+                ci,
+            ],
             ci,
         ),
-        "prix_step_radix4_dealer_aes": (
+        "prix_one_hot_dealer_prg": (
+            [u64_p, u64_p, u64_p, sz, sz, sz, i64_p, ci],
+            ci,
+        ),
+        "prix_step_radix4_dealer_prg": (
             [
                 u64_p,
                 u64_p,
@@ -339,10 +375,11 @@ def _bind_aes(lib):
                 i64_p,
                 i64_p,
                 i64_p,
+                ci,
             ],
             ci,
         ),
-        "prix_one_hot_shifted_dealer_aes": (
+        "prix_one_hot_shifted_dealer_prg": (
             [
                 u64_p,
                 u64_p,
@@ -352,10 +389,11 @@ def _bind_aes(lib):
                 sz,
                 ctypes.c_uint32,
                 i64_p,
+                ci,
             ],
             ci,
         ),
-        "prix_one_hot_shifted_sim_aes": (
+        "prix_one_hot_shifted_sim_prg": (
             [
                 u64_p,
                 ctypes.c_uint64,
@@ -368,10 +406,11 @@ def _bind_aes(lib):
                 sz,
                 ctypes.c_uint32,
                 i64_p,
+                ci,
             ],
             ci,
         ),
-        "prix_step_bior2r_borrow_dealer_aes": (
+        "prix_step_bior2r_borrow_dealer_prg": (
             [
                 u64_p,
                 u64_p,
@@ -384,10 +423,11 @@ def _bind_aes(lib):
                 i64_p,
                 sz,
                 i64_p,
+                ci,
             ],
             ci,
         ),
-        "prix_step_bior2r_borrow_sim_aes": (
+        "prix_step_bior2r_borrow_sim_prg": (
             [
                 u64_p,
                 ctypes.c_uint64,
@@ -406,10 +446,11 @@ def _bind_aes(lib):
                 sz,
                 i64_p,
                 i64_p,
+                ci,
             ],
             ci,
         ),
-        "prix_step_sum_split_sim_aes": (
+        "prix_step_sum_split_sim_prg": (
             [
                 u64_p,
                 ctypes.c_uint64,
@@ -428,10 +469,11 @@ def _bind_aes(lib):
                 sz,
                 i64_p,
                 i64_p,
+                ci,
             ],
             ci,
         ),
-        "prix_step_y0_gate_dealer_aes": (
+        "prix_step_y0_gate_dealer_prg": (
             [
                 u64_p,
                 u64_p,
@@ -445,31 +487,6 @@ def _bind_aes(lib):
                 u64_p,
                 u64_p,
                 sz,
-                sz,
-                sz,
-                ctypes.c_uint32,
-                sz,
-                ctypes.c_uint32,
-                ci,
-                i64_p,
-                sz,
-                i64_p,
-                i64_p,
-                i64_p,
-                i64_p,
-                i64_p,
-            ],
-            ci,
-        ),
-        "prix_step_y0_gate_sim_aes": (
-            [
-                u64_p,
-                ctypes.c_uint64,
-                u64_p,
-                ctypes.c_uint64,
-                u64_p,
-                ctypes.c_uint64,
-                ci,
                 sz,
                 sz,
                 ctypes.c_uint32,
@@ -483,13 +500,170 @@ def _bind_aes(lib):
                 i64_p,
                 i64_p,
                 i64_p,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_step_y0_gate_sim_prg": (
+            [
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                ctypes.c_uint64,
+                ci,
+                sz,
+                sz,
+                ctypes.c_uint32,
+                sz,
+                ctypes.c_uint32,
+                ci,
+                i64_p,
+                sz,
                 i64_p,
                 i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_step_radix4_sim_prg": (
+            [
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                ctypes.c_uint64,
+                ci,
+                sz,
+                sz,
+                i64_p,
+                sz,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                ci,
             ],
             ci,
         ),
         "prix_gather_copy_u8": (
             [u64_p, u64_p, sz, ctypes.c_void_p, sz],
+            ci,
+        ),
+        "prix_step_y0_multi_gate_dealer_prg": (
+            [
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                u64_p,
+                u64_p,
+                sz,
+                sz,
+                sz,
+                sz,
+                u32_p,
+                u32_p,
+                u32_p,
+                sz,
+                ci,
+                ctypes.c_uint32,
+                i64_p,
+                sz,
+                i64_p,
+                i64_p,
+                i64_p,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_step_radix8_dealer_prg": (
+            [
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                sz,
+                sz,
+                sz,
+                i64_p,
+                sz,
+                i64_p,
+                i64_p,
+                i64_p,
+                i64_p,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_prob_trunc_dealer_prg": (
+            [
+                u64_p,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                ctypes.c_uint64,
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                sz,
+                sz,
+                ci,
+                ci,
+                i64_p,
+                i64_p,
+                i64_p,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_bit_mul_dealer_prg": (
+            [
+                u64_p,
+                ctypes.c_uint64,
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                sz,
+                sz,
+                i64_p,
+                i64_p,
+                ci,
+            ],
+            ci,
+        ),
+        "prix_beaver_elemwise_dealer_prg": (
+            [
+                ci,
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                u64_p,
+                sz,
+                sz,
+                i64_p,
+                i64_p,
+                ci,
+            ],
             ci,
         ),
     }
@@ -509,7 +683,8 @@ def _aes_threads():
         avail = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         avail = os.cpu_count() or 1
-    return max(1, min(8, avail))
+    cap = 16 if avail >= 32 else 8
+    return max(1, min(cap, avail))
 
 
 _FORK_STATE = {"parent_unsafe": False, "unsafe_child": False}
@@ -637,6 +812,7 @@ def _get_aes_lib():
         lib.prix_aes_init()
         _AES_INFO["arch"] = platform.machine()
         _AES_INFO["vaes"] = bool(lib.prix_aes_vaes())
+        _AES_INFO["chacha12_isa"] = int(lib.prix_chacha12_isa())
         _AES_INFO["matmul_isa"] = int(lib.prix_cpu_matmul_isa())
         _AES_INFO["openmp"] = bool(lib.prix_aes_openmp())
         _AES_INFO["pthreads"] = bool(lib.prix_aes_pthreads())
@@ -764,6 +940,34 @@ def ensure_aes_ctr_ffi() -> bool:
         return ok
 
 
+def ensure_chacha12_ctr_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for `prix_chacha12_ctr_*`."""
+    global _CHACHA_CTR_FFI_REGISTERED
+    if _CHACHA_CTR_FFI_REGISTERED:
+        return True
+    lib = _get_aes_lib()
+    if not lib or not _AES_INFO.get("matmul_ffi"):
+        return False
+    with _AES_LOCK:
+        if _CHACHA_CTR_FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            for name in ("prix_chacha12_ctr_u64", "prix_chacha12_ctr_soa_u64"):
+                sym = getattr(lib, f"{name}_ffi")
+                addr = ctypes.cast(sym, ctypes.c_void_p).value
+                jax.ffi.register_ffi_target(
+                    name,
+                    jax.ffi.pycapsule(addr),
+                    platform="cpu",
+                )
+            _CHACHA_CTR_FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
 def ensure_aes_fss_ffi() -> bool:
     """Register zero-copy XLA CPU FFI targets for AES DCF/ARS kernels."""
     global _AES_FSS_FFI_REGISTERED
@@ -810,6 +1014,7 @@ def ensure_step_sum_ffi() -> bool:
                 "prix_unpack_summed_mod_i64",
                 "prix_step_sum_r2_cmp",
                 "prix_step_sum_r2_ars",
+                "prix_step_tele_eval",
                 "prix_step_sum_r2_relu",
                 "prix_step_sum_r2_multi",
                 "prix_step_sum_r2_gate2",
@@ -817,6 +1022,7 @@ def ensure_step_sum_ffi() -> bool:
                 "prix_step_bior2r_finish",
                 "prix_step_y0_finish",
                 "prix_step_f2_xor_bits_packed",
+                "prix_lut_dot_i64",
             ):
                 sym = getattr(lib, f"{name}_ffi")
                 addr = ctypes.cast(sym, ctypes.c_void_p).value
@@ -831,26 +1037,33 @@ def ensure_step_sum_ffi() -> bool:
             return False
 
 
-def ensure_step_sum_aes_ffi() -> bool:
-    """Register zero-copy XLA CPU FFI targets for AES sim dealer kernels."""
-    global _STEP_SUM_AES_FFI_REGISTERED
-    if _STEP_SUM_AES_FFI_REGISTERED:
+def ensure_step_sum_prg_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for PRG sim dealer kernels."""
+    global _STEP_SUM_PRG_FFI_REGISTERED
+    if _STEP_SUM_PRG_FFI_REGISTERED:
         return True
     lib = _get_aes_lib()
     if not lib or not _AES_INFO.get("aes_ffi"):
         return False
     with _AES_LOCK:
-        if _STEP_SUM_AES_FFI_REGISTERED:
+        if _STEP_SUM_PRG_FFI_REGISTERED:
             return True
         ok = _register_aes_ffi_targets(
             lib,
             (
-                "prix_step_sum_sim_aes",
-                "prix_one_hot_sim_aes",
+                "prix_step_sum_sim_prg",
+                "prix_step_tele_sim_prg",
+                "prix_one_hot_sim_prg",
+                "prix_step_radix4_sim_prg",
+                "prix_step_y0_gate_sim_prg",
+                "prix_step_y0_gate_sim_prg_sin",
+                "prix_one_hot_shifted_sim_prg",
+                "prix_step_bior2r_borrow_sim_prg",
+                "prix_step_sum_split_sim_prg",
             ),
         )
         if ok:
-            _STEP_SUM_AES_FFI_REGISTERED = True
+            _STEP_SUM_PRG_FFI_REGISTERED = True
         return ok
 
 

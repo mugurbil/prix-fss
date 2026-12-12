@@ -15,6 +15,11 @@
 
 #define ACCELERATE_NEW_LAPACK 1
 #include <Accelerate/Accelerate.h>
+#include <dispatch/dispatch.h>
+
+#ifdef PRIX_HAS_XLA_FFI
+#include <xla/ffi/api/c_api.h>
+#endif
 
 #include <stdint.h>
 #include <stddef.h>
@@ -205,6 +210,7 @@ struct MetalContext {
     std::string device_name;
     uint64_t recommended_max_working_set = 0;
     uint64_t max_buffer_length = 0;
+    size_t page_size = 0;
     int unified_memory = 0;
 
     id<MTLDevice> device = nil;
@@ -256,6 +262,40 @@ struct MetalContext {
             memcpy([buf contents], src, bytes);
         }
         return buf;
+    }
+
+    id<MTLBuffer> wrap_ro(const char* slot, const void* ptr, size_t bytes) {
+        if (bytes == 0) return get_scratch(slot, 16);
+        if (unified_memory && page_size > 0 && ptr != nullptr &&
+            (uintptr_t(ptr) % page_size) == 0 && (bytes % page_size) == 0 &&
+            (max_buffer_length == 0 || bytes <= max_buffer_length)) {
+            id<MTLBuffer> buf = [device
+                newBufferWithBytesNoCopy:const_cast<void*>(ptr)
+                                  length:bytes
+                                 options:MTLResourceStorageModeShared
+                             deallocator:nil];
+            if (buf) return buf;
+        }
+        return upload(slot, ptr, bytes);
+    }
+
+    id<MTLBuffer> wrap_rw(const char* slot, void* ptr, size_t bytes, bool& is_nocopy) {
+        is_nocopy = false;
+        if (bytes == 0) return get_scratch(slot, 16);
+        if (unified_memory && page_size > 0 && ptr != nullptr &&
+            (uintptr_t(ptr) % page_size) == 0 && (bytes % page_size) == 0 &&
+            (max_buffer_length == 0 || bytes <= max_buffer_length)) {
+            id<MTLBuffer> buf = [device
+                newBufferWithBytesNoCopy:ptr
+                                  length:bytes
+                                 options:MTLResourceStorageModeShared
+                             deallocator:nil];
+            if (buf) {
+                is_nocopy = true;
+                return buf;
+            }
+        }
+        return get_scratch(slot, bytes);
     }
 };
 
@@ -310,7 +350,8 @@ int encode_ring_matmul(MetalContext& c,
                        uint32_t M,
                        uint32_t K,
                        uint32_t N,
-                       int impl) {
+                       int impl,
+                       bool a_broadcast = false) {
     // `impl`: 0 = auto (native tiled uint64 MSL GEMM/GEMV is ~2x faster than
     // 36x FP32 MPS limbs on Apple Silicon with zero scratch expansion),
     // 1 = mps_f32, 2 = msl_u64.
@@ -321,7 +362,8 @@ int encode_ring_matmul(MetalContext& c,
             !fits_u32(mk_s) || !fits_u32(kn_s)) {
             return -1;
         }
-        GemmU64Params gp{B, M, K, N, uint32_t(mk_s), uint32_t(kn_s)};
+        uint32_t a_stride = a_broadcast ? 0u : uint32_t(mk_s);
+        GemmU64Params gp{B, M, K, N, a_stride, uint32_t(kn_s)};
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (!enc) return -6;
         if (M <= 8) {
@@ -345,8 +387,8 @@ int encode_ring_matmul(MetalContext& c,
             [enc setBuffer:bufB offset:0 atIndex:1];
             [enc setBuffer:bufC offset:0 atIndex:2];
             [enc setBytes:&gp length:sizeof(gp) atIndex:3];
-            MTLSize groups = MTLSizeMake((size_t(N) + 15) / 16, (size_t(M) + 15) / 16, B);
-            MTLSize group = MTLSizeMake(16, 16, 1);
+            MTLSize groups = MTLSizeMake((size_t(N) + 31) / 32, (size_t(M) + 31) / 32, B);
+            MTLSize group = MTLSizeMake(8, 8, 1);
             [enc dispatchThreadgroups:groups threadsPerThreadgroup:group];
         }
         [enc endEncoding];
@@ -488,6 +530,20 @@ static inline void split_s22_f64(uint64_t u, double& d0, double& d1, double& d2)
     d2 = double(s2);
 }
 
+struct AccelScratch {
+    std::vector<double> p;
+    std::vector<double> a_limbs[3];
+    std::vector<double> b_limbs[3];
+
+    void ensure(size_t mn, size_t m_kc, size_t kc_n) {
+        if (p.size() < mn) p.resize(mn);
+        for (int d = 0; d < 3; ++d) {
+            if (a_limbs[d].size() < m_kc) a_limbs[d].resize(m_kc);
+            if (b_limbs[d].size() < kc_n) b_limbs[d].resize(kc_n);
+        }
+    }
+};
+
 // CPU Accelerate (AMX) exact 64-bit ring matmul helper for 2D (M, K) @ (K, N).
 // Uses 3 signed balanced 22-bit limbs (6 cblas_dgemm calls per K <= 2048 chunk).
 void accelerate_matmul_2d(const uint64_t* a, const uint64_t* b, uint64_t* out,
@@ -496,27 +552,69 @@ void accelerate_matmul_2d(const uint64_t* a, const uint64_t* b, uint64_t* out,
     memset(out, 0, mn * sizeof(uint64_t));
     if (M == 0 || K == 0 || N == 0) return;
 
-    std::vector<double> p(mn);
+    thread_local AccelScratch sc;
     const size_t max_kc = (K < kMatmulMaxK22) ? K : size_t(kMatmulMaxK22);
-    std::vector<double> a_limbs[3], b_limbs[3];
-    for (int d = 0; d < 3; ++d) {
-        a_limbs[d].resize(M * max_kc);
-        b_limbs[d].resize(max_kc * N);
-    }
+    sc.ensure(mn, M * max_kc, max_kc * N);
+    double* p_ptr = sc.p.data();
+    double* a0 = sc.a_limbs[0].data();
+    double* a1 = sc.a_limbs[1].data();
+    double* a2 = sc.a_limbs[2].data();
+    double* b0 = sc.b_limbs[0].data();
+    double* b1 = sc.b_limbs[1].data();
+    double* b2 = sc.b_limbs[2].data();
+
     for (size_t k0 = 0; k0 < K; k0 += kMatmulMaxK22) {
         const size_t kc = (k0 + kMatmulMaxK22 <= K) ? size_t(kMatmulMaxK22) : (K - k0);
-        for (size_t m = 0; m < M; ++m) {
-            const uint64_t* a_row = a + m * K + k0;
-            for (size_t k = 0; k < kc; ++k) {
-                size_t idx = m * kc + k;
-                split_s22_f64(a_row[k], a_limbs[0][idx], a_limbs[1][idx], a_limbs[2][idx]);
+        if (M * kc >= 16384 && M >= 8) {
+            const size_t n_chunks = (M + 15) / 16;
+            dispatch_apply(n_chunks, DISPATCH_APPLY_CURRENT_QUEUE, ^(size_t c) {
+                size_t m0 = c * 16;
+                size_t m1 = (m0 + 16 <= M) ? (m0 + 16) : M;
+                for (size_t m = m0; m < m1; ++m) {
+                    const uint64_t* a_row = a + m * K + k0;
+                    double* d0 = a0 + m * kc;
+                    double* d1 = a1 + m * kc;
+                    double* d2 = a2 + m * kc;
+                    for (size_t k = 0; k < kc; ++k) {
+                        split_s22_f64(a_row[k], d0[k], d1[k], d2[k]);
+                    }
+                }
+            });
+        } else {
+            for (size_t m = 0; m < M; ++m) {
+                const uint64_t* a_row = a + m * K + k0;
+                double* d0 = a0 + m * kc;
+                double* d1 = a1 + m * kc;
+                double* d2 = a2 + m * kc;
+                for (size_t k = 0; k < kc; ++k) {
+                    split_s22_f64(a_row[k], d0[k], d1[k], d2[k]);
+                }
             }
         }
-        for (size_t k = 0; k < kc; ++k) {
-            const uint64_t* b_row = b + (k0 + k) * N;
-            for (size_t n = 0; n < N; ++n) {
-                size_t idx = k * N + n;
-                split_s22_f64(b_row[n], b_limbs[0][idx], b_limbs[1][idx], b_limbs[2][idx]);
+        if (kc * N >= 16384 && kc >= 8) {
+            const size_t n_chunks = (kc + 15) / 16;
+            dispatch_apply(n_chunks, DISPATCH_APPLY_CURRENT_QUEUE, ^(size_t c) {
+                size_t k_beg = c * 16;
+                size_t k_end = (k_beg + 16 <= kc) ? (k_beg + 16) : kc;
+                for (size_t k = k_beg; k < k_end; ++k) {
+                    const uint64_t* b_row = b + (k0 + k) * N;
+                    double* d0 = b0 + k * N;
+                    double* d1 = b1 + k * N;
+                    double* d2 = b2 + k * N;
+                    for (size_t n = 0; n < N; ++n) {
+                        split_s22_f64(b_row[n], d0[n], d1[n], d2[n]);
+                    }
+                }
+            });
+        } else {
+            for (size_t k = 0; k < kc; ++k) {
+                const uint64_t* b_row = b + (k0 + k) * N;
+                double* d0 = b0 + k * N;
+                double* d1 = b1 + k * N;
+                double* d2 = b2 + k * N;
+                for (size_t n = 0; n < N; ++n) {
+                    split_s22_f64(b_row[n], d0[n], d1[n], d2[n]);
+                }
             }
         }
         for (int s = 0; s < 3; ++s) {
@@ -524,11 +622,22 @@ void accelerate_matmul_2d(const uint64_t* a, const uint64_t* b, uint64_t* out,
             for (int i = 0; i <= s; ++i) {
                 cblas_dgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans,
                             int(M), int(N), int(kc),
-                            1.0, a_limbs[i].data(), int(kc),
-                            b_limbs[s - i].data(), int(N),
-                            0.0, p.data(), int(N));
-                for (size_t idx = 0; idx < mn; ++idx) {
-                    out[idx] += uint64_t(int64_t(p[idx])) << sh;
+                            1.0, sc.a_limbs[i].data(), int(kc),
+                            sc.b_limbs[s - i].data(), int(N),
+                            0.0, p_ptr, int(N));
+                if (mn >= 16384) {
+                    const size_t n_chunks = (mn + 4095) / 4096;
+                    dispatch_apply(n_chunks, DISPATCH_APPLY_CURRENT_QUEUE, ^(size_t c) {
+                        size_t beg = c * 4096;
+                        size_t end = (beg + 4096 <= mn) ? (beg + 4096) : mn;
+                        for (size_t idx = beg; idx < end; ++idx) {
+                            out[idx] += uint64_t(int64_t(p_ptr[idx])) << sh;
+                        }
+                    });
+                } else {
+                    for (size_t idx = 0; idx < mn; ++idx) {
+                        out[idx] += uint64_t(int64_t(p_ptr[idx])) << sh;
+                    }
                 }
             }
         }
@@ -590,6 +699,8 @@ int prix_metal_init(const char* metal_source_utf8) {
         c.device_name = dname ? dname : "Metal";
         c.recommended_max_working_set = uint64_t([dev recommendedMaxWorkingSetSize]);
         c.max_buffer_length = uint64_t([dev maxBufferLength]);
+        long ps = sysconf(_SC_PAGESIZE);
+        c.page_size = (ps > 0) ? size_t(ps) : size_t(getpagesize());
         c.unified_memory = [dev hasUnifiedMemory] ? 1 : 0;
         c.ok = true;
         return 0;
@@ -696,6 +807,7 @@ int prix_metal_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
         size_t eff_B = (B_a > B_b) ? B_a : B_b;
         size_t eff_M = M;
         const bool expand_a = (B_a == 1 && B_b > 1);
+        const bool use_u64 = (impl != 1);
         if (B_b == 1) {
             eff_B = 1;
             if (!checked_mul(B_a, M, eff_M)) return -1;
@@ -705,8 +817,12 @@ int prix_metal_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
         }
 
         size_t a_bytes = 0, b_bytes = 0, c_bytes = 0;
-        if (!checked_mul4(eff_B, eff_M, K, sizeof(int64_t), a_bytes) ||
-            !checked_mul4(eff_B, K, N, sizeof(int64_t), b_bytes) ||
+        if (expand_a && use_u64) {
+            if (!checked_mul3(M, K, sizeof(int64_t), a_bytes)) return -3;
+        } else {
+            if (!checked_mul4(eff_B, eff_M, K, sizeof(int64_t), a_bytes)) return -3;
+        }
+        if (!checked_mul4(eff_B, K, N, sizeof(int64_t), b_bytes) ||
             !checked_mul4(eff_B, eff_M, N, sizeof(int64_t), c_bytes)) {
             return -3;
         }
@@ -716,7 +832,8 @@ int prix_metal_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
         }
 
         id<MTLBuffer> bufA = nil;
-        if (expand_a) {
+        const bool a_broadcast = (expand_a && use_u64);
+        if (expand_a && !use_u64) {
             bufA = c.get_scratch("mm_in_a", a_bytes);
             if (bufA) {
                 const size_t slice_bytes = M * K * sizeof(int64_t);
@@ -726,21 +843,22 @@ int prix_metal_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
                 }
             }
         } else {
-            bufA = c.upload("mm_in_a", a, a_bytes);
+            bufA = c.wrap_ro("mm_in_a", a, a_bytes);
         }
-        id<MTLBuffer> bufB = c.upload("mm_in_b", b, b_bytes);
-        id<MTLBuffer> bufC = c.get_scratch("mm_out_c", c_bytes);
+        id<MTLBuffer> bufB = c.wrap_ro("mm_in_b", b, b_bytes);
+        bool out_nocopy = false;
+        id<MTLBuffer> bufC = c.wrap_rw("mm_out_c", out, c_bytes, out_nocopy);
         if (!bufA || !bufB || !bufC) return -3;
 
         id<MTLCommandBuffer> cmd = [c.queue commandBuffer];
         if (!cmd) return -6;
         int rc = encode_ring_matmul(c, cmd, bufA, bufB, bufC,
                                     uint32_t(eff_B), uint32_t(eff_M),
-                                    uint32_t(K), uint32_t(N), impl);
+                                    uint32_t(K), uint32_t(N), impl, a_broadcast);
         if (rc != 0) return rc;
         rc = commit_and_wait(cmd);
         if (rc != 0) return rc;
-        memcpy(out, [bufC contents], c_bytes);
+        if (!out_nocopy) memcpy(out, [bufC contents], c_bytes);
         return 0;
     }
     } catch (...) {
@@ -895,7 +1013,8 @@ int prix_metal_chacha12_u64(uint64_t k0, uint64_t k1, uint64_t offset,
         id<MTLComputePipelineState> pso = c.pipeline("chacha12_ctr_u64");
         if (!pso) return -5;
 
-        id<MTLBuffer> bufOut = c.get_scratch("prng_out", out_bytes);
+        bool out_nocopy = false;
+        id<MTLBuffer> bufOut = c.wrap_rw("prng_out", out, out_bytes, out_nocopy);
         if (!bufOut) return -3;
 
         ChaChaStreamParams sp{k0, k1, offset, uint64_t(n_u64)};
@@ -912,7 +1031,7 @@ int prix_metal_chacha12_u64(uint64_t k0, uint64_t k1, uint64_t offset,
         [enc endEncoding];
         int rc = commit_and_wait(cmd);
         if (rc != 0) return rc;
-        memcpy(out, [bufOut contents], out_bytes);
+        if (!out_nocopy) memcpy(out, [bufOut contents], out_bytes);
         return 0;
     }
     } catch (...) {
@@ -1823,5 +1942,103 @@ int prix_metal_chacha_dpf_one_hot_eval(const uint64_t* x_J, const uint64_t* s_in
         return -3;
     }
 }
+
+#ifdef PRIX_HAS_XLA_FFI
+static XLA_FFI_Error* prix_metal_ffi_make_error(XLA_FFI_CallFrame* cf,
+                                                 XLA_FFI_Error_Code errc,
+                                                 const char* message) {
+    if (!cf || !cf->api || !cf->api->XLA_FFI_Error_Create) return nullptr;
+    XLA_FFI_Error_Create_Args args{};
+    args.struct_size = XLA_FFI_Error_Create_Args_STRUCT_SIZE;
+    args.extension_start = nullptr;
+    args.message = message;
+    args.errc = errc;
+    return cf->api->XLA_FFI_Error_Create(&args);
+}
+
+static inline bool prix_metal_ffi_is_i64(XLA_FFI_DataType dt) {
+    return dt == XLA_FFI_DataType_S64 || dt == XLA_FFI_DataType_U64;
+}
+
+static XLA_FFI_Error* prix_metal_matmul_ffi_common(XLA_FFI_CallFrame* cf, int impl, bool use_accel) {
+    for (XLA_FFI_InternalExtension* ext = cf->extension_start; ext != nullptr; ext = ext->next) {
+        if (ext->type == XLA_FFI_Extension_Metadata) {
+            XLA_FFI_Metadata_Extension* mext = reinterpret_cast<XLA_FFI_Metadata_Extension*>(ext);
+            mext->metadata->api_version.major_version = XLA_FFI_API_MAJOR;
+            mext->metadata->api_version.minor_version = XLA_FFI_API_MINOR;
+            mext->metadata->traits = 0;
+            return nullptr;
+        }
+    }
+    if (cf->stage != XLA_FFI_ExecutionStage_EXECUTE) return nullptr;
+    if (cf->args.size != 2 || cf->rets.size != 1) {
+        return prix_metal_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix metal/accelerate matmul FFI expects 2 args and 1 ret");
+    }
+    const XLA_FFI_Buffer* a = reinterpret_cast<const XLA_FFI_Buffer*>(cf->args.args[0]);
+    const XLA_FFI_Buffer* b = reinterpret_cast<const XLA_FFI_Buffer*>(cf->args.args[1]);
+    XLA_FFI_Buffer* out = reinterpret_cast<XLA_FFI_Buffer*>(cf->rets.rets[0]);
+    if (!a || !b || !out || a->rank != 3 || b->rank != 3 || out->rank != 3 ||
+        !prix_metal_ffi_is_i64(a->dtype) || !prix_metal_ffi_is_i64(b->dtype) ||
+        !prix_metal_ffi_is_i64(out->dtype)) {
+        return prix_metal_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix metal/accelerate matmul FFI expects rank-3 S64/U64 buffers");
+    }
+    if (a->dims[2] != b->dims[1] || out->dims[1] != a->dims[1] ||
+        out->dims[2] != b->dims[2]) {
+        return prix_metal_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix metal/accelerate matmul FFI dimension mismatch");
+    }
+    size_t B_a = size_t(a->dims[0]);
+    size_t M = size_t(a->dims[1]);
+    size_t K = size_t(a->dims[2]);
+    size_t B_b = size_t(b->dims[0]);
+    size_t N = size_t(b->dims[2]);
+    size_t B_out = (B_a > B_b) ? B_a : B_b;
+    if ((B_a != B_b && B_a != 1 && B_b != 1) || size_t(out->dims[0]) != B_out) {
+        return prix_metal_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix metal/accelerate matmul FFI batch mismatch");
+    }
+    int rc = use_accel
+        ? prix_accelerate_int64_matmul(reinterpret_cast<const int64_t*>(a->data),
+                                       reinterpret_cast<const int64_t*>(b->data),
+                                       reinterpret_cast<int64_t*>(out->data),
+                                       B_a, B_b, M, K, N)
+        : prix_metal_int64_matmul(reinterpret_cast<const int64_t*>(a->data),
+                                  reinterpret_cast<const int64_t*>(b->data),
+                                  reinterpret_cast<int64_t*>(out->data),
+                                  B_a, B_b, M, K, N, impl);
+    if (rc != 0) {
+        return prix_metal_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            use_accel ? "prix_accelerate_int64_matmul failed" : "prix_metal_int64_matmul failed");
+    }
+    return nullptr;
+}
+
+XLA_FFI_Error* prix_metal_int64_matmul_ffi_auto(XLA_FFI_CallFrame* cf) {
+    return prix_metal_matmul_ffi_common(cf, 0, false);
+}
+
+XLA_FFI_Error* prix_metal_int64_matmul_ffi_mps(XLA_FFI_CallFrame* cf) {
+    return prix_metal_matmul_ffi_common(cf, 1, false);
+}
+
+XLA_FFI_Error* prix_metal_int64_matmul_ffi_u64(XLA_FFI_CallFrame* cf) {
+    return prix_metal_matmul_ffi_common(cf, 2, false);
+}
+
+XLA_FFI_Error* prix_accelerate_int64_matmul_ffi(XLA_FFI_CallFrame* cf) {
+    return prix_metal_matmul_ffi_common(cf, 0, true);
+}
+
+int prix_metal_has_ffi(void) { return 1; }
+#else
+int prix_metal_has_ffi(void) { return 0; }
+#endif
 
 }  // extern "C"

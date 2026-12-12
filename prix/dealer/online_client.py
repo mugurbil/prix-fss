@@ -57,19 +57,39 @@ class OnlineDealer(Dealer):
         else:
             dev_a = dev_b = dev_c = device
 
-        generator = OnlineDealerClient.get().get_generator(device=dev_a)
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=dev_a)
+        is_rank0 = comm.get().get_rank() == 0
+        if is_rank0:
+            local = {}
 
-        a = generate_random_ring_element(
-            size0, generator=generator, device=dev_a
-        )
-        b = generate_random_ring_element(
-            size1, generator=generator, device=dev_b
-        )
-        if comm.get().get_rank() == 0:
-            c = OnlineDealerClient.get().request(
-                "additive", dev_c, size0, size1, op, *args, **kwargs
+            def _overlap():
+                local["a"] = generate_random_ring_element(
+                    size0, generator=generator, device=dev_a
+                )
+                local["b"] = generate_random_ring_element(
+                    size1, generator=generator, device=dev_b
+                )
+
+            c = cli.request(
+                "additive",
+                dev_c,
+                size0,
+                size1,
+                op,
+                *args,
+                _overlap_fn=_overlap,
+                **kwargs,
             )
+            a = local["a"]
+            b = local["b"]
         else:
+            a = generate_random_ring_element(
+                size0, generator=generator, device=dev_a
+            )
+            b = generate_random_ring_element(
+                size1, generator=generator, device=dev_b
+            )
             if op == "mul":
                 c_shape = jnp.broadcast_shapes(tuple(size0), tuple(size1))
             elif op == "matmul" and len(size0) >= 2 and len(size1) >= 2:
@@ -87,9 +107,7 @@ class OnlineDealer(Dealer):
                     jax.ShapeDtypeStruct(tuple(size1), DATATYPE),
                 ).shape
             generator_c = (
-                OnlineDealerClient.get().get_generator(device=dev_c)
-                if dev_c != dev_a
-                else generator
+                cli.get_generator(device=dev_c) if dev_c != dev_a else generator
             )
             c = generate_random_ring_element(
                 c_shape, generator=generator_c, device=dev_c
@@ -123,16 +141,33 @@ class OnlineDealer(Dealer):
 
         s0, s1 = tuple(size0), tuple(size1)
         c_shape = jnp.broadcast_shapes(s0, s1)
-        generator = OnlineDealerClient.get().get_generator(device=dev_a)
-        r = generate_random_ring_element(s0, generator=generator, device=dev_a)
-        b = generate_random_ring_element(s1, generator=generator, device=dev_b)
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=dev_a)
         if comm.get().get_rank() == 0:
-            r2, c = OnlineDealerClient.get().request(
-                "square_and_mul", dev_c, s0, s1
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    s0, generator=generator, device=dev_a
+                )
+                local["b"] = generate_random_ring_element(
+                    s1, generator=generator, device=dev_b
+                )
+
+            r2, c = cli.request(
+                "square_and_mul", dev_c, s0, s1, _overlap_fn=_overlap
             )
+            r = local["r"]
+            b = local["b"]
             r2 = to_jax(r2, device=dev_a, dtype=DATATYPE)
             c = to_jax(c, device=dev_c, dtype=DATATYPE)
         else:
+            r = generate_random_ring_element(
+                s0, generator=generator, device=dev_a
+            )
+            b = generate_random_ring_element(
+                s1, generator=generator, device=dev_b
+            )
             r2 = generate_random_ring_element(
                 s0, generator=generator, device=dev_a
             )
@@ -183,13 +218,22 @@ class OnlineDealer(Dealer):
         shape = tuple(size)
         n = int(np.prod(shape)) if len(shape) > 0 else 1
         _acct_preproc(64 * 3 * n)
-        generator = OnlineDealerClient.get().get_generator(device=device)
-        r_x = generate_random_ring_element(
-            shape, generator=generator, device=device
-        )
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
         if comm.get().get_rank() == 0:
-            r_b, w = OnlineDealerClient.get().request("bit_mul", device, shape)
+            local = {}
+
+            def _overlap():
+                local["rx"] = generate_random_ring_element(
+                    shape, generator=generator, device=device
+                )
+
+            r_b, w = cli.request("bit_mul", device, shape, _overlap_fn=_overlap)
+            r_x = local["rx"]
         else:
+            r_x = generate_random_ring_element(
+                shape, generator=generator, device=device
+            )
             r_b = generate_random_ring_element(
                 shape, generator=generator, device=device
             )
@@ -381,18 +425,23 @@ class OnlineDealer(Dealer):
         k_masks, _ = sum_kernels.mode_k_and_neg(mode)
         width = sum_kernels.block_width(lay, mode)
         _acct_preproc(sum_kernels.preproc_bits(lay, n, mode))
-        generator = OnlineDealerClient.get().get_generator(device=device)
-        r = generate_random_ring_element(
-            (n,), generator=generator, device=device
-        )
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
         packed_n = sum_kernels.rho_packed_len(lay, n)
-        rho = generate_random_ring_element(
-            (k_masks, lay.rho_words, packed_n),
-            generator=generator,
-            device=device,
-        )
         if comm.get().get_rank() == 0:
-            blk = OnlineDealerClient.get().request(
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    (n,), generator=generator, device=device
+                )
+                local["rho"] = generate_random_ring_element(
+                    (k_masks, lay.rho_words, packed_n),
+                    generator=generator,
+                    device=device,
+                )
+
+            blk = cli.request(
                 "step_sum",
                 device,
                 (n,),
@@ -400,8 +449,19 @@ class OnlineDealer(Dealer):
                 int(nbits),
                 int(chunk_bits),
                 str(mode),
+                _overlap_fn=_overlap,
             )
+            r = local["r"]
+            rho = local["rho"]
         else:
+            r = generate_random_ring_element(
+                (n,), generator=generator, device=device
+            )
+            rho = generate_random_ring_element(
+                (k_masks, lay.rho_words, packed_n),
+                generator=generator,
+                device=device,
+            )
             blk = generate_random_ring_element(
                 (width, n), generator=generator, device=device
             )
@@ -428,22 +488,40 @@ class OnlineDealer(Dealer):
         _acct_preproc(
             n * (64 * (45 + 6 * (lay.cdf_words + f2_w)) + 6 * lay.r2_bits)
         )
-        generator = OnlineDealerClient.get().get_generator(device=device)
-        r_in = generate_random_ring_element(
-            (3,) + shape_t, generator=generator, device=device
-        )
-        rho = generate_random_ring_element(
-            (1, lay.rho_words, packed_6n), generator=generator, device=device
-        )
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
         if comm.get().get_rank() == 0:
-            cdf, f2_lut, e7, re7 = OnlineDealerClient.get().request(
+            local = {}
+
+            def _overlap():
+                local["r_in"] = generate_random_ring_element(
+                    (3,) + shape_t, generator=generator, device=device
+                )
+                local["rho"] = generate_random_ring_element(
+                    (1, lay.rho_words, packed_6n),
+                    generator=generator,
+                    device=device,
+                )
+
+            cdf, f2_lut, e7, re7 = cli.request(
                 "step_radix4_max",
                 device,
                 shape_t,
                 int(nbits),
                 int(chunk_bits),
+                _overlap_fn=_overlap,
             )
+            r_in = local["r_in"]
+            rho = local["rho"]
         else:
+            r_in = generate_random_ring_element(
+                (3,) + shape_t, generator=generator, device=device
+            )
+            rho = generate_random_ring_element(
+                (1, lay.rho_words, packed_6n),
+                generator=generator,
+                device=device,
+            )
             cdf = generate_random_ring_element(
                 (lay.cdf_words, n6), generator=generator, device=device
             )
@@ -474,6 +552,90 @@ class OnlineDealer(Dealer):
             ),
             Array.from_shares(
                 re7, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+        )
+
+    def generate_step_radix8_max(self, shape, nbits, chunk_bits=0, device=None):
+        """Generate 3-round Step F2 radix-8 max material via online dealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        shape_t = tuple(shape)
+        n = int(np.prod(shape_t)) if len(shape_t) > 0 else 1
+        lay = sum_kernels.resolve_sum_f2_layout(int(nbits), int(chunk_bits))
+        f2_w = sum_kernels.f2_lut_words(lay)
+        n28 = 28 * n
+        packed_28n = sum_kernels.rho_packed_len(lay, n28)
+        _acct_preproc(
+            n * (64 * (1785 + 28 * (lay.cdf_words + f2_w)) + 28 * lay.r2_bits)
+        )
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
+        if comm.get().get_rank() == 0:
+            local = {}
+
+            def _overlap():
+                local["r_in"] = generate_random_ring_element(
+                    (7,) + shape_t, generator=generator, device=device
+                )
+                local["rho"] = generate_random_ring_element(
+                    (1, lay.rho_words, packed_28n),
+                    generator=generator,
+                    device=device,
+                )
+
+            cdf, f2_lut, e127, re127 = cli.request(
+                "step_radix8_max",
+                device,
+                shape_t,
+                int(nbits),
+                int(chunk_bits),
+                _overlap_fn=_overlap,
+            )
+            r_in = local["r_in"]
+            rho = local["rho"]
+        else:
+            r_in = generate_random_ring_element(
+                (7,) + shape_t, generator=generator, device=device
+            )
+            rho = generate_random_ring_element(
+                (1, lay.rho_words, packed_28n),
+                generator=generator,
+                device=device,
+            )
+            cdf = generate_random_ring_element(
+                (lay.cdf_words, n28), generator=generator, device=device
+            )
+            f2_lut = generate_random_ring_element(
+                (28, f2_w, n), generator=generator, device=device
+            )
+            e127 = generate_random_ring_element(
+                (7, 127, n), generator=generator, device=device
+            )
+            re127 = generate_random_ring_element(
+                (7, 127, n), generator=generator, device=device
+            )
+        return (
+            Array.from_shares(
+                r_in, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                rho, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cdf, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                f2_lut, precision=0, device=device, ptype=Ptype.binary
+            ),
+            Array.from_shares(
+                e127, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                re127, precision=0, device=device, ptype=Ptype.arithmetic
             ),
         )
 
@@ -528,13 +690,55 @@ class OnlineDealer(Dealer):
             preproc_bits += n_i * (64 * width_c + k_c * lay_cmp.r2_bits)
         _acct_preproc(preproc_bits)
 
-        generator = OnlineDealerClient.get().get_generator(device=device)
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
         is_rank0 = comm.get().get_rank() == 0
-        r = generate_random_ring_element(
-            (n_i,), generator=generator, device=device
-        )
         if is_rank0:
-            e_all, bb_list_raw, cmp_blk_raw = OnlineDealerClient.get().request(
+            local = {}
+
+            def _overlap():
+                local["r"] = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                local["u_pqr_all"] = (
+                    generate_random_ring_element(
+                        (n_act, 3, n_i), generator=generator, device=device
+                    )
+                    if n_act > 0
+                    else jnp.zeros((0, 3, n_i), dtype=DATATYPE)
+                )
+                rho_b_list = []
+                for lay_b in lays_b:
+                    packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
+                    rho_b_list.append(
+                        Array.from_shares(
+                            generate_random_ring_element(
+                                (1, lay_b.rho_words, packed_n),
+                                generator=generator,
+                                device=device,
+                            ),
+                            precision=0,
+                            device=device,
+                            ptype=Ptype.arithmetic,
+                        )
+                    )
+                local["rho_b_list"] = rho_b_list
+                cmp_rho = None
+                if lay_cmp is not None:
+                    packed_nc = sum_kernels.rho_packed_len(lay_cmp, n_i)
+                    cmp_rho = Array.from_shares(
+                        generate_random_ring_element(
+                            (k_c, lay_cmp.rho_words, packed_nc),
+                            generator=generator,
+                            device=device,
+                        ),
+                        precision=0,
+                        device=device,
+                        ptype=Ptype.arithmetic,
+                    )
+                local["cmp_rho"] = cmp_rho
+
+            e_all, bb_list_raw, cmp_blk_raw = cli.request(
                 "step_bior2r",
                 device,
                 n_i,
@@ -543,43 +747,16 @@ class OnlineDealer(Dealer):
                 c_nb,
                 k_c,
                 cb,
+                _overlap_fn=_overlap,
             )
-            u_pqr_all = (
-                generate_random_ring_element(
-                    (n_act, 3, n_i), generator=generator, device=device
-                )
-                if n_act > 0
-                else jnp.zeros((0, 3, n_i), dtype=DATATYPE)
-            )
-            rho_b_list = []
-            for lay_b in lays_b:
-                packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
-                rho_b_list.append(
-                    Array.from_shares(
-                        generate_random_ring_element(
-                            (1, lay_b.rho_words, packed_n),
-                            generator=generator,
-                            device=device,
-                        ),
-                        precision=0,
-                        device=device,
-                        ptype=Ptype.arithmetic,
-                    )
-                )
-            cmp_rho = None
-            if lay_cmp is not None:
-                packed_nc = sum_kernels.rho_packed_len(lay_cmp, n_i)
-                cmp_rho = Array.from_shares(
-                    generate_random_ring_element(
-                        (k_c, lay_cmp.rho_words, packed_nc),
-                        generator=generator,
-                        device=device,
-                    ),
-                    precision=0,
-                    device=device,
-                    ptype=Ptype.arithmetic,
-                )
+            r = local["r"]
+            u_pqr_all = local["u_pqr_all"]
+            rho_b_list = local["rho_b_list"]
+            cmp_rho = local["cmp_rho"]
         else:
+            r = generate_random_ring_element(
+                (n_i,), generator=generator, device=device
+            )
             e_all = generate_random_ring_element(
                 (k_wins, n_i, s_sz), generator=generator, device=device
             )
@@ -711,57 +888,66 @@ class OnlineDealer(Dealer):
             )
         )
 
-        generator = OnlineDealerClient.get().get_generator(device=device)
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
         is_rank0 = comm.get().get_rank() == 0
-        u_mask = generate_random_ring_element(
-            (n_u, n_i), generator=generator, device=device
-        )
-        cmp_rho = generate_random_ring_element(
-            (k_c, lay_cmp.rho_words, packed_n),
-            generator=generator,
-            device=device,
-        )
         r_mask = None
         b_wrap = None
-        if s_in_i == 0:
-            r = generate_random_ring_element(
-                (n_i,), generator=generator, device=device
-            )
-            if is_rank0:
-                e_mat, cmp_blk = OnlineDealerClient.get().request(
-                    "step_y0_gate",
-                    device,
-                    n_i,
-                    s_sz,
-                    j_i,
-                    c_nb,
-                    k_c,
-                    s_in_i,
-                    wx,
-                    cb,
+        if is_rank0:
+            local = {}
+
+            def _overlap():
+                local["u_mask"] = generate_random_ring_element(
+                    (n_u, n_i), generator=generator, device=device
                 )
+                local["cmp_rho"] = generate_random_ring_element(
+                    (k_c, lay_cmp.rho_words, packed_n),
+                    generator=generator,
+                    device=device,
+                )
+                if s_in_i == 0:
+                    local["r"] = generate_random_ring_element(
+                        (n_i,), generator=generator, device=device
+                    )
+
+            reply = cli.request(
+                "step_y0_gate",
+                device,
+                n_i,
+                s_sz,
+                j_i,
+                c_nb,
+                k_c,
+                s_in_i,
+                wx,
+                cb,
+                _overlap_fn=_overlap,
+            )
+            u_mask = local["u_mask"]
+            cmp_rho = local["cmp_rho"]
+            if s_in_i == 0:
+                r = local["r"]
+                e_mat, cmp_blk = reply
             else:
+                e_mat, cmp_blk, r, r_mask, b_wrap = reply
+        else:
+            u_mask = generate_random_ring_element(
+                (n_u, n_i), generator=generator, device=device
+            )
+            cmp_rho = generate_random_ring_element(
+                (k_c, lay_cmp.rho_words, packed_n),
+                generator=generator,
+                device=device,
+            )
+            if s_in_i == 0:
+                r = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
                 e_mat = generate_random_ring_element(
                     (n_i, s_sz), generator=generator, device=device
                 )
                 cmp_blk = generate_random_ring_element(
                     (width_c, n_i), generator=generator, device=device
-                )
-        else:
-            if is_rank0:
-                e_mat, cmp_blk, r, r_mask, b_wrap = (
-                    OnlineDealerClient.get().request(
-                        "step_y0_gate",
-                        device,
-                        n_i,
-                        s_sz,
-                        j_i,
-                        c_nb,
-                        k_c,
-                        s_in_i,
-                        wx,
-                        cb,
-                    )
                 )
             else:
                 e_mat = generate_random_ring_element(
@@ -808,6 +994,156 @@ class OnlineDealer(Dealer):
                     b_wrap, precision=0, device=device, ptype=Ptype.arithmetic
                 )
                 if b_wrap is not None
+                else None
+            ),
+        )
+
+    def generate_step_y0_multi_gate(
+        self,
+        n,
+        lut_size,
+        j_depths,
+        cmp_nbits,
+        k_cmp,
+        saturate,
+        s_in=0,
+        chunk_bits=0,
+        device=None,
+    ):
+        """Generate multi-window 2-round step_prob Y0 gate material."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        s_sz = int(lut_size)
+        jd_t = tuple(int(j) for j in j_depths)
+        k_wins = len(jd_t)
+        c_nb = int(cmp_nbits)
+        k_c = int(k_cmp)
+        sat = bool(saturate)
+        s_in_i = int(s_in)
+        cb = int(chunk_bits)
+        n_lut_blocks = 4 * (k_wins - 1) + (6 if sat else 0)
+        n_sc = 1 + 2 * k_wins + 2 * k_c + (0 if sat else 1)
+        base_words = 2 + n_sc
+        lay_cmp = sum_kernels.resolve_sum_layout_custom(
+            c_nb,
+            "ltz",
+            k_masks=k_c,
+            k_lut=n_lut_blocks,
+            base_words=base_words,
+            chunk_bits=cb,
+        )
+        width_c = lay_cmp.cdf_words + n_sc + n_lut_blocks * lay_cmp.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay_cmp, n_i)
+
+        _acct_preproc(
+            n_i
+            * (64 * (1 + k_wins * (s_sz + 2) + width_c) + k_c * lay_cmp.r2_bits)
+        )
+
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=device)
+        is_rank0 = comm.get().get_rank() == 0
+        if is_rank0:
+            local = {}
+
+            def _overlap():
+                local["u_mask"] = generate_random_ring_element(
+                    (k_wins, 2, n_i), generator=generator, device=device
+                )
+                local["cmp_rho"] = generate_random_ring_element(
+                    (k_c, lay_cmp.rho_words, packed_n),
+                    generator=generator,
+                    device=device,
+                )
+                if s_in_i == 0:
+                    local["r"] = generate_random_ring_element(
+                        (n_i,), generator=generator, device=device
+                    )
+
+            reply = cli.request(
+                "step_y0_multi_gate",
+                device,
+                n_i,
+                s_sz,
+                jd_t,
+                c_nb,
+                k_c,
+                sat,
+                s_in_i,
+                cb,
+                _overlap_fn=_overlap,
+            )
+            u_mask = local["u_mask"]
+            cmp_rho = local["cmp_rho"]
+            if s_in_i == 0:
+                r = local["r"]
+                r_mask = None
+                e_all, cmp_blk = reply
+            else:
+                r = None
+                e_all, cmp_blk, r_mask = reply
+        else:
+            u_mask = generate_random_ring_element(
+                (k_wins, 2, n_i), generator=generator, device=device
+            )
+            cmp_rho = generate_random_ring_element(
+                (k_c, lay_cmp.rho_words, packed_n),
+                generator=generator,
+                device=device,
+            )
+            if s_in_i == 0:
+                r = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+                r_mask = None
+                e_all = generate_random_ring_element(
+                    (k_wins, n_i, s_sz), generator=generator, device=device
+                )
+                cmp_blk = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+            else:
+                r = None
+                e_all = generate_random_ring_element(
+                    (k_wins, n_i, s_sz), generator=generator, device=device
+                )
+                cmp_blk = generate_random_ring_element(
+                    (width_c, n_i), generator=generator, device=device
+                )
+                r_mask = generate_random_ring_element(
+                    (n_i,), generator=generator, device=device
+                )
+
+        return (
+            (
+                Array.from_shares(
+                    r, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                if r is not None
+                else None
+            ),
+            Array.from_shares(
+                e_all, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                u_mask, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cmp_rho, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            Array.from_shares(
+                cmp_blk, precision=0, device=device, ptype=Ptype.arithmetic
+            ),
+            (
+                Array.from_shares(
+                    r_mask, precision=0, device=device, ptype=Ptype.arithmetic
+                )
+                if r_mask is not None
                 else None
             ),
         )
@@ -951,18 +1287,41 @@ class OnlineDealer(Dealer):
         delta_view = resolve_wview(
             wid, chain, lambda w: self._weight_delta(w, dev_b)
         )
-        generator_a = OnlineDealerClient.get().get_generator(device=dev_a)
+        cli = OnlineDealerClient.get()
+        generator_a = cli.get_generator(device=dev_a)
         s0 = tuple(size0)
-        a = generate_random_ring_element(
-            s0, generator=generator_a, device=dev_a
-        )
         if comm.get().get_rank() == 0:
-            c = OnlineDealerClient.get().request(
-                "masked_linear", dev_c, s0, op, wid, chain, *args, **kwargs
+            local = {}
+
+            def _overlap():
+                a_val = generate_random_ring_element(
+                    s0, generator=generator_a, device=dev_a
+                )
+                local["a"] = a_val
+                local["a_delta"] = _eval_ring_op(
+                    op, a_val, delta_view, *args, **kwargs
+                )
+
+            c = cli.request(
+                "masked_linear",
+                dev_c,
+                s0,
+                op,
+                wid,
+                chain,
+                *args,
+                _overlap_fn=_overlap,
+                **kwargs,
             )
+            a = local["a"]
+            _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(c.shape))))
+            c = c + local["a_delta"]
         else:
+            a = generate_random_ring_element(
+                s0, generator=generator_a, device=dev_a
+            )
             generator_c = (
-                OnlineDealerClient.get().get_generator(device=dev_c)
+                cli.get_generator(device=dev_c)
                 if dev_c != dev_a
                 else generator_a
             )
@@ -986,8 +1345,8 @@ class OnlineDealer(Dealer):
             c = generate_random_ring_element(
                 c_shape, generator=generator_c, device=dev_c
             )
-        _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(c.shape))))
-        c = c + _eval_ring_op(op, a, delta_view, *args, **kwargs)
+            _acct_preproc(64 * (int(np.prod(s0)) + int(np.prod(c.shape))))
+            c = c + _eval_ring_op(op, a, delta_view, *args, **kwargs)
         return (
             Array.from_shares(a, precision=0, device=dev_a),
             Array.from_shares(c, precision=0, device=dev_c),
@@ -1026,23 +1385,43 @@ class OnlineDealer(Dealer):
         s0 = tuple(size0)
         d_shape = tuple(delta_view.shape)
         c_shape = jnp.broadcast_shapes(s0, d_shape)
-        generator = OnlineDealerClient.get().get_generator(device=dev_a)
-        r = generate_random_ring_element(s0, generator=generator, device=dev_a)
+        cli = OnlineDealerClient.get()
+        generator = cli.get_generator(device=dev_a)
         if comm.get().get_rank() == 0:
-            r2, c = OnlineDealerClient.get().request(
-                "square_and_masked_linear", dev_c, s0, wid, chain
+            local = {}
+
+            def _overlap():
+                r_val = generate_random_ring_element(
+                    s0, generator=generator, device=dev_a
+                )
+                local["r"] = r_val
+                local["r_delta"] = r_val * delta_view
+
+            r2, c = cli.request(
+                "square_and_masked_linear",
+                dev_c,
+                s0,
+                wid,
+                chain,
+                _overlap_fn=_overlap,
             )
+            r = local["r"]
+            r_delta = local["r_delta"]
             r2 = to_jax(r2, device=dev_a, dtype=DATATYPE)
             c = to_jax(c, device=dev_c, dtype=DATATYPE)
         else:
+            r = generate_random_ring_element(
+                s0, generator=generator, device=dev_a
+            )
             r2 = generate_random_ring_element(
                 s0, generator=generator, device=dev_a
             )
             c = generate_random_ring_element(
                 c_shape, generator=generator, device=dev_c
             )
+            r_delta = r * delta_view
         _acct_preproc(64 * (2 * int(np.prod(s0)) + int(np.prod(c_shape))))
-        c = c + r * delta_view
+        c = c + r_delta
         return (
             Array.from_shares(r, precision=0, device=dev_a),
             Array.from_shares(r2, precision=0, device=dev_a),
@@ -1876,8 +2255,8 @@ class OnlineDealerClient:
         def get_generator(self, device=None):
             return self.generator
 
-        def request(self, func_name, device, *args, **kwargs):
-            """Send one RPC request from party 0 to `OnlineDealerServer`."""
+        def send_request(self, func_name, device, *args, **kwargs):
+            """Send async RPC request from party 0 to `OnlineDealerServer`."""
             from prix.dealer.online_server import OnlineDealerServer
 
             if comm.get().get_rank() != 0:
@@ -1897,6 +2276,16 @@ class OnlineDealerClient:
             comm.get().set_verbosity(False)
             try:
                 comm.get().send_obj(message, dealer_rank, self.dealer_group)
+            finally:
+                comm.get().set_verbosity(old_v)
+            return device
+
+        def recv_reply(self, device):
+            """Receive the pending reply from `OnlineDealerServer`."""
+            dealer_rank = comm.get().get_dealer_rank()
+            old_v = comm.get().is_verbose()
+            comm.get().set_verbosity(False)
+            try:
                 result = comm.get().recv(src=dealer_rank)
             finally:
                 comm.get().set_verbosity(old_v)
@@ -1909,15 +2298,28 @@ class OnlineDealerClient:
             if dev is not None:
                 # Replies (keys, correction words, acks) need not have the
                 # request's rank: adapt a NamedSharding to each array's shape.
-                result = jax.tree_util.tree_map(
-                    lambda a: (
-                        jax.device_put(a, adapt_sharding(dev, np.shape(a)))
-                        if hasattr(a, "shape")
-                        else a
-                    ),
-                    result,
-                )
+                is_named = isinstance(dev, jax.sharding.NamedSharding)
+
+                def _place_if_needed(a):
+                    if not hasattr(a, "shape"):
+                        return a
+                    if (
+                        isinstance(a, jax.Array)
+                        and not is_named
+                        and a.devices() == {dev}
+                    ):
+                        return a
+                    return jax.device_put(a, adapt_sharding(dev, np.shape(a)))
+
+                result = jax.tree_util.tree_map(_place_if_needed, result)
             return result
+
+        def request(self, func_name, device, *args, _overlap_fn=None, **kwargs):
+            """Send one RPC request from party 0 to `OnlineDealerServer`."""
+            dev = self.send_request(func_name, device, *args, **kwargs)
+            if _overlap_fn is not None:
+                _overlap_fn()
+            return self.recv_reply(dev)
 
     _tls = PartyLocal()
 

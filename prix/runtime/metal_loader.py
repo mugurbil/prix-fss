@@ -21,11 +21,14 @@ import threading
 
 from prix.runtime.csrc_loader import _aes_build_dirs
 from prix.runtime.csrc_loader import _check_safe_path
+from prix.runtime.csrc_loader import _xla_ffi_include_dir
 
 _METAL_LIB = None
 _METAL_ERROR = None
 _METAL_INFO = {}
 _METAL_GPU_OK = False
+_METAL_MATMUL_FFI_REGISTERED = False
+_ACCEL_MATMUL_FFI_REGISTERED = False
 _METAL_LOCK = threading.Lock()
 
 # Active session accelerator: True (Metal), False (non-Metal), None (use env).
@@ -35,9 +38,12 @@ _SESSION_METAL = [None]
 def _after_fork_in_child():
     """Discard inherited parent Metal/ObjC handles after os.fork()."""
     global _METAL_LIB, _METAL_ERROR, _METAL_GPU_OK, _METAL_LOCK
+    global _METAL_MATMUL_FFI_REGISTERED, _ACCEL_MATMUL_FFI_REGISTERED
     was_gpu_ok = _METAL_GPU_OK
     _METAL_LOCK = threading.Lock()
     _METAL_GPU_OK = False
+    _METAL_MATMUL_FFI_REGISTERED = False
+    _ACCEL_MATMUL_FFI_REGISTERED = False
     _METAL_INFO.clear()
     if was_gpu_ok:
         _METAL_ERROR = (
@@ -119,7 +125,7 @@ def metal_matmul_impl_code() -> int:
     )
 
 
-def _compile_metal(mm_path, dylib_path):
+def _compile_metal(mm_path, dylib_path, ffi_inc=None):
     """Compiles metal_backend.mm into a dylib atomically; returns (ok, log)."""
     d = os.path.dirname(dylib_path)
     fd, tmp = tempfile.mkstemp(prefix=".libprix_metal-", suffix=".dylib", dir=d)
@@ -132,18 +138,24 @@ def _compile_metal(mm_path, dylib_path):
         "-shared",
         "-fobjc-arc",
         "-ObjC++",
-        mm_path,
-        "-framework",
-        "Metal",
-        "-framework",
-        "MetalPerformanceShaders",
-        "-framework",
-        "Foundation",
-        "-framework",
-        "Accelerate",
-        "-o",
-        tmp,
     ]
+    if ffi_inc:
+        cmd.extend(["-I", ffi_inc, "-DPRIX_HAS_XLA_FFI=1"])
+    cmd.extend(
+        [
+            mm_path,
+            "-framework",
+            "Metal",
+            "-framework",
+            "MetalPerformanceShaders",
+            "-framework",
+            "Foundation",
+            "-framework",
+            "Accelerate",
+            "-o",
+            tmp,
+        ]
+    )
     try:
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
         ok = res.returncode == 0
@@ -170,6 +182,7 @@ def _bind_metal(lib):
         "prix_metal_device_name": ([], ctypes.c_char_p),
         "prix_metal_working_set_bytes": ([], u64),
         "prix_metal_unified_memory": ([], ci),
+        "prix_metal_has_ffi": ([], ci),
         "prix_accelerate_int64_matmul": (
             [i64_p, i64_p, i64_p, sz, sz, sz, sz, sz],
             ci,
@@ -375,9 +388,18 @@ def _get_metal_lib(init_gpu: bool = True):
             mm_path = os.path.join(prix_root, "csrc", "metal_backend.mm")
             msl_path = os.path.join(prix_root, "csrc", "metal_kernels.metal")
             if os.path.exists(mm_path) and os.path.exists(msl_path):
+                ffi_inc = _xla_ffi_include_dir()
                 h = hashlib.sha256()
                 with open(mm_path, "rb") as f:
                     h.update(f.read())
+                if ffi_inc:
+                    h.update(b"XLA_FFI=1")
+                    c_api_h = os.path.join(
+                        ffi_inc, "xla", "ffi", "api", "c_api.h"
+                    )
+                    if os.path.exists(c_api_h):
+                        with open(c_api_h, "rb") as f:
+                            h.update(f.read())
                 digest = h.hexdigest()[:16]
                 arch = platform.machine().lower()
                 so_name = f"libprix_metal-{sys.platform}-{arch}-{digest}.dylib"
@@ -409,7 +431,9 @@ def _get_metal_lib(init_gpu: bool = True):
                                 if not os.access(d, os.W_OK):
                                     errors.append(f"{d} is not writable")
                                     continue
-                                ok, log = _compile_metal(mm_path, so_path)
+                                ok, log = _compile_metal(
+                                    mm_path, so_path, ffi_inc=ffi_inc
+                                )
                                 if not ok:
                                     errors.append(log)
                                     continue
@@ -423,6 +447,7 @@ def _get_metal_lib(init_gpu: bool = True):
                         _METAL_INFO["path"] = so_path
                         _METAL_INFO["arch"] = platform.machine()
                         _METAL_INFO["accelerate"] = True
+                        _METAL_INFO["ffi"] = bool(cand.prix_metal_has_ffi())
                         break
                     except Exception as err:  # noqa: BLE001
                         errors.append(f"{so_path}: {err}")
@@ -524,3 +549,58 @@ def check_metal_rc(rc, name: str) -> None:
             f"{name} failed with code {int(rc)} "
             "(Metal/Accelerate execution error or invalid arguments)"
         )
+
+
+def ensure_metal_matmul_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI targets for Metal matmul."""
+    global _METAL_MATMUL_FFI_REGISTERED
+    if _METAL_MATMUL_FFI_REGISTERED:
+        return True
+    lib = _get_metal_lib(init_gpu=True)
+    if not (lib and _METAL_GPU_OK and _METAL_INFO.get("ffi")):
+        return False
+    with _METAL_LOCK:
+        if _METAL_MATMUL_FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            for suffix in ("auto", "mps", "u64"):
+                sym = getattr(lib, f"prix_metal_int64_matmul_ffi_{suffix}")
+                addr = ctypes.cast(sym, ctypes.c_void_p).value
+                jax.ffi.register_ffi_target(
+                    f"prix_metal_int64_matmul_{suffix}",
+                    jax.ffi.pycapsule(addr),
+                    platform="cpu",
+                )
+            _METAL_MATMUL_FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def ensure_accelerate_matmul_ffi() -> bool:
+    """Register zero-copy XLA CPU FFI target for Accelerate matmul."""
+    global _ACCEL_MATMUL_FFI_REGISTERED
+    if _ACCEL_MATMUL_FFI_REGISTERED:
+        return True
+    lib = _get_metal_lib(init_gpu=False)
+    if not (lib and _METAL_INFO.get("ffi")):
+        return False
+    with _METAL_LOCK:
+        if _ACCEL_MATMUL_FFI_REGISTERED:
+            return True
+        try:
+            import jax
+
+            sym = lib.prix_accelerate_int64_matmul_ffi
+            addr = ctypes.cast(sym, ctypes.c_void_p).value
+            jax.ffi.register_ffi_target(
+                "prix_accelerate_int64_matmul",
+                jax.ffi.pycapsule(addr),
+                platform="cpu",
+            )
+            _ACCEL_MATMUL_FFI_REGISTERED = True
+            return True
+        except Exception:  # noqa: BLE001
+            return False

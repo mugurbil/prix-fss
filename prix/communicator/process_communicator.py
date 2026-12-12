@@ -7,6 +7,7 @@
 
 """In-process and multiprocess communicator using queues and shared memory."""
 
+import ctypes
 import struct
 import threading
 
@@ -16,6 +17,7 @@ import numpy as np
 
 from prix.runtime.tls import PartyLocal
 
+from . import wire
 from .communicator import AsyncCommHandle
 from .communicator import Communicator
 from .communicator import _logging
@@ -38,6 +40,303 @@ _SHM_DTYPES = frozenset(
         np.dtype(np.uint8),
     )
 )
+
+_DEALER_HDR = struct.Struct("<II")
+_DEALER_ACK = b"\x01"
+
+
+def _flatten_dealer_payload(payload):
+    """Flatten nested tuple/list/ndarray tree for streaming dealer SHM."""
+    leaves = []
+
+    def _walk(node):
+        if node is None:
+            return ("none", None)
+        if isinstance(node, tuple):
+            return ("tuple", [_walk(x) for x in node])
+        if isinstance(node, list):
+            return ("list", [_walk(x) for x in node])
+        if isinstance(node, np.ndarray) and node.dtype.kind in (
+            "i",
+            "u",
+            "f",
+            "b",
+        ):
+            idx = len(leaves)
+            arr = np.ascontiguousarray(node)
+            leaves.append(arr)
+            return ("arr", (idx, tuple(arr.shape), arr.dtype.str))
+        raise TypeError("Unsupported leaf for dealer SHM")
+
+    spec = _walk(payload)
+    return spec, leaves
+
+
+def _copy_u8(src_u8, src_off, dst_u8, dst_off, nbytes):
+    """Copy `nbytes` bytes from `src_u8[src_off:]` to `dst_u8[dst_off:]`."""
+    nb = int(nbytes)
+    if nb <= 0:
+        return
+    if nb >= (1 << 20):
+        from prix.runtime.csrc_loader import _get_aes_lib
+        from prix.runtime.csrc_loader import check_aes_rc
+        from prix.runtime.csrc_loader import step_c_enabled
+
+        if step_c_enabled() and (lib := _get_aes_lib()):
+            ptrs = np.asarray(
+                [int(src_u8.ctypes.data) + int(src_off)], dtype=np.uint64
+            )
+            lens = np.asarray([nb], dtype=np.uint64)
+            u64_p = ctypes.POINTER(ctypes.c_uint64)
+            rc = lib.prix_gather_copy_u8(
+                ptrs.ctypes.data_as(u64_p),
+                lens.ctypes.data_as(u64_p),
+                ctypes.c_size_t(1),
+                ctypes.c_void_p(int(dst_u8.ctypes.data) + int(dst_off)),
+                ctypes.c_size_t(nb),
+            )
+            check_aes_rc(rc, "prix_gather_copy_u8")
+            return
+    dst_u8[int(dst_off) : int(dst_off) + nb] = src_u8[
+        int(src_off) : int(src_off) + nb
+    ]
+
+
+def _dealer_leaf_metas(spec):
+    """Collect ordered `(idx, shape, dtype_str, nbytes)` metadata from spec."""
+    metas = {}
+
+    def _walk(node):
+        kind, val = node
+        if kind == "arr":
+            idx, shape, dt_str = val
+            dt = np.dtype(dt_str)
+            nb = int(dt.itemsize)
+            for dim in shape:
+                nb *= int(dim)
+            metas[idx] = (shape, dt_str, nb)
+        elif kind in ("tuple", "list"):
+            for child in val:
+                _walk(child)
+
+    _walk(spec)
+    return [metas[i] for i in range(len(metas))]
+
+
+def _alloc_dealer_leaves(spec):
+    """Allocate writeable leaf arrays from a flattened dealer spec."""
+    return [
+        np.empty(shape, dtype=np.dtype(dt_str))
+        for shape, dt_str, _ in _dealer_leaf_metas(spec)
+    ]
+
+
+def _unflatten_dealer_payload(spec, leaves):
+    """Rebuild nested tuple/list/ndarray tree from spec and filled leaves."""
+    kind, val = spec
+    if kind == "none":
+        return None
+    if kind == "arr":
+        return leaves[val[0]]
+    if kind == "tuple":
+        return tuple(_unflatten_dealer_payload(c, leaves) for c in val)
+    return [_unflatten_dealer_payload(c, leaves) for c in val]
+
+
+class _DealerShmChannel:
+    """Streaming 2-slot shared-memory channel for Dealer -> rank-0 replies."""
+
+    SLOTS = 2
+
+    def __init__(self, conn, shm_buf, slot_bytes, timeout=600.0):
+        self.conn = conn
+        self.slot_bytes = int(slot_bytes)
+        self.timeout = float(timeout)
+        self.shm = np.frombuffer(shm_buf, dtype=np.uint8).reshape(
+            self.SLOTS, self.slot_bytes
+        )
+        self._recv_buf = None
+
+    def _recv_bytes_timed(self, what):
+        if not self.conn.poll(self.timeout):
+            raise TimeoutError(
+                f"PriX dealer shm: timed out after {self.timeout}s waiting "
+                f"for {what}"
+            )
+        return self.conn.recv_bytes()
+
+    def _send_wire(self, obj):
+        parts = wire.encode(obj)
+        payload = (
+            parts[0] if len(parts) == 1 else b"".join(bytes(p) for p in parts)
+        )
+        self.conn.send_bytes(payload)
+
+    def _recv_wire_timed(self, what):
+        return wire.decode(bytearray(self._recv_bytes_timed(what)))
+
+    def send(self, payload):
+        """Stream an array or nested tuple/list of arrays to rank 0."""
+        try:
+            spec, leaves = _flatten_dealer_payload(payload)
+        except TypeError:
+            self._send_wire(("obj", payload))
+            return
+
+        total_bytes = sum(int(arr.nbytes) for arr in leaves)
+        if total_bytes == 0:
+            self._send_wire(("tree", spec))
+            return
+
+        if total_bytes <= self.slot_bytes:
+            slot_off = 0
+            shm0 = self.shm[0]
+            for arr in leaves:
+                nb = int(arr.nbytes)
+                if nb == 0:
+                    continue
+                src = arr.view(np.uint8).reshape(-1)
+                _copy_u8(src, 0, shm0, slot_off, nb)
+                slot_off += nb
+            self._send_wire(("one", spec, slot_off))
+            self._recv_bytes_timed("dealer shm ACK")
+            return
+
+        self._send_wire(("tree", spec))
+        slot = 0
+        slot_off = 0
+        inflight = 0
+        for arr in leaves:
+            nb = int(arr.nbytes)
+            if nb == 0:
+                continue
+            src = arr.view(np.uint8).reshape(-1)
+            src_off = 0
+            while src_off < nb:
+                space = self.slot_bytes - slot_off
+                take = min(space, nb - src_off)
+                _copy_u8(src, src_off, self.shm[slot], slot_off, take)
+                slot_off += take
+                src_off += take
+                if slot_off == self.slot_bytes:
+                    self.conn.send_bytes(_DEALER_HDR.pack(slot, slot_off))
+                    inflight += 1
+                    slot ^= 1
+                    slot_off = 0
+                    if inflight >= self.SLOTS:
+                        self._recv_bytes_timed("dealer shm ACK")
+                        inflight -= 1
+        if slot_off > 0:
+            self.conn.send_bytes(_DEALER_HDR.pack(slot, slot_off))
+            inflight += 1
+        while inflight > 0:
+            self._recv_bytes_timed("dealer shm ACK")
+            inflight -= 1
+
+    def recv(self, to_jax_cpu=False):
+        """Receive an array or nested tuple/list of arrays from the dealer."""
+        hdr = self._recv_wire_timed("dealer shm header")
+        kind = hdr[0]
+        if kind == "obj":
+            return hdr[1]
+        spec = hdr[1]
+        use_arena = bool(to_jax_cpu) and jax.default_backend() == "cpu"
+        if use_arena:
+            from prix.encoder import _FAST_COPY_DTYPES
+            from prix.encoder import _FAST_COPY_MIN_BYTES
+            from prix.encoder import _cpu_fast_device_put
+
+            metas = _dealer_leaf_metas(spec)
+            layout = []
+            arena_bytes = 0
+            for shape, dt_str, nb in metas:
+                arena_bytes = (arena_bytes + 7) & ~7
+                layout.append((shape, np.dtype(dt_str), arena_bytes, nb))
+                arena_bytes += nb
+            if arena_bytes > 0:
+                if (
+                    self._recv_buf is None
+                    or self._recv_buf.nbytes < arena_bytes
+                ):
+                    self._recv_buf = np.empty(arena_bytes, dtype=np.uint8)
+                dst_views = [
+                    self._recv_buf[off : off + nb]
+                    for _, _, off, nb in layout
+                    if nb > 0
+                ]
+            else:
+                dst_views = []
+        else:
+            leaves = _alloc_dealer_leaves(spec)
+            dst_views = [
+                arr.view(np.uint8).reshape(-1)
+                for arr in leaves
+                if arr.nbytes > 0
+            ]
+
+        remaining = sum(int(v.size) for v in dst_views)
+        cur_idx = 0
+        cur_off = 0
+        if kind == "one":
+            n_chunk = int(hdr[2])
+            if n_chunk > 0:
+                src_chunk = self.shm[0, :n_chunk]
+                c_off = 0
+                while c_off < n_chunk:
+                    dst = dst_views[cur_idx]
+                    take = min(int(dst.size) - cur_off, n_chunk - c_off)
+                    _copy_u8(src_chunk, c_off, dst, cur_off, take)
+                    cur_off += take
+                    c_off += take
+                    if cur_off == int(dst.size):
+                        cur_idx += 1
+                        cur_off = 0
+                self.conn.send_bytes(_DEALER_ACK)
+        else:
+            while remaining > 0:
+                slot, n_chunk = _DEALER_HDR.unpack(
+                    self._recv_bytes_timed("dealer shm chunk")
+                )
+                src_chunk = self.shm[slot, :n_chunk]
+                c_off = 0
+                while c_off < n_chunk:
+                    dst = dst_views[cur_idx]
+                    take = min(int(dst.size) - cur_off, n_chunk - c_off)
+                    _copy_u8(src_chunk, c_off, dst, cur_off, take)
+                    cur_off += take
+                    c_off += take
+                    if cur_off == int(dst.size):
+                        cur_idx += 1
+                        cur_off = 0
+                self.conn.send_bytes(_DEALER_ACK)
+                remaining -= n_chunk
+
+        if use_arena:
+            out_leaves = []
+            for shape, dt, off, nb in layout:
+                if nb == 0:
+                    empty_arr = np.empty(shape, dtype=dt)
+                    empty_arr.setflags(write=False)
+                    out_leaves.append(empty_arr)
+                    continue
+                raw_v = self._recv_buf[off : off + nb].view(dt).reshape(shape)
+                if (
+                    dt != np.dtype(np.uint8)
+                    and nb >= _FAST_COPY_MIN_BYTES
+                    and dt in _FAST_COPY_DTYPES
+                ):
+                    fast = _cpu_fast_device_put(raw_v, None)
+                    if fast is not None:
+                        out_leaves.append(fast)
+                        continue
+                copy_arr = np.array(raw_v, copy=True)
+                copy_arr.setflags(write=False)
+                out_leaves.append(copy_arr)
+            return _unflatten_dealer_payload(spec, out_leaves)
+
+        for arr in leaves:
+            arr.setflags(write=False)
+        return _unflatten_dealer_payload(spec, leaves)
 
 
 class _ShmChannel:
@@ -153,11 +452,15 @@ class InProcessCommunicator(Communicator):
     BYTES_PER_ELEMENT = 8
     SHM_SLOT_ELEMS = 2 * 1024 * 1024
     SHM_SLOT_BYTES = SHM_SLOT_ELEMS * 8
+    DEALER_SHM_SLOTS = 2
+    DEALER_SHM_SLOT_BYTES = 32 * 1024 * 1024
     tls = PartyLocal()
     mailbox = None
     barrier_obj = None
     shm_buffers = None
     peer_pipes = None
+    dealer_shm = None
+    dealer_pipes = None
     lock = threading.Lock()
 
     @classmethod
@@ -183,6 +486,7 @@ class InProcessCommunicator(Communicator):
         self.dealer_offset = 1 if init_dealer else 0
         self._pending = []
         self._shm = None
+        self._dealer_shm = None
         if (
             self.world_size == 2
             and self.rank < 2
@@ -190,6 +494,23 @@ class InProcessCommunicator(Communicator):
             and InProcessCommunicator.peer_pipes is not None
         ):
             self._shm = InProcessCommunicator._get_shm_channel(self.rank)
+        if (
+            init_dealer
+            and InProcessCommunicator.dealer_shm is not None
+            and InProcessCommunicator.dealer_pipes is not None
+        ):
+            if self.rank == self.world_size:
+                self._dealer_shm = _DealerShmChannel(
+                    InProcessCommunicator.dealer_pipes[1],
+                    InProcessCommunicator.dealer_shm,
+                    self.DEALER_SHM_SLOT_BYTES,
+                )
+            elif self.rank == 0:
+                self._dealer_shm = _DealerShmChannel(
+                    InProcessCommunicator.dealer_pipes[0],
+                    InProcessCommunicator.dealer_shm,
+                    self.DEALER_SHM_SLOT_BYTES,
+                )
         self.reset_communication_stats()
         self._seq_id = 0
 
@@ -297,13 +618,31 @@ class InProcessCommunicator(Communicator):
                 InProcessCommunicator._from_transport(x, device=device)
                 for x in payload
             )
-        if isinstance(payload, np.ndarray):
-            if device is not None:
-                from prix.encoder import adapt_sharding
+        if isinstance(payload, jax.Array):
+            if device is None:
+                return payload
+            from prix.encoder import adapt_sharding
 
-                return jax.device_put(
-                    payload, adapt_sharding(device, payload.shape)
-                )
+            dev = adapt_sharding(device, payload.shape)
+            if not isinstance(
+                dev, jax.sharding.NamedSharding
+            ) and payload.devices() == {dev}:
+                return payload
+            return jax.device_put(payload, dev)
+        if isinstance(payload, np.ndarray):
+            from prix.encoder import _cpu_fast_device_put
+            from prix.encoder import adapt_sharding
+
+            dev = (
+                adapt_sharding(device, payload.shape)
+                if device is not None
+                else None
+            )
+            fast = _cpu_fast_device_put(payload, dev)
+            if fast is not None:
+                return fast
+            if dev is not None:
+                return jax.device_put(payload, dev)
             return jnp.asarray(payload)
         return payload
 
@@ -333,13 +672,33 @@ class InProcessCommunicator(Communicator):
     @_logging
     def send(self, array, dst):
         """Sends the specified array to the destination dst."""
-        self._put_to_mailbox(dst, self._to_transport(array))
+        payload = self._to_transport(array)
+        if (
+            self._dealer_shm is not None
+            and self.rank == self.world_size
+            and dst == 0
+        ):
+            self._account_send(dst, payload)
+            self._dealer_shm.send(payload)
+            return
+        self._put_to_mailbox(dst, payload)
 
     @_logging
     def recv(self, array=None, src=None):
         """Receives an array from an (optional) source src."""
+        dev = self._get_device(array)
+        if (
+            self._dealer_shm is not None
+            and self.rank == 0
+            and src == self.world_size
+        ):
+            self._account_wait(src)
+            result = self._dealer_shm.recv(
+                to_jax_cpu=(dev is None and jax.default_backend() == "cpu")
+            )
+            return self._from_transport(result, device=dev)
         _, result = self._get_from_mailbox(src=src)
-        return self._from_transport(result, device=self._get_device(array))
+        return self._from_transport(result, device=dev)
 
     @_logging
     def scatter(self, scatter_list, src, size=None, async_op=False):

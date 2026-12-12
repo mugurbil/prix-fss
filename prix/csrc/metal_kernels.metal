@@ -134,8 +134,10 @@ kernel void ring_gemv_u64(
     C[(uint64_t(b) * uint64_t(p.M) + uint64_t(m)) * uint64_t(p.N) + n] = acc;
 }
 
-// 16x16 tiled native uint64_t GEMM mod 2^64.
-constant constexpr uint TILE_U64 = 16;
+// 32x32 output tile, 8x8 threadgroup (4x4 register blocking) native uint64_t GEMM mod 2^64.
+constant constexpr uint TILE_M_U64 = 32;
+constant constexpr uint TILE_N_U64 = 32;
+constant constexpr uint TILE_K_U64 = 16;
 
 kernel void ring_gemm_tiled_u64(
     device const uint64_t* A [[buffer(0)]],
@@ -145,31 +147,73 @@ kernel void ring_gemm_tiled_u64(
     uint3 tgid [[threadgroup_position_in_grid]],
     uint3 tid [[thread_position_in_threadgroup]]
 ) {
-    uint n = tgid.x * TILE_U64 + tid.x;
-    uint m = tgid.y * TILE_U64 + tid.y;
     uint b = tgid.z;
     if (b >= p.B) return;
 
-    threadgroup uint64_t As[TILE_U64][TILE_U64];
-    threadgroup uint64_t Bs[TILE_U64][TILE_U64];
+    uint n0 = tgid.x * TILE_N_U64;
+    uint m0 = tgid.y * TILE_M_U64;
+    uint flat = tid.y * 8u + tid.x;  // 0..63 across 8x8 threadgroup
+
+    threadgroup uint64_t As[TILE_M_U64][TILE_K_U64 + 1];
+    threadgroup uint64_t Bs[TILE_K_U64][TILE_N_U64 + 1];
 
     device const uint64_t* a_mat = A + uint64_t(b) * uint64_t(p.a_batch_stride);
     device const uint64_t* b_mat = B + uint64_t(b) * uint64_t(p.b_batch_stride);
 
-    uint64_t acc = 0;
-    for (uint k0 = 0; k0 < p.K; k0 += TILE_U64) {
-        uint ak = k0 + tid.x;
-        uint bk = k0 + tid.y;
-        As[tid.y][tid.x] = (m < p.M && ak < p.K) ? a_mat[uint64_t(m) * uint64_t(p.K) + ak] : 0ull;
-        Bs[tid.y][tid.x] = (bk < p.K && n < p.N) ? b_mat[uint64_t(bk) * uint64_t(p.N) + n] : 0ull;
+    uint64_t acc[4][4];
+    for (uint i = 0; i < 4; ++i) {
+        for (uint j = 0; j < 4; ++j) {
+            acc[i][j] = 0ull;
+        }
+    }
+
+    uint r0 = tid.y * 4u;
+    uint c0 = tid.x * 4u;
+    for (uint k0 = 0; k0 < p.K; k0 += TILE_K_U64) {
+        for (uint s = 0; s < 8; ++s) {
+            uint a_idx = flat + s * 64u;
+            uint ar = a_idx >> 4;
+            uint ak = a_idx & 15u;
+            uint gm = m0 + ar;
+            uint gk = k0 + ak;
+            As[ar][ak] = (gm < p.M && gk < p.K)
+                ? a_mat[uint64_t(gm) * uint64_t(p.K) + gk]
+                : 0ull;
+
+            uint b_idx = flat + s * 64u;
+            uint bk = b_idx >> 5;
+            uint bc = b_idx & 31u;
+            uint gb = k0 + bk;
+            uint gn = n0 + bc;
+            Bs[bk][bc] = (gb < p.K && gn < p.N)
+                ? b_mat[uint64_t(gb) * uint64_t(p.N) + gn]
+                : 0ull;
+        }
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (uint t = 0; t < TILE_U64; ++t) {
-            acc += As[tid.y][t] * Bs[t][tid.x];
+        for (uint t = 0; t < TILE_K_U64; ++t) {
+            uint64_t a_reg[4] = {As[r0 + 0][t], As[r0 + 1][t], As[r0 + 2][t], As[r0 + 3][t]};
+            uint64_t b_reg[4] = {Bs[t][c0 + 0], Bs[t][c0 + 1], Bs[t][c0 + 2], Bs[t][c0 + 3]};
+            for (uint i = 0; i < 4; ++i) {
+                for (uint j = 0; j < 4; ++j) {
+                    acc[i][j] += a_reg[i] * b_reg[j];
+                }
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
-    if (m < p.M && n < p.N) {
-        C[(uint64_t(b) * uint64_t(p.M) + uint64_t(m)) * uint64_t(p.N) + n] = acc;
+
+    uint64_t c_base = uint64_t(b) * uint64_t(p.M) * uint64_t(p.N);
+    for (uint i = 0; i < 4; ++i) {
+        uint gm = m0 + r0 + i;
+        if (gm < p.M) {
+            uint64_t row_off = c_base + uint64_t(gm) * uint64_t(p.N);
+            for (uint j = 0; j < 4; ++j) {
+                uint gn = n0 + c0 + j;
+                if (gn < p.N) {
+                    C[row_off + gn] = acc[i][j];
+                }
+            }
+        }
     }
 }
 

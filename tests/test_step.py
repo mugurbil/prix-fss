@@ -3818,8 +3818,8 @@ class TestStage1StepOptimizations(unittest.TestCase):
 
     def test_softmax_matmul_and_linear_residual_layernorm(self):
         for ov, sm_save, ln_save in (
-            ({}, 3, 2),
-            ({"encoder.truncation": "prob"}, 2, 1),
+            ({}, 5, 2),
+            ({"encoder.truncation": "prob"}, 3, 1),
             (
                 {"encoder.truncation": "prob", "encoder.lut_indexing": "prob"},
                 2,
@@ -4274,7 +4274,7 @@ class TestStage2StepSumCKernels(unittest.TestCase):
             # Dealer AES kernels vs JAX/NumPy fallback
             if (
                 prng_tag() == "aes128-ni"
-                and csrc_loader.ensure_step_sum_aes_ffi()
+                and csrc_loader.ensure_step_sum_prg_ffi()
             ):
                 for ws in (2, 3):
                     for n in (0, 1, 17, 127, 129, 300):
@@ -4895,7 +4895,7 @@ class TestStage3StepProtocols(unittest.TestCase):
                 if ws == 2 and ov == {} and dis == "0":
                     self.assertEqual(r4["rounds"][128], est_r4.rounds)
                     self.assertEqual(r4["bytes"][128], est_r4.online_bytes)
-                    self.assertEqual(r4["rounds"][128], 11)
+                    self.assertEqual(r4["rounds"][128], 9)
         finally:
             if saved_env is None:
                 os.environ.pop("PRIX_DISABLE_STEP_C", None)
@@ -5119,8 +5119,8 @@ class TestStage3StepProtocols(unittest.TestCase):
             overrides={"encoder.matmul_defer_shift": True},
         )
         self.assertEqual(sec["h_prec"], 16)
-        self.assertEqual(sec["precs"]["gelu"], 25)
-        self.assertEqual(sec["precs"]["nexp"], 28)
+        self.assertEqual(sec["precs"]["gelu"], 24)
+        self.assertEqual(sec["precs"]["nexp"], 24)
         self.assertEqual(sec["rounds"]["gelu"], 3)
         self.assertEqual(sec["lg_rounds"], 6)
 
@@ -5141,7 +5141,7 @@ class TestStage3StepProtocols(unittest.TestCase):
         from prix.models.bert import BertLayer
 
         sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
-        for label, ov, exp_r in (("step", {}, 58), ("step_prob", sp_ov, 44)):
+        for label, ov, exp_r in (("step", {}, 54), ("step_prob", sp_ov, 36)):
             rds, nb, mae = _run_step(
                 _party_stage3_bert_layer,
                 world_size=2,
@@ -5351,26 +5351,25 @@ class TestStage3StepProtocols(unittest.TestCase):
                 np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
 
     def test_bior2r_slice_zero_copy_and_noncontig_windows(self):
-        """Zero-copy NumPy view and non-contiguous window correctness."""
+        """Contiguous and non-contiguous window slicing in fused R1 JIT."""
         from prix.step import lut2r
 
-        arr = np.arange(3 * 5 * 8, dtype=np.int64).reshape(3, 5, 8)
-        v_single = lut2r._slice_bior2r_e_act_np(arr, (1,), 5, 8)
+        arr = jnp.asarray(np.arange(3 * 5 * 8, dtype=np.int64).reshape(3, 5, 8))
+        v_single = lut2r._slice_e_act_jax(arr, (1,), 5, 8)
         self.assertEqual(v_single.shape, (5, 8))
-        self.assertTrue(v_single.flags.c_contiguous)
-        self.assertTrue(np.shares_memory(v_single, arr))
-        np.testing.assert_array_equal(v_single, arr[1])
+        np.testing.assert_array_equal(np.asarray(v_single), np.asarray(arr[1]))
 
-        v_contig = lut2r._slice_bior2r_e_act_np(arr, (0, 1, 2), 5, 8)
+        v_contig = lut2r._slice_e_act_jax(arr, (0, 1, 2), 5, 8)
         self.assertEqual(v_contig.shape, (15, 8))
-        self.assertTrue(v_contig.flags.c_contiguous)
-        self.assertTrue(np.shares_memory(v_contig, arr))
-        np.testing.assert_array_equal(v_contig, arr.reshape(15, 8))
+        np.testing.assert_array_equal(
+            np.asarray(v_contig), np.asarray(arr).reshape(15, 8)
+        )
 
-        v_noncontig = lut2r._slice_bior2r_e_act_np(arr, (0, 2), 5, 8)
+        v_noncontig = lut2r._slice_e_act_jax(arr, (0, 2), 5, 8)
         self.assertEqual(v_noncontig.shape, (10, 8))
         np.testing.assert_array_equal(
-            v_noncontig, np.concatenate([arr[0], arr[2]], axis=0)
+            np.asarray(v_noncontig),
+            np.concatenate([np.asarray(arr[0]), np.asarray(arr[2])], axis=0),
         )
 
         # 2PC online-dealer run with middle j==0 window: jd=(12, 0, 16).
@@ -5379,6 +5378,2357 @@ class TestStage3StepProtocols(unittest.TestCase):
         x_np = np.array([0.5, 1.25, 2.5, 16.0, 32.0], dtype=np.float64)
         np.testing.assert_allclose(ys[2, 3:], 1.0 / x_np[3:], atol=1e-2)
         np.testing.assert_allclose(ys[0, 1:3], 1.0 / x_np[1:3], atol=1e-2)
+
+
+def _party_stage5_ops_inner(layer):
+    x_pos = prix.array(
+        np.linspace(0.25, 8.0, 16, dtype=np.float64),
+        src=0,
+    )
+    x_act = prix.array(
+        np.linspace(-3.5, 3.5, 16, dtype=np.float64),
+        src=0,
+    )
+    x_mat = prix.array(
+        np.arange(3 * 13, dtype=np.float64).reshape(3, 13) * 0.25 - 2.0,
+        src=0,
+    )
+    y_inv = x_pos.inv_sqrt()
+    y_gelu = x_act.gelu()
+    y_exp = (x_act - 3.5).exp()
+    y_max = x_mat.max(dim=-1, return_argmax=False)
+
+    x_b = prix.array(
+        np.linspace(-1.0, 1.0, 2 * 4 * 64, dtype=np.float64).reshape(2, 4, 64),
+        src=0,
+    )
+    y_b = layer(x_b)
+    return {
+        "inv": np.asarray(y_inv.reconstruct()),
+        "gelu": np.asarray(y_gelu.reconstruct()),
+        "exp": np.asarray(y_exp.reconstruct()),
+        "max": np.asarray(y_max.reconstruct()),
+        "bert": np.asarray(y_b.reconstruct()),
+    }
+
+
+def _party_stage5_ops(kind="online", bundle_dir=None):
+    import prix.dealer as dealer
+    from prix.models.bert import BertLayer
+
+    np.random.seed(123)
+    layer = BertLayer(64, 4, eps=1e-12)
+    layer.make_private(src=0)
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            return _party_stage5_ops_inner(layer)
+    if kind == "files":
+        r = comm.get().get_rank()
+        setup = bundle_gen.load(f"{bundle_dir}/setup_party{r}.prixpre")
+        dealer.bind_setup(setup)
+        pre = bundle_gen.prepare(
+            bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+        )
+        with bundle_replay.replay(pre):
+            return _party_stage5_ops_inner(layer)
+    return _party_stage5_ops_inner(layer)
+
+
+def _trace_stage5_ops():
+    return _party_stage5_ops()
+
+
+class TestStage5Optimizations(unittest.TestCase):
+    """Bit-exact parity and 2PC regressions for Stage 5 CPU optimizations."""
+
+    def test_vaes256_ctr_parity(self):
+        import ctypes
+
+        from prix.runtime.csrc_loader import _get_aes_lib
+
+        lib = _get_aes_lib()
+        if lib is None or lib.prix_aes_vaes() == 0:
+            self.skipTest("VAES not available on this host")
+        u64_p = ctypes.POINTER(ctypes.c_uint64)
+        rng = np.random.default_rng(501)
+        seed = rng.integers(0, 1 << 63, size=2, dtype=np.uint64)
+        saved = os.environ.get("PRIX_DISABLE_VAES")
+        try:
+            for off in (0, 1, 2, 7, 15, 16, 17):
+                for n in (0, 1, 7, 15, 16, 17, 63, 64, 65, 257):
+                    out_vaes = np.empty((n,), dtype=np.uint64)
+                    out_aesni = np.empty((n,), dtype=np.uint64)
+                    os.environ.pop("PRIX_DISABLE_VAES", None)
+                    lib.prix_aes128_ctr_u64(
+                        int(seed[0]),
+                        int(seed[1]),
+                        off,
+                        out_vaes.ctypes.data_as(u64_p),
+                        n,
+                    )
+                    os.environ["PRIX_DISABLE_VAES"] = "1"
+                    lib.prix_aes128_ctr_u64(
+                        int(seed[0]),
+                        int(seed[1]),
+                        off,
+                        out_aesni.ctypes.data_as(u64_p),
+                        n,
+                    )
+                    np.testing.assert_array_equal(
+                        out_vaes, out_aesni, err_msg=f"off={off} n={n}"
+                    )
+        finally:
+            if saved is None:
+                os.environ.pop("PRIX_DISABLE_VAES", None)
+            else:
+                os.environ["PRIX_DISABLE_VAES"] = saved
+
+    def test_lut_dot_simd_ffi_parity(self):
+        from prix import protocols
+
+        rng = np.random.default_rng(502)
+        for k_wins in (1, 3, 7):
+            rows_per_win = 17
+            n_rows = k_wins * rows_per_win
+            for size in (8, 16, 32, 64, 128, 37):
+                oh = jnp.asarray(
+                    rng.integers(-(1 << 60), 1 << 60, size=(n_rows, size)),
+                    dtype=jnp.int64,
+                )
+                for z_dt in (np.int64, np.int32, np.uint32):
+                    lo = 0 if z_dt is np.uint32 else -1000
+                    z_np = rng.integers(lo, 1000, size=(n_rows,), dtype=z_dt)
+                    z = jnp.asarray(z_np)
+                    z_i64 = z.astype(jnp.int64)
+                    sh = (
+                        z_i64 & jnp.int64(size - 1)
+                        if (size & (size - 1)) == 0
+                        else z_i64 % size
+                    )
+                    for m_tables in (1, 2, 3, 4):
+                        tbls = jnp.asarray(
+                            rng.integers(
+                                -(1 << 60),
+                                1 << 60,
+                                size=(k_wins, m_tables, size),
+                            ),
+                            dtype=jnp.int64,
+                        )
+                        got = protocols._lut_dot_cpu_ffi(
+                            oh, z, tbls, n_rows, k_wins, m_tables, size
+                        )
+                        if k_wins == 1:
+                            ref = jnp.stack(
+                                protocols._lut_dot_1win(oh, sh, tbls[0]), axis=0
+                            )
+                        else:
+                            ref = jnp.stack(
+                                protocols._lut_dot_multi(oh, sh, tbls), axis=0
+                            )
+                        np.testing.assert_array_equal(
+                            np.asarray(got),
+                            np.asarray(ref),
+                            err_msg=(
+                                f"k={k_wins} m={m_tables} s={size} dt={z_dt}"
+                            ),
+                        )
+
+    def test_sim_dealer_ffi_bit_exact_parity(self):
+        from prix.dealer import kernels as dk
+        from prix.runtime.csrc_loader import ensure_aes_ctr_ffi
+        from prix.runtime.csrc_loader import ensure_step_sum_prg_ffi
+
+        self.assertTrue(ensure_aes_ctr_ffi())
+        self.assertTrue(ensure_step_sum_prg_ffi())
+        rng = np.random.default_rng(503)
+        s_loc = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        s0 = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        s1 = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        for r0 in (False, True):
+            for n in (1, 7, 17, 65, 129):
+                # 1. radix-4 max
+                ref_r4 = dk._sim_step_radix4_max_jit(
+                    13, 101, 203, s_loc, s0, s1, (n,), 48, 0, r0
+                )
+                got_r4 = dk._sim_step_radix4_max_ffi_jit(
+                    13, 101, 203, s_loc, s0, s1, (n,), 48, 0, r0
+                )
+                for idx, (g, r) in enumerate(zip(got_r4, ref_r4, strict=True)):
+                    np.testing.assert_array_equal(
+                        np.asarray(g),
+                        np.asarray(r),
+                        err_msg=f"radix4 idx={idx} r0={r0} n={n}",
+                    )
+
+                # 2. y0 gate (s_in=0/7, one_sided / with_x_mask)
+                for one_sided, wx, s_in in (
+                    (True, False, 0),
+                    (False, True, 0),
+                    (False, False, 7),
+                ):
+                    k_c = 1 if one_sided else 2
+                    ref_y0 = dk._sim_step_y0_gate_jit(
+                        17,
+                        211,
+                        313,
+                        s_loc,
+                        s0,
+                        s1,
+                        n,
+                        64,
+                        13,
+                        30,
+                        k_c,
+                        s_in,
+                        wx,
+                        0,
+                        r0,
+                    )
+                    got_y0 = dk._sim_step_y0_gate_ffi_jit(
+                        17,
+                        211,
+                        313,
+                        s_loc,
+                        s0,
+                        s1,
+                        n,
+                        64,
+                        13,
+                        30,
+                        k_c,
+                        s_in,
+                        wx,
+                        0,
+                        r0,
+                    )
+                    for idx, (g, r) in enumerate(
+                        zip(got_y0, ref_y0, strict=True)
+                    ):
+                        if r is None:
+                            self.assertIsNone(g)
+                        else:
+                            np.testing.assert_array_equal(
+                                np.asarray(g),
+                                np.asarray(r),
+                                err_msg=(
+                                    f"y0 idx={idx} r0={r0} n={n} s_in={s_in}"
+                                ),
+                            )
+
+                # 3. bior2r
+                for jd, k_c in (((12, 0, 16), 2), ((13, 13), 0)):
+                    ref_b2 = dk._sim_step_bior2r_jit(
+                        19, 401, 503, s_loc, s0, s1, n, jd, 64, 30, k_c, 0, r0
+                    )
+                    got_b2 = dk._sim_step_bior2r_ffi_jit(
+                        19, 401, 503, s_loc, s0, s1, n, jd, 64, 30, k_c, 0, r0
+                    )
+                    self.assertEqual(len(got_b2), len(ref_b2))
+                    for idx in (0, 1, 2):
+                        np.testing.assert_array_equal(
+                            np.asarray(got_b2[idx]), np.asarray(ref_b2[idx])
+                        )
+                    for g_b, r_b in zip(got_b2[3], ref_b2[3], strict=True):
+                        np.testing.assert_array_equal(
+                            np.asarray(g_b), np.asarray(r_b)
+                        )
+                    for g_b, r_b in zip(got_b2[4], ref_b2[4], strict=True):
+                        np.testing.assert_array_equal(
+                            np.asarray(g_b), np.asarray(r_b)
+                        )
+                    for idx in (5, 6):
+                        if ref_b2[idx] is None:
+                            self.assertIsNone(got_b2[idx])
+                        else:
+                            np.testing.assert_array_equal(
+                                np.asarray(got_b2[idx]), np.asarray(ref_b2[idx])
+                            )
+
+    def test_finish_cache_tiled_parallel_parity(self):
+        from prix.step import lut2r
+
+        rng = np.random.default_rng(504)
+        lay_b = sum_kernels.resolve_sum_layout_custom(
+            13, "ars", k_masks=1, k_lut=3, base_words=6
+        )
+        w_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+        lay_y = sum_kernels.resolve_sum_layout_custom(
+            30, "ltz", k_masks=2, k_lut=6, base_words=9
+        )
+        w_y = lay_y.cdf_words + 7 + 6 * lay_y.lut_words
+
+        for n in (1, 63, 64, 65, 129, 2500):
+            a0 = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            dp = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            dq = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            dr = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            sb = jnp.asarray(
+                np.stack(
+                    [
+                        rng.integers(0, 1 << lk, size=n, dtype=np.uint32)
+                        for lk in lay_b.l_ks
+                    ],
+                    axis=0,
+                )
+            )
+            blk = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(w_b, n), dtype=np.int64)
+            )
+            for r0 in (False, True):
+                np.testing.assert_array_equal(
+                    np.asarray(
+                        lut2r._bior2r_finish_win(
+                            a0, dp, dq, dr, sb, blk, lay_b, r0
+                        )
+                    ),
+                    np.asarray(
+                        lut2r._bior2r_finish_win_jit(
+                            a0, dp, dq, dr, sb, blk, lay_b, r0
+                        )
+                    ),
+                )
+
+            cf = jnp.asarray(
+                rng.integers(-(1 << 29), 1 << 29, size=n, dtype=np.int64)
+            )
+            offs = jnp.asarray([-4096, 4096], dtype=np.int64)
+            da = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            db = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            dx = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            xs = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n, dtype=np.int64)
+            )
+            sc = jnp.asarray(
+                np.stack(
+                    [
+                        np.stack(
+                            [
+                                rng.integers(
+                                    0, 1 << lk, size=n, dtype=np.uint32
+                                )
+                                for lk in lay_y.l_ks
+                            ],
+                            axis=0,
+                        )
+                        for _ in range(2)
+                    ],
+                    axis=0,
+                )
+            )
+            cblk = jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=(w_y, n), dtype=np.int64)
+            )
+            for r0 in (False, True):
+                np.testing.assert_array_equal(
+                    np.asarray(
+                        lut2r._y0_finish(
+                            cf,
+                            offs,
+                            da,
+                            db,
+                            dx,
+                            xs,
+                            sc,
+                            cblk,
+                            lay_y,
+                            r0,
+                            False,
+                            True,
+                            False,
+                            25,
+                        )
+                    ),
+                    np.asarray(
+                        lut2r._y0_finish_jit(
+                            cf,
+                            offs,
+                            da,
+                            db,
+                            dx,
+                            xs,
+                            sc,
+                            cblk,
+                            lay_y,
+                            r0,
+                            False,
+                            True,
+                            False,
+                            25,
+                        )
+                    ),
+                )
+
+    def test_step_and_step_prob_dealer_and_c_parity(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+        from prix import dealer
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+        saved_c = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            for label, base_ov in (("step", {}), ("step_prob", sp_ov)):
+                os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                sim_c1 = _run_step(
+                    _party_stage5_ops,
+                    world_size=2,
+                    overrides={
+                        **base_ov,
+                        "mpc.dealer": "simulated",
+                        "mpc.simulated_dealer": True,
+                    },
+                )
+                os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                sim_c0 = _run_step(
+                    _party_stage5_ops,
+                    world_size=2,
+                    overrides={
+                        **base_ov,
+                        "mpc.dealer": "simulated",
+                        "mpc.simulated_dealer": True,
+                    },
+                )
+                os.environ["PRIX_DISABLE_STEP_C"] = "0"
+                online_c1 = _run_step(
+                    _party_stage5_ops, world_size=2, overrides=base_ov
+                )
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(
+                        tmp, "ledger.db"
+                    )
+                    try:
+                        cfg.set_mode("step")
+                        with cfg.temp_override(base_ov):
+                            tr = dealer.trace(_trace_stage5_ops, world_size=2)
+                        cfg.set_mode("step")
+                        with cfg.temp_override(
+                            {**base_ov, "mpc.dealer": "offline"}
+                        ):
+                            off_res = prix.run(
+                                _party_stage5_ops,
+                                "offline",
+                                world_size=2,
+                                dealer=dealer.Job(tr, n=1),
+                            )
+                    finally:
+                        os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+
+                    cfg.set_mode("step")
+                    with cfg.temp_override(base_ov):
+                        tr_f = bundle_gen.trace(_trace_stage5_ops, world_size=2)
+                        setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+                        bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+                    files_res = _run_step(
+                        _party_stage5_ops,
+                        "files",
+                        tmp,
+                        overrides={**base_ov, "mpc.dealer": "files"},
+                    )
+
+                for k in ("inv", "gelu", "exp", "max", "bert"):
+                    if label == "step":
+                        np.testing.assert_array_equal(
+                            sim_c1[k],
+                            sim_c0[k],
+                            err_msg=f"{label} sim C parity {k}",
+                        )
+                    else:
+                        np.testing.assert_allclose(
+                            sim_c1[k],
+                            sim_c0[k],
+                            atol=1.5e-2,
+                            rtol=1e-2,
+                            err_msg=f"{label} sim C parity {k}",
+                        )
+                    np.testing.assert_allclose(
+                        off_res[k],
+                        online_c1[k],
+                        atol=1.5e-2,
+                        rtol=1e-2,
+                        err_msg=f"{label} offline parity {k}",
+                    )
+                    np.testing.assert_allclose(
+                        files_res[k],
+                        online_c1[k],
+                        atol=1.5e-2,
+                        rtol=1e-2,
+                        err_msg=f"{label} files parity {k}",
+                    )
+        finally:
+            if saved_c is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = saved_c
+
+
+def _run_with_dealer_kind(inner_fn, kind="online", bundle_dir=None):
+    import prix.dealer as dealer
+
+    if kind == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            return inner_fn()
+    if kind == "files":
+        r = comm.get().get_rank()
+        setup = bundle_gen.load(f"{bundle_dir}/setup_party{r}.prixpre")
+        dealer.bind_setup(setup)
+        pre = bundle_gen.prepare(
+            bundle_gen.load(f"{bundle_dir}/party{r}_00000.prixpre")
+        )
+        with bundle_replay.replay(pre):
+            return inner_fn()
+    return inner_fn()
+
+
+def _party_stage6_y0_multi_inner(rn):
+    """Test step_y0_multi_gate on inv_sqrt + reciprocal across boundaries."""
+    from prix.step import lut2r
+
+    c = comm.get()
+    c.reset_communication_stats()
+    # Cover boundaries (3.99, 15.99, 63.99, 255.9, 4095, 65526) + tails
+    x_isq_np = np.asarray(
+        [
+            1e-5,
+            2.0**-16,
+            0.05,
+            0.25,
+            0.99,
+            1.0,
+            3.99,
+            15.99,
+            63.99,
+            255.9,
+            4095.0,
+            65526.0,
+            1e5,
+        ],
+        dtype=np.float32,
+    )
+    x_isq = prix.array(x_isq_np, src=0)
+    c.reset_communication_stats()
+    y_isq = x_isq.inv_sqrt()
+    isq_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Scaled out_scale != 1.0 + s_in > 0 path matching RMSNorm (d=768).
+    rng = np.random.default_rng(606)
+    x_rn_np = rng.normal(0.0, 1.5, size=(1, 8, 768)).astype(np.float32)
+    _ = rn(prix.array(x_rn_np, src=0))
+    c.reset_communication_stats()
+    rn_out = rn(prix.array(x_rn_np, src=0))
+    rn_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Reciprocal (at_least_one=True, saturate=False) with boundary inputs
+    x_rec_np = np.asarray(
+        [1.0, 1.5, 3.99, 4.0, 15.98675, 16.0, 63.73684, 64.0, 100.0, 127.0],
+        dtype=np.float32,
+    )
+    with cfg.temp_override(
+        {
+            "functions.reciprocal.lut_max_bits": 8,
+            "functions.reciprocal.range_scales": [6, 4, 2, 0],
+            "functions.reciprocal.saturate": False,
+        }
+    ):
+        x_rec = prix.array(x_rec_np, src=0)
+        c.reset_communication_stats()
+        y_rec = x_rec.reciprocal(at_least_one=True)
+        rec_stats = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Multi-window with a j_k == 0 finest bin:
+    # max=4, S=16 => e=14 gives jd=0 ([2^-16, 2^-12)).
+    x_fine_np = np.asarray(
+        [2.0**-15, 2.0**-14, 2.0**-13, 1.0, 2.5, 3.5], dtype=np.float32
+    )
+    y_fine = lut2r.step_y0_multi_gate(
+        prix.array(x_fine_np, src=0),
+        "inv_sqrt",
+        2,
+        (0, 14),
+        16,
+        [2.0**-12, 4.0, 2.0**-16],
+        20,
+        x_hi_out=0.5,
+        x_lo_out=256.0,
+        saturate=True,
+    )
+
+    return {
+        "x_isq": x_isq_np,
+        "y_isq": np.asarray(y_isq.reconstruct()),
+        "isq_stats": isq_stats,
+        "x_rn": x_rn_np,
+        "rn_out": np.asarray(rn_out.reconstruct()),
+        "rn_stats": rn_stats,
+        "x_rec": x_rec_np,
+        "y_rec": np.asarray(y_rec.reconstruct()),
+        "rec_stats": rec_stats,
+        "x_fine": x_fine_np,
+        "y_fine": np.asarray(y_fine.reconstruct()),
+    }
+
+
+def _party_stage6_y0_multi(kind="online", bundle_dir=None):
+    rn = prix.nn.RMSNorm(768)
+    rn.make_private(src=0)
+    return _run_with_dealer_kind(
+        lambda: _party_stage6_y0_multi_inner(rn),
+        kind=kind,
+        bundle_dir=bundle_dir,
+    )
+
+
+def _trace_stage6_y0_multi():
+    return _party_stage6_y0_multi()
+
+
+def _party_stage6_radix8_inner():
+    from prix.step import comparisons as step_comparisons
+
+    c = comm.get()
+    rng = np.random.default_rng(607)
+    # Direct step_max_radix8 on normal, all-equal, duplicate ties & negatives
+    x8_np = rng.normal(0.0, 4.0, size=(8, 17)).astype(np.float32)
+    x8_np[:, 0] = 2.75
+    x8_np[0, 1] = 8.5
+    x8_np[7, 1] = 8.5
+    x8_np[:, 2] = -np.abs(x8_np[:, 2]) - 1.0
+    xs = [prix.array(x8_np[i], src=0) for i in range(8)]
+    c.reset_communication_stats()
+    y8 = step_comparisons.step_max_radix8(*xs)
+    stats8 = (int(c.comm_rounds), int(c.comm_bytes))
+
+    # Empty n=0 check
+    z8 = [prix.array(np.zeros((0,), dtype=np.float32), src=0) for _ in range(8)]
+    y0 = step_comparisons.step_max_radix8(*z8)
+
+    # Reduction tree across m in (5, 6, 7, 8, 32, 128)
+    tree_out = {}
+    tree_ref = {}
+    tree_stats = {}
+    for m in (5, 6, 7, 8, 32, 128):
+        arr_np = rng.normal(0.0, 2.0, size=(4, m)).astype(np.float32)
+        if m == 5:
+            arr_np[0, :] = 1.25  # all-equal padded row
+        arr = prix.array(arr_np, src=0)
+        c.reset_communication_stats()
+        ym = arr.max(-1, keepdim=False, return_argmax=False)
+        tree_stats[m] = (int(c.comm_rounds), int(c.comm_bytes))
+        tree_out[m] = np.asarray(ym.reconstruct())
+        tree_ref[m] = arr_np.max(axis=-1)
+
+    return {
+        "y8": np.asarray(y8.reconstruct()),
+        "ref8": x8_np.max(axis=0),
+        "stats8": stats8,
+        "y0_shape": tuple(y0.size()),
+        "tree_out": tree_out,
+        "tree_ref": tree_ref,
+        "tree_stats": tree_stats,
+    }
+
+
+def _party_stage6_radix8(kind="online", bundle_dir=None):
+    return _run_with_dealer_kind(
+        _party_stage6_radix8_inner, kind=kind, bundle_dir=bundle_dir
+    )
+
+
+def _trace_stage6_radix8():
+    return _party_stage6_radix8()
+
+
+def _make_small_llama():
+    from prix.models.llama import Llama
+
+    return Llama(128, 32, 1, 4, 64, 32, 1.0, 64).layers[0]
+
+
+def _make_small_gemma():
+    from prix.models.modern import DecoderBlock
+    from prix.models.modern import DecoderConfig
+
+    small_cfg = DecoderConfig(
+        "Gemma3-Small",
+        dim=64,
+        n_heads=4,
+        n_kv_heads=1,
+        head_dim=32,
+        ffn_dim=128,
+        n_layers=1,
+        act="gelu_tanh",
+        qk_norm=True,
+        sandwich_norm=True,
+        query_scale=32**-0.5,
+        rope_theta=1e6,
+    )
+    return DecoderBlock(small_cfg)
+
+
+def _party_stage6_blocks():
+    rng = np.random.default_rng(608)
+    c = comm.get()
+    res = {}
+    for name, ctor, shp in (
+        ("llama", _make_small_llama, (1, 16, 128)),
+        ("gemma", _make_small_gemma, (1, 16, 64)),
+    ):
+        m = ctor()
+        x_np = rng.normal(0.0, 0.5, size=shp).astype(np.float32)
+        ref = np.asarray(m(jnp.asarray(x_np)))
+        m.make_private(src=0)
+        x_a = prix.array(x_np, src=0)
+        # Warmup static weight mask openings before counting rounds
+        _ = m(x_a)
+        c.reset_communication_stats()
+        out = m(x_a)
+        stats = (int(c.comm_rounds), int(c.comm_bytes))
+        got = np.asarray(out.reconstruct())
+        mae = float(np.mean(np.abs(got - ref)))
+        nmae = mae / max(1e-6, float(np.mean(np.abs(ref))))
+        res[name] = (stats, nmae)
+    return res
+
+
+class TestStage6ProtocolRounds(unittest.TestCase):
+    """Regressions for Stage 6 protocol round reductions (step + step_prob)."""
+
+    def test_security_step_never_activates_y0_multi(self):
+        from prix.step import lut2r
+
+        with cfg.temp_override({"encoder.matmul_defer_shift": True}):
+            cfg.set_mode("step")
+            cfg.encoder.matmul_defer_shift = True
+            m = cost_model.meta_array((16,), precision=16)
+            self.assertFalse(
+                lut2r.step_y0_multi_gate_active(
+                    m,
+                    "inv_sqrt",
+                    256,
+                    (24, 20, 16, 12, 8, 4, 0),
+                    34,
+                    k_cmp=8,
+                )
+            )
+            self.assertFalse(
+                lut2r.step_y0_multi_gate_active(
+                    m,
+                    "reciprocal",
+                    64,
+                    (18, 16, 14, 12),
+                    34,
+                    k_cmp=3,
+                )
+            )
+            est_isq = cost_model.estimate_cost(
+                lambda: cost_model.meta_array((16,), precision=16).inv_sqrt(),
+                world_size=2,
+                mode="step",
+            )
+            self.assertEqual(est_isq.rounds, 3)
+
+    def test_y0_multi_gate_accuracy_and_4dealer_parity(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+        from prix import dealer
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+        on_res = _run_step(
+            _party_stage6_y0_multi, world_size=2, overrides=sp_ov
+        )
+        sim_res = _run_step(
+            _party_stage6_y0_multi,
+            world_size=2,
+            overrides={
+                **sp_ov,
+                "mpc.dealer": "simulated",
+                "mpc.simulated_dealer": True,
+            },
+        )
+        ws3_res = _run_step(
+            _party_stage6_y0_multi,
+            world_size=3,
+            overrides={
+                **sp_ov,
+                "mpc.dealer": "simulated",
+                "mpc.simulated_dealer": True,
+            },
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger.db")
+            try:
+                cfg.set_mode("step")
+                with cfg.temp_override(sp_ov):
+                    tr = dealer.trace(_trace_stage6_y0_multi, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {
+                        **sp_ov,
+                        "mpc.dealer": "offline",
+                        "communicator.verbose": True,
+                    }
+                ):
+                    off_res = prix.run(
+                        _party_stage6_y0_multi,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+            cfg.set_mode("step")
+            with cfg.temp_override(sp_ov):
+                tr_f = bundle_gen.trace(_trace_stage6_y0_multi, world_size=2)
+                setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+                bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+            files_res = _run_step(
+                _party_stage6_y0_multi,
+                "files",
+                tmp,
+                overrides={**sp_ov, "mpc.dealer": "files"},
+            )
+
+        self.assertEqual(on_res["isq_stats"][0], 2)
+        self.assertEqual(on_res["rec_stats"][0], 2)
+        self.assertEqual(on_res["rn_stats"][0], 5)
+        for name, res in (
+            ("online", on_res),
+            ("sim", sim_res),
+            ("offline", off_res),
+            ("files", files_res),
+            ("ws3", ws3_res),
+        ):
+            self.assertEqual(res["isq_stats"][0], 2, name)
+            self.assertEqual(res["rec_stats"][0], 2, name)
+            if name != "ws3":
+                self.assertEqual(res["isq_stats"], on_res["isq_stats"], name)
+                self.assertEqual(res["rec_stats"], on_res["rec_stats"], name)
+                self.assertEqual(res["rn_stats"], on_res["rn_stats"], name)
+
+            ref_isq = 1.0 / np.sqrt(np.clip(res["x_isq"], 2.0**-16, 65536.0))
+            np.testing.assert_allclose(
+                res["y_isq"],
+                ref_isq,
+                rtol=1.5e-2,
+                atol=5e-3,
+                err_msg=f"{name}/isq",
+            )
+            ref_rec = 1.0 / res["x_rec"]
+            np.testing.assert_allclose(
+                res["y_rec"],
+                ref_rec,
+                rtol=1e-2,
+                atol=2e-3,
+                err_msg=f"{name}/rec",
+            )
+            ref_rn = res["x_rn"] / np.sqrt(
+                np.mean(res["x_rn"] ** 2, axis=-1, keepdims=True) + 1e-5
+            )
+            np.testing.assert_allclose(
+                res["rn_out"], ref_rn, atol=5e-3, err_msg=f"{name}/rmsnorm"
+            )
+            ref_fine = 1.0 / np.sqrt(np.clip(res["x_fine"], 2.0**-16, 4.0))
+            np.testing.assert_allclose(
+                res["y_fine"],
+                ref_fine,
+                rtol=1e-2,
+                atol=5e-3,
+                err_msg=f"{name}/fine",
+            )
+
+        # Symbolic == live parity for inv_sqrt & reciprocal
+        est_isq = cost_model.estimate_cost(
+            lambda: cost_model.meta_array((13,), precision=16).inv_sqrt(),
+            world_size=2,
+            mode="step",
+            overrides=sp_ov,
+        )
+        self.assertEqual(
+            (est_isq.rounds, est_isq.online_bytes), on_res["isq_stats"]
+        )
+
+    def test_step_max_radix8_accuracy_and_4dealer_parity(self):
+        from prix import dealer
+        from prix.step import comparisons as step_comparisons
+
+        on_res = _run_step(_party_stage6_radix8, world_size=2)
+        sim_res = _run_step(
+            _party_stage6_radix8,
+            world_size=2,
+            overrides={"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+        )
+        ws3_res = _run_step(
+            _party_stage6_radix8,
+            world_size=3,
+            overrides={"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(tmp, "ledger.db")
+            try:
+                cfg.set_mode("step")
+                tr = dealer.trace(_trace_stage6_radix8, world_size=2)
+                cfg.set_mode("step")
+                with cfg.temp_override(
+                    {"mpc.dealer": "offline", "communicator.verbose": True}
+                ):
+                    off_res = prix.run(
+                        _party_stage6_radix8,
+                        "offline",
+                        world_size=2,
+                        dealer=dealer.Job(tr, n=1),
+                    )
+            finally:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+            cfg.set_mode("step")
+            tr_f = bundle_gen.trace(_trace_stage6_radix8, world_size=2)
+            setup_f, bundles_f = bundle_gen.generate(tr_f, n=1)
+            bundle_gen.write_bundles(setup_f, bundles_f, tmp)
+            files_res = _run_step(
+                _party_stage6_radix8,
+                "files",
+                tmp,
+                overrides={"mpc.dealer": "files"},
+            )
+
+        for name, res in (
+            ("online", on_res),
+            ("sim", sim_res),
+            ("offline", off_res),
+            ("files", files_res),
+            ("ws3", ws3_res),
+        ):
+            self.assertEqual(res["stats8"][0], 3, name)
+            self.assertEqual(res["y0_shape"], (0,), name)
+            np.testing.assert_allclose(
+                res["y8"], res["ref8"], atol=1e-4, err_msg=f"{name}/r8"
+            )
+            if name != "ws3":
+                self.assertEqual(res["stats8"], on_res["stats8"], name)
+            exp_tree = {5: 3, 6: 3, 7: 3, 8: 3, 32: 6, 128: 9}
+            for m, exp_r in exp_tree.items():
+                self.assertEqual(
+                    res["tree_stats"][m][0], exp_r, f"{name}/m={m}"
+                )
+                if name != "ws3":
+                    self.assertEqual(
+                        res["tree_stats"][m],
+                        on_res["tree_stats"][m],
+                        f"{name}/m={m}",
+                    )
+                np.testing.assert_allclose(
+                    res["tree_out"][m],
+                    res["tree_ref"][m],
+                    atol=1e-4,
+                    err_msg=f"{name}/m={m}",
+                )
+
+        est_r8 = cost_model.estimate_cost(
+            lambda: step_comparisons.step_max_radix8(
+                *[cost_model.meta_array((17,), precision=16) for _ in range(8)]
+            ),
+            world_size=2,
+            mode="step",
+        )
+        self.assertEqual((est_r8.rounds, est_r8.online_bytes), on_res["stats8"])
+
+    def test_transformer_blocks_round_reductions_and_parity(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+        from prix.models.bert import BertLayer
+        from prix.models.llama import Llama
+        from prix.models.modern import GEMMA3_270M
+        from prix.models.modern import DecoderBlock
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+
+        # Full-size symbolic verification for all 3 target architectures
+        def _bert():
+            with cost_model.meta_init():
+                m = BertLayer(768, 12, eps=1e-12)
+            m.make_private(src=0)
+            return m(cost_model.meta_array((1, 128, 768)))
+
+        def _llama():
+            with cost_model.meta_init():
+                m = Llama(2048, 32, 1, 8, 256, 256, 1.5, 128).layers[0]
+            m.make_private(src=0)
+            return m(cost_model.meta_array((1, 128, 2048)))
+
+        def _gemma():
+            with cost_model.meta_init():
+                m = DecoderBlock(GEMMA3_270M)
+            m.make_private(src=0)
+            return m(cost_model.meta_array((1, 128, 640)))
+
+        expected_full = (
+            ("bert", _bert, 54, 36),
+            ("llama", _llama, 59, 37),
+            ("gemma", _gemma, 86, 54),
+        )
+        for name, fn, exp_step, exp_sp in expected_full:
+            est_s = cost_model.estimate_cost(fn, world_size=2, mode="step")
+            est_p = cost_model.estimate_cost(
+                fn, world_size=2, mode="step", overrides=sp_ov
+            )
+            self.assertEqual(est_s.rounds, exp_step, f"{name}/step")
+            self.assertEqual(est_p.rounds, exp_sp, f"{name}/step_prob")
+
+        # Live 2PC accuracy + live==symbolic parity on small blocks
+        for label, ov in (("step", {}), ("step_prob", sp_ov)):
+            live = _run_step(
+                _party_stage6_blocks,
+                world_size=2,
+                overrides={
+                    **ov,
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            )
+            for bname, ctor, shp in (
+                ("llama", _make_small_llama, (1, 16, 128)),
+                ("gemma", _make_small_gemma, (1, 16, 64)),
+            ):
+
+                def _sym_blk(c=ctor, s=shp):
+                    with cost_model.meta_init():
+                        m = c()
+                    m.make_private(src=0)
+                    return m(cost_model.meta_array(s))
+
+                est = cost_model.estimate_cost(
+                    _sym_blk, world_size=2, mode="step", overrides=ov
+                )
+                stats, nmae = live[bname]
+                self.assertEqual(stats[0], est.rounds, f"{label}/{bname}")
+                self.assertEqual(stats[1], est.online_bytes, f"{label}/{bname}")
+                self.assertLess(nmae, 2e-2, f"{label}/{bname} nmae={nmae}")
+
+
+def _make_seeded_online_dealer(ws: int, seed_base: int = 700):
+    from prix.dealer.online_server import OnlineDealerServer
+    from prix.random import PRNGGenerator
+    from prix.random import seed_to_key
+
+    srv = OnlineDealerServer.__new__(OnlineDealerServer)
+    srv.dealer_group = None
+    srv._weight_masks = {}
+    srv._weight_view_cache = {}
+    srv._pending_fusefss_r = []
+    srv._local_gen = PRNGGenerator(
+        seed=seed_to_key(
+            int(seed_base + 999).to_bytes(16, "little", signed=False)
+        )
+    )
+    srv.generators = [
+        PRNGGenerator(
+            seed=seed_to_key(
+                int(seed_base + i).to_bytes(16, "little", signed=False)
+            )
+        )
+        for i in range(ws)
+    ]
+    return srv
+
+
+def _party_stage7_ops_inner(m, x_np, ref):
+    c = comm.get()
+    rng = np.random.default_rng(701)
+
+    x_a = prix.array(x_np, src=0)
+    _ = m(x_a)
+    c.reset_communication_stats()
+    y = m(x_a)
+    bert_stats = (int(c.comm_rounds), int(c.comm_bytes))
+    got = np.asarray(y.reconstruct())
+    nmae = float(np.mean(np.abs(got - ref)) / (np.mean(np.abs(ref)) + 1e-12))
+
+    # Standard step exp precision + softmax_matmul check
+    x_exp_np = rng.uniform(-6.0, 0.0, size=(4, 8)).astype(np.float32)
+    x_exp = prix.array(x_exp_np, src=0)
+    ex = x_exp.exp()
+    sm = x_exp.softmax(axis=-1)
+    max_v = x_exp.max(-1, keepdim=False, return_argmax=False)
+    prod = (x_exp * x_exp).sum(-1)
+    ex_ref = np.exp(x_exp_np)
+    sm_num = np.exp(x_exp_np - np.max(x_exp_np, axis=-1, keepdims=True))
+    sm_ref = sm_num / np.sum(sm_num, axis=-1, keepdims=True)
+    return {
+        "bert_stats": bert_stats,
+        "bert_nmae": nmae,
+        "ex_prec": int(ex.precision),
+        "ex_val": np.asarray(ex.reconstruct()),
+        "ex_ref": ex_ref,
+        "sm_val": np.asarray(sm.reconstruct()),
+        "sm_ref": sm_ref,
+        "max_val": np.asarray(max_v.reconstruct()),
+        "max_ref": x_exp_np.max(axis=-1),
+        "prod_val": np.asarray(prod.reconstruct()),
+        "prod_ref": (x_exp_np * x_exp_np).sum(axis=-1),
+    }
+
+
+def _party_stage7_ops(kind="online", bundle_dir=None):
+    from prix.models.bert import BertLayer
+
+    rng = np.random.default_rng(700)
+    m = BertLayer(64, 4, eps=1e-12)
+    x_np = rng.normal(0.0, 0.5, size=(1, 16, 64)).astype(np.float32)
+    ref = np.asarray(m(jnp.asarray(x_np)))
+    m.make_private(src=0)
+    return _run_with_dealer_kind(
+        lambda: _party_stage7_ops_inner(m, x_np, ref),
+        kind=kind,
+        bundle_dir=bundle_dir,
+    )
+
+
+def _trace_stage7_ops():
+    return _party_stage7_ops()
+
+
+class TestStage7OnlineDealerAndPreproc(unittest.TestCase):
+    """Regressions for Stage 7 dealer IPC/kernels and step preproc."""
+
+    def test_c_dealer_kernels_bit_exact_parity(self):
+        from prix.runtime.csrc_loader import _get_aes_lib
+
+        if _get_aes_lib() is None:
+            self.skipTest("aes_prng C library unavailable")
+
+        prev_disable = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            with cfg.temp_override({"mpc.prng": "aes128-ni"}):
+                for ws in (2, 3):
+                    for method_name, call_args in (
+                        (
+                            "step_y0_multi_gate",
+                            (0, 64, (12, 10, 8), 48, 2, False, 0),
+                        ),
+                        (
+                            "step_y0_multi_gate",
+                            (37, 64, (12, 10, 8), 48, 2, False, 0),
+                        ),
+                        (
+                            "step_y0_multi_gate",
+                            (37, 64, (12, 10, 8), 48, 4, True, 0),
+                        ),
+                        (
+                            "step_y0_multi_gate",
+                            (37, 64, (12, 10, 8), 48, 2, False, 8),
+                        ),
+                        (
+                            "step_y0_multi_gate",
+                            (37, 64, (12, 10, 8), 48, 4, True, 8),
+                        ),
+                        ("step_radix8_max", ((0,), 48)),
+                        ("step_radix8_max", ((2, 13), 48)),
+                        ("prob_trunc", ((0,), 48, 16)),
+                        ("prob_trunc", ((5, 7), 48, 16)),
+                        ("prob_trunc", ((5, 7), 64, 16)),
+                        ("prob_trunc", ((5, 7), 16, 16)),
+                        ("bit_mul", ((0,),)),
+                        ("bit_mul", ((4, 9),)),
+                        ("square", ((0,),)),
+                        ("square", ((3, 11),)),
+                        ("additive", ((3, 11), (3, 11), "mul")),
+                        ("square_and_mul", ((3, 11), (3, 11))),
+                    ):
+                        os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                        srv_c = _make_seeded_online_dealer(ws, seed_base=710)
+                        out_c = getattr(srv_c, method_name)(*call_args)
+
+                        os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                        srv_py = _make_seeded_online_dealer(ws, seed_base=710)
+                        out_py = getattr(srv_py, method_name)(*call_args)
+
+                        c_tup = out_c if isinstance(out_c, tuple) else (out_c,)
+                        p_tup = (
+                            out_py if isinstance(out_py, tuple) else (out_py,)
+                        )
+                        self.assertEqual(
+                            len(c_tup),
+                            len(p_tup),
+                            f"ws={ws} {method_name}{call_args}",
+                        )
+                        msg_base = f"ws={ws} {method_name}{call_args}"
+                        for idx, (ca, pa) in enumerate(
+                            zip(c_tup, p_tup, strict=True)
+                        ):
+                            np.testing.assert_array_equal(
+                                np.asarray(ca, dtype=np.int64),
+                                np.asarray(pa, dtype=np.int64),
+                                err_msg=f"{msg_base}[{idx}]",
+                            )
+        finally:
+            if prev_disable is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = prev_disable
+
+    def test_dealer_shm_channel_edge_cases(self):
+        import multiprocessing as mp
+        import threading
+
+        from prix.communicator.process_communicator import _DealerShmChannel
+
+        slot_bytes = 16 * 1024 * 1024
+        shm_buf = mp.RawArray("B", 2 * slot_bytes)
+        c_send, c_recv = mp.Pipe(duplex=True)
+        ch_send = _DealerShmChannel(c_send, shm_buf, slot_bytes)
+        ch_recv = _DealerShmChannel(c_recv, shm_buf, slot_bytes)
+
+        rng = np.random.default_rng(707)
+        tree_sample = (
+            np.arange(12, dtype=np.int64).reshape(3, 4),
+            None,
+            [np.arange(4, dtype=np.uint64)],
+        )
+        big_16m = rng.integers(
+            -(1 << 62), 1 << 62, size=(2 * 1024 * 1024,), dtype=np.int64
+        )
+        big_40m = rng.integers(
+            -(1 << 62), 1 << 62, size=(5 * 1024 * 1024,), dtype=np.int64
+        )
+        payloads = [
+            np.zeros((0,), dtype=np.int64),
+            np.asarray([42], dtype=np.int64),
+            tree_sample,
+            ("fallback_obj", 123, np.arange(5, dtype=np.int64)),
+            big_16m,
+            big_40m,
+        ]
+
+        received = []
+        errs = []
+
+        def _sender():
+            try:
+                for p in payloads:
+                    ch_send.send(p)
+            except BaseException as exc:
+                errs.append(exc)
+
+        t = threading.Thread(target=_sender, daemon=True)
+        t.start()
+        for _ in payloads:
+            received.append(ch_recv.recv())
+        t.join(timeout=30.0)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(errs, [])
+
+        # Verify bit-exact values and write=False on SHM tree leaves
+        for idx, (exp, got) in enumerate(zip(payloads, received, strict=True)):
+            if idx == 2:
+                self.assertIsInstance(got, tuple)
+                self.assertIsNone(got[1])
+                self.assertFalse(got[0].flags.writeable)
+                self.assertFalse(got[2][0].flags.writeable)
+                np.testing.assert_array_equal(got[0], exp[0])
+                np.testing.assert_array_equal(got[2][0], exp[2][0])
+            elif idx == 3:
+                self.assertEqual(got[0], exp[0])
+                self.assertEqual(got[1], exp[1])
+                np.testing.assert_array_equal(got[2], exp[2])
+            else:
+                self.assertFalse(got.flags.writeable, f"payload {idx}")
+                np.testing.assert_array_equal(got, exp)
+
+    def test_dealer_shm_channel_arena_and_no_aliasing(self):
+        import multiprocessing as mp
+        import threading
+
+        import jax
+
+        from prix.communicator.process_communicator import _DealerShmChannel
+
+        slot_bytes = 4 * 1024 * 1024
+        shm_buf = mp.RawArray("B", 2 * slot_bytes)
+        c_send, c_recv = mp.Pipe(duplex=True)
+        ch_send = _DealerShmChannel(c_send, shm_buf, slot_bytes)
+        ch_recv = _DealerShmChannel(c_recv, shm_buf, slot_bytes)
+
+        rng = np.random.default_rng(708)
+        # Call 1 & 2 mix single-slot ("one") and multi-slot ("tree") trees.
+        call1 = (
+            rng.integers(
+                -(1 << 62), 1 << 62, size=(320 * 1024,), dtype=np.int64
+            ),
+            rng.integers(-(1 << 62), 1 << 62, size=(64,), dtype=np.int64),
+            rng.integers(0, 255, size=(2 * 1024 * 1024 + 17,), dtype=np.uint8),
+            np.zeros((0,), dtype=np.int64),
+        )
+        call2 = (
+            rng.integers(
+                -(1 << 62), 1 << 62, size=(700 * 1024,), dtype=np.int64
+            ),
+            rng.integers(-(1 << 62), 1 << 62, size=(64,), dtype=np.int64),
+            rng.integers(0, 255, size=(2 * 1024 * 1024 + 17,), dtype=np.uint8),
+            np.zeros((0,), dtype=np.int64),
+        )
+        small1 = (
+            rng.integers(-(1 << 62), 1 << 62, size=(128,), dtype=np.int64),
+            rng.integers(0, 255, size=(512,), dtype=np.uint8),
+        )
+        small2 = (
+            rng.integers(-(1 << 62), 1 << 62, size=(128,), dtype=np.int64),
+            rng.integers(0, 255, size=(512,), dtype=np.uint8),
+        )
+        expected = [small1, call1, small2, call2]
+
+        for to_jax_cpu in (False, True):
+            received = []
+            errs = []
+
+            def _sender(errs_out=errs):
+                try:
+                    for item in expected:
+                        ch_send.send(item)
+                except BaseException as exc:
+                    errs_out.append(exc)
+
+            t = threading.Thread(target=_sender, daemon=True)
+            t.start()
+            for _ in expected:
+                received.append(ch_recv.recv(to_jax_cpu=to_jax_cpu))
+            t.join(timeout=30.0)
+            self.assertFalse(t.is_alive())
+            self.assertEqual(errs, [])
+
+            for idx, (exp, got) in enumerate(
+                zip(expected, received, strict=True)
+            ):
+                for j, (ea, ga) in enumerate(zip(exp, got, strict=True)):
+                    if to_jax_cpu and j == 0 and ea.nbytes >= (2 << 20):
+                        self.assertIsInstance(ga, jax.Array)
+                    else:
+                        self.assertIsInstance(ga, np.ndarray)
+                        self.assertFalse(ga.flags.writeable)
+                    np.testing.assert_array_equal(
+                        np.asarray(ga),
+                        ea,
+                        err_msg=f"to_jax_cpu={to_jax_cpu} item={idx}[{j}]",
+                    )
+
+    def test_online_dealer_ws3_offline_and_preproc_reductions(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+        from prix import dealer
+        from prix.models.bert import BertLayer
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+
+        # Verify symbolic standard step preproc reduction on BertLayer (f=16)
+        def _bert_sym():
+            with cost_model.meta_init():
+                m = BertLayer(768, 12, eps=1e-12)
+            m.make_private(src=0)
+            return m(cost_model.meta_array((1, 128, 768)))
+
+        est_step_full = cost_model.estimate_cost(
+            _bert_sym, world_size=2, mode="step"
+        )
+        self.assertEqual(est_step_full.rounds, 54)
+        self.assertLess(est_step_full.preproc_bytes, 1_019_160_000)
+
+        # Live parity across online, simulated, offline (ws=2) and online (ws=3)
+        for label, ov in (("step", {}), ("step_prob", sp_ov)):
+            on_res = _run_step(_party_stage7_ops, world_size=2, overrides=ov)
+            sim_res = _run_step(
+                _party_stage7_ops,
+                world_size=2,
+                overrides={
+                    **ov,
+                    "mpc.dealer": "simulated",
+                    "mpc.simulated_dealer": True,
+                },
+            )
+            ws3_on = _run_step(_party_stage7_ops, world_size=3, overrides=ov)
+            if label == "step":
+                self.assertEqual(on_res["ex_prec"], 24)
+                with tempfile.TemporaryDirectory() as tmp:
+                    os.environ["PRIX_BUNDLE_LEDGER"] = os.path.join(
+                        tmp, "ledger.db"
+                    )
+                    try:
+                        cfg.set_mode("step")
+                        tr = dealer.trace(_trace_stage7_ops, world_size=2)
+                        cfg.set_mode("step")
+                        with cfg.temp_override(
+                            {
+                                "mpc.dealer": "offline",
+                                "communicator.verbose": True,
+                            }
+                        ):
+                            off_res = prix.run(
+                                _party_stage7_ops,
+                                "offline",
+                                world_size=2,
+                                dealer=dealer.Job(tr, n=1),
+                            )
+                    finally:
+                        os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+                cases = (
+                    ("online", on_res),
+                    ("sim", sim_res),
+                    ("offline", off_res),
+                    ("ws3_online", ws3_on),
+                )
+            else:
+                cases = (
+                    ("online", on_res),
+                    ("sim", sim_res),
+                    ("ws3_online", ws3_on),
+                )
+
+            def _bert_small_sym():
+                with cost_model.meta_init():
+                    m = BertLayer(64, 4, eps=1e-12)
+                m.make_private(src=0)
+                return m(cost_model.meta_array((1, 16, 64)))
+
+            est_small = cost_model.estimate_cost(
+                _bert_small_sym, world_size=2, mode="step", overrides=ov
+            )
+            for dname, res in cases:
+                if dname != "ws3_online":
+                    self.assertEqual(
+                        res["bert_stats"],
+                        (est_small.rounds, est_small.online_bytes),
+                        f"{label}/{dname}",
+                    )
+                self.assertLess(res["bert_nmae"], 5e-3, f"{label}/{dname}")
+                np.testing.assert_allclose(
+                    res["ex_val"],
+                    res["ex_ref"],
+                    atol=1e-2,
+                    err_msg=f"{label}/{dname}/exp",
+                )
+                np.testing.assert_allclose(
+                    res["sm_val"],
+                    res["sm_ref"],
+                    atol=5e-3,
+                    err_msg=f"{label}/{dname}/sm",
+                )
+                np.testing.assert_allclose(
+                    res["max_val"],
+                    res["max_ref"],
+                    atol=2e-3,
+                    err_msg=f"{label}/{dname}/max",
+                )
+                np.testing.assert_allclose(
+                    res["prod_val"],
+                    res["prod_ref"],
+                    atol=5e-3,
+                    err_msg=f"{label}/{dname}/prod",
+                )
+
+        # Verify pure-TCP fallback (PRIX_DEALER_SHM=0) parity & accuracy.
+        prev_dshm = os.environ.get("PRIX_DEALER_SHM")
+        os.environ["PRIX_DEALER_SHM"] = "0"
+        try:
+            tcp_res = _run_step(_party_stage7_ops, world_size=2)
+        finally:
+            if prev_dshm is None:
+                os.environ.pop("PRIX_DEALER_SHM", None)
+            else:
+                os.environ["PRIX_DEALER_SHM"] = prev_dshm
+
+        def _bert_tcp_sym():
+            with cost_model.meta_init():
+                m = BertLayer(64, 4, eps=1e-12)
+            m.make_private(src=0)
+            return m(cost_model.meta_array((1, 16, 64)))
+
+        est_tcp = cost_model.estimate_cost(
+            _bert_tcp_sym, world_size=2, mode="step"
+        )
+        self.assertEqual(
+            tcp_res["bert_stats"], (est_tcp.rounds, est_tcp.online_bytes)
+        )
+        self.assertLess(tcp_res["bert_nmae"], 5e-3)
+        np.testing.assert_allclose(
+            tcp_res["sm_val"], tcp_res["sm_ref"], atol=5e-3
+        )
+
+
+def _party_stage8_chacha_ops_inner(m, x_np, ref):
+    from prix.nn import GELU
+    from prix.nn import SiLU
+
+    c = comm.get()
+    rng = np.random.default_rng(801)
+    x_a = prix.array(x_np, src=0)
+    _ = m(x_a)
+    c.reset_communication_stats()
+    y = m(x_a)
+    bert_stats = (int(c.comm_rounds), int(c.comm_bytes))
+    got = np.asarray(y.reconstruct())
+    nmae = float(np.mean(np.abs(got - ref)) / (np.mean(np.abs(ref)) + 1e-12))
+
+    x_act_np = rng.uniform(-3.0, 3.0, size=(32,)).astype(np.float32)
+    x_act = prix.array(x_act_np, src=0)
+    gelu_v = np.asarray(GELU()(x_act).reconstruct())
+    silu_v = np.asarray(SiLU()(x_act).reconstruct())
+    gelu_r = np.asarray(
+        0.5
+        * x_act_np
+        * (
+            1.0
+            + np.tanh(
+                np.sqrt(2.0 / np.pi) * (x_act_np + 0.044715 * x_act_np**3)
+            )
+        )
+    )
+    silu_r = x_act_np / (1.0 + np.exp(-x_act_np))
+
+    x_sm_np = rng.uniform(-5.0, 0.0, size=(4, 8)).astype(np.float32)
+    x_sm = prix.array(x_sm_np, src=0)
+    ex = x_sm.exp()
+    sm = x_sm.softmax(axis=-1)
+    mx = x_sm.max(-1, keepdim=False, return_argmax=False)
+    sm_num = np.exp(x_sm_np - np.max(x_sm_np, axis=-1, keepdims=True))
+    return {
+        "bert_stats": bert_stats,
+        "bert_nmae": nmae,
+        "gelu_v": gelu_v,
+        "gelu_r": gelu_r,
+        "silu_v": silu_v,
+        "silu_r": silu_r,
+        "ex_v": np.asarray(ex.reconstruct()),
+        "ex_r": np.exp(x_sm_np),
+        "sm_v": np.asarray(sm.reconstruct()),
+        "sm_r": sm_num / np.sum(sm_num, axis=-1, keepdims=True),
+        "mx_v": np.asarray(mx.reconstruct()),
+        "mx_r": x_sm_np.max(axis=-1),
+    }
+
+
+def _party_stage8_chacha_ops():
+    from prix.models.bert import BertLayer
+
+    rng = np.random.default_rng(800)
+    m = BertLayer(64, 4, eps=1e-12)
+    x_np = rng.normal(0.0, 0.5, size=(1, 16, 64)).astype(np.float32)
+    ref = np.asarray(m(jnp.asarray(x_np)))
+    m.make_private(src=0)
+    return _party_stage8_chacha_ops_inner(m, x_np, ref)
+
+
+class TestStage8ChaChaAndAccelKernels(unittest.TestCase):
+    """Regressions for Stage 8 SIMD ChaCha12 and GPU/TPU Step kernels."""
+
+    def test_chacha12_c_scalar_simd_ffi_jax_bit_exact_parity(self):
+        import subprocess
+        import sys
+
+        import jax
+
+        from prix import random as prng
+        from prix.runtime import csrc_loader
+
+        lib = csrc_loader._get_aes_lib()
+        if lib is None:
+            self.skipTest("aes_prng C library unavailable")
+        self.assertGreaterEqual(
+            int(csrc_loader.aes_info().get("chacha12_isa", 0)), 1
+        )
+
+        seed = (np.uint64(0x0123456789ABCDEF), np.uint64(0xFEDCBA9876543210))
+        seed_jax = (jnp.uint64(seed[0]), jnp.uint64(seed[1]))
+        offsets = [0, 1, 3, 7, 8, 15, ((1 << 32) - 2) * 8 + 3]
+        lengths = [0, 1, 7, 8, 9, 63, 64, 65, 257, 4099]
+
+        prev_disable = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            for off in offsets:
+                for n in lengths:
+                    os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                    ref = prng._chacha12_np_py(seed, off, (n,))
+                    got_c = prng.chacha12_ctr_np(seed, off, (n,))
+                    np.testing.assert_array_equal(
+                        got_c, ref, err_msg=f"c_ctr off={off} n={n}"
+                    )
+                    got_ffi = np.asarray(
+                        prng._chacha12_raw(seed_jax, off, (n,))
+                    ).view(np.uint64)
+                    np.testing.assert_array_equal(
+                        got_ffi, ref, err_msg=f"ffi off={off} n={n}"
+                    )
+                    os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                    got_jax = np.asarray(
+                        jax.jit(
+                            lambda sj, o, _n=n: prng._chacha12_raw(sj, o, (_n,))
+                        )(seed_jax, jnp.uint64(off))
+                    ).view(np.uint64)
+                    np.testing.assert_array_equal(
+                        got_jax, ref, err_msg=f"jax_u32 off={off} n={n}"
+                    )
+
+            os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            for off in [0, 1, 7, 8, ((1 << 32) - 2) * 8 + 3]:
+                for width, n_rows in [(1, 17), (3, 19), (8, 33), (20, 129)]:
+                    for row0, rows in [(0, n_rows), (3, max(0, n_rows - 5))]:
+                        ref_soa = np.stack(
+                            [
+                                prng._chacha12_np_py(
+                                    seed, off + w * n_rows + row0, (rows,)
+                                )
+                                for w in range(width)
+                            ],
+                            axis=0,
+                        )
+                        got_soa = prng.chacha12_ctr_soa_np(
+                            seed, off, n_rows, row0, width, rows
+                        )
+                        np.testing.assert_array_equal(
+                            got_soa,
+                            ref_soa,
+                            err_msg=(
+                                f"soa off={off} nr={n_rows} r0={row0} w={width}"
+                            ),
+                        )
+        finally:
+            if prev_disable is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = prev_disable
+
+        # Scalar C path via PRIX_DISABLE_CHACHA_SIMD=1 in a child process
+        env = dict(
+            os.environ, JAX_PLATFORMS="cpu", PRIX_DISABLE_CHACHA_SIMD="1"
+        )
+        code = (
+            "import numpy as np; from prix import random as prng; "
+            "from prix.runtime import csrc_loader; "
+            "assert csrc_loader.aes_info()['chacha12_isa'] == 0; "
+            "s = (np.uint64(0x1122334455667788), "
+            "np.uint64(0x99AABBCCDDEEFF00)); "
+            "[np.testing.assert_array_equal("
+            "prng.chacha12_ctr_np(s, o, (n,)), "
+            "prng._chacha12_np_py(s, o, (n,))) "
+            "for o in (0, 3, ((1 << 32) - 2) * 8 + 3) "
+            "for n in (1, 15, 65, 513)]"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_chacha12_online_and_sim_dealer_bit_exact_parity(self):
+        from prix.dealer import kernels as dk
+        from prix.runtime import csrc_loader
+        from prix.step import sum_kernels
+
+        if csrc_loader._get_aes_lib() is None:
+            self.skipTest("aes_prng C library unavailable")
+        self.assertTrue(csrc_loader.ensure_chacha12_ctr_ffi())
+        self.assertTrue(csrc_loader.ensure_step_sum_prg_ffi())
+
+        def _assert_tree_equal(got, exp, label):
+            if exp is None:
+                self.assertIsNone(got, label)
+            elif isinstance(exp, (tuple, list)):
+                self.assertEqual(len(got), len(exp), label)
+                for j, (ga, ea) in enumerate(zip(got, exp, strict=True)):
+                    _assert_tree_equal(ga, ea, f"{label}[{j}]")
+            else:
+                np.testing.assert_array_equal(
+                    np.asarray(got, dtype=np.int64),
+                    np.asarray(exp, dtype=np.int64),
+                    err_msg=label,
+                )
+
+        prev_disable = os.environ.get("PRIX_DISABLE_STEP_C")
+        try:
+            with cfg.temp_override({"mpc.prng": "chacha12"}):
+                for ws in (2, 3):
+                    for method_name, call_args in (
+                        ("additive", ((3, 11), (3, 11), "mul")),
+                        ("square", ((3, 11),)),
+                        ("square_and_mul", ((3, 11), (3, 11))),
+                        ("bit_mul", ((4, 9),)),
+                        ("one_hot", ((5, 7), 64)),
+                        ("step_sum", (37, "ltz", 48, 0, "multi_2")),
+                        ("step_radix4_max", ((3, 7), 48)),
+                        ("step_radix8_max", ((2, 13), 48)),
+                        ("step_bior2r", (37, (12, 0, 16), 64, 30, 2, 0)),
+                        ("step_y0_gate", (37, 64, 13, 30, 2, 7, False, 0)),
+                        (
+                            "step_y0_multi_gate",
+                            (37, 64, (12, 10, 8), 48, 4, True, 8),
+                        ),
+                        ("prob_trunc", ((5, 7), 48, 16)),
+                    ):
+                        os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                        srv_c = _make_seeded_online_dealer(ws, seed_base=810)
+                        out_c = getattr(srv_c, method_name)(*call_args)
+
+                        os.environ["PRIX_DISABLE_STEP_C"] = "1"
+                        srv_py = _make_seeded_online_dealer(ws, seed_base=810)
+                        out_py = getattr(srv_py, method_name)(*call_args)
+
+                        _assert_tree_equal(
+                            out_c, out_py, f"chacha ws={ws} {method_name}"
+                        )
+
+                # SimulatedDealer C FFI vs pure-JAX PRNG under chacha12
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+                rng = np.random.default_rng(803)
+                s_loc = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=2, dtype=np.uint64)
+                )
+                s0 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=2, dtype=np.uint64)
+                )
+                s1 = jnp.asarray(
+                    rng.integers(0, 1 << 63, size=2, dtype=np.uint64)
+                )
+                lay_s = sum_kernels.resolve_sum_layout(
+                    48, 0, kind="ltz", mode="multi_2"
+                )
+                for r0 in (False, True):
+                    for n in (7, 65):
+                        ref_oh = dk._sim_one_hot_jit(
+                            11, 101, 203, s_loc, s0, s1, (n,), 64, r0
+                        )
+                        got_oh = dk._sim_one_hot_ffi_jit(
+                            11,
+                            101,
+                            203,
+                            s_loc,
+                            s0,
+                            s1,
+                            (n,),
+                            64,
+                            r0,
+                            prg_id=1,
+                        )
+                        for g, r in zip(got_oh, ref_oh, strict=True):
+                            np.testing.assert_array_equal(
+                                np.asarray(g), np.asarray(r)
+                            )
+
+                        ref_ss = dk._sim_step_sum_jit(
+                            11, 101, 203, s_loc, s0, s1, n, lay_s, "multi_2", r0
+                        )
+                        got_ss = dk._sim_step_sum_ffi_jit(
+                            11,
+                            101,
+                            203,
+                            s_loc,
+                            s0,
+                            s1,
+                            n,
+                            lay_s,
+                            "multi_2",
+                            r0,
+                            prg_id=1,
+                        )
+                        for g, r in zip(got_ss, ref_ss, strict=True):
+                            np.testing.assert_array_equal(
+                                np.asarray(g), np.asarray(r)
+                            )
+
+                        ref_r4 = dk._sim_step_radix4_max_jit(
+                            13, 101, 203, s_loc, s0, s1, (n,), 48, 0, r0
+                        )
+                        got_r4 = dk._sim_step_radix4_max_ffi_jit(
+                            13,
+                            101,
+                            203,
+                            s_loc,
+                            s0,
+                            s1,
+                            (n,),
+                            48,
+                            0,
+                            r0,
+                            prg_id=1,
+                        )
+                        for g, r in zip(got_r4, ref_r4, strict=True):
+                            np.testing.assert_array_equal(
+                                np.asarray(g), np.asarray(r)
+                            )
+
+                        ref_y0 = dk._sim_step_y0_gate_jit(
+                            17,
+                            211,
+                            313,
+                            s_loc,
+                            s0,
+                            s1,
+                            n,
+                            64,
+                            13,
+                            30,
+                            2,
+                            7,
+                            False,
+                            0,
+                            r0,
+                        )
+                        got_y0 = dk._sim_step_y0_gate_ffi_jit(
+                            17,
+                            211,
+                            313,
+                            s_loc,
+                            s0,
+                            s1,
+                            n,
+                            64,
+                            13,
+                            30,
+                            2,
+                            7,
+                            False,
+                            0,
+                            r0,
+                            prg_id=1,
+                        )
+                        for g, r in zip(got_y0, ref_y0, strict=True):
+                            np.testing.assert_array_equal(
+                                np.asarray(g), np.asarray(r)
+                            )
+
+                        ref_b2 = dk._sim_step_bior2r_jit(
+                            19,
+                            401,
+                            503,
+                            s_loc,
+                            s0,
+                            s1,
+                            n,
+                            (12, 0, 16),
+                            64,
+                            30,
+                            2,
+                            0,
+                            r0,
+                        )
+                        got_b2 = dk._sim_step_bior2r_ffi_jit(
+                            19,
+                            401,
+                            503,
+                            s_loc,
+                            s0,
+                            s1,
+                            n,
+                            (12, 0, 16),
+                            64,
+                            30,
+                            2,
+                            0,
+                            r0,
+                            prg_id=1,
+                        )
+                        for idx in (0, 1, 2, 5, 6):
+                            np.testing.assert_array_equal(
+                                np.asarray(got_b2[idx]), np.asarray(ref_b2[idx])
+                            )
+                        for t_idx in (3, 4):
+                            for g, r in zip(
+                                got_b2[t_idx], ref_b2[t_idx], strict=True
+                            ):
+                                np.testing.assert_array_equal(
+                                    np.asarray(g), np.asarray(r)
+                                )
+        finally:
+            if prev_disable is None:
+                os.environ.pop("PRIX_DISABLE_STEP_C", None)
+            else:
+                os.environ["PRIX_DISABLE_STEP_C"] = prev_disable
+
+    def test_gpu_tpu_chunked_dealer_and_batched_r2_parity(self):
+        import jax
+
+        from prix.dealer import kernels as dk
+        from prix.step import comparisons as step_cmp
+        from prix.step import lut2r
+        from prix.step import sum_kernels
+
+        rng = np.random.default_rng(804)
+        s_loc = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        s0 = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+        s1 = jnp.asarray(rng.integers(0, 1 << 63, size=2, dtype=np.uint64))
+
+        # 1. Chunked GPU/TPU PRZS paths (_PRZS_CHUNK_U64 = 256) vs large-chunk
+        prev_chunk = dk._PRZS_CHUNK_U64
+        try:
+            n = 137
+            for r0 in (False, True):
+                dk._PRZS_CHUNK_U64 = 1 << 30
+                jax.clear_caches()
+
+                ref_b2 = dk._sim_step_bior2r_jit(
+                    19, 401, 503, s_loc, s0, s1, n, (12, 16), 64, 30, 2, 0, r0
+                )
+                ref_y0 = dk._sim_step_y0_gate_jit(
+                    17,
+                    211,
+                    313,
+                    s_loc,
+                    s0,
+                    s1,
+                    n,
+                    64,
+                    13,
+                    30,
+                    2,
+                    0,
+                    True,
+                    0,
+                    r0,
+                )
+                ref_y0m = dk._sim_step_y0_multi_gate_jit(
+                    23,
+                    311,
+                    413,
+                    s_loc,
+                    s0,
+                    s1,
+                    n,
+                    64,
+                    (12, 10, 8),
+                    (0, 0, 0),
+                    (12, 10, 8),
+                    48,
+                    4,
+                    True,
+                    0,
+                    0,
+                    r0,
+                )
+                ref_r8 = dk._sim_step_radix8_max_jit(
+                    29, 501, 603, s_loc, s0, s1, (n,), 48, 0, r0
+                )
+
+                dk._PRZS_CHUNK_U64 = 256
+                jax.clear_caches()
+
+                got_b2 = dk._sim_step_bior2r_jit(
+                    19, 401, 503, s_loc, s0, s1, n, (12, 16), 64, 30, 2, 0, r0
+                )
+                got_y0 = dk._sim_step_y0_gate_jit(
+                    17,
+                    211,
+                    313,
+                    s_loc,
+                    s0,
+                    s1,
+                    n,
+                    64,
+                    13,
+                    30,
+                    2,
+                    0,
+                    True,
+                    0,
+                    r0,
+                )
+                got_y0m = dk._sim_step_y0_multi_gate_jit(
+                    23,
+                    311,
+                    413,
+                    s_loc,
+                    s0,
+                    s1,
+                    n,
+                    64,
+                    (12, 10, 8),
+                    (0, 0, 0),
+                    (12, 10, 8),
+                    48,
+                    4,
+                    True,
+                    0,
+                    0,
+                    r0,
+                )
+                got_r8 = dk._sim_step_radix8_max_jit(
+                    29, 501, 603, s_loc, s0, s1, (n,), 48, 0, r0
+                )
+
+                for name, got_t, ref_t in (
+                    ("bior2r", got_b2, ref_b2),
+                    ("y0", got_y0, ref_y0),
+                    ("y0m", got_y0m, ref_y0m),
+                    ("radix8", got_r8, ref_r8),
+                ):
+                    for idx, (g, r) in enumerate(
+                        zip(got_t, ref_t, strict=True)
+                    ):
+                        if isinstance(r, tuple):
+                            for j, (ga, ra) in enumerate(
+                                zip(g, r, strict=True)
+                            ):
+                                np.testing.assert_array_equal(
+                                    np.asarray(ga),
+                                    np.asarray(ra),
+                                    err_msg=f"{name}[{idx}][{j}] r0={r0}",
+                                )
+                        elif r is None:
+                            self.assertIsNone(g)
+                        else:
+                            np.testing.assert_array_equal(
+                                np.asarray(g),
+                                np.asarray(r),
+                                err_msg=f"{name}[{idx}] r0={r0}",
+                            )
+        finally:
+            dk._PRZS_CHUNK_U64 = prev_chunk
+            jax.clear_caches()
+
+        # 2. _eval_lut_sum_batched vs _eval_lut_sum (both lk <= 5 and lk > 5)
+        for lay in (
+            sum_kernels.resolve_sum_layout_custom(
+                13, "ars", k_masks=1, k_lut=3, base_words=6
+            ),
+            sum_kernels.resolve_sum_layout(10, 6, kind="ltz", mode="cmp"),
+        ):
+            n_eval = 100
+            lw = lay.lut_words
+            s_in = jnp.stack(
+                [
+                    jnp.asarray(
+                        rng.integers(0, 1 << lk, size=n_eval, dtype=np.int64)
+                    )
+                    for lk in lay.l_ks
+                ],
+                axis=0,
+            )
+            b_cnt = 4
+            off0 = 5
+            blk = jnp.asarray(
+                rng.integers(
+                    -(1 << 62),
+                    1 << 62,
+                    size=(off0 + b_cnt * lw, n_eval),
+                    dtype=np.int64,
+                )
+            )
+            z_coeffs = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(b_cnt, n_eval), dtype=np.int64
+                )
+            )
+            got_batched = sum_kernels._eval_lut_sum_batched(
+                s_in, blk, lay, off0, z_coeffs
+            )
+            refs = [
+                sum_kernels._eval_lut_sum(
+                    s_in,
+                    blk,
+                    lay,
+                    off0 + b * lw,
+                    [jnp.int64(dk_i) * z_coeffs[b] for dk_i in lay.d_ks],
+                )
+                for b in range(b_cnt)
+            ]
+            np.testing.assert_array_equal(
+                np.asarray(got_batched), np.asarray(jnp.stack(refs, axis=0))
+            )
+
+        # 3. Chunked Round-2 finishes (chunk_size=17 vs chunk_size=0 on n=100)
+        n_r2 = 100
+        lay_b = sum_kernels.resolve_sum_layout_custom(
+            13, "ars", k_masks=1, k_lut=3, base_words=6
+        )
+        w_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
+        a0, dp, dq, dr = (
+            jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n_r2, dtype=np.int64)
+            )
+            for _ in range(4)
+        )
+        s_b = jnp.stack(
+            [
+                jnp.asarray(rng.integers(0, 1 << lk, size=n_r2, dtype=np.int64))
+                for lk in lay_b.l_ks
+            ],
+            axis=0,
+        )
+        blk_b = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(w_b, n_r2), dtype=np.int64)
+        )
+        for r0 in (False, True):
+            ref = lut2r._bior2r_finish_win_jit(
+                a0, dp, dq, dr, s_b, blk_b, lay_b, r0, chunk_size=0
+            )
+            got = lut2r._bior2r_finish_win_jit(
+                a0, dp, dq, dr, s_b, blk_b, lay_b, r0, chunk_size=17
+            )
+            np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+        lay_y = sum_kernels.resolve_sum_layout_custom(
+            30, "ltz", k_masks=2, k_lut=6, base_words=9
+        )
+        w_y = lay_y.cdf_words + 7 + 6 * lay_y.lut_words
+        cf, da, db, dx, xsh = (
+            jnp.asarray(
+                rng.integers(-(1 << 62), 1 << 62, size=n_r2, dtype=np.int64)
+            )
+            for _ in range(5)
+        )
+        offs_y = jnp.asarray([0, 12345], dtype=jnp.int64)
+        blk_y = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(w_y, n_r2), dtype=np.int64)
+        )
+        s_y = jnp.stack(
+            [
+                jnp.stack(
+                    [
+                        jnp.asarray(
+                            rng.integers(0, 1 << lk, size=n_r2, dtype=np.int64)
+                        )
+                        for lk in lay_y.l_ks
+                    ],
+                    axis=0,
+                )
+                for _ in range(2)
+            ],
+            axis=0,
+        )
+        for r0 in (False, True):
+            for one_s, wx, lneg in (
+                (True, False, False),
+                (False, True, False),
+                (False, False, True),
+            ):
+                k_c = 1 if one_s else 2
+                n_sc = 7 if wx else 5
+                blk_sub = blk_y[
+                    : lay_y.cdf_words + n_sc + 3 * k_c * lay_y.lut_words
+                ]
+                ref = lut2r._y0_finish_jit(
+                    cf,
+                    offs_y[:k_c],
+                    da,
+                    db,
+                    dx,
+                    xsh,
+                    s_y[:k_c],
+                    blk_sub,
+                    lay_y,
+                    r0,
+                    one_s,
+                    wx,
+                    lneg,
+                    16,
+                    chunk_size=0,
+                )
+                got = lut2r._y0_finish_jit(
+                    cf,
+                    offs_y[:k_c],
+                    da,
+                    db,
+                    dx,
+                    xsh,
+                    s_y[:k_c],
+                    blk_sub,
+                    lay_y,
+                    r0,
+                    one_s,
+                    wx,
+                    lneg,
+                    16,
+                    chunk_size=17,
+                )
+                np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+        k_wins = 3
+        for sat in (False, True):
+            k_c = 4 if sat else 2
+            n_lut_b = 4 * (k_wins - 1) + (6 if sat else 0)
+            n_sc = 1 + 2 * k_wins + 2 * k_c + (0 if sat else 1)
+            lay_m = sum_kernels.resolve_sum_layout_custom(
+                48, "ltz", k_masks=k_c, k_lut=n_lut_b, base_words=2 + n_sc
+            )
+            w_m = lay_m.cdf_words + n_sc + n_lut_b * lay_m.lut_words
+            kn = k_wins * n_r2
+            wc = (k_c * n_r2 * sum(lay_m.l_ks) + 63) // 64
+            g_pair = (
+                jnp.asarray(
+                    rng.integers(
+                        -(1 << 62), 1 << 62, size=2 * kn + wc, dtype=np.int64
+                    )
+                ),
+                jnp.asarray(
+                    rng.integers(
+                        -(1 << 62), 1 << 62, size=2 * kn + wc, dtype=np.int64
+                    )
+                ),
+            )
+            blk_m = jnp.asarray(
+                rng.integers(
+                    -(1 << 62), 1 << 62, size=(w_m, n_r2), dtype=np.int64
+                )
+            )
+            thrs = tuple(1000 * (i + 1) for i in range(k_c))
+            for r0 in (False, True):
+                ref = lut2r._y0_multi_r2_all_jit(
+                    cf,
+                    da,
+                    g_pair,
+                    blk_m,
+                    (n_r2,),
+                    n_r2,
+                    k_wins,
+                    k_c,
+                    sat,
+                    123,
+                    -456,
+                    lay_m,
+                    r0,
+                    thrs,
+                    chunk_size=0,
+                )
+                got = lut2r._y0_multi_r2_all_jit(
+                    cf,
+                    da,
+                    g_pair,
+                    blk_m,
+                    (n_r2,),
+                    n_r2,
+                    k_wins,
+                    k_c,
+                    sat,
+                    123,
+                    -456,
+                    lay_m,
+                    r0,
+                    thrs,
+                    chunk_size=17,
+                )
+                np.testing.assert_array_equal(np.asarray(got), np.asarray(ref))
+
+        # 4. _radix8_r2_combine_jit including idx_i == 127 out-of-table tail
+        n_r8 = 32
+        x0_sh = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(n_r8,), dtype=np.int64)
+        )
+        d_hat = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(7, n_r8), dtype=np.int64)
+        )
+        r_in_sh = jnp.asarray(
+            rng.integers(-(1 << 62), 1 << 62, size=(7, n_r8), dtype=np.int64)
+        )
+        n_words_r8 = (28 * n_r8 + 63) // 64
+        # Force bits at win 0 to produce idx_i == 127 on half the columns
+        h_bits = rng.integers(0, 2, size=(28, n_r8), dtype=np.uint64)
+        wp0 = step_cmp._RADIX8_WIN_PAIRS[0]
+        tgt0 = int(step_cmp._RADIX8_WIN_TARGET[0])
+        for bit_pos, w_idx in enumerate(wp0):
+            h_bits[w_idx, : n_r8 // 2] = ((127 ^ tgt0) >> bit_pos) & 1
+        flat_h = h_bits.reshape(-1)
+        pad_h = (-len(flat_h)) % 64
+        if pad_h:
+            flat_h = np.concatenate([flat_h, np.zeros(pad_h, dtype=np.uint64)])
+        packed_words = np.zeros((n_words_r8,), dtype=np.uint64)
+        for b_pos in range(64):
+            packed_words |= flat_h[b_pos::64] << np.uint64(b_pos)
+        packed_h = jnp.asarray(packed_words.astype(np.int64))
+        e127 = jnp.asarray(
+            rng.integers(
+                -(1 << 62), 1 << 62, size=(7, 127, n_r8), dtype=np.int64
+            )
+        )
+        re127 = jnp.asarray(
+            rng.integers(
+                -(1 << 62), 1 << 62, size=(7, 127, n_r8), dtype=np.int64
+            )
+        )
+        for r0 in (False, True):
+            got_c = step_cmp._radix8_r2_combine_jit(
+                x0_sh, d_hat, r_in_sh, packed_h, e127, re127, r0
+            )
+            h_np = np.asarray(h_bits, dtype=np.int64)
+            acc_ref = np.asarray(x0_sh, dtype=np.int64).copy()
+            one_v = np.int64(1 if r0 else 0)
+            e_np = np.asarray(e127, dtype=np.int64)
+            re_np = np.asarray(re127, dtype=np.int64)
+            dh_np = np.asarray(d_hat, dtype=np.int64)
+            ri_np = np.asarray(r_in_sh, dtype=np.int64)
+            with np.errstate(over="ignore"):
+                for i in range(7):
+                    wp = step_cmp._RADIX8_WIN_PAIRS[i]
+                    pub = np.zeros(n_r8, dtype=np.int64)
+                    for bp, w_idx in enumerate(wp):
+                        pub |= h_np[w_idx] << bp
+                    idx_i = pub ^ int(step_cmp._RADIX8_WIN_TARGET[i])
+                    for col in range(n_r8):
+                        ii = int(idx_i[col])
+                        if ii < 127:
+                            wi = e_np[i, ii, col]
+                            rwi = re_np[i, ii, col]
+                        else:
+                            wi = one_v - np.sum(e_np[i, :, col])
+                            rwi = ri_np[i, col] - np.sum(re_np[i, :, col])
+                        acc_ref[col] += wi * dh_np[i, col] - rwi
+            np.testing.assert_array_equal(np.asarray(got_c), acc_ref)
+
+    def test_chacha12_e2e_step_and_step_prob(self):
+        from benchmarks.variants_ablation import ABLATION_VARIANTS
+        from prix.models.bert import BertLayer
+
+        sp_ov = dict(ABLATION_VARIANTS["step_prob"][1])
+
+        def _bert_small_sym():
+            with cost_model.meta_init():
+                m = BertLayer(64, 4, eps=1e-12)
+            m.make_private(src=0)
+            return m(cost_model.meta_array((1, 16, 64)))
+
+        for label, extra in (("step", {}), ("step_prob", sp_ov)):
+            est = cost_model.estimate_cost(
+                _bert_small_sym, world_size=2, mode="step", overrides=extra
+            )
+            for d_name, d_ov in (
+                ("online", {}),
+                (
+                    "simulated",
+                    {"mpc.dealer": "simulated", "mpc.simulated_dealer": True},
+                ),
+            ):
+                ov = {**extra, **d_ov, "mpc.prng": "chacha12"}
+                res = _run_step(
+                    _party_stage8_chacha_ops, world_size=2, overrides=ov
+                )
+                self.assertEqual(
+                    res["bert_stats"],
+                    (est.rounds, est.online_bytes),
+                    f"{label}/{d_name}",
+                )
+                self.assertLess(res["bert_nmae"], 5e-3, f"{label}/{d_name}")
+                np.testing.assert_allclose(
+                    res["gelu_v"], res["gelu_r"], atol=1e-2
+                )
+                np.testing.assert_allclose(
+                    res["silu_v"], res["silu_r"], atol=1e-2
+                )
+                np.testing.assert_allclose(res["sm_v"], res["sm_r"], atol=5e-3)
+                np.testing.assert_allclose(res["ex_v"], res["ex_r"], atol=1e-2)
+                np.testing.assert_allclose(res["mx_v"], res["mx_r"], atol=2e-3)
 
 
 if __name__ == "__main__":

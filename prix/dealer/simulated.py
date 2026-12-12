@@ -47,9 +47,17 @@ from prix.dealer.kernels import _sim_square_and_linear_mul_jit
 from prix.dealer.kernels import _sim_square_and_mul_jit
 from prix.dealer.kernels import _sim_square_and_pre_jit
 from prix.dealer.kernels import _sim_square_jit
+from prix.dealer.kernels import _sim_step_bior2r_ffi_jit
+from prix.dealer.kernels import _sim_step_bior2r_jit
 from prix.dealer.kernels import _sim_step_jit
+from prix.dealer.kernels import _sim_step_radix4_max_ffi_jit
+from prix.dealer.kernels import _sim_step_radix4_max_jit
+from prix.dealer.kernels import _sim_step_radix8_max_jit
 from prix.dealer.kernels import _sim_step_sum_ffi_jit
 from prix.dealer.kernels import _sim_step_sum_jit
+from prix.dealer.kernels import _sim_step_y0_gate_ffi_jit
+from prix.dealer.kernels import _sim_step_y0_gate_jit
+from prix.dealer.kernels import _sim_step_y0_multi_gate_jit
 from prix.dealer.kernels import _sim_trig_triple_jit
 from prix.dealer.kernels import _sim_wave_full_key_jit
 from prix.encoder import DATATYPE
@@ -62,8 +70,26 @@ from prix.random import generate_random_ring_element
 from prix.random import generate_random_ring_element_np
 from prix.random import prng_tag
 from prix.ring import _eval_ring_op
-from prix.runtime.csrc_loader import ensure_step_sum_aes_ffi
+from prix.runtime.csrc_loader import ensure_aes_ctr_ffi
+from prix.runtime.csrc_loader import ensure_chacha12_ctr_ffi
+from prix.runtime.csrc_loader import ensure_step_sum_prg_ffi
 from prix.runtime.csrc_loader import step_c_enabled
+
+
+def _c_sim_prg_id():
+    """Return C PRG id (`0`=aes128-ni, `1`=chacha12) if CPU FFI applies."""
+    if (
+        jax.default_backend() != "cpu"
+        or _dkernels._prg_raw is not _ORIG_PRG_RAW
+        or not step_c_enabled()
+    ):
+        return None
+    tag = prng_tag()
+    if tag == "aes128-ni":
+        return 0 if _host_aes_preferred() else None
+    if tag == "chacha12":
+        return 1
+    return None
 
 
 class SimulatedDealer(Dealer):
@@ -386,18 +412,24 @@ class SimulatedDealer(Dealer):
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             n_elem + n_elem * lut_sz, n_elem if is_rank0 else 0
         )
+        prg_id = _c_sim_prg_id()
         if (
-            jax.default_backend() == "cpu"
-            and prng_tag() == "aes128-ni"
-            and _host_aes_preferred()
-            and _dkernels._prg_raw is _ORIG_PRG_RAW
-            and step_c_enabled()
+            prg_id is not None
             and n_elem > 0
             and lut_sz >= 1
-            and ensure_step_sum_aes_ffi()
+            and ensure_step_sum_prg_ffi()
         ):
             r_sh, oh_sh = _sim_one_hot_ffi_jit(
-                c_loc, c0, c1, s_loc, sd0, sd1, t_shape, lut_sz, is_rank0
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                t_shape,
+                lut_sz,
+                is_rank0,
+                prg_id=prg_id,
             )
         else:
             r_sh, oh_sh = _sim_one_hot_jit(
@@ -473,18 +505,25 @@ class SimulatedDealer(Dealer):
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             tot, (n + n_rho) if is_rank0 else 0
         )
+        prg_id = _c_sim_prg_id()
         if (
-            jax.default_backend() == "cpu"
-            and prng_tag() == "aes128-ni"
-            and _host_aes_preferred()
-            and _dkernels._prg_raw is _ORIG_PRG_RAW
-            and step_c_enabled()
+            prg_id is not None
             and n > 0
             and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
-            and ensure_step_sum_aes_ffi()
+            and ensure_step_sum_prg_ffi()
         ):
             shares = _sim_step_sum_ffi_jit(
-                c_loc, c0, c1, s_loc, sd0, sd1, n, lay, str(mode), is_rank0
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n,
+                lay,
+                str(mode),
+                is_rank0,
+                prg_id=prg_id,
             )
         else:
             shares = _sim_step_sum_jit(
@@ -496,7 +535,6 @@ class SimulatedDealer(Dealer):
 
     def generate_step_radix4_max(self, shape, nbits, chunk_bits=0, device=None):
         """Generate 3-round Step F2 radix-4 max correlation material."""
-        from prix.dealer.kernels import _sim_step_radix4_max_jit
         from prix.step import sum_kernels
 
         if device is None:
@@ -516,7 +554,80 @@ class SimulatedDealer(Dealer):
         c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
             tot, (3 * n + n_rho + n6) if is_rank0 else 0
         )
-        shares = _sim_step_radix4_max_jit(
+        prg_id = _c_sim_prg_id()
+        if (
+            prg_id is not None
+            and n > 0
+            and 1 <= f2_w <= 4
+            and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
+            and ensure_step_sum_prg_ffi()
+        ):
+            shares = _sim_step_radix4_max_ffi_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                shape_t,
+                int(nbits),
+                int(chunk_bits),
+                is_rank0,
+                prg_id=prg_id,
+            )
+        else:
+            shares = _sim_step_radix4_max_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                shape_t,
+                int(nbits),
+                int(chunk_bits),
+                is_rank0,
+            )
+        return _wrap_shares(
+            shares,
+            (
+                "arithmetic",
+                "arithmetic",
+                "arithmetic",
+                "binary",
+                "arithmetic",
+                "arithmetic",
+            ),
+            device=device,
+        )
+
+    def generate_step_radix8_max(self, shape, nbits, chunk_bits=0, device=None):
+        """Generate 3-round Step F2 radix-8 max correlation material."""
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        shape_t = tuple(shape)
+        n = int(np.prod(shape_t)) if len(shape_t) > 0 else 1
+        lay = sum_kernels.resolve_sum_f2_layout(int(nbits), int(chunk_bits))
+        f2_w = sum_kernels.f2_lut_words(lay)
+        n28 = 28 * n
+        packed_28n = sum_kernels.rho_packed_len(lay, n28)
+        n_rho = lay.rho_words * packed_28n
+        is_rank0 = self.rank == 0
+        _acct_preproc(
+            n * (64 * (1785 + 28 * (lay.cdf_words + f2_w)) + 28 * lay.r2_bits)
+        )
+        tot = (
+            (7 + 7 * 127 + 7 * 127) * n
+            + n_rho
+            + lay.cdf_words * n28
+            + 28 * f2_w * n
+        )
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, (7 * n + n_rho + n28) if is_rank0 else 0
+        )
+        shares = _sim_step_radix8_max_jit(
             c_loc,
             c0,
             c1,
@@ -552,17 +663,8 @@ class SimulatedDealer(Dealer):
         device=None,
     ):
         """Generate 2-round NO-F Step bior LUT material in SimulatedDealer."""
-        import ctypes
-
         from prix.array import Array
         from prix.array import Ptype
-        import prix.dealer.kernels as _dkernels
-        from prix.dealer.kernels import _ORIG_PRG_RAW
-        from prix.dealer.kernels import _sim_step_bior2r_jit
-        from prix.encoder import to_jax
-        from prix.runtime.csrc_loader import _get_aes_lib
-        from prix.runtime.csrc_loader import check_aes_rc
-        from prix.runtime.csrc_loader import step_c_enabled
         from prix.step import sum_kernels
 
         if device is None:
@@ -615,12 +717,18 @@ class SimulatedDealer(Dealer):
             tot, loc_tot if is_rank0 else 0
         )
 
-        use_c = (
-            jax.default_backend() == "cpu"
-            and prng_tag() == "aes128-ni"
-            and _host_aes_preferred()
-            and _dkernels._prg_raw is _ORIG_PRG_RAW
-            and step_c_enabled()
+        prg_id = _c_sim_prg_id()
+        ctr_ok = (
+            False
+            if prg_id is None
+            else (
+                ensure_chacha12_ctr_ffi()
+                if prg_id == 1
+                else ensure_aes_ctr_ffi()
+            )
+        )
+        use_ffi = (
+            prg_id is not None
             and n_i > 0
             and all(
                 sum_kernels._sum_layout_c_compatible(lb, dealer=True)
@@ -630,225 +738,46 @@ class SimulatedDealer(Dealer):
                 lay_cmp is None
                 or sum_kernels._sum_layout_c_compatible(lay_cmp, dealer=True)
             )
-            and (lib := _get_aes_lib()) is not None
+            and ctr_ok
+            and ensure_step_sum_prg_ffi()
         )
-        if use_c:
-            u64_p = ctypes.POINTER(ctypes.c_uint64)
-            i64_p = ctypes.POINTER(ctypes.c_int64)
-            s_loc_np = np.ascontiguousarray(s_loc, dtype=np.uint64)
-            s0_np = np.ascontiguousarray(sd0, dtype=np.uint64)
-            s1_np = np.ascontiguousarray(sd1, dtype=np.uint64)
-            slp = s_loc_np.ctypes.data_as(u64_p)
-            s0p = s0_np.ctypes.data_as(u64_p)
-            s1p = s1_np.ctypes.data_as(u64_p)
-            c0_b = int(c0)
-            c1_b = int(c1)
-            cl_b = int(c_loc)
-
-            r_np = np.empty((n_i,), dtype=np.int64)
-            lib.prix_aes128_prg4(
-                slp,
-                ctypes.c_uint64(cl_b),
-                ctypes.c_uint64(c0_b),
-                ctypes.c_uint64(c1_b),
-                s0p,
-                s1p,
-                r_np.ctypes.data_as(i64_p),
-                ctypes.c_size_t(n_i),
-            ) if False else None  # use existing PRG + one_hot helpers below
-            # Draw r cleanly via _dkernels._key_jax -> aes128_ctr_u64
-            u0_r = np.empty((n_i,), dtype=np.uint64)
-            u1_r = np.empty((n_i,), dtype=np.uint64)
-            lib.prix_aes128_ctr_u64(
-                ctypes.c_uint64(s0_np[0]),
-                ctypes.c_uint64(s0_np[1]),
-                ctypes.c_uint64(c0_b),
-                u0_r.ctypes.data_as(u64_p),
-                ctypes.c_size_t(n_i),
+        if use_ffi:
+            r_sh, e_sh, u_sh, rb_shs, bb_shs, cr_sh, cb_sh = (
+                _sim_step_bior2r_ffi_jit(
+                    c_loc,
+                    c0,
+                    c1,
+                    s_loc,
+                    sd0,
+                    sd1,
+                    n_i,
+                    jd,
+                    s_sz,
+                    c_nb,
+                    k_c,
+                    cb,
+                    is_rank0,
+                    prg_id=prg_id,
+                )
             )
-            lib.prix_aes128_ctr_u64(
-                ctypes.c_uint64(s1_np[0]),
-                ctypes.c_uint64(s1_np[1]),
-                ctypes.c_uint64(c1_b),
-                u1_r.ctypes.data_as(u64_p),
-                ctypes.c_size_t(n_i),
+        else:
+            r_sh, e_sh, u_sh, rb_shs, bb_shs, cr_sh, cb_sh = (
+                _sim_step_bior2r_jit(
+                    c_loc,
+                    c0,
+                    c1,
+                    s_loc,
+                    sd0,
+                    sd1,
+                    n_i,
+                    jd,
+                    s_sz,
+                    c_nb,
+                    k_c,
+                    cb,
+                    is_rank0,
+                )
             )
-            if is_rank0:
-                uloc_r = np.empty((n_i,), dtype=np.uint64)
-                lib.prix_aes128_ctr_u64(
-                    ctypes.c_uint64(s_loc_np[0]),
-                    ctypes.c_uint64(s_loc_np[1]),
-                    ctypes.c_uint64(cl_b),
-                    uloc_r.ctypes.data_as(u64_p),
-                    ctypes.c_size_t(n_i),
-                )
-                r_np = ((u0_r - u1_r) + uloc_r).view(np.int64)
-            else:
-                r_np = (u0_r - u1_r).view(np.int64)
-
-            off = n_i
-            loc_off = n_i
-            e_np = np.empty((k_wins, n_i, s_sz), dtype=np.int64)
-            for k_idx, j_k in enumerate(jd):
-                ek_off = off + k_idx * n_i * s_sz
-                rc = lib.prix_one_hot_shifted_sim_aes(
-                    slp,
-                    ctypes.c_uint64(cl_b),
-                    s0p,
-                    ctypes.c_uint64(c0_b + ek_off),
-                    s1p,
-                    ctypes.c_uint64(c1_b + ek_off),
-                    ctypes.c_int(int(is_rank0)),
-                    ctypes.c_size_t(n_i),
-                    ctypes.c_size_t(s_sz),
-                    ctypes.c_uint32(j_k),
-                    e_np[k_idx].ctypes.data_as(i64_p),
-                )
-                check_aes_rc(rc, "prix_one_hot_shifted_sim_aes")
-            off += k_wins * n_i * s_sz
-
-            if n_act > 0:
-                n_u = n_act * 3 * n_i
-                u0_u = np.empty((n_u,), dtype=np.uint64)
-                u1_u = np.empty((n_u,), dtype=np.uint64)
-                lib.prix_aes128_ctr_u64(
-                    ctypes.c_uint64(s0_np[0]),
-                    ctypes.c_uint64(s0_np[1]),
-                    ctypes.c_uint64(c0_b + off),
-                    u0_u.ctypes.data_as(u64_p),
-                    ctypes.c_size_t(n_u),
-                )
-                lib.prix_aes128_ctr_u64(
-                    ctypes.c_uint64(s1_np[0]),
-                    ctypes.c_uint64(s1_np[1]),
-                    ctypes.c_uint64(c1_b + off),
-                    u1_u.ctypes.data_as(u64_p),
-                    ctypes.c_size_t(n_u),
-                )
-                if is_rank0:
-                    uloc_u = np.empty((n_u,), dtype=np.uint64)
-                    lib.prix_aes128_ctr_u64(
-                        ctypes.c_uint64(s_loc_np[0]),
-                        ctypes.c_uint64(s_loc_np[1]),
-                        ctypes.c_uint64(cl_b + loc_off),
-                        uloc_u.ctypes.data_as(u64_p),
-                        ctypes.c_size_t(n_u),
-                    )
-                    u_np = (
-                        ((u0_u - u1_u) + uloc_u)
-                        .view(np.int64)
-                        .reshape(n_act, 3, n_i)
-                    )
-                else:
-                    u_np = (u0_u - u1_u).view(np.int64).reshape(n_act, 3, n_i)
-                u_loc_base = loc_off
-                off += n_u
-                loc_off += n_u
-            else:
-                u_np = np.zeros((0, 3, n_i), dtype=np.int64)
-                u_loc_base = loc_off
-
-            rho_b_nps = []
-            bb_nps = []
-            for idx, (j_k, lay_b) in enumerate(zip(act_j, lays_b, strict=True)):
-                width_b = lay_b.cdf_words + 3 * lay_b.lut_words + 3
-                packed_n = sum_kernels.rho_packed_len(lay_b, n_i)
-                n_rho_b = lay_b.rho_words * packed_n
-                rho_np = np.empty(
-                    (1, lay_b.rho_words, packed_n), dtype=np.int64
-                )
-                bb_np = np.empty((width_b, n_i), dtype=np.int64)
-                meta_b = sum_kernels._sum_layout_meta_np(lay_b)
-                rc = lib.prix_step_bior2r_borrow_sim_aes(
-                    slp,
-                    ctypes.c_uint64(cl_b),
-                    ctypes.c_uint64(cl_b + u_loc_base + idx * 3 * n_i),
-                    ctypes.c_uint64(cl_b + loc_off),
-                    s0p,
-                    ctypes.c_uint64(c0_b + off),
-                    ctypes.c_uint64(c0_b + off + n_rho_b),
-                    s1p,
-                    ctypes.c_uint64(c1_b + off),
-                    ctypes.c_uint64(c1_b + off + n_rho_b),
-                    ctypes.c_int(int(is_rank0)),
-                    ctypes.c_size_t(n_i),
-                    ctypes.c_uint32(j_k),
-                    meta_b.ctypes.data_as(i64_p),
-                    ctypes.c_size_t(meta_b.shape[0]),
-                    rho_np.ctypes.data_as(i64_p),
-                    bb_np.ctypes.data_as(i64_p),
-                )
-                check_aes_rc(rc, "prix_step_bior2r_borrow_sim_aes")
-                off += n_rho_b + width_b * n_i
-                loc_off += n_rho_b
-                rho_b_nps.append(rho_np)
-                bb_nps.append(bb_np)
-
-            cmp_rho_np = None
-            cmp_blk_np = None
-            if lay_cmp is not None:
-                width_c = sum_kernels.block_width(lay_cmp, cmp_mode)
-                packed_nc = sum_kernels.rho_packed_len(lay_cmp, n_i)
-                n_rho_c = k_c * lay_cmp.rho_words * packed_nc
-                cmp_rho_np = np.empty(
-                    (k_c, lay_cmp.rho_words, packed_nc), dtype=np.int64
-                )
-                cmp_blk_np = np.empty((width_c, n_i), dtype=np.int64)
-                meta_c = sum_kernels._sum_layout_meta_np(lay_cmp)
-                rc = lib.prix_step_sum_split_sim_aes(
-                    slp,
-                    ctypes.c_uint64(cl_b),
-                    ctypes.c_uint64(cl_b + loc_off),
-                    s0p,
-                    ctypes.c_uint64(c0_b + off),
-                    ctypes.c_uint64(c0_b + off + n_rho_c),
-                    s1p,
-                    ctypes.c_uint64(c1_b + off),
-                    ctypes.c_uint64(c1_b + off + n_rho_c),
-                    ctypes.c_int(int(is_rank0)),
-                    ctypes.c_size_t(n_i),
-                    ctypes.c_size_t(k_c),
-                    ctypes.c_int(0),
-                    meta_c.ctypes.data_as(i64_p),
-                    ctypes.c_size_t(meta_c.shape[0]),
-                    cmp_rho_np.ctypes.data_as(i64_p),
-                    cmp_blk_np.ctypes.data_as(i64_p),
-                )
-                check_aes_rc(rc, "prix_step_sum_split_sim_aes")
-
-            def _wrap_j(arr):
-                return Array.from_shares(
-                    to_jax(arr, device=device, dtype=DATATYPE),
-                    precision=0,
-                    device=device,
-                    ptype=Ptype.arithmetic,
-                )
-
-            return (
-                _wrap_j(r_np),
-                _wrap_j(e_np),
-                _wrap_j(u_np),
-                tuple(_wrap_j(x) for x in rho_b_nps),
-                tuple(_wrap_j(x) for x in bb_nps),
-                _wrap_j(cmp_rho_np) if cmp_rho_np is not None else None,
-                _wrap_j(cmp_blk_np) if cmp_blk_np is not None else None,
-            )
-
-        r_sh, e_sh, u_sh, rb_shs, bb_shs, cr_sh, cb_sh = _sim_step_bior2r_jit(
-            c_loc,
-            c0,
-            c1,
-            s_loc,
-            sd0,
-            sd1,
-            n_i,
-            jd,
-            s_sz,
-            c_nb,
-            k_c,
-            cb,
-            is_rank0,
-        )
 
         def _wrap_arr(sh):
             return Array.from_shares(
@@ -881,17 +810,8 @@ class SimulatedDealer(Dealer):
         device=None,
     ):
         """Generate 2-round step_prob Y0 gate correlation in SimulatedDealer."""
-        import ctypes
-
         from prix.array import Array
         from prix.array import Ptype
-        import prix.dealer.kernels as _dkernels
-        from prix.dealer.kernels import _ORIG_PRG_RAW
-        from prix.dealer.kernels import _sim_step_y0_gate_jit
-        from prix.encoder import to_jax
-        from prix.runtime.csrc_loader import _get_aes_lib
-        from prix.runtime.csrc_loader import check_aes_rc
-        from prix.runtime.csrc_loader import step_c_enabled
         from prix.step import sum_kernels
 
         if device is None:
@@ -935,86 +855,123 @@ class SimulatedDealer(Dealer):
             tot, loc_tot if is_rank0 else 0
         )
 
-        use_c = (
-            jax.default_backend() == "cpu"
-            and prng_tag() == "aes128-ni"
-            and _host_aes_preferred()
-            and _dkernels._prg_raw is _ORIG_PRG_RAW
-            and step_c_enabled()
+        prg_id = _c_sim_prg_id()
+        use_ffi = (
+            prg_id is not None
             and n_i > 0
             and sum_kernels._sum_layout_c_compatible(lay_cmp, dealer=True)
-            and (lib := _get_aes_lib()) is not None
+            and ensure_step_sum_prg_ffi()
         )
-        if use_c:
-            u64_p = ctypes.POINTER(ctypes.c_uint64)
-            i64_p = ctypes.POINTER(ctypes.c_int64)
-            s_loc_np = np.ascontiguousarray(s_loc, dtype=np.uint64)
-            s0_np = np.ascontiguousarray(sd0, dtype=np.uint64)
-            s1_np = np.ascontiguousarray(sd1, dtype=np.uint64)
-            r_np = np.empty((n_i,), dtype=np.int64)
-            e_np = np.empty((n_i, s_sz), dtype=np.int64)
-            u_np = np.empty((n_u, n_i), dtype=np.int64)
-            rho_np = np.empty(
-                (k_c, lay_cmp.rho_words, packed_n), dtype=np.int64
+        if use_ffi:
+            outs = _sim_step_y0_gate_ffi_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n_i,
+                s_sz,
+                j_i,
+                c_nb,
+                k_c,
+                s_in_i,
+                wx,
+                cb,
+                is_rank0,
+                prg_id=prg_id,
             )
-            blk_np = np.empty((width_c, n_i), dtype=np.int64)
-            if s_in_i > 0:
-                rm_np = np.empty((n_i,), dtype=np.int64)
-                bw_np = np.empty((n_i,), dtype=np.int64)
-                rm_p = rm_np.ctypes.data_as(i64_p)
-                bw_p = bw_np.ctypes.data_as(i64_p)
-            else:
-                rm_np = None
-                bw_np = None
-                rm_p = ctypes.POINTER(ctypes.c_int64)()
-                bw_p = ctypes.POINTER(ctypes.c_int64)()
-
-            meta_c = sum_kernels._sum_layout_meta_np(lay_cmp)
-            rc = lib.prix_step_y0_gate_sim_aes(
-                s_loc_np.ctypes.data_as(u64_p),
-                ctypes.c_uint64(int(c_loc)),
-                s0_np.ctypes.data_as(u64_p),
-                ctypes.c_uint64(int(c0)),
-                s1_np.ctypes.data_as(u64_p),
-                ctypes.c_uint64(int(c1)),
-                ctypes.c_int(int(is_rank0)),
-                ctypes.c_size_t(n_i),
-                ctypes.c_size_t(s_sz),
-                ctypes.c_uint32(j_i),
-                ctypes.c_size_t(k_c),
-                ctypes.c_uint32(s_in_i),
-                ctypes.c_int(int(wx)),
-                meta_c.ctypes.data_as(i64_p),
-                ctypes.c_size_t(meta_c.shape[0]),
-                r_np.ctypes.data_as(i64_p),
-                e_np.ctypes.data_as(i64_p),
-                u_np.ctypes.data_as(i64_p),
-                rho_np.ctypes.data_as(i64_p),
-                blk_np.ctypes.data_as(i64_p),
-                rm_p,
-                bw_p,
+        else:
+            outs = _sim_step_y0_gate_jit(
+                c_loc,
+                c0,
+                c1,
+                s_loc,
+                sd0,
+                sd1,
+                n_i,
+                s_sz,
+                j_i,
+                c_nb,
+                k_c,
+                s_in_i,
+                wx,
+                cb,
+                is_rank0,
             )
-            check_aes_rc(rc, "prix_step_y0_gate_sim_aes")
 
-            def _wrap_j(arr):
-                return Array.from_shares(
-                    to_jax(arr, device=device, dtype=DATATYPE),
+        def _wrap_a(sh):
+            return (
+                Array.from_shares(
+                    to_jax(sh, device=device, dtype=DATATYPE),
                     precision=0,
                     device=device,
                     ptype=Ptype.arithmetic,
                 )
-
-            return (
-                _wrap_j(r_np),
-                _wrap_j(e_np),
-                _wrap_j(u_np),
-                _wrap_j(rho_np),
-                _wrap_j(blk_np),
-                _wrap_j(rm_np) if rm_np is not None else None,
-                _wrap_j(bw_np) if bw_np is not None else None,
+                if sh is not None
+                else None
             )
 
-        outs = _sim_step_y0_gate_jit(
+        return tuple(_wrap_a(s) for s in outs)
+
+    def generate_step_y0_multi_gate(
+        self,
+        n,
+        lut_size,
+        j_depths,
+        cmp_nbits,
+        k_cmp,
+        saturate,
+        s_in=0,
+        chunk_bits=0,
+        device=None,
+    ):
+        """Generate multi-window 2-round Y0 gate shares in SimulatedDealer."""
+        from prix.array import Array
+        from prix.array import Ptype
+        from prix.step import sum_kernels
+
+        if device is None:
+            device = self.device
+        n_i = int(n)
+        s_sz = int(lut_size)
+        jd_t = tuple(int(j) for j in j_depths)
+        ds_t = tuple(max(0, j - 12) for j in jd_t)
+        wl_t = tuple(j - d for j, d in zip(jd_t, ds_t, strict=True))
+        k_wins = len(jd_t)
+        c_nb = int(cmp_nbits)
+        k_c = int(k_cmp)
+        sat = bool(saturate)
+        s_in_i = int(s_in)
+        cb = int(chunk_bits)
+        n_lut_blocks = 4 * (k_wins - 1) + (6 if sat else 0)
+        n_sc = 1 + 2 * k_wins + 2 * k_c + (0 if sat else 1)
+        base_words = 2 + n_sc
+        lay_cmp = sum_kernels.resolve_sum_layout_custom(
+            c_nb,
+            "ltz",
+            k_masks=k_c,
+            k_lut=n_lut_blocks,
+            base_words=base_words,
+            chunk_bits=cb,
+        )
+        width_c = lay_cmp.cdf_words + n_sc + n_lut_blocks * lay_cmp.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay_cmp, n_i)
+        n_rho = k_c * lay_cmp.rho_words * packed_n
+        _acct_preproc(
+            n_i
+            * (64 * (1 + k_wins * (s_sz + 2) + width_c) + k_c * lay_cmp.r2_bits)
+        )
+        tot = (
+            n_i + k_wins * n_i * s_sz + 2 * k_wins * n_i + n_rho + width_c * n_i
+        )
+        n_r_loc = 2 * n_i if s_in_i > 0 else n_i
+        loc_tot = n_r_loc + 2 * k_wins * n_i + n_rho
+        is_rank0 = self.rank == 0
+        c_loc, c0, c1, s_loc, sd0, sd1 = _get_prng_offsets(
+            tot, loc_tot if is_rank0 else 0
+        )
+        outs = _sim_step_y0_multi_gate_jit(
             c_loc,
             c0,
             c1,
@@ -1023,11 +980,13 @@ class SimulatedDealer(Dealer):
             sd1,
             n_i,
             s_sz,
-            j_i,
+            jd_t,
+            ds_t,
+            wl_t,
             c_nb,
             k_c,
+            sat,
             s_in_i,
-            wx,
             cb,
             is_rank0,
         )

@@ -876,7 +876,7 @@ def _sum_layout_c_compatible(
     )
 
 
-@functools.cache
+@functools.lru_cache(maxsize=256)
 def _sum_layout_meta_np(lay: SumLayout) -> np.ndarray:
     """Pack `SumLayout` fields into a read-only `int64` C metadata vector."""
     hdr = [
@@ -1158,24 +1158,24 @@ def dealer_f2_lut_words_from_slots(r_u, m_bit_u64, rho_slots_k, lay: SumLayout):
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
 def _sum_f2_output_xor_bits_packed_jit(
-    c6, s6, f2_lut6_i64, lay: SumLayout, is_rank0: bool
+    c_in, s_in, f2_lut_i64, lay: SumLayout, is_rank0: bool
 ):
-    """Evaluate 6 F2 LUT comparisons and bit-pack `6 * n` XOR shares."""
+    """Evaluate `m` F2 LUT comparisons and bit-pack `m * n` XOR shares."""
     from prix.communicator.bits import _pack_bits_1d_jit
 
-    n = c6.shape[1]
+    m, n = c_in.shape[0], c_in.shape[1]
     if n == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
-    lut_u = jax.lax.bitcast_convert_type(f2_lut6_i64, jnp.uint64)
-    c6_u = jax.lax.bitcast_convert_type(c6, jnp.uint64)
-    p6 = (c6_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
+    lut_u = jax.lax.bitcast_convert_type(f2_lut_i64, jnp.uint64)
+    c_u = jax.lax.bitcast_convert_type(c_in, jnp.uint64)
+    p_in = (c_u >> jnp.uint64(lay.nbits - 1)) & jnp.uint64(1)
     bits_list = []
-    for j in range(6):
-        acc = p6[j] if is_rank0 else jnp.zeros((n,), dtype=jnp.uint64)
+    for j in range(m):
+        acc = p_in[j] if is_rank0 else jnp.zeros((n,), dtype=jnp.uint64)
         bit_off = 0
         for k, lk in enumerate(lay.l_ks):
             mk = 1 << lk
-            sk = s6[j, k].astype(jnp.uint64)
+            sk = s_in[j, k].astype(jnp.uint64)
             if lk <= 6 and (bit_off // 64) == ((bit_off + mk - 1) // 64):
                 w_idx = bit_off // 64
                 bo = bit_off % 64
@@ -1213,17 +1213,17 @@ def _sum_f2_output_xor_bits_packed_ffi(
 
 
 def sum_f2_output_xor_bits_packed(
-    c6, s6, f2_lut6_i64, lay: SumLayout, is_rank0: bool
+    c_in, s_in, f2_lut_i64, lay: SumLayout, is_rank0: bool
 ):
-    """Evaluate 6 F2 LUT comparisons and bit-pack `6 * n` XOR shares."""
-    if c6.shape[1] == 0:
+    """Evaluate `m` F2 LUT comparisons and bit-pack `m * n` XOR shares."""
+    if c_in.shape[1] == 0:
         return jnp.zeros((0,), dtype=DATATYPE)
-    if _step_sum_ffi_ok(lay):
+    if _step_sum_ffi_ok(lay) and int(c_in.shape[0]) == 6:
         return _sum_f2_output_xor_bits_packed_ffi(
-            c6, s6, f2_lut6_i64, lay, is_rank0
+            c_in, s_in, f2_lut_i64, lay, is_rank0
         )
     return _sum_f2_output_xor_bits_packed_jit(
-        c6, s6, f2_lut6_i64, lay, is_rank0
+        c_in, s_in, f2_lut_i64, lay, is_rank0
     )
 
 
@@ -2351,6 +2351,40 @@ def _eval_lut_sum(s, blk_share, lay: SumLayout, lut_offset: int, zero_terms):
             idx = jnp.maximum(sk - jnp.int32(1), jnp.int32(0))[None, :]
             val_nz = jnp.take_along_axis(tbl_k, idx, axis=0)[0]
             acc = acc + jnp.where(sk == jnp.int32(0), val_0, val_nz)
+        off += width_k
+    return acc
+
+
+def _eval_lut_sum_batched(
+    s, blk_share, lay: SumLayout, lut_offset: int, zero_coeffs
+):
+    """Evaluate `B` contiguous LUT sums sharing selector `s` `(M, n)`."""
+    n = s.shape[1]
+    b_cnt = zero_coeffs.shape[0]
+    lw = lay.lut_words
+    blks = blk_share[lut_offset : lut_offset + b_cnt * lw].reshape(
+        (b_cnt, lw, n)
+    )
+    acc = jnp.zeros((b_cnt, n), dtype=DATATYPE)
+    off = 0
+    for k, (lk, dk) in enumerate(zip(lay.l_ks, lay.d_ks, strict=True)):
+        width_k = (1 << lk) - 1
+        tbl_k = blks[:, off : off + width_k, :]  # (B, width_k, n)
+        sk = s[k].astype(jnp.int32)
+        val_0 = jnp.int64(dk) * zero_coeffs - jnp.sum(tbl_k, axis=1)
+        if lk <= 5:
+            nodes = [val_0] + [tbl_k[:, j, :] for j in range(width_k)]
+            for bit in range(lk):
+                sel = ((sk & jnp.int32(1 << bit)) != 0)[None, :]
+                nodes = [
+                    jnp.where(sel, nodes[j + 1], nodes[j])
+                    for j in range(0, len(nodes), 2)
+                ]
+            acc = acc + nodes[0]
+        else:
+            idx = jnp.maximum(sk - jnp.int32(1), jnp.int32(0))[None, None, :]
+            val_nz = jnp.take_along_axis(tbl_k, idx, axis=1)[:, 0, :]
+            acc = acc + jnp.where((sk == jnp.int32(0))[None, :], val_0, val_nz)
         off += width_k
     return acc
 

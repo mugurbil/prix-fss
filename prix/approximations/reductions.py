@@ -255,6 +255,11 @@ def _max_helper_radix4_tree_reduction(enc_tensor, dim=None, nbits=None):
             x0, x1 = cur.split([1, 1], dim=dim_used)
             cur = max2(x0, x1)
             break
+        if use_step_r4 and 5 <= m <= 8 and (int(cur.nelement()) // m) <= 16384:
+            parts = cur.split([1] * m, dim=dim_used)
+            xs = list(parts) + [parts[0]] * (8 - m)
+            cur = step.step_max_radix8(*xs, nbits=nbits)
+            break
         q, r = divmod(m, 4)
         if r == 0:
             x0, x1, x2, x3 = cur.split([q, q, q, q], dim=dim_used)

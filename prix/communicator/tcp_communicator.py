@@ -32,7 +32,6 @@ import threading
 import time
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from . import wire
@@ -63,22 +62,6 @@ _MAX_PEER_BUFFER = int(
 )
 _RECV_CHUNK = 16 << 20  # frame buffers grow as data arrives, never ahead of it
 _MIN_SESSION_LEN = 16
-_FAST_COPY_MIN_BYTES = 2 << 20
-_FAST_COPY_DTYPES = frozenset(
-    (
-        np.dtype(np.int64),
-        np.dtype(np.uint64),
-        np.dtype(np.int32),
-        np.dtype(np.uint32),
-        np.dtype(np.int16),
-        np.dtype(np.uint16),
-        np.dtype(np.int8),
-        np.dtype(np.uint8),
-        np.dtype(np.float32),
-        np.dtype(np.float64),
-        np.dtype(np.bool_),
-    )
-)
 
 
 def _assemble_body_chunks(chunks, total_len):
@@ -116,64 +99,6 @@ def _assemble_body_chunks(chunks, total_len):
             out[off : off + nv] = v
             off += nv
     return out
-
-
-@functools.partial(jax.jit, static_argnames=("n_elem", "dtype"))
-def _copy_from_ptr_1d_ffi(ptr_u64, nbytes_u64, n_elem: int, dtype):
-    return jax.ffi.ffi_call(
-        "prix_copy_from_ptr",
-        jax.ShapeDtypeStruct((n_elem,), dtype),
-        vmap_method="sequential",
-    )(ptr_u64, nbytes_u64)
-
-
-def _cpu_fast_device_put(arr, device):
-    """Copy a large contiguous host ndarray into CPU JAX memory in parallel."""
-    from prix.runtime.csrc_loader import ensure_host_copy_ffi
-    from prix.runtime.csrc_loader import step_c_enabled
-
-    if (
-        not isinstance(arr, np.ndarray)
-        or arr.ndim == 0
-        or arr.nbytes < _FAST_COPY_MIN_BYTES
-        or not arr.flags.c_contiguous
-        or arr.dtype not in _FAST_COPY_DTYPES
-        or jax.default_backend() != "cpu"
-    ):
-        return None
-    if (
-        arr.dtype
-        in (
-            np.dtype(np.int64),
-            np.dtype(np.uint64),
-            np.dtype(np.float64),
-        )
-        and not jax.config.jax_enable_x64
-    ):
-        return None
-    if device is not None and not (
-        isinstance(device, jax.Device)
-        and device.platform == "cpu"
-        and device == jax.devices("cpu")[0]
-    ):
-        return None
-    if (
-        not step_c_enabled()
-        or not ensure_host_copy_ffi()
-        or isinstance(jnp.uint64(0), jax.core.Tracer)
-    ):
-        return None
-    out = _copy_from_ptr_1d_ffi(
-        jnp.uint64(arr.ctypes.data),
-        jnp.uint64(arr.nbytes),
-        int(arr.size),
-        arr.dtype,
-    )
-    out.block_until_ready()
-    _ = (
-        arr.ctypes.data
-    )  # keep source ndarray alive until parallel memcpy finishes
-    return out if arr.ndim == 1 else out.reshape(arr.shape)
 
 
 # Named profiles for `prix.run(..., network=...)` / `prix.init(...)`:
@@ -609,6 +534,8 @@ class TCPCommunicator(PeerCommunicator):
     _instance = None
     _TIMEOUT_S = 600.0
     _CONNECT_TIMEOUT_S = 120.0
+    dealer_shm = None
+    dealer_pipes = None
 
     @classmethod
     def initialize(
@@ -775,6 +702,31 @@ class TCPCommunicator(PeerCommunicator):
             daemon=True,
         )
         self._io_thread.start()
+        self._dealer_shm = None
+        if (
+            init_dealer
+            and not multi_host
+            and self._net is None
+            and self.tls is None
+            and TCPCommunicator.dealer_shm is not None
+            and TCPCommunicator.dealer_pipes is not None
+            and self.rank in (0, self.world_size)
+        ):
+            from .process_communicator import InProcessCommunicator
+            from .process_communicator import _DealerShmChannel
+
+            slot_bytes = InProcessCommunicator.DEALER_SHM_SLOT_BYTES
+            conn = (
+                TCPCommunicator.dealer_pipes[1]
+                if self.rank == self.world_size
+                else TCPCommunicator.dealer_pipes[0]
+            )
+            self._dealer_shm = _DealerShmChannel(
+                conn,
+                TCPCommunicator.dealer_shm,
+                slot_bytes,
+                timeout=self._TIMEOUT_S,
+            )
 
     # ------------------------------------------------------------------ setup
     def _connect_all(self, total):
@@ -1228,10 +1180,22 @@ class TCPCommunicator(PeerCommunicator):
     def _device_put(self, arr, device):
         if isinstance(arr, tuple):
             return tuple(self._device_put(x, device) for x in arr)
-        if isinstance(arr, np.ndarray):
-            if device is not None:
-                from prix.encoder import adapt_sharding
+        if isinstance(arr, jax.Array):
+            from prix.encoder import adapt_sharding
 
+            if device is None:
+                return arr
+            dev = adapt_sharding(device, arr.shape)
+            if not isinstance(
+                dev, jax.sharding.NamedSharding
+            ) and arr.devices() == {dev}:
+                return arr
+            return jax.device_put(arr, dev)
+        if isinstance(arr, np.ndarray):
+            from prix.encoder import _cpu_fast_device_put
+            from prix.encoder import adapt_sharding
+
+            if device is not None:
                 device = adapt_sharding(device, arr.shape)
             fast = _cpu_fast_device_put(arr, device)
             if fast is not None:
@@ -1577,15 +1541,38 @@ class TCPCommunicator(PeerCommunicator):
         return _do_wait()
 
     @_logging
+    def send(self, array, dst):
+        """Send an array to destination rank `dst`."""
+        payload = self._to_transport(array)
+        if (
+            self._dealer_shm is not None
+            and self.rank == self.world_size
+            and dst == 0
+        ):
+            self._account_send(dst, payload)
+            self._dealer_shm.send(payload)
+            return
+        self._send_msg(self.rank, dst, payload)
+
+    @_logging
     def recv(self, array=None, src=None):
         """Receive an array from source rank `src`."""
         if src is None:
             raise ValueError(
                 "TCPCommunicator.recv requires an explicit `src` rank."
             )
-        return self._device_put(
-            self._recv_msg(src, self.rank), self._get_device(array)
-        )
+        dev = self._get_device(array)
+        if (
+            self._dealer_shm is not None
+            and self.rank == 0
+            and src == self.world_size
+        ):
+            self._account_wait(src)
+            payload = self._dealer_shm.recv(
+                to_jax_cpu=(dev is None and jax.default_backend() == "cpu")
+            )
+            return self._device_put(payload, dev)
+        return self._device_put(self._recv_msg(src, self.rank), dev)
 
     @_logging
     def barrier(self):
@@ -1613,6 +1600,8 @@ class TCPCommunicator(PeerCommunicator):
         """Shut down the singleton TCPCommunicator instance."""
         inst = cls._instance
         cls._instance = None
+        cls.dealer_shm = None
+        cls.dealer_pipes = None
         if inst is not None:
             inst.close()
 

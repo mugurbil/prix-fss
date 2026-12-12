@@ -44,6 +44,14 @@ def _private(x):
     return isinstance(x, prix.Array)
 
 
+def _has_named_sharding(arr):
+    return isinstance(
+        getattr(arr, "device", None), jax.sharding.NamedSharding
+    ) or isinstance(
+        getattr(arr.share, "sharding", None), jax.sharding.NamedSharding
+    )
+
+
 def _reshape(x, *shape):
     return x.reshape(*shape) if _private(x) else jnp.reshape(x, shape)
 
@@ -100,14 +108,137 @@ def _rope_tables(head_dim, max_len, theta):
     )
 
 
+def _can_batch_rope(*tensors) -> bool:
+    from prix.config import cfg
+
+    if int(cfg.encoder.precision_bits) <= 0:
+        return False
+    if any(
+        not _private(t) or int(t.precision) <= 0 or _has_named_sharding(t)
+        for t in tensors
+    ):
+        return False
+    if prix.is_grad_enabled() and any(
+        getattr(t, "requires_grad", False) for t in tensors
+    ):
+        return False
+    return True
+
+
+def _apply_half_rope_batched(rot_tensors, cos, sin, extra_trunc=()):
+    """Apply half-split RoPE to ``rot_tensors`` with one batched trunc."""
+    from prix import protocols
+    from prix.array import Array
+    from prix.config import cfg
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+    from prix.encoder import encode
+
+    t = rot_tensors[0].shape[1]
+    c, s = cos[:t, None, :], sin[:t, None, :]
+    f = int(cfg.encoder.precision_bits)
+    p_max = max(int(arr.precision) for arr in rot_tensors)
+    f_rot = min(f, 47 - p_max)
+    if f_rot < 12:
+        to_norm = [
+            (arr, int(arr.precision) - f)
+            for arr in (*rot_tensors, *extra_trunc)
+            if _private(arr) and int(arr.precision) > f
+        ]
+        if to_norm:
+            normed = protocols._trunc_pr_batch(to_norm)
+            for o in normed:
+                o.precision = f
+            it = iter(normed)
+            rot_tensors = tuple(
+                next(it) if int(arr.precision) > f else arr
+                for arr in rot_tensors
+            )
+            extra_trunc = tuple(
+                next(it) if (_private(arr) and int(arr.precision) > f) else arr
+                for arr in extra_trunc
+            )
+        f_rot = f
+
+    sym = is_symbolic_mode() or any(
+        isinstance(arr.share, _MetaShare) for arr in rot_tensors
+    )
+    cs_by_dev = {}
+    batch = []
+    rot_slots = []
+    for arr in rot_tensors:
+        p_a = int(arr.precision)
+        p_out = p_a + f_rot
+        if sym:
+            raw_sh = _MetaShare(arr.shape, np.int64)
+        else:
+            dev = arr.device
+            if dev not in cs_by_dev:
+                cs_by_dev[dev] = (
+                    encode(c, precision=f_rot, device=dev),
+                    encode(s, precision=f_rot, device=dev),
+                )
+            c_enc, s_enc = cs_by_dev[dev]
+            d = arr.shape[-1]
+            x1 = arr.share[..., : d // 2]
+            x2 = arr.share[..., d // 2 :]
+            raw_sh = jnp.concatenate(
+                [x1 * c_enc - x2 * s_enc, x2 * c_enc + x1 * s_enc], axis=-1
+            )
+        raw_arr = Array.from_shares(raw_sh, precision=p_out, device=arr.device)
+        rot_slots.append(len(batch))
+        batch.append((raw_arr, p_out - f))
+
+    extra_slots = []
+    for v in extra_trunc:
+        if _private(v) and int(v.precision) > f:
+            extra_slots.append(len(batch))
+            batch.append((v, int(v.precision) - f))
+        else:
+            extra_slots.append(None)
+
+    outs = protocols._trunc_pr_batch(batch)
+    res = []
+    for slot in rot_slots:
+        o = outs[slot]
+        o.precision = f
+        res.append(o)
+    for v, slot in zip(extra_trunc, extra_slots, strict=True):
+        if slot is None:
+            res.append(v)
+        else:
+            o = outs[slot]
+            o.precision = f
+            res.append(o)
+    return tuple(res)
+
+
 def _rope(x, cos, sin):
     """Apply Hugging Face half-split RoPE on (b, t, h, d)."""
+    if _can_batch_rope(x):
+        return _apply_half_rope_batched((x,), cos, sin)[0]
     _, t, _, d = x.shape
     c, s = cos[:t, None, :], sin[:t, None, :]
     x1, x2 = x[..., : d // 2], x[..., d // 2 :]
     if _private(x):
         return prix.cat([x1 * c - x2 * s, x2 * c + x1 * s], dim=-1)
     return jnp.concatenate([x1 * c - x2 * s, x2 * c + x1 * s], axis=-1)
+
+
+def _rope_pair(q, k, cos, sin, extra_trunc=()):
+    """Apply half-split RoPE to ``(q, k)`` in one batched truncation."""
+    if (
+        _can_batch_rope(q, k)
+        and not (
+            prix.is_grad_enabled()
+            and any(getattr(v, "requires_grad", False) for v in extra_trunc)
+        )
+        and not any(_private(v) and _has_named_sharding(v) for v in extra_trunc)
+    ):
+        return _apply_half_rope_batched(
+            (q, k), cos, sin, extra_trunc=extra_trunc
+        )
+    return (_rope(q, cos, sin), _rope(k, cos, sin)) + tuple(extra_trunc)
 
 
 # ---------------------------------------------------------------------------
@@ -152,16 +283,90 @@ class DecoderAttention(nn.Module):
             self.k_norm = nn.RMSNorm(c.head_dim, c.norm_eps)
         self.cos, self.sin = _rope_tables(c.head_dim, c.max_len, c.rope_theta)
 
+    def _apply_qk_norm(self, q, k, v):
+        c = self.c
+        if _private(q) and _private(k) and not _has_named_sharding(q):
+            from prix import protocols
+            from prix.approximations import _prescale_bits
+            from prix.approximations import _rms_normalize
+            from prix.approximations import norm_prescale
+            from prix.config import cfg
+
+            wq = self.q_norm.weight
+            wk = self.k_norm.weight
+            need_grad = prix.is_grad_enabled() and (
+                q.requires_grad
+                or k.requires_grad
+                or (isinstance(wq, prix.Array) and wq.requires_grad)
+                or (isinstance(wk, prix.Array) and wk.requires_grad)
+                or (_private(v) and v.requires_grad)
+            )
+            sharded_w = (
+                isinstance(wq, prix.Array) and _has_named_sharding(wq)
+            ) or (isinstance(wk, prix.Array) and _has_named_sharding(wk))
+            f = int(cfg.encoder.precision_bits)
+            s_q = _prescale_bits(self.q_norm.prescale_bits)
+            s_k = _prescale_bits(self.k_norm.prescale_bits)
+            if (
+                not need_grad
+                and not sharded_w
+                and f > 0
+                and self.q_norm.eps == self.k_norm.eps
+                and s_q == s_k
+            ):
+                to_trunc = []
+                tags = []
+                for idx_t, arr in enumerate((q, k, v)):
+                    if _private(arr) and int(arr.precision) > f:
+                        to_trunc.append((arr, int(arr.precision) - f))
+                        tags.append(idx_t)
+                if to_trunc:
+                    outs = protocols._trunc_pr_batch(to_trunc)
+                    lst = [q, k, v]
+                    for idx_t, o in zip(tags, outs, strict=True):
+                        o.precision = f
+                        lst[idx_t] = o
+                    q, k, v = lst
+                qk = prix.cat([q, k], dim=2)
+                d = c.head_dim
+                if _private(wq) and _private(wk):
+                    wq_e = wq.view(1, 1, 1, d).expand(1, 1, c.n_heads, d)
+                    wk_e = wk.view(1, 1, 1, d).expand(1, 1, c.n_kv_heads, d)
+                    w_qk = prix.cat([wq_e, wk_e], dim=2)
+                elif not _private(wq) and not _private(wk):
+                    w_qk = jnp.concatenate(
+                        [
+                            jnp.broadcast_to(
+                                jnp.asarray(wq).reshape(1, 1, 1, d),
+                                (1, 1, c.n_heads, d),
+                            ),
+                            jnp.broadcast_to(
+                                jnp.asarray(wk).reshape(1, 1, 1, d),
+                                (1, 1, c.n_kv_heads, d),
+                            ),
+                        ],
+                        axis=2,
+                    )
+                else:
+                    return self.q_norm(q), self.k_norm(k), v
+                qk_norm = _rms_normalize(
+                    norm_prescale(qk, s_q), w_qk, self.q_norm.eps, s_q
+                )
+                qn, kn = qk_norm.split([c.n_heads, c.n_kv_heads], dim=2)
+                return qn, kn, v
+        return self.q_norm(q), self.k_norm(k), v
+
     def forward(self, x):
         """Compute grouped-query causal self-attention."""
         c = self.c
         b, t, _ = x.shape
-        q = _reshape(self.wq(x), b, t, c.n_heads, c.head_dim)
-        k = _reshape(self.wk(x), b, t, c.n_kv_heads, c.head_dim)
-        v = _reshape(self.wv(x), b, t, c.n_kv_heads, c.head_dim)
+        q, k, v = nn.coalesced_linear(x, (self.wq, self.wk, self.wv))
+        q = _reshape(q, b, t, c.n_heads, c.head_dim)
+        k = _reshape(k, b, t, c.n_kv_heads, c.head_dim)
+        v = _reshape(v, b, t, c.n_kv_heads, c.head_dim)
         if c.qk_norm:
-            q, k = self.q_norm(q), self.k_norm(k)
-        q, k = _rope(q, self.cos, self.sin), _rope(k, self.cos, self.sin)
+            q, k, v = self._apply_qk_norm(q, k, v)
+        q, k, v = _rope_pair(q, k, self.cos, self.sin, extra_trunc=(v,))
         k, v = _repeat_kv(k, self.n_rep), _repeat_kv(v, self.n_rep)
         q, k, v = _swap(q, 1, 2), _swap(k, 1, 2), _swap(v, 1, 2)  # (b, h, t, d)
         q_scale = c.query_scale or c.head_dim**-0.5
@@ -202,7 +407,15 @@ class GatedMLP(nn.Module):
 
     def forward(self, x):
         """Apply gated activation and down-projection."""
-        return self.down(_act(self.gate(x), self.act) * self.up(x))
+        gate, up = nn.coalesced_linear(x, (self.gate, self.up))
+        if _private(gate):
+            act_out, up = (
+                prix.approximations.activations.gated_act_and_trunc_up(
+                    gate, up, self.act
+                )
+            )
+            return self.down(act_out * up)
+        return self.down(_act(gate, self.act) * up)
 
 
 class DecoderBlock(nn.Module):

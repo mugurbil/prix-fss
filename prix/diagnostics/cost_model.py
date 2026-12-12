@@ -977,6 +977,30 @@ class _SymbolicDealer(Dealer):
             meta_array((3, 7, n), precision=0, ptype="arithmetic"),
         )
 
+    def generate_step_radix8_max(self, shape, nbits, chunk_bits=0, device=None):
+        from prix.step import sum_kernels
+
+        shape_t = tuple(shape)
+        n = _prod(shape_t)
+        lay = sum_kernels.resolve_sum_f2_layout(int(nbits), int(chunk_bits))
+        f2_w = sum_kernels.f2_lut_words(lay)
+        n28 = 28 * n
+        packed_28n = sum_kernels.rho_packed_len(lay, n28)
+        _acct_compute(elem_ops=56 * n * lay.cdf_words)
+        _acct_preproc(
+            n * (64 * (1785 + 28 * (lay.cdf_words + f2_w)) + 28 * lay.r2_bits)
+        )
+        return (
+            meta_array((7,) + shape_t, precision=0, ptype="arithmetic"),
+            meta_array(
+                (1, lay.rho_words, packed_28n), precision=0, ptype="arithmetic"
+            ),
+            meta_array((lay.cdf_words, n28), precision=0, ptype="arithmetic"),
+            meta_array((28, f2_w, n), precision=0, ptype="binary"),
+            meta_array((7, 127, n), precision=0, ptype="arithmetic"),
+            meta_array((7, 127, n), precision=0, ptype="arithmetic"),
+        )
+
     def generate_step_bior2r(
         self,
         n,
@@ -1120,6 +1144,69 @@ class _SymbolicDealer(Dealer):
                 if s_in_i > 0
                 else None
             ),
+            (
+                meta_array((n_i,), precision=0, ptype="arithmetic")
+                if s_in_i > 0
+                else None
+            ),
+        )
+
+    def generate_step_y0_multi_gate(
+        self,
+        n,
+        lut_size,
+        j_depths,
+        cmp_nbits,
+        k_cmp,
+        saturate,
+        s_in=0,
+        chunk_bits=0,
+        device=None,
+    ):
+        from prix.step import sum_kernels
+
+        n_i = int(n)
+        s_sz = int(lut_size)
+        jd_t = tuple(int(j) for j in j_depths)
+        k_wins = len(jd_t)
+        c_nb = int(cmp_nbits)
+        k_c = int(k_cmp)
+        sat = bool(saturate)
+        s_in_i = int(s_in)
+        cb = int(chunk_bits)
+        n_lut_blocks = 4 * (k_wins - 1) + (6 if sat else 0)
+        n_sc = 1 + 2 * k_wins + 2 * k_c + (0 if sat else 1)
+        base_words = 2 + n_sc
+        lay_cmp = sum_kernels.resolve_sum_layout_custom(
+            c_nb,
+            "ltz",
+            k_masks=k_c,
+            k_lut=n_lut_blocks,
+            base_words=base_words,
+            chunk_bits=cb,
+        )
+        width_c = lay_cmp.cdf_words + n_sc + n_lut_blocks * lay_cmp.lut_words
+        packed_n = sum_kernels.rho_packed_len(lay_cmp, n_i)
+
+        _acct_compute(elem_ops=2 * n_i * (k_wins * s_sz + width_c))
+        _acct_preproc(
+            n_i
+            * (64 * (1 + k_wins * (s_sz + 2) + width_c) + k_c * lay_cmp.r2_bits)
+        )
+        return (
+            (
+                None
+                if s_in_i > 0
+                else meta_array((n_i,), precision=0, ptype="arithmetic")
+            ),
+            meta_array((k_wins, n_i, s_sz), precision=0, ptype="arithmetic"),
+            meta_array((k_wins, 2, n_i), precision=0, ptype="arithmetic"),
+            meta_array(
+                (k_c, lay_cmp.rho_words, packed_n),
+                precision=0,
+                ptype="arithmetic",
+            ),
+            meta_array((width_c, n_i), precision=0, ptype="arithmetic"),
             (
                 meta_array((n_i,), precision=0, ptype="arithmetic")
                 if s_in_i > 0

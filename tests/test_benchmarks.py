@@ -2763,6 +2763,11 @@ def _close_launcher_pipes(launcher):
         w_conn.close()
     for q in launcher._ipc_refs[0]:
         q.close()
+    shared = launcher._ipc_refs[2]
+    for pipes in (shared[1], shared[3]):
+        if pipes is not None:
+            for p in pipes:
+                p.close()
 
 
 def test_dealer_tables_reports_recorded_prg_names(tmp_path, monkeypatch):
@@ -2814,7 +2819,8 @@ def test_launcher_forwards_large_timeout_to_tcp_comm():
         2, _noop_launcher_fn, transport="tcp", timeout=7200
     )
     try:
-        assert l_big._ipc_refs[2][3]["timeout"] == 7200.0
+        _, _, _, _, _, comm_kwargs_big, _ = l_big._ipc_refs[2]
+        assert comm_kwargs_big["timeout"] == 7200.0
     finally:
         _close_launcher_pipes(l_big)
 
@@ -2822,7 +2828,8 @@ def test_launcher_forwards_large_timeout_to_tcp_comm():
         2, _noop_launcher_fn, transport="tcp", timeout=300
     )
     try:
-        assert "timeout" not in l_small._ipc_refs[2][3]
+        _, _, _, _, _, comm_kwargs_small, _ = l_small._ipc_refs[2]
+        assert "timeout" not in comm_kwargs_small
     finally:
         _close_launcher_pipes(l_small)
 

@@ -1568,6 +1568,73 @@ class TestHardenedInvariants(unittest.TestCase):
         self.assertIn("public", errs.get("lora", ""))
         self.assertIn("public", errs.get("int8", ""))
 
+    def test_dealer_shm_channel_is_pickle_free(self):
+        import multiprocessing as mp
+        import threading
+
+        from prix.communicator.process_communicator import _DealerShmChannel
+
+        class _NoPickleConn:
+            def __init__(self, raw):
+                self._raw = raw
+
+            def poll(self, timeout=0):
+                return self._raw.poll(timeout)
+
+            def send_bytes(self, data):
+                return self._raw.send_bytes(data)
+
+            def recv_bytes(self):
+                return self._raw.recv_bytes()
+
+            def send(self, obj):
+                raise AssertionError("pickle transport forbidden")
+
+            def recv(self):
+                raise AssertionError("pickle transport forbidden")
+
+        c0, c1 = mp.Pipe(duplex=True)
+        try:
+            shm_buf = bytearray(2 * 64)
+            sender = _DealerShmChannel(
+                _NoPickleConn(c1), shm_buf, 64, timeout=5.0
+            )
+            receiver = _DealerShmChannel(
+                _NoPickleConn(c0), shm_buf, 64, timeout=5.0
+            )
+            small = np.arange(4, dtype=np.int64)
+            big = (
+                np.arange(15, dtype=np.int64).reshape(3, 5),
+                np.array([10, -20, 30], dtype=np.int64),
+            )
+            fallback = {"k": 1, "s": "ok"}
+
+            errs = []
+
+            def _send_all():
+                try:
+                    sender.send(small)
+                    sender.send(big)
+                    sender.send(fallback)
+                except BaseException as exc:  # noqa: BLE001
+                    errs.append(exc)
+
+            t = threading.Thread(target=_send_all, daemon=True)
+            t.start()
+            got_small = receiver.recv()
+            got_big = receiver.recv()
+            got_fallback = receiver.recv()
+            t.join(timeout=5.0)
+            self.assertFalse(errs, f"sender raised: {errs!r}")
+            np.testing.assert_array_equal(got_small, small)
+            self.assertIsInstance(got_big, tuple)
+            np.testing.assert_array_equal(got_big[0], big[0])
+            np.testing.assert_array_equal(got_big[1], big[1])
+            self.assertEqual(got_fallback, fallback)
+        finally:
+            c0.close()
+            c1.close()
+
 
 if __name__ == "__main__":
     unittest.main()

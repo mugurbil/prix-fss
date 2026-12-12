@@ -48,9 +48,12 @@ from prix.encoder import DATATYPE
 from prix.encoder import resolve_device
 from prix.encoder import to_jax
 from prix.encoder import use_fused_kernels
+from prix.runtime.csrc_loader import _get_aes_lib
 from prix.runtime.csrc_loader import _require_aes
 from prix.runtime.csrc_loader import aes_available
 from prix.runtime.csrc_loader import ensure_aes_ctr_ffi
+from prix.runtime.csrc_loader import ensure_chacha12_ctr_ffi
+from prix.runtime.csrc_loader import step_c_enabled
 from prix.runtime.metal_loader import _require_metal
 from prix.runtime.metal_loader import check_metal_rc
 from prix.runtime.metal_loader import metal_active
@@ -447,20 +450,35 @@ _CHACHA_STREAM_NONCE = (
 _CHACHA_STREAM_ROUNDS = 12
 
 
-def _chacha_stream_words(kw, blk, xp):
-    """Computes the 16 output words of ChaCha12 blocks `blk`.
+def _chacha_stream_words(kw, w12, w13, xp):
+    """Computes the 16 output words of ChaCha12 blocks `(w12, w13)`.
 
-    `blk` holds uint64 block counters in words 12-13 under the 128-bit key
-    words `kw` (4 x uint32).
+    `(w12, w13)` hold the low and high `uint32` words of the 64-bit block
+    counter under the 128-bit key words `kw` (4 x uint32).
     """
     u32 = xp.uint32
-    z = xp.zeros(blk.shape, dtype=u32)
-    init = (
-        [z + u32(c) for c in _CHACHA_TAU]
-        + [z + kw[i % 4] for i in range(8)]
-        + [blk.astype(u32), (blk >> xp.uint64(32)).astype(u32)]
-        + [z + u32(c) for c in _CHACHA_STREAM_NONCE]
-    )
+    shape = w12.shape
+    if xp is jnp:
+        init = (
+            [
+                jnp.broadcast_to(jnp.asarray(c, dtype=u32), shape)
+                for c in _CHACHA_TAU
+            ]
+            + [jnp.broadcast_to(kw[i % 4], shape) for i in range(8)]
+            + [w12, w13]
+            + [
+                jnp.broadcast_to(jnp.asarray(c, dtype=u32), shape)
+                for c in _CHACHA_STREAM_NONCE
+            ]
+        )
+    else:
+        z = xp.zeros(shape, dtype=u32)
+        init = (
+            [z + u32(c) for c in _CHACHA_TAU]
+            + [z + kw[i % 4] for i in range(8)]
+            + [w12, w13]
+            + [z + u32(c) for c in _CHACHA_STREAM_NONCE]
+        )
     x = list(init)
 
     def rot(v, r):
@@ -536,13 +554,12 @@ def _chacha12_metal_np(seed, offset_u64, shape):
     return out.reshape(shape)
 
 
-def _chacha12_np(seed, offset_u64, shape):
-    """Host ChaCha12 stream: word i is 64-bit word (i mod 8) of block i // 8."""
+def _chacha12_np_py(seed, offset_u64, shape):
+    """Pure-NumPy ChaCha12 reference stream."""
+    shape = _norm_shape(shape)
     n = _numel(shape)
     if n == 0:
         return np.zeros(shape, dtype=np.uint64)
-    if metal_active() and n >= metal_min_elems():
-        return _chacha12_metal_np(seed, offset_u64, shape)
     k0, k1 = _key_ints(seed)
     kw = [
         np.uint32(k0 & 0xFFFFFFFF),
@@ -554,9 +571,90 @@ def _chacha12_np(seed, offset_u64, shape):
     start = off & 7
     nb = (start + n + 7) // 8
     blk = np.uint64(off >> 3) + np.arange(nb, dtype=np.uint64)
+    w12 = blk.astype(np.uint32)
+    w13 = (blk >> np.uint64(32)).astype(np.uint32)
     with np.errstate(over="ignore"):
-        words = _chacha_words_to_u64(_chacha_stream_words(kw, blk, np), np)
+        words = _chacha_words_to_u64(_chacha_stream_words(kw, w12, w13, np), np)
     return words[start : start + n].reshape(shape)
+
+
+def chacha12_ctr_np(seed, offset_u64, shape):
+    """ChaCha12-CTR stream via C/SIMD/OpenMP (with NumPy fallback)."""
+    shape = _norm_shape(shape)
+    n = _numel(shape)
+    if n == 0:
+        return np.zeros(shape, dtype=np.uint64)
+    if step_c_enabled() and (lib := _get_aes_lib()):
+        k0, k1 = _key_ints(seed)
+        out = np.empty(n, dtype=np.uint64)
+        lib.prix_chacha12_ctr_u64(
+            ctypes.c_uint64(k0),
+            ctypes.c_uint64(k1),
+            ctypes.c_uint64(int(offset_u64) & _M64),
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+            ctypes.c_size_t(n),
+        )
+        return out.reshape(shape)
+    return _chacha12_np_py(seed, offset_u64, shape)
+
+
+def chacha12_ctr_soa_np(seed, base_offset_u64, n_rows, row0, width, rows):
+    """Strided SoA ChaCha12 stream `(width, rows)` at `base + w*n + row0`."""
+    w = int(width)
+    r = int(rows)
+    out = np.empty((w, r), dtype=np.uint64)
+    if w > 0 and r > 0:
+        if step_c_enabled() and (lib := _get_aes_lib()):
+            k0, k1 = _key_ints(seed)
+            lib.prix_chacha12_ctr_soa_u64(
+                ctypes.c_uint64(k0),
+                ctypes.c_uint64(k1),
+                ctypes.c_uint64(int(base_offset_u64) & _M64),
+                ctypes.c_uint64(int(n_rows) & _M64),
+                ctypes.c_uint64(int(row0) & _M64),
+                out.ctypes.data_as(ctypes.POINTER(ctypes.c_uint64)),
+                ctypes.c_size_t(w),
+                ctypes.c_size_t(r),
+            )
+        else:
+            base = int(base_offset_u64)
+            nr = int(n_rows)
+            r0 = int(row0)
+            for idx in range(w):
+                out[idx] = _chacha12_np_py(seed, base + idx * nr + r0, (r,))
+    return out
+
+
+def _chacha12_np(seed, offset_u64, shape):
+    """Host ChaCha12 stream: word i is 64-bit word (i mod 8) of block i // 8."""
+    n = _numel(shape)
+    if n == 0:
+        return np.zeros(shape, dtype=np.uint64)
+    if metal_active() and n >= metal_min_elems():
+        return _chacha12_metal_np(seed, offset_u64, shape)
+    return chacha12_ctr_np(seed, offset_u64, shape)
+
+
+def stream_soa_np(tag, seed, base_offset_u64, n_rows, row0, width, rows):
+    """Host strided SoA stream `(width, rows)` for PRG `tag`."""
+    if tag == "aes128-ni":
+        return aes128_ctr_soa_np(
+            seed, base_offset_u64, n_rows, row0, width, rows
+        )
+    if tag == "chacha12":
+        return chacha12_ctr_soa_np(
+            seed, base_offset_u64, n_rows, row0, width, rows
+        )
+    w = int(width)
+    r = int(rows)
+    out = np.empty((w, r), dtype=np.uint64)
+    if w > 0 and r > 0:
+        base = int(base_offset_u64)
+        nr = int(n_rows)
+        r0 = int(row0)
+        for idx in range(w):
+            out[idx] = stream_np(tag, seed, base + idx * nr + r0, (r,))
+    return out
 
 
 _STREAM_NP = {
@@ -625,19 +723,60 @@ def _chacha12_raw(seed, offset_u64, shape):
         )
         return jax.lax.bitcast_convert_type(out.reshape(shape), DATATYPE)
     k0, k1 = _key_jax(seed)
+    off = _offset_jax(offset_u64)
+    if (
+        jax.default_backend() == "cpu"
+        and step_c_enabled()
+        and ensure_chacha12_ctr_ffi()
+    ):
+        key = jnp.stack([k0, k1])
+        out = jax.ffi.ffi_call(
+            "prix_chacha12_ctr_u64",
+            jax.ShapeDtypeStruct((n,), DATATYPE),
+            vmap_method="sequential",
+        )(key, off)
+        return out.reshape(shape)
     kw = [
         k0.astype(jnp.uint32),
         (k0 >> jnp.uint64(32)).astype(jnp.uint32),
         k1.astype(jnp.uint32),
         (k1 >> jnp.uint64(32)).astype(jnp.uint32),
     ]
-    off = _offset_jax(offset_u64)
     start = (off & jnp.uint64(7)).astype(jnp.int32)
     nb = (n + 7) // 8 + 1  # static block count covering any start in [0, 8)
-    blk = (off >> jnp.uint64(3)) + jnp.arange(nb, dtype=jnp.uint64)
-    words = _chacha_words_to_u64(_chacha_stream_words(kw, blk, jnp), jnp)
+    blk0 = off >> jnp.uint64(3)
+    if nb <= (1 << 32):
+        blk0_lo = blk0.astype(jnp.uint32)
+        blk0_hi = (blk0 >> jnp.uint64(32)).astype(jnp.uint32)
+        w12 = blk0_lo + jnp.arange(nb, dtype=jnp.uint32)
+        w13 = blk0_hi + (w12 < blk0_lo).astype(jnp.uint32)
+    else:
+        blk = blk0 + jnp.arange(nb, dtype=jnp.uint64)
+        w12 = blk.astype(jnp.uint32)
+        w13 = (blk >> jnp.uint64(32)).astype(jnp.uint32)
+    words = _chacha_words_to_u64(_chacha_stream_words(kw, w12, w13, jnp), jnp)
     out = jax.lax.dynamic_slice(words, (start,), (n,))
     return jax.lax.bitcast_convert_type(out.reshape(shape), DATATYPE)
+
+
+def _chacha12_ctr_soa_raw(
+    seed, base_offset_u64, n_rows: int, row0, width: int, rows: int
+):
+    """Strided SoA ChaCha12 stream `(width, rows)` via zero-copy XLA FFI."""
+    w = int(width)
+    r = int(rows)
+    if w == 0 or r == 0:
+        return jnp.zeros((w, r), dtype=DATATYPE)
+    k0, k1 = _key_jax(seed)
+    key = jnp.stack([k0, k1])
+    base = _offset_jax(base_offset_u64)
+    r0 = _offset_jax(row0)
+    nr = jnp.uint64(n_rows)
+    return jax.ffi.ffi_call(
+        "prix_chacha12_ctr_soa_u64",
+        jax.ShapeDtypeStruct((w, r), DATATYPE),
+        vmap_method="sequential",
+    )(key, base, r0, nr)
 
 
 def _aes128_ctr_raw(seed, offset_u64, shape):

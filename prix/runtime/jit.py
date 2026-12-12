@@ -14,6 +14,7 @@ import os
 import stat
 import tempfile
 import threading
+import types
 
 import jax
 import numpy as np
@@ -401,7 +402,19 @@ def prng_jit(fn=None, *, static_argnames=()):
             with cache_lock:
                 jf = cache.get(key)
                 if jf is None:
-                    jf = jax.jit(f, static_argnames=static_argnames)
+                    m_sfx = "_mtl" if key[2] else ""
+                    name = f"{f.__name__}_{key[0]}_{key[1]}{m_sfx}".replace(
+                        "-", "_"
+                    )
+                    f_copy = types.FunctionType(
+                        f.__code__,
+                        f.__globals__,
+                        name,
+                        f.__defaults__,
+                        f.__closure__,
+                    )
+                    f_copy.__kwdefaults__ = f.__kwdefaults__
+                    jf = jax.jit(f_copy, static_argnames=static_argnames)
                     cache[key] = jf
                     seen[key] = {
                         "seen": set(),

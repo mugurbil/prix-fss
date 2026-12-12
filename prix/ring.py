@@ -25,6 +25,8 @@ from prix.runtime.csrc_loader import ensure_cpu_matmul_ffi
 from prix.runtime.metal_loader import _require_accelerate
 from prix.runtime.metal_loader import _require_metal
 from prix.runtime.metal_loader import check_metal_rc
+from prix.runtime.metal_loader import ensure_accelerate_matmul_ffi
+from prix.runtime.metal_loader import ensure_metal_matmul_ffi
 from prix.runtime.metal_loader import metal_active
 from prix.runtime.metal_loader import metal_matmul_impl_code
 from prix.runtime.metal_loader import metal_matmul_min_ops
@@ -104,12 +106,22 @@ def _as_contig_i64(x):
 
 def _native_int64_matmul(a, b, backend: str):
     """Exact mod-2^64 matmul via Metal/MPS (`'metal'`) or Accelerate AMX."""
+    impl_code = metal_matmul_impl_code() if backend == "metal" else 0
+    if backend == "metal" and ensure_metal_matmul_ffi():
+        suffix = (
+            "mps" if impl_code == 1 else ("u64" if impl_code == 2 else "auto")
+        )
+        return _cpu_simd_ffi_matmul_jit(
+            a, b, f"prix_metal_int64_matmul_{suffix}"
+        )
+    if backend != "metal" and ensure_accelerate_matmul_ffi():
+        return _cpu_simd_ffi_matmul_jit(a, b, "prix_accelerate_int64_matmul")
+
     a_3d, b_3d, ba_c, bb_c, m, k, n, out_shape = _prep_matmul_batch(a, b)
     if ba_c == 0 or bb_c == 0 or m == 0 or n == 0:
         return jnp.zeros(out_shape, dtype=jnp.int64)
     if k == 0:
         return jnp.zeros(out_shape, dtype=jnp.int64)
-    impl_code = metal_matmul_impl_code() if backend == "metal" else 0
 
     def _cb(a_np, b_np):
         ac = _as_contig_i64(a_np)
@@ -219,15 +231,13 @@ def _native_cpu_simd_matmul(a, b, isa_override: int = 0):
 
 
 def _use_cpu_simd_matmul() -> bool:
-    """Return True if x86-64 C/OpenMP SIMD ring matmul is active on CPU."""
+    """Return True if C uint64 SIMD ring matmul is active on CPU."""
     if jax.default_backend() != "cpu":
         return False
     impl = _matmul_impl()
     if impl in ("simd", "avx512", "avx2"):
         return True
     if impl != "auto":
-        return False
-    if metal_active():
         return False
     return cpu_matmul_isa() > 0
 
@@ -290,11 +300,7 @@ def _int64_matmul(a, b):
         m_dim = 1 if a.ndim == 1 else int(a.shape[-2])
         if metal_active() and m_dim > 1 and ops >= metal_matmul_min_ops():
             return _native_int64_matmul(a, b, "metal")
-        if (
-            not metal_active()
-            and ops >= _CPU_SIMD_MIN_OPS
-            and cpu_matmul_isa() > 0
-        ):
+        if ops >= _CPU_SIMD_MIN_OPS and cpu_matmul_isa() > 0:
             return _native_cpu_simd_matmul(a, b, isa_override=0)
     return _int64_matmul_xla(a, b)
 

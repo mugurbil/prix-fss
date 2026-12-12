@@ -782,6 +782,7 @@ class MultiProcessLauncher:
         dealer=None,
         pin_cores=None,
         timeout=None,
+        network_emulated=False,
     ):
         if mode is not None and cfg_file is None:
             cfg_file = mode
@@ -942,6 +943,29 @@ class MultiProcessLauncher:
             peer_pipes = list(ctx.Pipe(duplex=True))
         else:
             shm_buffers = peer_pipes = None
+        net_emulated = bool(
+            network_emulated
+            or os.environ.get("PRIX_NET_LATENCY_MS")
+            or os.environ.get("PRIX_NET_BANDWIDTH_MBPS")
+        )
+        tls_enabled = tls is not None and tls is not False
+        use_dealer_shm = (
+            init_dealer
+            and os.environ.get("PRIX_DEALER_SHM", "1") != "0"
+            and (
+                transport == "shm"
+                or (transport == "tcp" and not tls_enabled and not net_emulated)
+            )
+        )
+        if use_dealer_shm:
+            d_bytes = (
+                InProcessCommunicator.DEALER_SHM_SLOTS
+                * InProcessCommunicator.DEALER_SHM_SLOT_BYTES
+            )
+            dealer_shm = ctx.RawArray(ctypes.c_uint8, d_bytes)
+            dealer_pipes = list(ctx.Pipe(duplex=True))
+        else:
+            dealer_shm = dealer_pipes = None
         # Passed explicitly to every child (inherited state only under fork).
         from prix.approximations.registry import registered_plugin_modules
         from prix.dealer.registry import registered_correlation_modules
@@ -957,6 +981,8 @@ class MultiProcessLauncher:
         shared = (
             shm_buffers,
             peer_pipes,
+            dealer_shm,
+            dealer_pipes,
             cfg_snapshot,
             comm_kwargs,
             plugin_mods,
@@ -1112,6 +1138,8 @@ class MultiProcessLauncher:
             (
                 shm_buffers,
                 peer_pipes,
+                dealer_shm,
+                dealer_pipes,
                 cfg_snapshot,
                 comm_kwargs,
                 plugin_mods,
@@ -1121,8 +1149,14 @@ class MultiProcessLauncher:
 
                 for mod_name in plugin_mods:
                     importlib.import_module(mod_name)
+            from prix.communicator.tcp_communicator import TCPCommunicator
+
             InProcessCommunicator.shm_buffers = shm_buffers
             InProcessCommunicator.peer_pipes = peer_pipes
+            InProcessCommunicator.dealer_shm = dealer_shm
+            InProcessCommunicator.dealer_pipes = dealer_pipes
+            TCPCommunicator.dealer_shm = dealer_shm
+            TCPCommunicator.dealer_pipes = dealer_pipes
             if cfg_snapshot is not None:
                 # The parent already resolved cfg_file/mode; reuse its settings
                 # (including programmatic overrides) without re-reading.
@@ -1394,12 +1428,14 @@ class MultiProcessLauncher:
             except OSError:
                 pass
             peer_pipes = shared[1] if shared is not None else None
-            if peer_pipes is not None:
-                for p in peer_pipes:
-                    try:
-                        p.close()
-                    except OSError:
-                        pass
+            dealer_pipes = shared[3] if shared is not None else None
+            for pipe_pair in (peer_pipes, dealer_pipes):
+                if pipe_pair is not None:
+                    for p in pipe_pair:
+                        try:
+                            p.close()
+                        except OSError:
+                            pass
             for q in mailbox:
                 try:
                     q.close()
@@ -1479,6 +1515,7 @@ def run(
         dealer=dealer,
         pin_cores=pin_cores,
         timeout=timeout,
+        network_emulated=bool(env),
     )
     saved = {k: os.environ.get(k) for k in env}
     os.environ.update(env)  # inherited by the party processes at start

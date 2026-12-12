@@ -161,8 +161,24 @@ def _nexp_lut(self, method):
                 int(cfg.functions.exp.lut_max_bits) + int(self.precision) + 2,
             )
         if lut_fn is _eval_bior_lut:
+            exp_s_cap = (
+                min(8, max(0, 54 - 2 * int(cfg.encoder.precision_bits)))
+                if (
+                    str(getattr(cfg.encoder, "truncation", "")).startswith(
+                        "step_ars"
+                    )
+                    and bool(getattr(cfg.encoder, "lut_defer_shift", False))
+                )
+                else None
+            )
             lut, lt = lut_and_lt_multi(
-                self, table, truncation, self, [width], nbits
+                self,
+                table,
+                truncation,
+                self,
+                [width],
+                nbits,
+                s_out_cap=exp_s_cap,
             )
             check = lt[0]
         else:
@@ -665,6 +681,40 @@ def _range_ext_eval_windows(
             x, xs, tables, truncation, cmp_thresholds, kind=kind
         )
     elif evaluate is _eval_bior_lut:
+        if prefix.startswith(("inv_sqrt_", "reciprocal_")):
+            from prix.step import lut2r
+
+            fn_y0 = (
+                "inv_sqrt" if prefix.startswith("inv_sqrt_") else "reciprocal"
+            )
+            jd_y0 = tuple(max_bits + f - size_bits - e for e in scales)
+            y0_nb = min(
+                int(getattr(cfg.mpc, "cmp_bits", 48)),
+                max(lut2r._y0_cmp_nbits(x_hi, f, True), max_bits + f + 2),
+            )
+            if lut2r.step_y0_multi_gate_active(
+                x,
+                fn_y0,
+                int(tables.shape[-1]),
+                jd_y0,
+                y0_nb,
+                k_cmp=len(cmp_thresholds),
+            ):
+                return lut2r.step_y0_multi_gate(
+                    x,
+                    fn_y0,
+                    max_bits,
+                    tuple(scales),
+                    int(tables.shape[-1]),
+                    cmp_thresholds,
+                    y0_nb,
+                    x_hi_out=x_hi_out,
+                    x_lo_out=x_lo_out,
+                    saturate=saturate,
+                    out_scale=out_s,
+                    at_least_one="_ge1" in prefix,
+                    s_out_cap=s_out_cap,
+                )
         ys, lt = multi_window_bior_lut_and_lt_multi(
             x,
             scales,

@@ -1463,49 +1463,43 @@ def _lut_dot_multi(oh, sh, tbls):
     return tuple(y.reshape((n,)) for y in ys)
 
 
-def _lut_dot_cpu_c(one_hot_share, z_revealed, tbls_3d):
-    """Multi-threaded C/OpenMP LUT dot on CPU (`(M, N)` int64 or None)."""
-    import ctypes
+def _lut_dot_ffi_ok(*arrs) -> bool:
+    """Return True if XLA CPU FFI `prix_lut_dot_i64` can run on `arrs`."""
+    from prix.runtime.csrc_loader import ensure_step_sum_ffi
+    from prix.runtime.csrc_loader import step_c_enabled
 
-    from prix.runtime.csrc_loader import _get_aes_lib
-    from prix.runtime.csrc_loader import check_aes_rc
+    if jax.default_backend() != "cpu" or not step_c_enabled():
+        return False
+    for a in arrs:
+        if isinstance(getattr(a, "sharding", None), jax.sharding.NamedSharding):
+            return False
+    return ensure_step_sum_ffi()
 
-    if jax.default_backend() != "cpu":
-        return None
-    lib = _get_aes_lib()
-    if not lib:
-        return None
-    oh_np = np.ascontiguousarray(np.asarray(one_hot_share, dtype=np.int64))
-    z_np = np.ascontiguousarray(np.asarray(z_revealed, dtype=np.int64))
-    t_np = np.ascontiguousarray(np.asarray(tbls_3d, dtype=np.int64))
-    if (
-        oh_np.ndim != 2
-        or z_np.ndim != 1
-        or t_np.ndim != 3
-        or z_np.shape[0] != oh_np.shape[0]
-        or oh_np.shape[1] != t_np.shape[2]
-        or (t_np.shape[0] > 0 and oh_np.shape[0] % t_np.shape[0] != 0)
-    ):
-        raise ValueError(
-            f"Invalid LUT dot shapes: one_hot={oh_np.shape}, "
-            f"z={z_np.shape}, tables={t_np.shape}"
-        )
-    k_wins, m_tables, size = t_np.shape
-    n_rows = oh_np.shape[0]
-    out_np = np.empty((m_tables, n_rows), dtype=np.int64)
-    i64_p = ctypes.POINTER(ctypes.c_int64)
-    rc = lib.prix_lut_dot_i64(
-        oh_np.ctypes.data_as(i64_p),
-        z_np.ctypes.data_as(i64_p),
-        t_np.ctypes.data_as(i64_p),
-        out_np.ctypes.data_as(i64_p),
-        ctypes.c_size_t(n_rows),
-        ctypes.c_size_t(k_wins),
-        ctypes.c_size_t(m_tables),
-        ctypes.c_size_t(size),
+
+@functools.partial(
+    jax.jit, static_argnames=("n_rows", "k_wins", "m_tables", "size")
+)
+def _lut_dot_cpu_ffi(
+    one_hot_share,
+    z_revealed,
+    tbls_3d,
+    n_rows: int,
+    k_wins: int,
+    m_tables: int,
+    size: int,
+):
+    """Evaluate `prix_lut_dot_i64` zero-copy inside XLA CPU graphs."""
+    if n_rows == 0:
+        return jnp.zeros((m_tables, 0), dtype=DATATYPE)
+    return jax.ffi.ffi_call(
+        "prix_lut_dot_i64",
+        jax.ShapeDtypeStruct((m_tables, n_rows), DATATYPE),
+        vmap_method="sequential",
+    )(
+        jnp.asarray(one_hot_share, dtype=DATATYPE),
+        jnp.asarray(z_revealed, dtype=DATATYPE),
+        jnp.asarray(tbls_3d, dtype=DATATYPE),
     )
-    check_aes_rc(rc, "prix_lut_dot_i64")
-    return jnp.asarray(out_np, dtype=DATATYPE)
 
 
 @jax.jit
@@ -1535,13 +1529,17 @@ def lut_dot(one_hot_share, z_revealed, lut):
     Returns:
         `(N,)` int64 secret-shared lookup results.
     """
-    if jax.default_backend() == "cpu" and not any(
-        isinstance(a, jax.core.Tracer) for a in (one_hot_share, z_revealed, lut)
-    ):
+    if _lut_dot_ffi_ok(one_hot_share, z_revealed, lut):
         t3 = lut[None, None, :] if lut.ndim == 1 else lut[:, None, :]
-        c_out = _lut_dot_cpu_c(one_hot_share, z_revealed, t3)
-        if c_out is not None:
-            return c_out[0]
+        n_rows = int(one_hot_share.shape[0])
+        k_wins, m_tables, size = (
+            int(t3.shape[0]),
+            int(t3.shape[1]),
+            int(t3.shape[2]),
+        )
+        return _lut_dot_cpu_ffi(
+            one_hot_share, z_revealed, t3, n_rows, k_wins, m_tables, size
+        )[0]
     return _lut_gather_dot_jit(one_hot_share, z_revealed, lut)
 
 
@@ -1570,14 +1568,18 @@ def bior_lut_dot(one_hot_share, z_revealed, luts):
     Returns:
         Pair `(s0, s1)` of `(N,)` int64 secret-shared lookup results.
     """
-    if jax.default_backend() == "cpu" and not any(
-        isinstance(a, jax.core.Tracer)
-        for a in (one_hot_share, z_revealed, luts)
-    ):
+    if _lut_dot_ffi_ok(one_hot_share, z_revealed, luts):
         t3 = luts[None, :, :] if luts.ndim == 2 else luts
-        c_out = _lut_dot_cpu_c(one_hot_share, z_revealed, t3)
-        if c_out is not None:
-            return c_out[0], c_out[1]
+        n_rows = int(one_hot_share.shape[0])
+        k_wins, m_tables, size = (
+            int(t3.shape[0]),
+            int(t3.shape[1]),
+            int(t3.shape[2]),
+        )
+        c_out = _lut_dot_cpu_ffi(
+            one_hot_share, z_revealed, t3, n_rows, k_wins, m_tables, size
+        )
+        return c_out[0], c_out[1]
     return _bior_lut_gather_dot_jit(one_hot_share, z_revealed, luts)
 
 
@@ -2051,6 +2053,7 @@ def _public_embed_matmul_chunks(
     from prix.ring import _split_u16_f64
     from prix.ring import _use_cpu_simd_matmul
     from prix.ring import _use_int8_matmul
+    from prix.runtime.metal_loader import metal_active
 
     embed_enc = (
         encoded_table
@@ -2066,6 +2069,7 @@ def _public_embed_matmul_chunks(
     can_presplit16 = (
         not _use_int8_matmul()
         and not _use_cpu_simd_matmul()
+        and not metal_active()
         and _MATMUL_MAX_K_22 < vocab_size <= _MATMUL_MAX_K_16
     )
     if not can_presplit16:

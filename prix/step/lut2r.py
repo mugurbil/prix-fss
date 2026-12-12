@@ -33,6 +33,7 @@ except ImportError:
 
 _BIOR2R_TABLE_CACHE: dict = {}
 _Y0_TABLE_CACHE: dict = {}
+_Y0_MULTI_TABLE_CACHE: dict = {}
 
 
 def step_bior2r_active(
@@ -58,8 +59,15 @@ def step_bior2r_active(
         return False
     if scales is None and getattr(luts, "ndim", 2) != 2:
         return False
+    f = int(cfg.encoder.precision_bits)
+    extra_p = max(0, int(x.precision) - f)
+    if extra_p > 0 and not bool(getattr(cfg.encoder, "lut_defer_shift", False)):
+        return False
     t_i = int(truncation)
-    j_depths = (t_i,) if scales is None else tuple(t_i - int(e) for e in scales)
+    base_jd = (t_i,) if scales is None else tuple(t_i - int(e) for e in scales)
+    if extra_p > 0 and any(j < 0 for j in base_jd):
+        return False
+    j_depths = tuple(j + extra_p for j in base_jd)
     if any(j < 0 or j > 63 for j in j_depths):
         return False
     return True
@@ -123,10 +131,12 @@ def _get_bior2r_tables(
     bias: int,
     j_depths: tuple[int, ...],
     s_out_cap: int | None = None,
+    extra_p: int = 0,
 ):
     """Scale public bior LUT rows into active 4-table + constant tensors."""
     dev = replicated_device(x.device)
     bias_i = int(bias)
+    ep_i = max(0, int(extra_p))
     jd = tuple(int(j) for j in j_depths)
     act_indices = tuple(k for k, j in enumerate(jd) if j > 0)
     n_act = len(act_indices)
@@ -138,11 +148,12 @@ def _get_bior2r_tables(
     elif defer:
         from prix.fss.wave import _lut_scale_bits
 
-        s_out = _lut_scale_bits(bias_i) if bias_i > 0 else 0
+        s_raw = _lut_scale_bits(bias_i) if bias_i > 0 else 0
+        extra_bits = ep_i + s_raw
         if s_out_cap is not None:
-            s_out = min(s_out, max(0, int(s_out_cap)))
+            extra_bits = min(extra_bits, max(0, int(s_out_cap)))
+        s_out = max(0, extra_bits - ep_i)
         defer_eff = True
-        extra_bits = s_out
     else:
         defer_eff = False
         extra_bits = bias_i
@@ -192,30 +203,239 @@ def _bior2r_c_hi_jit(c_lut_u, j_act: tuple[int, ...], s_sz: int):
     )
 
 
-def _slice_bior2r_e_act_np(
-    e_np: np.ndarray, act_indices: tuple[int, ...], n: int, s_sz: int
-) -> np.ndarray:
-    """Slice active rows from 3D `(K, n, S)`, zero-copy when contiguous."""
-    if len(act_indices) == 1:
-        return e_np[act_indices[0]]
-    start = act_indices[0]
-    stop = act_indices[-1] + 1
-    if act_indices == tuple(range(start, stop)):
-        return e_np[start:stop].reshape(len(act_indices) * n, s_sz)
-    return np.concatenate([e_np[k] for k in act_indices], axis=0)
-
-
-def _lut_dot_4_windows(e_share, c_hi, tbls_3d):
+def _lut_dot_4_windows(e_share, c_hi, tbls_3d, use_ffi: bool | None = None):
     """Evaluate `m_tables == 4` dot products across `k_wins` windows."""
-    if jax.default_backend() == "cpu" and not any(
-        isinstance(a, jax.core.Tracer) for a in (e_share, c_hi, tbls_3d)
-    ):
-        c_out = protocols._lut_dot_cpu_c(e_share, c_hi, tbls_3d)
-        if c_out is not None:
-            return c_out
+    if use_ffi is None:
+        use_ffi = protocols._lut_dot_ffi_ok(e_share, c_hi, tbls_3d)
+    if use_ffi:
+        n_rows = int(e_share.shape[0])
+        k_wins, m_tables, size = (
+            int(tbls_3d.shape[0]),
+            int(tbls_3d.shape[1]),
+            int(tbls_3d.shape[2]),
+        )
+        return protocols._lut_dot_cpu_ffi(
+            e_share, c_hi, tbls_3d, n_rows, k_wins, m_tables, size
+        )
     return jnp.stack(
         protocols._bior_lut_gather_dot_jit(e_share, c_hi, tbls_3d), axis=0
     )
+
+
+def _slice_e_act_jax(e_all_sh, act_indices: tuple[int, ...], n: int, s_sz: int):
+    """Slice active window rows from `(K, n, S)` inside XLA."""
+    n_act = len(act_indices)
+    if act_indices == tuple(range(int(e_all_sh.shape[0]))):
+        return e_all_sh.reshape((n_act * n, s_sz))
+    if n_act == 1:
+        return e_all_sh[act_indices[0]]
+    start = act_indices[0]
+    stop = act_indices[-1] + 1
+    if act_indices == tuple(range(start, stop)):
+        return e_all_sh[start:stop].reshape((n_act * n, s_sz))
+    return jnp.concatenate([e_all_sh[k] for k in act_indices], axis=0)
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "jd",
+        "act_indices",
+        "zero_ks",
+        "s_sz",
+        "shift_raw",
+        "k_cmp",
+        "lays_b",
+        "lay_cmp",
+        "is_rank0",
+        "use_lut_ffi",
+        "raw_thr_t",
+    ),
+)
+def _bior2r_r1_all_jit(
+    c,
+    e_all_sh,
+    c0_all,
+    act_tbls,
+    u_pqr_sh,
+    rho_b_shs,
+    bb_shs,
+    cmp_rho_sh,
+    cmp_blk_sh,
+    jd: tuple[int, ...],
+    act_indices: tuple[int, ...],
+    zero_ks: tuple[int, ...],
+    s_sz: int,
+    shift_raw: int,
+    k_cmp: int,
+    lays_b: tuple[sum_kernels.SumLayout, ...],
+    lay_cmp: sum_kernels.SumLayout | None,
+    is_rank0: bool,
+    use_lut_ffi: bool,
+    raw_thr_t: tuple[int, ...],
+):
+    """Fused Round-1 `step_bior2r` computation across all LUT + cmp windows."""
+    n = int(c.shape[0])
+    n_act = len(act_indices)
+    c_lut = (c + jnp.int64(shift_raw)) if shift_raw != 0 else c
+    c_lut_u = jax.lax.bitcast_convert_type(c_lut, jnp.uint64)
+
+    zero_res = []
+    if zero_ks:
+        c_hi_0 = (c_lut_u & jnp.uint64(s_sz - 1)).astype(DATATYPE)
+        if use_lut_ffi:
+            for k in zero_ks:
+                zero_res.append(
+                    protocols._lut_dot_cpu_ffi(
+                        e_all_sh[k],
+                        c_hi_0,
+                        c0_all[k][None, None, :],
+                        n,
+                        1,
+                        1,
+                        s_sz,
+                    )[0]
+                )
+        else:
+            for k in zero_ks:
+                zero_res.append(
+                    protocols._lut_gather_dot_jit(
+                        e_all_sh[k], c_hi_0, c0_all[k]
+                    )
+                )
+
+    has_cmp = lay_cmp is not None
+    if n_act == 0 and not has_cmp:
+        return tuple(zero_res), (), None
+
+    wire_segs = []
+    a0_list = []
+    if n_act > 0:
+        e_act = _slice_e_act_jax(e_all_sh, act_indices, n, s_sz)
+        c_hi_act = _bior2r_c_hi_jit(
+            c_lut_u, tuple(jd[k] for k in act_indices), s_sz
+        )
+        dot4_all = _lut_dot_4_windows(
+            e_act, c_hi_act, act_tbls, use_ffi=use_lut_ffi
+        ).reshape((4, n_act, n))
+        for idx, k in enumerate(act_indices):
+            a0_k, dp_k, dq_k, dr_k = _bior2r_r1_prep_jit(
+                c_lut, dot4_all[:, idx, :], u_pqr_sh[idx], jd[k]
+            )
+            a0_list.append(a0_k)
+            wire_segs.extend([dp_k, dq_k, dr_k])
+        for rho_b, bb_b, lay_b in zip(rho_b_shs, bb_shs, lays_b, strict=True):
+            wire_segs.append(
+                sum_kernels.sum_masked_sums_wire(
+                    c_lut, bb_b, rho_b, lay_b, is_rank0
+                )
+            )
+
+    if has_cmp:
+        offsets = jnp.asarray(raw_thr_t, dtype=DATATYPE)
+        wire_segs.append(
+            sum_kernels.sum_multi_masked_sums_wire(
+                c, offsets, cmp_blk_sh, cmp_rho_sh, lay_cmp, is_rank0
+            )
+        )
+
+    r2_wire = (
+        wire_segs[0]
+        if len(wire_segs) == 1
+        else jnp.concatenate(wire_segs, axis=0)
+    )
+    return tuple(zero_res), tuple(a0_list), r2_wire
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "shape",
+        "k_wins",
+        "act_indices",
+        "zero_ks",
+        "lays_b",
+        "lay_cmp",
+        "k_cmp",
+        "is_rank0",
+        "raw_thr_t",
+    ),
+)
+def _bior2r_r2_all_jit(
+    c,
+    gathered_t: tuple,
+    zero_res: tuple,
+    a0_tuple: tuple,
+    bb_shs: tuple,
+    cmp_blk_sh,
+    shape: tuple[int, ...],
+    k_wins: int,
+    act_indices: tuple[int, ...],
+    zero_ks: tuple[int, ...],
+    lays_b: tuple[sum_kernels.SumLayout, ...],
+    lay_cmp: sum_kernels.SumLayout | None,
+    k_cmp: int,
+    is_rank0: bool,
+    raw_thr_t: tuple[int, ...],
+):
+    """Fused Round-2 `step_bior2r` unpack + finish over all LUT/cmp windows."""
+    n = int(c.shape[0])
+    n_act = len(act_indices)
+    seg_pos = 3 * n_act * n
+    opened_pqr = (
+        _sum_gathered_segs_jit(
+            tuple(p_arr[:seg_pos] for p_arr in gathered_t),
+            3 * n_act,
+            n,
+        ).reshape((n_act, 3, n))
+        if n_act > 0
+        else None
+    )
+
+    win_results: list = [None] * k_wins
+    for z_idx, k in enumerate(zero_ks):
+        win_results[k] = zero_res[z_idx]
+    for idx, (k, lay_b, bb_b) in enumerate(
+        zip(act_indices, lays_b, bb_shs, strict=True)
+    ):
+        wb = (n * sum(lay_b.l_ks) + 63) // 64
+        sb = unpack_summed_mod_from_packed(
+            tuple(p_arr[seg_pos : seg_pos + wb] for p_arr in gathered_t),
+            0,
+            (n,),
+            lay_b.l_ks,
+        )
+        seg_pos += wb
+        win_results[k] = _bior2r_finish_win(
+            a0_tuple[idx],
+            opened_pqr[idx, 0],
+            opened_pqr[idx, 1],
+            opened_pqr[idx, 2],
+            sb,
+            bb_b,
+            lay_b,
+            is_rank0,
+        )
+
+    ys_sh = (
+        win_results[0].reshape(shape)
+        if k_wins == 1
+        else jnp.stack([w.reshape(shape) for w in win_results], axis=0)
+    )
+    if lay_cmp is not None:
+        wc = (k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64
+        s_cmp = unpack_summed_mod_from_packed(
+            tuple(p_arr[seg_pos : seg_pos + wc] for p_arr in gathered_t),
+            0,
+            (k_cmp, n),
+            lay_cmp.l_ks,
+        )
+        offsets = jnp.asarray(raw_thr_t, dtype=DATATYPE)
+        lt_sh = sum_kernels.sum_multi_output_shares_from_offsets(
+            c, offsets, s_cmp, cmp_blk_sh, lay_cmp, is_rank0
+        )
+        return ys_sh, lt_sh.reshape((k_cmp,) + shape)
+    return ys_sh, None
 
 
 @functools.partial(jax.jit, static_argnames=("j_k",))
@@ -245,7 +465,7 @@ def _sum_gathered_segs_jit(parts, n_segs: int, n: int):
     return acc.reshape((n_segs, n))
 
 
-@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0", "chunk_size"))
 def _bior2r_finish_win_jit(
     a0,
     d_p,
@@ -255,30 +475,61 @@ def _bior2r_finish_win_jit(
     borrow_blk,
     lay: sum_kernels.SumLayout,
     is_rank0: bool,
+    chunk_size: int = 0,
 ):
     """Assemble Round-2 share `A0 - dP*r_lo - uPr + dQ*b - dR*(b*r_lo) + bv`."""
     n = a0.shape[0]
     cdf_w = lay.cdf_words
     lw = lay.lut_words
-    r_lo = borrow_blk[cdf_w + 3 * lw]
-    v = borrow_blk[cdf_w + 3 * lw + 1]
-    u_pr = borrow_blk[cdf_w + 3 * lw + 2]
+    cols = 3 * lw + 3
+    sub_all = borrow_blk[cdf_w : cdf_w + cols]
+    m_blocks = len(lay.l_ks)
+    one_r0 = jnp.int64(1) if is_rank0 else jnp.int64(0)
 
-    r0 = jnp.int64(1) if is_rank0 else jnp.int64(0)
-    z0_terms = [
-        jnp.full((n,), r0 * jnp.int64(dk), dtype=DATATYPE) for dk in lay.d_ks
-    ]
-    z1_terms = [r_lo * jnp.int64(dk) for dk in lay.d_ks]
-    z2_terms = [v * jnp.int64(dk) for dk in lay.d_ks]
+    def _one(a0_b, dp_b, dq_b, dr_b, s_b, sub):
+        r_lo = sub[3 * lw]
+        v = sub[3 * lw + 1]
+        u_pr = sub[3 * lw + 2]
+        one_vec = jnp.full((a0_b.shape[0],), one_r0, dtype=DATATYPE)
+        z_coeffs = jnp.stack([one_vec, r_lo, v], axis=0)
+        vals = sum_kernels._eval_lut_sum_batched(s_b, sub, lay, 0, z_coeffs)
+        return (
+            a0_b
+            - dp_b * r_lo
+            - u_pr
+            + dq_b * vals[0]
+            - dr_b * vals[1]
+            + vals[2]
+        )
 
-    b = sum_kernels._eval_lut_sum(s_borrow, borrow_blk, lay, cdf_w, z0_terms)
-    br = sum_kernels._eval_lut_sum(
-        s_borrow, borrow_blk, lay, cdf_w + lw, z1_terms
+    if chunk_size <= 0 or n <= chunk_size:
+        return _one(a0, d_p, d_q, d_r, s_borrow, sub_all)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        a0[:n_main].reshape((n_full, chunk_size)),
+        d_p[:n_main].reshape((n_full, chunk_size)),
+        d_q[:n_main].reshape((n_full, chunk_size)),
+        d_r[:n_main].reshape((n_full, chunk_size)),
+        s_borrow[:, :n_main]
+        .reshape((m_blocks, n_full, chunk_size))
+        .swapaxes(0, 1),
+        sub_all[:, :n_main].reshape((cols, n_full, chunk_size)).swapaxes(0, 1),
     )
-    bv = sum_kernels._eval_lut_sum(
-        s_borrow, borrow_blk, lay, cdf_w + 2 * lw, z2_terms
-    )
-    return a0 - d_p * r_lo - u_pr + d_q * b - d_r * br + bv
+    _, ys = jax.lax.scan(lambda _, it: (None, _one(*it)), None, xs)
+    out = ys.reshape((n_main,))
+    if tail > 0:
+        res = _one(
+            a0[n_main:],
+            d_p[n_main:],
+            d_q[n_main:],
+            d_r[n_main:],
+            s_borrow[:, n_main:],
+            sub_all[:, n_main:],
+        )
+        out = jnp.concatenate([out, res], axis=0)
+    return out
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
@@ -320,7 +571,15 @@ def _bior2r_finish_win(
             a0, d_p, d_q, d_r, s_borrow, borrow_blk, lay, is_rank0
         )
     return _bior2r_finish_win_jit(
-        a0, d_p, d_q, d_r, s_borrow, borrow_blk, lay, is_rank0
+        a0,
+        d_p,
+        d_q,
+        d_r,
+        s_borrow,
+        borrow_blk,
+        lay,
+        is_rank0,
+        sum_kernels._step_eval_chunk(),
     )
 
 
@@ -345,17 +604,20 @@ def step_bior2r_gen(
     n = int(x.nelement())
     f = int(cfg.encoder.precision_bits)
     t_i = int(truncation)
+    extra_p = max(0, int(x.precision) - f)
     if scales is None:
-        jd = (t_i,)
+        jd = (t_i + extra_p,)
         single_win = True
     else:
-        jd = tuple(t_i - int(e) for e in scales)
+        jd = tuple(t_i + extra_p - int(e) for e in scales)
         single_win = False
     k_wins = len(jd)
     s_sz = int(luts.shape[-1])
     b_s = s_sz.bit_length() - 1
     c0_all, act_tbls, act_indices, defer_eff, s_out, extra_bits = (
-        _get_bior2r_tables(x, luts, t_i, jd, s_out_cap=s_out_cap)
+        _get_bior2r_tables(
+            x, luts, t_i, jd, s_out_cap=s_out_cap, extra_p=extra_p
+        )
     )
     n_act = len(act_indices)
     out_shape = shape if single_win else (k_wins,) + shape
@@ -466,141 +728,72 @@ def step_bior2r_gen(
         x_flat, r.share, open_bits, needs_full_ring=False, async_op=True
     )
     sh_raw = int(shift_raw)
-    c_lut = (c + jnp.int64(sh_raw)) if sh_raw != 0 else c
-    c_lut_u = jax.lax.bitcast_convert_type(c_lut, jnp.uint64)
+    zero_ks = tuple(k for k in range(k_wins) if jd[k] == 0)
+    lays_bt = tuple(lays_b)
+    raw_thr_t = tuple(int(v) for v in raw_thr)
+    use_lut_ffi = protocols._lut_dot_ffi_ok(
+        e_all.share, c, c0_all, act_tbls
+    ) and not isinstance(x.device, jax.sharding.NamedSharding)
 
-    win_results: list = [None] * k_wins
-    zero_ks = [k for k in range(k_wins) if jd[k] == 0]
-    use_cpu_np = (
-        jax.default_backend() == "cpu"
-        and not isinstance(x.device, jax.sharding.NamedSharding)
-        and not any(
-            isinstance(a, jax.core.Tracer)
-            for a in (e_all.share, c_lut_u, c0_all, act_tbls)
-        )
+    zero_res, a0_tuple, r2_wire = _bior2r_r1_all_jit(
+        c,
+        e_all.share,
+        c0_all,
+        act_tbls,
+        u_pqr_all.share,
+        tuple(rb.share for rb in rho_b_list),
+        tuple(bb.share for bb in bb_list),
+        cmp_rho.share if has_cmp else None,
+        cmp_blk.share if has_cmp else None,
+        jd,
+        act_indices,
+        zero_ks,
+        s_sz,
+        sh_raw,
+        k_cmp,
+        lays_bt,
+        lay_cmp,
+        is_rank0,
+        use_lut_ffi,
+        raw_thr_t,
     )
-    e_np = (
-        np.asarray(e_all.share, dtype=np.int64)
-        if use_cpu_np and (zero_ks or n_act > 0)
-        else None
-    )
-    for k in zero_ks:
-        c_hi_k = (c_lut_u & jnp.uint64(s_sz - 1)).astype(DATATYPE)
-        e_k = e_np[k] if e_np is not None else e_all.share[k]
-        win_results[k] = protocols.lut_dot(e_k, c_hi_k, c0_all[k])
 
     if need_r2:
-        wire_segs = []
-        seg_lens = []
-        a0_list = []
-        if n_act > 0:
-            if e_np is not None:
-                e_act = _slice_bior2r_e_act_np(e_np, act_indices, n, s_sz)
-            elif act_indices == tuple(range(k_wins)):
-                e_act = e_all.share.reshape(n_act * n, s_sz)
-            elif len(act_indices) == 1:
-                e_act = e_all.share[act_indices[0]]
-            else:
-                e_act = jnp.concatenate(
-                    [e_all.share[k] for k in act_indices], axis=0
-                )
-            c_hi_act = _bior2r_c_hi_jit(
-                c_lut_u, tuple(jd[k] for k in act_indices), s_sz
-            )
-            dot4_all = _lut_dot_4_windows(e_act, c_hi_act, act_tbls).reshape(
-                4, n_act, n
-            )
-            for idx, k in enumerate(act_indices):
-                a0_k, dp_k, dq_k, dr_k = _bior2r_r1_prep_jit(
-                    c_lut, dot4_all[:, idx, :], u_pqr_all.share[idx], jd[k]
-                )
-                a0_list.append(a0_k)
-                wire_segs.extend([dp_k, dq_k, dr_k])
-                seg_lens.extend([n, n, n])
-            for rho_b, bb_b, lay_b in zip(
-                rho_b_list, bb_list, lays_b, strict=True
-            ):
-                sw = sum_kernels.sum_masked_sums_wire(
-                    c_lut, bb_b.share, rho_b.share, lay_b, is_rank0
-                )
-                wire_segs.append(sw)
-                seg_lens.append((n * sum(lay_b.l_ks) + 63) // 64)
-
-        if has_cmp:
-            offsets = jnp.asarray(raw_thr, dtype=DATATYPE)
-            sw_c = sum_kernels.sum_multi_masked_sums_wire(
-                c, offsets, cmp_blk.share, cmp_rho.share, lay_cmp, is_rank0
-            )
-            wire_segs.append(sw_c)
-            seg_lens.append((k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64)
-
-        r2_wire = (
-            wire_segs[0]
-            if len(wire_segs) == 1
-            else jnp.concatenate(wire_segs, axis=0)
-        )
         gathered = yield comm.get().all_gather(r2_wire, async_op=True)
-
-        seg_pos = 3 * n_act * n
-        opened_pqr = (
-            _sum_gathered_segs_jit(
-                tuple(p_arr[:seg_pos] for p_arr in gathered),
-                3 * n_act,
-                n,
-            ).reshape((n_act, 3, n))
-            if n_act > 0
-            else None
+        ys_sh, lt_sh = _bior2r_r2_all_jit(
+            c,
+            tuple(gathered),
+            zero_res,
+            a0_tuple,
+            tuple(bb.share for bb in bb_list),
+            cmp_blk.share if has_cmp else None,
+            shape,
+            k_wins,
+            act_indices,
+            zero_ks,
+            lays_bt,
+            lay_cmp,
+            k_cmp,
+            is_rank0,
+            raw_thr_t,
         )
-
-        for idx, (k, lay_b, bb_b) in enumerate(
-            zip(act_indices, lays_b, bb_list, strict=True)
-        ):
-            wb = (n * sum(lay_b.l_ks) + 63) // 64
-            sb = unpack_summed_mod_from_packed(
-                [p_arr[seg_pos : seg_pos + wb] for p_arr in gathered],
-                0,
-                (n,),
-                lay_b.l_ks,
-            )
-            seg_pos += wb
-            win_results[k] = _bior2r_finish_win(
-                a0_list[idx],
-                opened_pqr[idx, 0],
-                opened_pqr[idx, 1],
-                opened_pqr[idx, 2],
-                sb,
-                bb_b.share,
-                lay_b,
-                is_rank0,
-            )
-
-        if has_cmp:
-            wc = (k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64
-            s_cmp = unpack_summed_mod_from_packed(
-                [p_arr[seg_pos : seg_pos + wc] for p_arr in gathered],
-                0,
-                (k_cmp, n),
-                lay_cmp.l_ks,
-            )
-            lt_sh = sum_kernels.sum_multi_output_shares_from_offsets(
-                c, offsets, s_cmp, cmp_blk.share, lay_cmp, is_rank0
-            )
-            lt_arr = Array.from_shares(
-                lt_sh.reshape((k_cmp,) + shape),
+        lt_arr = (
+            Array.from_shares(
+                lt_sh,
                 precision=0,
                 device=x.device,
                 ptype=Ptype.arithmetic,
             )
-        else:
-            lt_arr = None
+            if has_cmp
+            else None
+        )
     else:
+        ys_sh = (
+            zero_res[0].reshape(shape)
+            if single_win
+            else jnp.stack([w.reshape(shape) for w in zero_res], axis=0)
+        )
         lt_arr = None
-
-    ys_sh = (
-        win_results[0].reshape(shape)
-        if single_win
-        else jnp.stack([w.reshape(shape) for w in win_results], axis=0)
-    )
     ys_arr = Array.from_shares(
         ys_sh,
         precision=win_prec,
@@ -878,6 +1071,17 @@ def _eval_scaled_ltz(p_t, s_t, cmp_blk, lay_cmp, off_t: int, alpha_sh, aq_sh):
     return p_t * alpha_sh + (1 - 2 * p_t) * qb
 
 
+def _eval_scaled_ltz_batched(
+    p_t, s_t, cmp_blk, lay_cmp, off_t: int, alphas, aqs
+):
+    """Batched `[x < T_t] * alpha` over `B` scales sharing selector `s_t`."""
+    coeffs = alphas - 2 * aqs
+    qb = aqs + sum_kernels._eval_lut_sum_batched(
+        s_t, cmp_blk, lay_cmp, off_t, coeffs
+    )
+    return p_t[None, :] * alphas + (1 - 2 * p_t[None, :]) * qb
+
+
 @functools.partial(
     jax.jit,
     static_argnames=(
@@ -887,6 +1091,7 @@ def _eval_scaled_ltz(p_t, s_t, cmp_blk, lay_cmp, off_t: int, alpha_sh, aq_sh):
         "with_x_mask",
         "left_neg_one",
         "out_prec",
+        "chunk_size",
     ),
 )
 def _y0_finish_jit(
@@ -904,61 +1109,103 @@ def _y0_finish_jit(
     with_x_mask: bool,
     left_neg_one: bool,
     out_prec: int,
+    chunk_size: int = 0,
 ):
     n = c_f.shape[0]
     cdf_w = lay_cmp.cdf_words
     lw = lay_cmp.lut_words
-    q = cmp_blk[cdf_w]
-    r_lo = cmp_blk[cdf_w + 1]
-    rq = cmp_blk[cdf_w + 2]
-    v0 = cmp_blk[cdf_w + 3]
-    vq0 = cmp_blk[cdf_w + 4]
-    if with_x_mask:
-        v1 = cmp_blk[cdf_w + 5]
-        vq1 = cmp_blk[cdf_w + 6]
-        lut_base = cdf_w + 7
-    else:
-        v1 = v0
-        vq1 = vq0
-        lut_base = cdf_w + 5
-
+    k_c = 1 if one_sided else 2
+    n_sc = 7 if with_x_mask else 5
+    cols = n_sc + 3 * k_c * lw
+    sub_all = cmp_blk[cdf_w : cdf_w + cols]
+    m_blocks = len(lay_cmp.l_ks)
     one_r0 = jnp.int64(1) if is_rank0 else jnp.int64(0)
-    one_vec = jnp.full((n,), one_r0, dtype=DATATYPE)
     nb_sh = jnp.uint64(lay_cmp.nbits - 1)
 
-    def _one_thr(t: int):
-        c_t = c_f - offsets[t]
-        p_t = (
-            (jax.lax.bitcast_convert_type(c_t, jnp.uint64) >> nb_sh)
-            & jnp.uint64(1)
-        ).astype(DATATYPE)
-        off_t = lut_base + 3 * t * lw
-        z_t = _eval_scaled_ltz(
-            p_t, s_cmp[t], cmp_blk, lay_cmp, off_t, one_vec, q
-        )
-        rz_t = _eval_scaled_ltz(
-            p_t, s_cmp[t], cmp_blk, lay_cmp, off_t + lw, r_lo, rq
-        )
-        vt, vqt = (v1, vq1) if (with_x_mask and t == 1) else (v0, vq0)
-        vz_t = _eval_scaled_ltz(
-            p_t, s_cmp[t], cmp_blk, lay_cmp, off_t + 2 * lw, vt, vqt
-        )
-        return z_t, rz_t, vz_t
+    def _one(cf_b, da_b, db_b, dx_b, x_b, s_b, sub):
+        q = sub[0]
+        r_lo = sub[1]
+        rq = sub[2]
+        v0 = sub[3]
+        vq0 = sub[4]
+        if with_x_mask:
+            v1 = sub[5]
+            vq1 = sub[6]
+            l_base = 7
+        else:
+            v1 = v0
+            vq1 = vq0
+            l_base = 5
+        one_vec = jnp.full((cf_b.shape[0],), one_r0, dtype=DATATYPE)
 
-    z0, rz0, vz0 = _one_thr(0)
-    if one_sided:
-        return d_a * z0 - d_b * rz0 + vz0
-    z1, rz1, vz1 = _one_thr(1)
-    if with_x_mask:
-        return x_sh + d_a * (z1 - z0) - d_x * z1 - d_b * (rz1 - rz0) + vz1 - vz0
-    tail = one_r0 - z1 - (z0 if left_neg_one else jnp.int64(0))
-    return (
-        d_a * (z1 - z0)
-        - d_b * (rz1 - rz0)
-        + vz1
-        - vz0
-        + (tail << jnp.int64(out_prec))
+        def _one_thr(t: int):
+            c_t = cf_b - offsets[t]
+            p_t = (
+                (jax.lax.bitcast_convert_type(c_t, jnp.uint64) >> nb_sh)
+                & jnp.uint64(1)
+            ).astype(DATATYPE)
+            vt, vqt = (v1, vq1) if (with_x_mask and t == 1) else (v0, vq0)
+            alphas = jnp.stack([one_vec, r_lo, vt], axis=0)
+            aqs = jnp.stack([q, rq, vqt], axis=0)
+            vals = _eval_scaled_ltz_batched(
+                p_t, s_b[t], sub, lay_cmp, l_base + 3 * t * lw, alphas, aqs
+            )
+            return vals[0], vals[1], vals[2]
+
+        z0, rz0, vz0 = _one_thr(0)
+        if one_sided:
+            return da_b * z0 - db_b * rz0 + vz0
+        z1, rz1, vz1 = _one_thr(1)
+        if with_x_mask:
+            return (
+                x_b
+                + da_b * (z1 - z0)
+                - dx_b * z1
+                - db_b * (rz1 - rz0)
+                + vz1
+                - vz0
+            )
+        tail = one_r0 - z1 - (z0 if left_neg_one else jnp.int64(0))
+        return (
+            da_b * (z1 - z0)
+            - db_b * (rz1 - rz0)
+            + vz1
+            - vz0
+            + (tail << jnp.int64(out_prec))
+        )
+
+    if chunk_size <= 0 or n <= chunk_size:
+        return _one(c_f, d_a, d_b, d_x, x_sh, s_cmp, sub_all)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        c_f[:n_main].reshape((n_full, chunk_size)),
+        d_a[:n_main].reshape((n_full, chunk_size)),
+        d_b[:n_main].reshape((n_full, chunk_size)),
+        d_x[:n_main].reshape((n_full, chunk_size)) if with_x_mask else None,
+        x_sh[:n_main].reshape((n_full, chunk_size)) if with_x_mask else None,
+        jnp.moveaxis(
+            s_cmp[:, :, :n_main].reshape((k_c, m_blocks, n_full, chunk_size)),
+            2,
+            0,
+        ),
+        sub_all[:, :n_main].reshape((cols, n_full, chunk_size)).swapaxes(0, 1),
     )
+    _, ys = jax.lax.scan(lambda _, it: (None, _one(*it)), None, xs)
+    out = ys.reshape((n_main,))
+    if tail > 0:
+        res = _one(
+            c_f[n_main:],
+            d_a[n_main:],
+            d_b[n_main:],
+            d_x[n_main:] if with_x_mask else None,
+            x_sh[n_main:] if with_x_mask else None,
+            s_cmp[:, :, n_main:],
+            sub_all[:, n_main:],
+        )
+        out = jnp.concatenate([out, res], axis=0)
+    return out
 
 
 @functools.partial(
@@ -1059,10 +1306,150 @@ def _y0_finish(
         with_x_mask,
         left_neg_one,
         out_prec,
+        sum_kernels._step_eval_chunk(),
     )
 
 
-def step_y0_gate(
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "j_i",
+        "s_sz",
+        "shift_raw",
+        "k_cmp",
+        "s_in",
+        "with_x_mask",
+        "s_work",
+        "lay_cmp",
+        "is_rank0",
+        "use_lut_ffi",
+        "raw_thr_t",
+    ),
+)
+def _y0_r1_all_jit(
+    c_open_or_cf,
+    x_flat_sh,
+    r_sh,
+    bw_sh,
+    e_mat_sh,
+    tbl_2xs,
+    u_mask_sh,
+    cmp_rho_sh,
+    cmp_blk_sh,
+    j_i: int,
+    s_sz: int,
+    shift_raw: int,
+    k_cmp: int,
+    s_in: int,
+    with_x_mask: bool,
+    s_work: int,
+    lay_cmp: sum_kernels.SumLayout,
+    is_rank0: bool,
+    use_lut_ffi: bool,
+    raw_thr_t: tuple[int, ...],
+):
+    """Fused Round-1 `step_y0_gate` truncation reveal + LUT dot + cmp wire."""
+    if s_in == 0:
+        c_f, x_f_sh = c_open_or_cf, x_flat_sh
+    else:
+        c_f, x_f_sh = _y0_trunc_post_reveal_jit(
+            c_open_or_cf, r_sh, bw_sh, s_in, is_rank0
+        )
+    c_lo, c_hi = _y0_r1_indices_jit(c_f, j_i, s_sz, shift_raw)
+    if use_lut_ffi:
+        two_outs = protocols._lut_dot_cpu_ffi(
+            e_mat_sh,
+            c_hi,
+            tbl_2xs[None, :, :],
+            int(e_mat_sh.shape[0]),
+            1,
+            2,
+            s_sz,
+        )
+        a_raw, b_val = two_outs[0], two_outs[1]
+    else:
+        a_raw, b_val = protocols._bior_lut_gather_dot_jit(
+            e_mat_sh, c_hi, tbl_2xs
+        )
+    x_sh, u_segs = _y0_r2_prep_jit(
+        a_raw, b_val, c_lo, u_mask_sh, x_f_sh, with_x_mask, s_work
+    )
+    offsets = jnp.asarray(raw_thr_t, dtype=DATATYPE)
+    sw_c = sum_kernels.sum_multi_masked_sums_wire(
+        c_f, offsets, cmp_blk_sh, cmp_rho_sh, lay_cmp, is_rank0
+    )
+    return c_f, x_sh, jnp.concatenate(u_segs + [sw_c], axis=0)
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "shape",
+        "n",
+        "n_u",
+        "k_cmp",
+        "lay_cmp",
+        "is_rank0",
+        "one_sided",
+        "with_x_mask",
+        "left_neg_one",
+        "out_prec",
+        "raw_thr_t",
+    ),
+)
+def _y0_r2_all_jit(
+    c_f,
+    x_sh,
+    gathered_t: tuple,
+    cmp_blk_sh,
+    shape: tuple[int, ...],
+    n: int,
+    n_u: int,
+    k_cmp: int,
+    lay_cmp: sum_kernels.SumLayout,
+    is_rank0: bool,
+    one_sided: bool,
+    with_x_mask: bool,
+    left_neg_one: bool,
+    out_prec: int,
+    raw_thr_t: tuple[int, ...],
+):
+    """Fused Round-2 `step_y0_gate` gather-sum + unpack + finish assembly."""
+    seg_pos = n_u * n
+    opened_u = _sum_gathered_segs_jit(
+        tuple(p[:seg_pos] for p in gathered_t), n_u, n
+    )
+    d_a = opened_u[0]
+    d_b = opened_u[1]
+    d_x = opened_u[2] if with_x_mask else c_f
+    wc = (k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64
+    s_cmp = unpack_summed_mod_from_packed(
+        tuple(p[seg_pos : seg_pos + wc] for p in gathered_t),
+        0,
+        (k_cmp, n),
+        lay_cmp.l_ks,
+    )
+    offsets = jnp.asarray(raw_thr_t, dtype=DATATYPE)
+    out_flat = _y0_finish(
+        c_f,
+        offsets,
+        d_a,
+        d_b,
+        d_x,
+        x_sh,
+        s_cmp,
+        cmp_blk_sh,
+        lay_cmp,
+        is_rank0,
+        one_sided,
+        with_x_mask,
+        left_neg_one,
+        out_prec,
+    )
+    return out_flat.reshape(shape)
+
+
+def step_y0_gate_gen(
     x,
     fn_name: str,
     width: float,
@@ -1074,7 +1461,7 @@ def step_y0_gate(
     one_sided: bool = False,
     s_out_cap: int | None = None,
 ):
-    """2-round step_prob optimal-tangent Y0 gate (also handles `2f` x)."""
+    """Round generator: 2-round step_prob optimal-tangent Y0 gate."""
     from prix.array import Array
     from prix.array import Ptype
     from prix.diagnostics.cost_model import _MetaShare
@@ -1088,7 +1475,6 @@ def step_y0_gate(
     j_i = int(truncation)
     s_sz = int(lut_size)
     b_s = s_sz.bit_length() - 1
-    h = float(1 << j_i) / float(1 << f)
 
     defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
     s_work = _lut_scale_bits(j_i) if defer else min(j_i, 8)
@@ -1101,9 +1487,14 @@ def step_y0_gate(
 
     w_f = float(width)
     if one_sided:
-        raw_thr = [int(round((w_f - h) * float(1 << f)))]
+        raw_thr = [
+            int(
+                round((w_f - (float(1 << j_i) / float(1 << f))) * float(1 << f))
+            )
+        ]
         shift_raw = 0
     else:
+        h = float(1 << j_i) / float(1 << f)
         raw_thr = [
             int(round(-w_f * float(1 << f))),
             int(round((w_f - h) * float(1 << f))),
@@ -1111,13 +1502,12 @@ def step_y0_gate(
         shift_raw = int(round(w_f * float(1 << f)))
 
     if n == 0:
-        out = Array.from_shares(
+        return Array.from_shares(
             jnp.zeros(shape, dtype=DATATYPE),
             precision=out_prec if defer else f,
             device=x.device,
             ptype=Ptype.arithmetic,
         )
-        return out
 
     ringprobe.record("cmp", x.share)
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
@@ -1149,12 +1539,16 @@ def step_y0_gate(
 
     if is_symbolic_mode():
         if s_in == 0:
-            step_comparisons._open_masked_c_symbolic(
-                n, open_bits, needs_full_ring=False
+            yield step_comparisons._open_masked_c_symbolic(
+                n, open_bits, needs_full_ring=False, async_op=True
             )
         else:
-            comm.get().all_reduce(_MetaShare((n,), np.int64), op="sum")
-        comm.get().all_gather(_MetaShare((n_u * n + wc,), np.int64))
+            yield comm.get().all_reduce(
+                _MetaShare((n,), np.int64), op="sum", async_op=True
+            )
+        yield comm.get().all_gather(
+            _MetaShare((n_u * n + wc,), np.int64), async_op=True
+        )
         out = Array.from_shares(
             _MetaShare(shape, np.int64),
             precision=out_prec,
@@ -1162,77 +1556,758 @@ def step_y0_gate(
             ptype=Ptype.arithmetic,
         )
         if not defer and s_work > 0:
-            out = out.trunc_pr(62, s_work)
-            out.precision = f
+            out = yield from protocols._trunc_shift_gen(
+                out, s_work, out_precision=f
+            )
         return out
 
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     if s_in == 0:
-        c_f = step_comparisons._open_masked_c(
-            x_flat, r.share, open_bits, needs_full_ring=False
+        c_open = yield step_comparisons._open_masked_c(
+            x_flat, r.share, open_bits, needs_full_ring=False, async_op=True
         )
-        x_f_sh = x_flat
+        r_arg = None
+        bw_arg = None
     else:
         a_p = (x_flat + jnp.int64(1 << 61)) if is_rank0 else x_flat
-        c_open = comm.get().all_reduce(
-            (a_p + r_mask.share) << jnp.int64(1), op="sum"
+        c_open = yield comm.get().all_reduce(
+            (a_p + r_mask.share) << jnp.int64(1), op="sum", async_op=True
         )
-        c_f, x_f_sh = _y0_trunc_post_reveal_jit(
-            c_open, r.share, b_wrap.share, s_in, is_rank0
-        )
+        r_arg = r.share
+        bw_arg = b_wrap.share
 
     tbl_2xs = _centered_y0_table(
         fn_name, w_f, s_sz, j_i, f, s_work, one_sided, x.device
     )
-    c_lo, c_hi = _y0_r1_indices_jit(c_f, j_i, s_sz, shift_raw)
-    a_raw, b_val = protocols.bior_lut_dot(e_mat.share, c_hi, tbl_2xs)
-    x_sh, u_segs = _y0_r2_prep_jit(
-        a_raw, b_val, c_lo, u_mask.share, x_f_sh, with_x_mask, s_work
-    )
-    offsets = jnp.asarray(raw_thr, dtype=DATATYPE)
-    sw_c = sum_kernels.sum_multi_masked_sums_wire(
-        c_f, offsets, cmp_blk.share, cmp_rho.share, lay_cmp, is_rank0
-    )
-    gathered = comm.get().all_gather(jnp.concatenate(u_segs + [sw_c], axis=0))
-
-    seg_pos = n_u * n
-    opened_u = _sum_gathered_segs_jit(
-        tuple(p[:seg_pos] for p in gathered), n_u, n
-    )
-    d_a = opened_u[0]
-    d_b = opened_u[1]
-    d_x = opened_u[2] if with_x_mask else c_f
-
-    s_cmp = unpack_summed_mod_from_packed(
-        [p[seg_pos : seg_pos + wc] for p in gathered],
-        0,
-        (k_cmp, n),
-        lay_cmp.l_ks,
-    )
-    out_flat = _y0_finish(
-        c_f,
-        offsets,
-        d_a,
-        d_b,
-        d_x,
-        x_sh,
-        s_cmp,
+    raw_thr_t = tuple(int(v) for v in raw_thr)
+    use_lut_ffi = protocols._lut_dot_ffi_ok(
+        e_mat.share, tbl_2xs, u_mask.share
+    ) and not isinstance(x.device, jax.sharding.NamedSharding)
+    c_f, x_sh, r2_wire = _y0_r1_all_jit(
+        c_open,
+        x_flat,
+        r_arg,
+        bw_arg,
+        e_mat.share,
+        tbl_2xs,
+        u_mask.share,
+        cmp_rho.share,
         cmp_blk.share,
+        j_i,
+        s_sz,
+        shift_raw,
+        k_cmp,
+        s_in,
+        with_x_mask,
+        s_work,
+        lay_cmp,
+        is_rank0,
+        use_lut_ffi,
+        raw_thr_t,
+    )
+    gathered = yield comm.get().all_gather(r2_wire, async_op=True)
+    out_sh = _y0_r2_all_jit(
+        c_f,
+        x_sh,
+        tuple(gathered),
+        cmp_blk.share,
+        shape,
+        n,
+        n_u,
+        k_cmp,
         lay_cmp,
         is_rank0,
         one_sided,
         with_x_mask,
         left_tail == "neg_one",
         out_prec,
+        raw_thr_t,
     )
     out = Array.from_shares(
-        out_flat.reshape(shape),
+        out_sh,
         precision=out_prec,
         device=x.device,
         ptype=Ptype.arithmetic,
     )
     if not defer and s_work > 0:
-        out = out.trunc_pr(62, s_work)
-        out.precision = f
+        out = yield from protocols._trunc_shift_gen(
+            out, s_work, out_precision=f
+        )
     return out
+
+
+def step_y0_gate(
+    x,
+    fn_name: str,
+    width: float,
+    lut_size: int,
+    truncation: int,
+    *,
+    left_tail: str = "zero",
+    right_tail: str = "x",
+    one_sided: bool = False,
+    s_out_cap: int | None = None,
+):
+    """2-round step_prob optimal-tangent Y0 gate (also handles `2f` x)."""
+    from prix.communicator.lockstep import drive
+
+    return drive(
+        step_y0_gate_gen(
+            x,
+            fn_name,
+            width,
+            lut_size,
+            truncation,
+            left_tail=left_tail,
+            right_tail=right_tail,
+            one_sided=one_sided,
+            s_out_cap=s_out_cap,
+        )
+    )
+
+
+def step_y0_multi_gate_active(
+    x,
+    fn_name: str,
+    lut_size: int,
+    j_depths: tuple[int, ...],
+    cmp_nbits: int,
+    *,
+    k_cmp: int,
+    s_in: int | None = None,
+) -> bool:
+    """Return True if step_prob 2-round multi-window Y0 gate may run on `x`.
+
+    Strictly gated on `encoder.truncation == "prob"` (Curl's cutoff-revealing
+    functionality) and NEVER active under `step_ars*` / `sigma_ars*`.
+    """
+    import prix
+    from prix import comparisons
+    from prix.protocol_registry import get_comparison
+
+    if cfg.encoder.truncation != "prob" or cfg.encoder.lut_indexing != "exact":
+        return False
+    if (
+        comparisons.active_backend() != "step_sum"
+        or get_comparison("step_sum") is not None
+    ):
+        return False
+    if fn_name not in ("inv_sqrt", "reciprocal"):
+        return False
+    if prix.is_grad_enabled() and x.requires_grad:
+        return False
+    if int(k_cmp) < 1 or len(j_depths) < 2:
+        return False
+    s_sz = int(lut_size)
+    if s_sz < 2 or (s_sz & (s_sz - 1)) != 0:
+        return False
+    if any(int(j) < 0 or int(j) > 40 for j in j_depths):
+        return False
+    f = int(cfg.encoder.precision_bits)
+    if f <= 0:
+        return False
+    s_in_v = max(0, int(x.precision) - f) if s_in is None else int(s_in)
+    if s_in_v < 0:
+        return False
+    b_s = s_sz.bit_length() - 1
+    if s_in_v > 0:
+        c_nb = int(cmp_nbits)
+        if (
+            c_nb > 62 - s_in_v
+            or max(int(j) for j in j_depths) + b_s > 62 - s_in_v
+        ):
+            return False
+    return True
+
+
+def _centered_y0_multi_table(
+    fn_name: str,
+    max_bits: int,
+    scales: tuple[int, ...],
+    lut_size: int,
+    f: int,
+    s_work: int,
+    out_scale: float,
+    at_least_one: bool,
+    device,
+):
+    """Fit centered optimal-tangent `(K, 2, S)` multi-window table."""
+    dev = replicated_device(device)
+    sc_t = tuple(int(e) for e in scales)
+    s_sz = int(lut_size)
+    b_s = s_sz.bit_length() - 1
+    f_i = int(f)
+    sw = int(s_work)
+    mb = int(max_bits)
+    os_f = float(out_scale)
+    alo = bool(at_least_one)
+    cache_key = (fn_name, mb, sc_t, s_sz, f_i, sw, os_f, alo, dev)
+    cached = _Y0_MULTI_TABLE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    x_lo_clamp = 1.0 if alo else (2.0 ** (-f_i))
+    if fn_name == "inv_sqrt":
+
+        def _ref_fn(z):
+            return os_f / np.sqrt(np.maximum(z, x_lo_clamp))
+
+    elif fn_name == "reciprocal":
+
+        def _ref_fn(z):
+            val = os_f / np.maximum(z, x_lo_clamp)
+            return np.minimum(val, os_f) if alo else val
+
+    else:
+        raise ValueError(f"Unsupported multi Y0 function {fn_name!r}")
+
+    xi, wi = np.polynomial.legendre.leggauss(8)
+    win_tables = []
+    for e_k in sc_t:
+        j_k = mb + f_i - b_s - e_k
+        d_k = max(0, j_k - 12)
+        h_k = float(1 << j_k) / float(1 << f_i)
+        x_m = np.arange(s_sz, dtype=np.float64) * h_k
+        if j_k == 0:
+            a_int = np.rint(_ref_fn(x_m) * float(1 << (f_i + sw))).astype(
+                np.int64
+            )
+            b_int = np.zeros((s_sz,), dtype=np.int64)
+        else:
+            u_neg = 0.5 * h_k * (xi - 1.0)
+            w_neg = (1.0 + u_neg / h_k) * (0.5 * h_k * wi)
+            u_pos = 0.5 * h_k * (xi + 1.0)
+            w_pos = (1.0 - u_pos / h_k) * (0.5 * h_k * wi)
+            u_both = np.concatenate([u_neg, u_pos])
+            w_both = np.concatenate([w_neg, w_pos])
+
+            weights = np.broadcast_to(w_both, (s_sz, 16)).copy()
+            weights[0, :8] = 0.0
+            weights[-1, 8:] = 0.0
+            if alo:
+                # At the x=1.0 kink of min(1/x, 1), fit only [1.0, 1.0 + h_k]
+                # so x=1.0 (e.g., all-masked row sums) suffers no -h/6 sag.
+                weights[np.isclose(x_m, 1.0, atol=1e-12), :8] = 0.0
+
+            f_vals = _ref_fn(x_m[:, None] + u_both[None, :])
+            w0 = weights.sum(axis=1)
+            w1 = (weights * u_both[None, :]).sum(axis=1)
+            w2 = (weights * (u_both[None, :] ** 2)).sum(axis=1)
+            y0 = (weights * f_vals).sum(axis=1)
+            y1 = (weights * u_both[None, :] * f_vals).sum(axis=1)
+            det = w0 * w2 - w1 * w1
+            a_m = (w2 * y0 - w1 * y1) / det
+            b_m = (w0 * y1 - w1 * y0) / det
+            a_int = np.rint(a_m * float(1 << (f_i + sw))).astype(np.int64)
+            b_int = np.rint(b_m * float(1 << (sw + d_k))).astype(np.int64)
+        win_tables.append(np.stack([a_int, b_int], axis=0))
+
+    tbl = jax.device_put(
+        jnp.asarray(np.stack(win_tables, axis=0), dtype=DATATYPE), dev
+    )
+    if len(_Y0_MULTI_TABLE_CACHE) >= 64:
+        _Y0_MULTI_TABLE_CACHE.clear()
+    _Y0_MULTI_TABLE_CACHE[cache_key] = tbl
+    return tbl
+
+
+@functools.partial(jax.jit, static_argnames=("s_in",))
+def _y0_multi_trunc_cf_jit(c_open, s_in: int):
+    c_p_u = jax.lax.bitcast_convert_type(c_open, jnp.uint64) >> jnp.uint64(1)
+    body = (c_p_u & jnp.uint64((1 << 62) - 1)) >> jnp.uint64(s_in)
+    return body.astype(DATATYPE) - jnp.int64(1 << (62 - s_in - 1))
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "jd",
+        "d_shifts",
+        "w_los",
+        "s_sz",
+        "k_cmp",
+        "s_in",
+        "lay_cmp",
+        "is_rank0",
+        "use_lut_ffi",
+        "raw_thr_t",
+    ),
+)
+def _y0_multi_r1_all_jit(
+    c_open_or_cf,
+    e_all_sh,
+    tbl_kxs,
+    u_mask_sh,
+    cmp_rho_sh,
+    cmp_blk_sh,
+    jd: tuple[int, ...],
+    d_shifts: tuple[int, ...],
+    w_los: tuple[int, ...],
+    s_sz: int,
+    k_cmp: int,
+    s_in: int,
+    lay_cmp: sum_kernels.SumLayout,
+    is_rank0: bool,
+    use_lut_ffi: bool,
+    raw_thr_t: tuple[int, ...],
+):
+    """Fused Round-1 multi-window `step_y0_multi_gate` computation."""
+    c_f = (
+        c_open_or_cf
+        if s_in == 0
+        else _y0_multi_trunc_cf_jit(c_open_or_cf, s_in)
+    )
+    n = int(c_f.shape[0])
+    k_wins = len(jd)
+    c_f_u = jax.lax.bitcast_convert_type(c_f, jnp.uint64)
+    mask_s = jnp.uint64(s_sz - 1)
+    c_hi_all = jnp.concatenate(
+        [
+            ((c_f_u >> jnp.uint64(jd[k])) & mask_s).astype(DATATYPE)
+            for k in range(k_wins)
+        ],
+        axis=0,
+    )
+    c_lo_list = []
+    for k in range(k_wins):
+        if w_los[k] == 0:
+            c_lo_list.append(jnp.zeros((n,), dtype=DATATYPE))
+        else:
+            c_lo_list.append(
+                (
+                    (c_f_u >> jnp.uint64(d_shifts[k]))
+                    & jnp.uint64((1 << w_los[k]) - 1)
+                ).astype(DATATYPE)
+            )
+    c_lo_all = jnp.stack(c_lo_list, axis=0)
+
+    e_2d = e_all_sh.reshape((k_wins * n, s_sz))
+    if use_lut_ffi:
+        dot2 = protocols._lut_dot_cpu_ffi(
+            e_2d, c_hi_all, tbl_kxs, k_wins * n, k_wins, 2, s_sz
+        )
+        a_raw_f, b_val_f = dot2[0], dot2[1]
+    else:
+        a_raw_f, b_val_f = protocols._bior_lut_gather_dot_jit(
+            e_2d, c_hi_all, tbl_kxs
+        )
+    a_raw = a_raw_f.reshape((k_wins, n))
+    b_val = b_val_f.reshape((k_wins, n))
+    a_val = a_raw + c_lo_all * b_val
+    d_a = a_val - u_mask_sh[:, 0, :]
+    d_b = b_val - u_mask_sh[:, 1, :]
+    offsets = jnp.asarray(raw_thr_t, dtype=DATATYPE)
+    sw_c = sum_kernels.sum_multi_masked_sums_wire(
+        c_f, offsets, cmp_blk_sh, cmp_rho_sh, lay_cmp, is_rank0
+    )
+    r2_wire = jnp.concatenate([d_a.reshape(-1), d_b.reshape(-1), sw_c], axis=0)
+    return c_f, a_val[0], r2_wire
+
+
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "shape",
+        "n",
+        "k_wins",
+        "k_cmp",
+        "saturate",
+        "c_hi_enc",
+        "c_lo_enc",
+        "lay_cmp",
+        "is_rank0",
+        "raw_thr_t",
+        "chunk_size",
+    ),
+)
+def _y0_multi_r2_all_jit(
+    c_f,
+    a_val_0,
+    gathered_t: tuple,
+    cmp_blk_sh,
+    shape: tuple[int, ...],
+    n: int,
+    k_wins: int,
+    k_cmp: int,
+    saturate: bool,
+    c_hi_enc: int,
+    c_lo_enc: int,
+    lay_cmp: sum_kernels.SumLayout,
+    is_rank0: bool,
+    raw_thr_t: tuple[int, ...],
+    chunk_size: int = 0,
+):
+    """Fused Round-2 multi-window `step_y0_multi_gate` unpack + assembly."""
+    kn = k_wins * n
+    seg_pos = 2 * kn
+    opened_u = _sum_gathered_segs_jit(
+        tuple(p[:seg_pos] for p in gathered_t), 2 * k_wins, n
+    )
+    d_a = opened_u[:k_wins]
+    d_b = opened_u[k_wins:]
+    wc = (k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64
+    s_cmp = unpack_summed_mod_from_packed(
+        tuple(p[seg_pos : seg_pos + wc] for p in gathered_t),
+        0,
+        (k_cmp, n),
+        lay_cmp.l_ks,
+    )
+
+    cdf_w = lay_cmp.cdf_words
+    lw = lay_cmp.lut_words
+    n_sc = 1 + 2 * k_wins + 2 * k_cmp + (0 if saturate else 1)
+    n_lut_blocks = 4 * (k_wins - 1) + (6 if saturate else 0)
+    cols = n_sc + n_lut_blocks * lw
+    sub_all = cmp_blk_sh[cdf_w : cdf_w + cols]
+    m_blocks = len(lay_cmp.l_ks)
+
+    one_r0 = jnp.int64(1) if is_rank0 else jnp.int64(0)
+    nb_sh = jnp.uint64(lay_cmp.nbits - 1)
+    offsets = jnp.asarray(raw_thr_t, dtype=DATATYPE)
+    c_hi_e = jnp.int64(c_hi_enc)
+    c_lo_e = jnp.int64(c_lo_enc)
+
+    def _one(cf_b, a0_b, da_b, db_b, s_b, sub):
+        n_b = cf_b.shape[0]
+        q = sub[0]
+        r_lo = [sub[1 + 2 * k] for k in range(k_wins)]
+        rq = [sub[2 + 2 * k] for k in range(k_wins)]
+        v_sc = [sub[1 + 2 * k_wins + 2 * t] for t in range(k_cmp)]
+        vq_sc = [sub[2 + 2 * k_wins + 2 * t] for t in range(k_cmp)]
+        one_vec = jnp.full((n_b,), one_r0, dtype=DATATYPE)
+
+        def _p_t(t: int):
+            c_t = cf_b - offsets[t]
+            return (
+                (jax.lax.bitcast_convert_type(c_t, jnp.uint64) >> nb_sh)
+                & jnp.uint64(1)
+            ).astype(DATATYPE)
+
+        if saturate:
+            out = jnp.full(
+                (n_b,), c_hi_e if is_rank0 else jnp.int64(0), dtype=DATATYPE
+            )
+        else:
+            ub_rlo_0 = sub[1 + 2 * k_wins + 2 * k_cmp]
+            out = a0_b - db_b[0] * r_lo[0] - ub_rlo_0
+
+        for t in range(k_wins - 1):
+            p_t = _p_t(t)
+            off_t = n_sc + 4 * t * lw
+            alphas = jnp.stack([one_vec, r_lo[t + 1], r_lo[t], v_sc[t]], axis=0)
+            aqs = jnp.stack([q, rq[t + 1], rq[t], vq_sc[t]], axis=0)
+            vals = _eval_scaled_ltz_batched(
+                p_t, s_b[t], sub, lay_cmp, off_t, alphas, aqs
+            )
+            out = (
+                out
+                + (da_b[t + 1] - da_b[t]) * vals[0]
+                - db_b[t + 1] * vals[1]
+                + db_b[t] * vals[2]
+                + vals[3]
+            )
+
+        if saturate:
+            t_hi = k_wins - 1
+            off_hi = n_sc + 4 * (k_wins - 1) * lw
+            p_hi = _p_t(t_hi)
+            vals_hi = _eval_scaled_ltz_batched(
+                p_hi,
+                s_b[t_hi],
+                sub,
+                lay_cmp,
+                off_hi,
+                jnp.stack([one_vec, r_lo[0], v_sc[t_hi]], axis=0),
+                jnp.stack([q, rq[0], vq_sc[t_hi]], axis=0),
+            )
+            out = (
+                out
+                + (da_b[0] - c_hi_e) * vals_hi[0]
+                - db_b[0] * vals_hi[1]
+                + vals_hi[2]
+            )
+
+            t_lo = k_wins
+            off_lo = off_hi + 3 * lw
+            p_lo = _p_t(t_lo)
+            vals_lo = _eval_scaled_ltz_batched(
+                p_lo,
+                s_b[t_lo],
+                sub,
+                lay_cmp,
+                off_lo,
+                jnp.stack([one_vec, r_lo[k_wins - 1], v_sc[t_lo]], axis=0),
+                jnp.stack([q, rq[k_wins - 1], vq_sc[t_lo]], axis=0),
+            )
+            out = (
+                out
+                + (c_lo_e - da_b[k_wins - 1]) * vals_lo[0]
+                + db_b[k_wins - 1] * vals_lo[1]
+                + vals_lo[2]
+            )
+        return out
+
+    if chunk_size <= 0 or n <= chunk_size:
+        return _one(c_f, a_val_0, d_a, d_b, s_cmp, sub_all).reshape(shape)
+    n_full = n // chunk_size
+    tail = n % chunk_size
+    n_main = n_full * chunk_size
+    xs = (
+        c_f[:n_main].reshape((n_full, chunk_size)),
+        None if saturate else a_val_0[:n_main].reshape((n_full, chunk_size)),
+        d_a[:, :n_main].reshape((k_wins, n_full, chunk_size)).swapaxes(0, 1),
+        d_b[:, :n_main].reshape((k_wins, n_full, chunk_size)).swapaxes(0, 1),
+        jnp.moveaxis(
+            s_cmp[:, :, :n_main].reshape((k_cmp, m_blocks, n_full, chunk_size)),
+            2,
+            0,
+        ),
+        sub_all[:, :n_main].reshape((cols, n_full, chunk_size)).swapaxes(0, 1),
+    )
+    _, ys = jax.lax.scan(lambda _, it: (None, _one(*it)), None, xs)
+    out = ys.reshape((n_main,))
+    if tail > 0:
+        res = _one(
+            c_f[n_main:],
+            None if saturate else a_val_0[n_main:],
+            d_a[:, n_main:],
+            d_b[:, n_main:],
+            s_cmp[:, :, n_main:],
+            sub_all[:, n_main:],
+        )
+        out = jnp.concatenate([out, res], axis=0)
+    return out.reshape(shape)
+
+
+def step_y0_multi_gate_gen(
+    x,
+    fn_name: str,
+    max_bits: int,
+    scales: tuple[int, ...],
+    lut_size: int,
+    cmp_thresholds,
+    cmp_nbits: int,
+    *,
+    x_hi_out: float,
+    x_lo_out: float,
+    saturate: bool,
+    out_scale: float = 1.0,
+    at_least_one: bool = False,
+    s_out_cap: int | None = None,
+):
+    """Round generator: 2-round multi-window step_prob Y0 gate."""
+    from prix.array import Array
+    from prix.array import Ptype
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+    from prix.fss.wave import _lut_scale_bits
+
+    shape = x.size()
+    n = int(x.nelement())
+    f = int(cfg.encoder.precision_bits)
+    s_in = max(0, int(x.precision) - f)
+    sc_t = tuple(int(e) for e in scales)
+    s_sz = int(lut_size)
+    b_s = s_sz.bit_length() - 1
+    jd = tuple(int(max_bits) + f - b_s - e for e in sc_t)
+    d_shifts = tuple(max(0, j - 12) for j in jd)
+    w_los = tuple(j - d for j, d in zip(jd, d_shifts, strict=True))
+    k_wins = len(jd)
+    k_cmp = len(cmp_thresholds)
+    sat = bool(saturate)
+    c_nb = int(cmp_nbits)
+
+    defer = bool(getattr(cfg.encoder, "lut_defer_shift", False))
+    max_j = max(jd)
+    s_work = _lut_scale_bits(max_j) if (defer and max_j > 0) else min(max_j, 8)
+    if defer and s_out_cap is not None:
+        s_work = min(s_work, max(0, int(s_out_cap)))
+    out_prec = f + s_work
+
+    if n == 0:
+        return Array.from_shares(
+            jnp.zeros(shape, dtype=DATATYPE),
+            precision=out_prec if defer else f,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+
+    ringprobe.record("cmp", x.share)
+    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
+    dealer = get_dealer()
+    r, e_all, u_mask, cmp_rho, cmp_blk, r_mask = (
+        dealer.generate_step_y0_multi_gate(
+            n,
+            s_sz,
+            jd,
+            c_nb,
+            k_cmp,
+            sat,
+            s_in=s_in,
+            chunk_bits=chunk_bits,
+            device=x.device,
+        )
+    )
+    n_lut_blocks = 4 * (k_wins - 1) + (6 if sat else 0)
+    n_sc = 1 + 2 * k_wins + 2 * k_cmp + (0 if sat else 1)
+    base_words = 2 + n_sc
+    lay_cmp = sum_kernels.resolve_sum_layout_custom(
+        c_nb,
+        "ltz",
+        k_masks=k_cmp,
+        k_lut=n_lut_blocks,
+        base_words=base_words,
+        chunk_bits=chunk_bits,
+    )
+    wc = (k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64
+    open_bits = min(64, max(c_nb, max_j + b_s))
+
+    if is_symbolic_mode():
+        if s_in == 0:
+            yield step_comparisons._open_masked_c_symbolic(
+                n, open_bits, needs_full_ring=False, async_op=True
+            )
+        else:
+            yield comm.get().all_reduce(
+                _MetaShare((n,), np.int64), op="sum", async_op=True
+            )
+        yield comm.get().all_gather(
+            _MetaShare((2 * k_wins * n + wc,), np.int64), async_op=True
+        )
+        out = Array.from_shares(
+            _MetaShare(shape, np.int64),
+            precision=out_prec,
+            device=x.device,
+            ptype=Ptype.arithmetic,
+        )
+        if not defer and s_work > 0:
+            out = yield from protocols._trunc_shift_gen(
+                out, s_work, out_precision=f
+            )
+        return out
+
+    is_rank0 = comm.get().get_rank() == 0
+    x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
+    if s_in == 0:
+        c_open = yield step_comparisons._open_masked_c(
+            x_flat, r.share, open_bits, needs_full_ring=False, async_op=True
+        )
+    else:
+        a_p = (x_flat + jnp.int64(1 << 61)) if is_rank0 else x_flat
+        c_open = yield comm.get().all_reduce(
+            (a_p + r_mask.share) << jnp.int64(1), op="sum", async_op=True
+        )
+
+    tbl_kxs = _centered_y0_multi_table(
+        fn_name,
+        max_bits,
+        sc_t,
+        s_sz,
+        f,
+        s_work,
+        out_scale,
+        at_least_one,
+        x.device,
+    )
+    eff_thr = [float(t) for t in cmp_thresholds]
+    for t_idx in range(k_wins - 1):
+        if jd[t_idx + 1] > 0:
+            h_next = float(1 << jd[t_idx + 1]) / float(1 << f)
+            eff_thr[t_idx] = eff_thr[t_idx] - h_next
+    if sat and jd[0] > 0:
+        h_0 = float(1 << jd[0]) / float(1 << f)
+        eff_thr[k_wins - 1] = eff_thr[k_wins - 1] - h_0
+    raw_thr_t = tuple(int(round(t * float(1 << f))) for t in eff_thr)
+    use_lut_ffi = protocols._lut_dot_ffi_ok(
+        e_all.share, tbl_kxs, u_mask.share
+    ) and not isinstance(x.device, jax.sharding.NamedSharding)
+
+    c_f, a_val_0, r2_wire = _y0_multi_r1_all_jit(
+        c_open,
+        e_all.share,
+        tbl_kxs,
+        u_mask.share,
+        cmp_rho.share,
+        cmp_blk.share,
+        jd,
+        d_shifts,
+        w_los,
+        s_sz,
+        k_cmp,
+        s_in,
+        lay_cmp,
+        is_rank0,
+        use_lut_ffi,
+        raw_thr_t,
+    )
+    gathered = yield comm.get().all_gather(r2_wire, async_op=True)
+    scale_out = float(1 << out_prec)
+    c_hi_enc = int(np.rint(float(x_hi_out) * float(out_scale) * scale_out))
+    c_lo_enc = int(np.rint(float(x_lo_out) * float(out_scale) * scale_out))
+    out_sh = _y0_multi_r2_all_jit(
+        c_f,
+        a_val_0,
+        tuple(gathered),
+        cmp_blk.share,
+        shape,
+        n,
+        k_wins,
+        k_cmp,
+        sat,
+        c_hi_enc,
+        c_lo_enc,
+        lay_cmp,
+        is_rank0,
+        raw_thr_t,
+        sum_kernels._step_eval_chunk(),
+    )
+    out = Array.from_shares(
+        out_sh,
+        precision=out_prec,
+        device=x.device,
+        ptype=Ptype.arithmetic,
+    )
+    if not defer and s_work > 0:
+        out = yield from protocols._trunc_shift_gen(
+            out, s_work, out_precision=f
+        )
+    return out
+
+
+def step_y0_multi_gate(
+    x,
+    fn_name: str,
+    max_bits: int,
+    scales: tuple[int, ...],
+    lut_size: int,
+    cmp_thresholds,
+    cmp_nbits: int,
+    *,
+    x_hi_out: float,
+    x_lo_out: float,
+    saturate: bool,
+    out_scale: float = 1.0,
+    at_least_one: bool = False,
+    s_out_cap: int | None = None,
+):
+    """2-round multi-window step_prob optimal-tangent Y0 gate."""
+    from prix.communicator.lockstep import drive
+
+    return drive(
+        step_y0_multi_gate_gen(
+            x,
+            fn_name,
+            max_bits,
+            scales,
+            lut_size,
+            cmp_thresholds,
+            cmp_nbits,
+            x_hi_out=x_hi_out,
+            x_lo_out=x_lo_out,
+            saturate=saturate,
+            out_scale=out_scale,
+            at_least_one=at_least_one,
+            s_out_cap=s_out_cap,
+        )
+    )
