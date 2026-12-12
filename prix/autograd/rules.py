@@ -787,7 +787,13 @@ def _log_softmax_bwd(ctx, g):
 
 @override("max")
 def _max_override(
-    fn, x, dim=None, keepdim=False, one_hot=True, return_argmax=True
+    fn,
+    x,
+    dim=None,
+    keepdim=False,
+    one_hot=True,
+    return_argmax=True,
+    _cmp_nbits=None,
 ):
     if dim is None:
         return (x * x.argmax(one_hot=True)).sum()

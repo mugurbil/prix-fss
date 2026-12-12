@@ -999,14 +999,18 @@ def gated_act_and_trunc_up(gate, up, act_name: str):
                         up, up_prec - f, out_precision=f
                     ),
                 )
-        if cfg.encoder.truncation == "prob" and (
-            int(gate.precision) == f
-            or step_spline.step_spline_accepts_precision(
-                fn_name,
-                int(gate.precision),
-                f,
-                fcfg,
-                requires_grad=bool(gate.requires_grad),
+        if (
+            method == "step_spline"
+            and cfg.encoder.truncation == "prob"
+            and (
+                int(gate.precision) == f
+                or step_spline.step_spline_accepts_precision(
+                    fn_name,
+                    int(gate.precision),
+                    f,
+                    fcfg,
+                    requires_grad=bool(gate.requires_grad),
+                )
             )
         ):
             with cost_scope(fn_name):
@@ -1542,7 +1546,7 @@ def softmax_matmul(scores, v, mask=None):
         from prix.step import spline as step_spline
 
         nb = max(2, int(math.ceil(math.log2(t_k + 1))))
-        out_p = min(40, max(f, 56 - f))
+        out_p = min(36, max(f, 52 - f))
         if cfg.encoder.truncation == "step_tele_2":
             out_p = min(out_p, 24)
         ev, inv_d = run_concurrently(
@@ -1554,7 +1558,7 @@ def softmax_matmul(scores, v, mask=None):
                 out_prec=out_p,
             ),
         )
-        return ev._mul_unit_bounded(inv_d)
+        return ev * inv_d
 
     if (
         rmethod in ("bior_scaled", "spline_lut_scaled")
@@ -1586,6 +1590,8 @@ def softmax_matmul(scores, v, mask=None):
             from prix.step import lut2r
 
             s_cap = max(0, min(22, 54 - 2 * f))
+            if cfg.encoder.truncation == "step_tele_2":
+                s_cap = min(s_cap, max(0, 24 - f))
             rs_extra_p = max(0, int(row_sum.precision) - f)
             if (
                 str(getattr(cfg.encoder, "truncation", "")).startswith(
@@ -1914,6 +1920,7 @@ def _mul_inv_std_ratio(dw, v_tilde, ratio, eps, s, f):
     alpha = math.sqrt(ratio)
     if cfg.functions.inv_sqrt.method in (
         "spline",
+        "step_spline_2r",
         "bior_scaled",
         "spline_lut_scaled",
     ):
@@ -2167,6 +2174,8 @@ def _rms_normalize(diff, weight, eps, s):
         b_s = int(_lut_size_bits(icfg, imethod))
         t_i = mb + f - b_s
         rem_s = f + m_d
+        if mb - sc_t[0] + 2 * f + m_d >= 61:
+            return None
         x_hi = float(2 ** (mb - sc_t[0]))
         c_nb = min(
             62,

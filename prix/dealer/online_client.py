@@ -2908,7 +2908,14 @@ class OnlineDealerClient:
             """Send one RPC request from party 0 to `OnlineDealerServer`."""
             dev = self.send_request(func_name, device, *args, **kwargs)
             if _overlap_fn is not None:
-                _overlap_fn()
+                try:
+                    _overlap_fn()
+                except BaseException:
+                    try:
+                        self.recv_reply(dev)
+                    except Exception:
+                        pass
+                    raise
             return self.recv_reply(dev)
 
     _tls = PartyLocal()

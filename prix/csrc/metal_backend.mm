@@ -746,16 +746,17 @@ int prix_metal_unified_memory(void) {
 
 int prix_accelerate_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
                                  size_t B_a, size_t B_b, size_t M, size_t K, size_t N) {
-    if (!a || !b || !out) return -2;
     if (B_a != B_b && B_a != 1 && B_b != 1) return -1;
     if (B_a == 0 || B_b == 0 || M == 0 || N == 0) return 0;
     if (K == 0) {
+        if (!out) return -2;
         size_t B_out = (B_a > B_b) ? B_a : B_b;
         size_t out_bytes = 0;
         if (!checked_mul4(B_out, M, N, sizeof(int64_t), out_bytes)) return -3;
         memset(out, 0, out_bytes);
         return 0;
     }
+    if (!a || !b || !out) return -2;
     try {
         const uint64_t* ua = reinterpret_cast<const uint64_t*>(a);
         const uint64_t* ub = reinterpret_cast<const uint64_t*>(b);
@@ -788,16 +789,17 @@ int prix_accelerate_int64_matmul(const int64_t* a, const int64_t* b, int64_t* ou
 int prix_metal_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
                             size_t B_a, size_t B_b, size_t M, size_t K, size_t N,
                             int impl) {
-    if (!a || !b || !out) return -2;
     if (B_a != B_b && B_a != 1 && B_b != 1) return -1;
     if (B_a == 0 || B_b == 0 || M == 0 || N == 0) return 0;
     if (K == 0) {
+        if (!out) return -2;
         size_t B_out = (B_a > B_b) ? B_a : B_b;
         size_t out_bytes = 0;
         if (!checked_mul4(B_out, M, N, sizeof(int64_t), out_bytes)) return -3;
         memset(out, 0, out_bytes);
         return 0;
     }
+    if (!a || !b || !out) return -2;
     try {
     @autoreleasepool {
         MetalContext& c = ctx();
@@ -1997,12 +1999,13 @@ static XLA_FFI_Error* prix_metal_matmul_ffi_common(XLA_FFI_CallFrame* cf, int im
     size_t K = size_t(a->dims[2]);
     size_t B_b = size_t(b->dims[0]);
     size_t N = size_t(b->dims[2]);
-    size_t B_out = (B_a > B_b) ? B_a : B_b;
+    size_t B_out = (B_a == 0 || B_b == 0) ? 0 : ((B_a > B_b) ? B_a : B_b);
     if ((B_a != B_b && B_a != 1 && B_b != 1) || size_t(out->dims[0]) != B_out) {
         return prix_metal_ffi_make_error(
             cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
             "prix metal/accelerate matmul FFI batch mismatch");
     }
+    if (B_out == 0 || M == 0 || N == 0) return nullptr;
     int rc = use_accel
         ? prix_accelerate_int64_matmul(reinterpret_cast<const int64_t*>(a->data),
                                        reinterpret_cast<const int64_t*>(b->data),

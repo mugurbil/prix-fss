@@ -1810,9 +1810,8 @@ class OnlineDealerServer:
                 if (s_sz & (s_sz - 1)) == 0:
                     rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
                 else:
-                    rc = np.mod(-r_hi.view(np.int64), np.int64(s_sz)).astype(
-                        np.uint64
-                    )
+                    rem = r_hi % np.uint64(s_sz)
+                    rc = np.where(rem == 0, np.uint64(0), np.uint64(s_sz) - rem)
                 e_out[k_idx, np.arange(n_i), rc] = np.uint64(1)
             for key_e, off_e in e_gens:
                 e_out -= stream_np(tag, key_e, off_e, (k_wins, n_i, s_sz))
@@ -2246,9 +2245,8 @@ class OnlineDealerServer:
             if (s_sz & (s_sz - 1)) == 0:
                 rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
             else:
-                rc = np.mod(-r_hi.view(np.int64), np.int64(s_sz)).astype(
-                    np.uint64
-                )
+                rem = r_hi % np.uint64(s_sz)
+                rc = np.where(rem == 0, np.uint64(0), np.uint64(s_sz) - rem)
             e_out[np.arange(n_i), rc] = np.uint64(1)
             for key_e, off_e in e_gens:
                 e_out -= stream_np(tag, key_e, off_e, (n_i, s_sz))
@@ -2552,8 +2550,15 @@ class OnlineDealerServer:
         with np.errstate(over="ignore"):
             ar_n = np.arange(n_i)
             for k in range(k_wins):
-                r_hi = r_u >> np.uint64(jd_t[k])
-                rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
+                j_k = int(jd_t[k])
+                r_hi = (
+                    (r_u >> np.uint64(j_k)) if j_k < 64 else np.zeros_like(r_u)
+                )
+                if (s_sz & (s_sz - 1)) == 0:
+                    rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
+                else:
+                    rem = r_hi % np.uint64(s_sz)
+                    rc = np.where(rem == 0, np.uint64(0), np.uint64(s_sz) - rem)
                 e_out[k, ar_n, rc] = np.uint64(1)
             for key_e, off_e in e_gens:
                 e_out -= stream_np(tag, key_e, off_e, (k_wins, n_i, s_sz))
@@ -2630,6 +2635,7 @@ class OnlineDealerServer:
         use_c = (
             (prg_id := _c_dealer_prg_id(tag)) is not None
             and ws >= 2
+            and k_t > 0
             and step_c_enabled()
             and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
             and (lib := _get_aes_lib())
@@ -2836,6 +2842,10 @@ class OnlineDealerServer:
         use_c = (
             (prg_id := _c_dealer_prg_id(tag)) is not None
             and ws >= 2
+            and k_t > 0
+            and lay.nbits <= 62
+            and sh_i + lay.nbits <= 64
+            and s_in_i < 62
             and step_c_enabled()
             and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
             and (lib := _get_aes_lib())
@@ -3196,6 +3206,18 @@ class OnlineDealerServer:
                 pass
         return cached
 
+    @staticmethod
+    def _wview_contains_wid(wid, chain, swid: str) -> bool:
+        if str(wid) == swid:
+            return True
+        if str(wid) == "__cat__" and chain:
+            _, subviews = chain[0][1]
+            return any(
+                OnlineDealerServer._wview_contains_wid(sv_w, sv_c, swid)
+                for sv_w, sv_c in subviews
+            )
+        return False
+
     def weight_mask(self, wid, shape):
         """Record the sum of parties' mask shares for static weight `wid`."""
         # Every party draws its share of b from its own stream; the dealer knows
@@ -3203,7 +3225,9 @@ class OnlineDealerServer:
         swid = str(wid)
         self._weight_masks[swid] = self._get_additive_prss(tuple(shape))
         self._weight_view_cache = {
-            k: v for k, v in self._weight_view_cache.items() if k[0] != swid
+            k: v
+            for k, v in self._weight_view_cache.items()
+            if not self._wview_contains_wid(k[0], k[1], swid)
         }
         return jnp.zeros((), dtype=DATATYPE)
 
@@ -3241,7 +3265,9 @@ class OnlineDealerServer:
         self._weight_xor_view_cache = {
             key: val
             for key, val in self._weight_xor_view_cache.items()
-            if not (key[0] == swid and key[2] == k_i)
+            if not (
+                key[2] == k_i and self._wview_contains_wid(key[0], key[1], swid)
+            )
         }
         return jnp.zeros((), dtype=DATATYPE)
 

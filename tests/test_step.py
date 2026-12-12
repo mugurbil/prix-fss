@@ -8526,6 +8526,114 @@ class TestStepTeleTruncation(unittest.TestCase):
         self.assertEqual(nb, est_42.online_bytes)
         self.assertLess(mae, 1.5e-2)
 
+    def test_step_tele_single_chunk_shift_gt1_and_tele2_pipelines(self):
+        """c_chunks==1 shift>1 is exact floor; step_tele_2 avoids >24 shifts."""
+        from prix.approximations import activations as act_mod
+        from prix.dealer import kernels as dlr_kernels
+        from prix.dealer.online_server import OnlineDealerServer
+        from prix.diagnostics import cost_model
+        from prix.nn.norm import RMSNorm
+        from prix.step import tele_kernels
+
+        lay = tele_kernels.resolve_tele_layout(4, max_chunks=1)
+        self.assertEqual(lay.c_chunks, 1)
+        self.assertEqual(lay.width, 17)
+        self.assertEqual(lay.signs, (-1,))
+
+        r_np = np.array([0, 7, 15, (1 << 63) + 9], dtype=np.uint64).view(
+            np.int64
+        )
+        u_empty = np.zeros((0, 4), dtype=np.uint64)
+        blk_jax = np.asarray(
+            tele_kernels.dealer_material(
+                jnp.asarray(r_np, dtype=jnp.int64),
+                jnp.asarray(u_empty, dtype=jnp.uint64),
+                lay,
+            )
+        )
+        blk_np = tele_kernels.dealer_material_np(r_np, u_empty, lay)
+        self.assertEqual(blk_jax.shape, (17, 4))
+        np.testing.assert_array_equal(blk_jax, blk_np)
+
+        # Verify exact floor reconstruction against C FFI sim_prg + eval
+        from prix.runtime import csrc_loader
+
+        self.assertTrue(csrc_loader.ensure_step_sum_prg_ffi())
+        x_vals = np.array([32, 48, -32, 16, 15, -1, 0, -17], dtype=np.int64)
+        n = x_vals.shape[0]
+        s_loc = jnp.asarray([11, 22], dtype=jnp.uint64)
+        s0 = jnp.asarray([33, 44], dtype=jnp.uint64)
+        s1 = jnp.asarray([55, 66], dtype=jnp.uint64)
+        r0, b0 = dlr_kernels._sim_step_tele_ffi_jit(
+            0, 0, 0, s_loc, s0, s1, n, lay, True, prg_id=0
+        )
+        r1, b1 = dlr_kernels._sim_step_tele_ffi_jit(
+            0, 0, 0, s_loc, s1, s0, n, lay, False, prg_id=0
+        )
+        r_sum = (
+            np.asarray(r0, dtype=np.int64).view(np.uint64)
+            + np.asarray(r1, dtype=np.int64).view(np.uint64)
+        ).view(np.int64)
+        c_open = (
+            x_vals.view(np.uint64) + np.uint64(1 << 62) + r_sum.view(np.uint64)
+        ).view(np.int64)
+        y0 = tele_kernels.tele_output_share(
+            jnp.asarray(c_open), b0, lay, is_rank0=True
+        )
+        y1 = tele_kernels.tele_output_share(
+            jnp.asarray(c_open), b1, lay, is_rank0=False
+        )
+        y = np.asarray(y0, dtype=np.int64) + np.asarray(y1, dtype=np.int64)
+        np.testing.assert_array_equal(y, x_vals >> 4)
+
+        # step_tele_2 must not crash in softmax_matmul
+        class _SmmMod(prix.nn.Module):
+            def forward(self, q, v):
+                return act_mod.softmax_matmul(q, v)
+
+        est_bior = cost_model.estimate_cost(
+            _SmmMod(),
+            (1, 2, 16, 16),
+            (1, 2, 16, 8),
+            world_size=2,
+            mode="step",
+            overrides={"encoder.truncation": "step_tele_2"},
+        )
+        self.assertGreater(est_bior.rounds, 0)
+        est_sp2 = cost_model.estimate_cost(
+            _SmmMod(),
+            (1, 2, 16, 16),
+            (1, 2, 16, 8),
+            world_size=2,
+            mode="step",
+            overrides={
+                "encoder.truncation": "step_tele_2",
+                "functions.exp.method": "step_spline_2r",
+                "functions.reciprocal.method": "step_spline_2r",
+            },
+        )
+        self.assertGreater(est_sp2.rounds, 0)
+
+        # Large hidden dims (d=16384, 32768) under step_tele must not wrap
+        for d_big in (16384, 32768):
+            est_rn = cost_model.estimate_cost(
+                RMSNorm(d_big),
+                (1, 2, d_big),
+                world_size=2,
+                mode="step",
+                overrides={"encoder.truncation": "step_tele"},
+            )
+            self.assertGreater(est_rn.rounds, 0)
+
+        # OnlineDealerServer cache eviction handles "__cat__" composite views
+        cat_chain = (("cat", (0, (("w0", ()), ("w1", ())))),)
+        self.assertTrue(
+            OnlineDealerServer._wview_contains_wid("__cat__", cat_chain, "w1")
+        )
+        self.assertFalse(
+            OnlineDealerServer._wview_contains_wid("__cat__", cat_chain, "w2")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

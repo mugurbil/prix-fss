@@ -1108,5 +1108,179 @@ class TestMPCNumerics(unittest.TestCase):
         self.assertIn("Domain violation", raised or "")
 
 
+def _party_decor_trig(overrides):
+    import prix
+    import prix.communicator as comm
+    from prix.config import cfg
+
+    x_mid_np = np.linspace(-20.0, 20.0, 33, dtype=np.float32)
+    x_wide_np = np.array(
+        [
+            -100.0,
+            -31.4159,
+            -math.pi,
+            -math.pi / 2.0,
+            0.0,
+            math.pi / 2.0,
+            math.pi,
+            31.4159,
+            100.0,
+        ],
+        dtype=np.float32,
+    )
+    x_scalar_np = np.asarray(1.25, dtype=np.float32)
+
+    with cfg.temp_override(overrides):
+        comm.get().set_verbosity(True)
+        x_mid = prix.array(x_mid_np, src=0)
+        x_wide = prix.array(x_wide_np, src=0)
+        x_scalar = prix.array(x_scalar_np, src=0)
+
+        comm.get().reset_communication_stats()
+        cs_cos, cs_sin = x_mid.cossin()
+        cs_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+
+        comm.get().reset_communication_stats()
+        c_only = x_mid.cos()
+        cos_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+
+        comm.get().reset_communication_stats()
+        s_only = x_mid.sin()
+        sin_stats = (comm.get().comm_rounds, comm.get().comm_bytes)
+
+        w_cos, w_sin = x_wide.cossin()
+        sc_cos, sc_sin = x_scalar.cossin()
+
+        return {
+            "x_mid": x_mid_np,
+            "x_wide": x_wide_np,
+            "x_scalar": x_scalar_np,
+            "cs_cos": np.asarray(cs_cos.reconstruct()),
+            "cs_sin": np.asarray(cs_sin.reconstruct()),
+            "c_only": np.asarray(c_only.reconstruct()),
+            "s_only": np.asarray(s_only.reconstruct()),
+            "w_cos": np.asarray(w_cos.reconstruct()),
+            "w_sin": np.asarray(w_sin.reconstruct()),
+            "sc_cos": np.asarray(sc_cos.reconstruct()),
+            "sc_sin": np.asarray(sc_sin.reconstruct()),
+            "cs_stats": cs_stats,
+            "cos_stats": cos_stats,
+            "sin_stats": sin_stats,
+        }
+
+
+class TestDecorTrigonometry(unittest.TestCase):
+    def _assert_trig_result(self, res, *, expected_rounds, atol_mid=2e-3):
+        x_mid = res["x_mid"].astype(np.float64)
+        x_wide = res["x_wide"].astype(np.float64)
+        x_scalar = float(res["x_scalar"])
+
+        np.testing.assert_allclose(res["cs_cos"], np.cos(x_mid), atol=atol_mid)
+        np.testing.assert_allclose(res["cs_sin"], np.sin(x_mid), atol=atol_mid)
+        np.testing.assert_allclose(res["c_only"], np.cos(x_mid), atol=atol_mid)
+        np.testing.assert_allclose(res["s_only"], np.sin(x_mid), atol=atol_mid)
+        np.testing.assert_allclose(res["w_cos"], np.cos(x_wide), atol=1e-2)
+        np.testing.assert_allclose(res["w_sin"], np.sin(x_wide), atol=1e-2)
+        self.assertEqual(res["sc_cos"].shape, ())
+        self.assertEqual(res["sc_sin"].shape, ())
+        np.testing.assert_allclose(
+            res["sc_cos"], np.cos(x_scalar), atol=atol_mid
+        )
+        np.testing.assert_allclose(
+            res["sc_sin"], np.sin(x_scalar), atol=atol_mid
+        )
+
+        cs_r, cs_b = res["cs_stats"]
+        c_r, c_b = res["cos_stats"]
+        s_r, s_b = res["sin_stats"]
+        self.assertEqual(cs_r, expected_rounds)
+        self.assertEqual(c_r, expected_rounds)
+        self.assertEqual(s_r, expected_rounds)
+        self.assertEqual(c_b, s_b)
+        self.assertLess(c_b, cs_b)
+
+    def test_decor_trigonometry_modes_and_parties(self):
+        import prix
+
+        # 2-party deterministic step (online dealer, 5 rounds).
+        res_step = _run(
+            functools.partial(
+                _party_decor_trig, {"functions.trigonometry.method": "decor"}
+            ),
+            "step",
+        )
+        self._assert_trig_result(res_step, expected_rounds=5)
+
+        # 2-party prob truncation (opted-in simulated dealer, 3 rounds).
+        with prix.cfg.temp_override(
+            {"mpc.dealer": "simulated", "mpc.simulated_dealer": True}
+        ):
+            res_prob = _run(
+                functools.partial(
+                    _party_decor_trig,
+                    {
+                        "functions.trigonometry.method": "decor",
+                        "encoder.truncation": "prob",
+                    },
+                ),
+                "step",
+            )
+        self._assert_trig_result(res_prob, expected_rounds=3, atol_mid=3e-3)
+
+        # 2-party deterministic spline (online dealer, sigma_ars: 3 rounds).
+        res_spline = _run(
+            functools.partial(
+                _party_decor_trig, {"functions.trigonometry.method": "decor"}
+            ),
+            "spline",
+        )
+        self._assert_trig_result(res_spline, expected_rounds=3)
+
+        # 3-party deterministic step (online dealer, 5 rounds).
+        res_3p = prix.run(
+            functools.partial(
+                _party_decor_trig, {"functions.trigonometry.method": "decor"}
+            ),
+            world_size=3,
+            mode="step",
+            timeout=900,
+        )
+        self._assert_trig_result(res_3p, expected_rounds=5)
+
+    def test_decor_trigonometry_cost_model(self):
+        from prix.diagnostics import cost_model
+
+        for overrides, expected_rounds in (
+            ({"functions.trigonometry.method": "decor"}, 5),
+            (
+                {
+                    "functions.trigonometry.method": "decor",
+                    "encoder.truncation": "prob",
+                },
+                3,
+            ),
+        ):
+            rep_cs = cost_model.estimate_cost(
+                lambda: cost_model.meta_array((33,)).cossin(),
+                mode="step",
+                overrides=overrides,
+            )
+            rep_c = cost_model.estimate_cost(
+                lambda: cost_model.meta_array((33,)).cos(),
+                mode="step",
+                overrides=overrides,
+            )
+            rep_s = cost_model.estimate_cost(
+                lambda: cost_model.meta_array((33,)).sin(),
+                mode="step",
+                overrides=overrides,
+            )
+            self.assertEqual(rep_cs.rounds, expected_rounds)
+            self.assertEqual(rep_c.rounds, expected_rounds)
+            self.assertEqual(rep_s.rounds, expected_rounds)
+            self.assertEqual(rep_c.online_bytes, rep_s.online_bytes)
+            self.assertLess(rep_c.online_bytes, rep_cs.online_bytes)
+
+
 if __name__ == "__main__":
     unittest.main()

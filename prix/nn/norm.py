@@ -54,8 +54,14 @@ def _inv_sqrt_var_bits():
     method = icfg.method
     if method in ("haar", "bior", "spline_lut", "spline", "fusefss"):
         return int(icfg.lut_max_bits) - 1
-    if method in ("haar_scaled", "bior_scaled", "spline_lut_scaled"):
-        min_scale = min(int(e) for e in icfg.range_scales)
+    if method in (
+        "haar_scaled",
+        "bior_scaled",
+        "spline_lut_scaled",
+        "step_spline_2r",
+    ):
+        sc = getattr(icfg, "range_scales", None)
+        min_scale = min(int(e) for e in sc) if sc else 0
         return int(icfg.lut_max_bits) - min_scale - 1
     if method == "tailored_haar":
         return int(icfg.tailored_1_lut_max_bits) - 1
@@ -398,16 +404,21 @@ def linear_residual_layernorm(linear, x, residual, norm):
     ):
         return _fallback()
 
+    from prix.approximations import _prescale_bits
+
+    is_tele_2 = str(getattr(cfg.encoder, "truncation", "")) == "step_tele_2"
+    shift_cap = 24 if is_tele_2 else 61
+    prescale_b = max(0, int(_prescale_bits(getattr(norm, "prescale_bits", 0))))
     p2 = (d & -d).bit_length() - 1
     d_odd = d >> p2
     if d_odd == 1:
         k_odd = 0
         c_odd = 1
-        if p_raw + p2 > 54 or shift_y + p2 > 61:
+        if p_raw + p2 > 54 - prescale_b or shift_y + p2 > shift_cap:
             return _fallback()
     else:
-        k_odd = min(12, 57 - p_raw - p2)
-        if k_odd < 8 or shift_y + p2 + k_odd > 61:
+        k_odd = min(12, 57 - prescale_b - p_raw - p2)
+        if k_odd < 8 or shift_y + p2 + k_odd > shift_cap:
             return _fallback()
         c_odd = int(round((1 << k_odd) / float(d_odd)))
         if (

@@ -499,11 +499,27 @@ def _can_bit_mul(x, b) -> bool:
 
 def bit_mul_gen(x, b):
     """Round generator: 1-round `8.125 B/elem` multiply with binary `b`."""
+    import prix
     from prix.array import Array
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode
 
     if not _can_bit_mul(x, b):
+        if (
+            isinstance(x, Array)
+            and isinstance(b, Array)
+            and x.size() == b.size()
+            and int(b.precision) == 0
+            and comm.get().get_world_size() >= 2
+            and getattr(cfg.mpc, "protocol", "beaver") != "fss"
+            and not getattr(cfg.mpc, "active_security", False)
+            and not (
+                prix.is_grad_enabled() and (x.requires_grad or b.requires_grad)
+            )
+        ):
+            out = yield from _beaver_mul_gen(x, b)
+            out.precision = x.precision
+            return out
         return x * b
 
     shape = x.size()

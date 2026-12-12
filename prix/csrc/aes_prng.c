@@ -5493,6 +5493,14 @@ static int prix_parse_sum_layout(const int64_t* meta, size_t meta_len, prix_sum_
         lay->block_ls[b] = (uint8_t)lb;
         lay->block_plane_offsets[b] = (uint32_t)po;
     }
+    for (uint32_t h = 0; h < lay->C; ++h) {
+        uint32_t csz = (lay->chunk_w[h] == 1u) ? 1u : (1u << lay->chunk_w[h]);
+        uint32_t b0 = lay->chunk_offsets[h] >> 6;
+        uint32_t b1 = (lay->chunk_offsets[h] + csz - 1u) >> 6;
+        for (uint32_t b = b0; b <= b1; ++b) {
+            if (lay->chunk_ls[h] > lay->block_ls[b]) return -1;
+        }
+    }
     return 0;
 }
 
@@ -6094,6 +6102,7 @@ int prix_step_sum_r1(const int64_t* c, const int64_t* offsets, const int64_t* cd
         /* For shared c (!c_is_stack), loop j inner-outer across k_thresh inside each 64-elem tile
          * so upper chunk CDF lookups remain memoized across nearby shifted thresholds c - offsets[t]. */
         int oom = 0;
+        int* oom_p = &oom;
         PRIX_PARALLEL_RANGE_BEGIN(_g_beg, _g_end, (ptrdiff_t)g_per_t, k_thresh * n >= 2048u && g_per_t > 1u) {
             uint32_t rho_slots[PRIX_SUM_MAX_M];
             uint32_t prev_ch[PRIX_SUM_MAX_C];
@@ -6104,7 +6113,7 @@ int prix_step_sum_r1(const int64_t* c, const int64_t* offsets, const int64_t* cd
             if (!c_is_stack && k_thresh > 64u) {
                 rw_buf = (uint64_t*)malloc(k_thresh * 64u * sizeof(uint64_t));
                 if (!rw_buf) {
-                    __atomic_store_n(&oom, 1, __ATOMIC_RELAXED);
+                    __atomic_store_n(oom_p, 1, __ATOMIC_RELAXED);
                 }
             }
             if (rw_buf) {
@@ -6472,7 +6481,7 @@ static void step_tele_write_blk_tile(const uint64_t* r_buf, const uint64_t* u_ti
                                      size_t u_stride, size_t len,
                                      const prix_tele_layout_t* lay,
                                      uint64_t* blk_tile, size_t dst_stride) {
-    if (lay->C == 1u) {
+    if (lay->shift == 1u) {
         uint64_t* rhi_row = blk_tile;
         uint64_t* rmsb_row = blk_tile + dst_stride;
         uint64_t* t_row = blk_tile + 2u * dst_stride;
@@ -6605,7 +6614,7 @@ int prix_step_sum_r2_relu(const int64_t* c, const void* s_ptr, int s_is_u32,
     if (n == 0) return 0;
     if (!c || !s_ptr || !blk || !r_share || !out_z || !out_relu || (has_x && !x_opt)) return -1;
     prix_sum_layout_t lay;
-    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0 || lay.kind != 0u) return -1;
     const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
     const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
     const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
@@ -6690,7 +6699,7 @@ int prix_step_sum_r2_gate(const int64_t* c, const void* s_ptr, int s_is_u32,
     if (n == 0) return 0;
     if (!c || !s_ptr || !blk || !r_share || !out_z0 || !out_check || (with_neg && !out_neg)) return -1;
     prix_sum_layout_t lay;
-    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
+    if (prix_parse_sum_layout(meta, meta_len, &lay) != 0 || lay.kind != 0u) return -1;
     const uint32_t* s_u32 = s_is_u32 ? (const uint32_t*)s_ptr : NULL;
     const uint64_t* s_u64 = s_is_u32 ? NULL : (const uint64_t*)s_ptr;
     const uint64_t r0 = is_rank0 ? 1ULL : 0ULL;
@@ -7383,8 +7392,6 @@ int prix_gather_copy_u8(const uint64_t* ptrs, const uint64_t* lens,
     return 0;
 }
 
-#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
-
 static uint32_t step_sum_arith_words(const prix_sum_layout_t* lay, size_t k_masks, int with_neg) {
     if (lay->kind == 0u) {
         return 1u + (uint32_t)k_masks * lay->lut_words + (with_neg ? (1u + lay->lut_words) : 0u);
@@ -7394,6 +7401,8 @@ static uint32_t step_sum_arith_words(const prix_sum_layout_t* lay, size_t k_mask
     }
     return lay->lut_words + 2u;
 }
+
+#if (defined(__x86_64__) || defined(_M_X64)) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRYPTO))
 
 static inline void step_sum_write_arith_tile(const uint64_t* r_buf, const uint32_t* rho_t, size_t len,
                                              const prix_sum_layout_t* lay, size_t k_masks, int with_neg,
@@ -8453,6 +8462,8 @@ int prix_step_radix4_sim_prg(
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
     if (lay.l_max > 8u || lay.kind != 0u) return -1;
+    uint32_t need_f2_w = (lay.lut_words + lay.M + 63u) / 64u;
+    if (need_f2_w == 0u || need_f2_w > f2_w) return -1;
 
     const size_t n6 = 6u * n;
     const size_t packed_6n = (n6 + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
@@ -8629,8 +8640,8 @@ int prix_step_radix4_sim_prg(
                             uint32_t t = trips[q];
                             if (t < 7u) {
                                 size_t idx = (q * 7u + (size_t)t) * n + j0 + i;
-                                e7_out[idx] += 1;
-                                re7_out[idx] += (int64_t)r3[q * PRIX_SUM_TILE + i];
+                                ((uint64_t*)e7_out)[idx] += 1ULL;
+                                ((uint64_t*)re7_out)[idx] += r3[q * PRIX_SUM_TILE + i];
                             }
                         }
                     }
@@ -10116,7 +10127,8 @@ int prix_step_y0_multi_gate_dealer_prg(
     if (n == 0 || lut_sz == 0) return 0;
     if (!keys || !u_offs || !rho_offs || !e_offs || !blk_offs || !j_depths ||
         !d_shifts || !w_los || !e_out || !blk_out || ws < 2 ||
-        k_wins == 0 || k_wins > 16u || k_cmp == 0 || k_cmp > 16u) {
+        k_wins == 0 || k_wins > 16u || k_cmp == 0 || k_cmp > 16u ||
+        lut_sz > SIZE_MAX / (PRIX_SUM_TILE * sizeof(uint64_t))) {
         return -1;
     }
     size_t exp_k_cmp = (k_wins - 1u) + (saturate ? 2u : 0u);
@@ -10357,6 +10369,8 @@ int prix_step_radix8_dealer_prg(
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
     if (lay.l_max > 8u || lay.kind != 0u) return -1;
+    uint32_t need_f2_w = (lay.lut_words + lay.M + 63u) / 64u;
+    if (need_f2_w == 0u || need_f2_w > f2_w) return -1;
 
     static const uint8_t win_pairs[7][7] = {
         {0, 7, 8, 9, 10, 11, 12},
@@ -10424,18 +10438,20 @@ int prix_step_radix8_dealer_prg(
                 }
 
                 // e127 and re127: fill negative PRSS shares row-by-row, then add secret sparse entry
+                uint64_t* e127_u = (uint64_t*)e127_out;
+                uint64_t* re127_u = (uint64_t*)re127_out;
                 for (size_t row = 0; row < 889u; ++row) {
-                    int64_t* e_dst = e127_out + row * n + j0;
-                    int64_t* re_dst = re127_out + row * n + j0;
+                    uint64_t* e_dst = e127_u + row * n + j0;
+                    uint64_t* re_dst = re127_u + row * n + j0;
                     prix_stream_fill(&sk[1], smode, e127_offs[0] + (uint64_t)(row * n + j0), tmp, len);
-                    for (size_t i = 0; i < len; ++i) e_dst[i] = -(int64_t)tmp[i];
+                    for (size_t i = 0; i < len; ++i) e_dst[i] = 0ULL - tmp[i];
                     prix_stream_fill(&sk[1], smode, re127_offs[0] + (uint64_t)(row * n + j0), tmp, len);
-                    for (size_t i = 0; i < len; ++i) re_dst[i] = -(int64_t)tmp[i];
+                    for (size_t i = 0; i < len; ++i) re_dst[i] = 0ULL - tmp[i];
                     for (size_t p = 2; p < ws; ++p) {
                         prix_stream_fill(&sk[p], smode, e127_offs[p - 1u] + (uint64_t)(row * n + j0), tmp, len);
-                        for (size_t i = 0; i < len; ++i) e_dst[i] -= (int64_t)tmp[i];
+                        for (size_t i = 0; i < len; ++i) e_dst[i] -= tmp[i];
                         prix_stream_fill(&sk[p], smode, re127_offs[p - 1u] + (uint64_t)(row * n + j0), tmp, len);
-                        for (size_t i = 0; i < len; ++i) re_dst[i] -= (int64_t)tmp[i];
+                        for (size_t i = 0; i < len; ++i) re_dst[i] -= tmp[i];
                     }
                 }
                 for (size_t i = 0; i < len; ++i) {
@@ -10447,8 +10463,8 @@ int prix_step_radix8_dealer_prg(
                         }
                         if (priv < 127u) {
                             size_t ridx = (q * 127u + (size_t)priv) * n + j0 + i;
-                            e127_out[ridx] += 1LL;
-                            re127_out[ridx] += (int64_t)r7[q * PRIX_SUM_TILE + i];
+                            e127_u[ridx] += 1ULL;
+                            re127_u[ridx] += r7[q * PRIX_SUM_TILE + i];
                         }
                     }
                 }
@@ -10861,7 +10877,7 @@ static inline void step_spline_unpack_rho_dealer_t(
 }
 
 static inline void step_spline_rho_sim_t(
-    prix_stream_key_t* sk0, prix_stream_key_t* sk1, prix_stream_key_t* sk_loc,
+    const prix_stream_key_t* sk0, const prix_stream_key_t* sk1, const prix_stream_key_t* sk_loc,
     int smode, uint64_t c0_rho, uint64_t c1_rho, uint64_t cloc_rho,
     int is_rank0, int write_rho_out, const prix_sum_layout_t* lay,
     size_t t, size_t rho_k_words, size_t packed_n, size_t j0, size_t len,
@@ -10952,8 +10968,9 @@ int prix_step_spline_f2_dealer_prg(
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
     if (lay.l_max > 8u || lay.kind != 0u) return -1;
+    if (lay.lut_words + lay.M != f2_b || (uint64_t)f2_b > (uint64_t)f2_w1 * 64ULL) return -1;
     if (f2_w1 == 1u && per_w > 1u) {
-        if (f2_b * per_w > 64u || n_f2w != (k_thresh + per_w - 1u) / per_w) return -1;
+        if ((uint64_t)f2_b * (uint64_t)per_w > 64ULL || n_f2w != (k_thresh + per_w - 1u) / per_w) return -1;
     } else if (n_f2w != k_thresh * (size_t)f2_w1) {
         return -1;
     }
@@ -11119,8 +11136,9 @@ int prix_step_spline_f2_sim_prg(
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
     if (lay.l_max > 8u || lay.kind != 0u) return -1;
+    if (lay.lut_words + lay.M != f2_b || (uint64_t)f2_b > (uint64_t)f2_w1 * 64ULL) return -1;
     if (f2_w1 == 1u && per_w > 1u) {
-        if (f2_b * per_w > 64u || n_f2w != (k_thresh + per_w - 1u) / per_w) return -1;
+        if ((uint64_t)f2_b * (uint64_t)per_w > 64ULL || n_f2w != (k_thresh + per_w - 1u) / per_w) return -1;
     } else if (n_f2w != k_thresh * (size_t)f2_w1) {
         return -1;
     }
@@ -11142,6 +11160,9 @@ int prix_step_spline_f2_sim_prg(
     prix_stream_init_key(&sk0, prg_id, s0[0], s0[1]);
     prix_stream_init_key(&sk1, prg_id, s1[0], s1[1]);
     if (is_rank0) prix_stream_init_key(&sk_loc, prg_id, s_loc[0], s_loc[1]);
+    const prix_stream_key_t* sk0_p = &sk0;
+    const prix_stream_key_t* sk1_p = &sk1;
+    const prix_stream_key_t* sk_loc_p = &sk_loc;
 
     const size_t tile_step = (lay.rho_lanes <= 1u)
         ? (size_t)PRIX_SUM_TILE
@@ -11171,10 +11192,10 @@ int prix_step_spline_f2_sim_prg(
                 size_t j0 = (size_t)tt * tile_step;
                 size_t len = (j0 + tile_step <= n) ? tile_step : (n - j0);
 
-                prix_stream_fill(&sk0, smode, c0 + (uint64_t)j0, u0, len);
-                prix_stream_fill(&sk1, smode, c1 + (uint64_t)j0, u1, len);
+                prix_stream_fill(sk0_p, smode, c0 + (uint64_t)j0, u0, len);
+                prix_stream_fill(sk1_p, smode, c1 + (uint64_t)j0, u1, len);
                 if (is_rank0) {
-                    prix_stream_fill(&sk_loc, smode, c_loc + (uint64_t)j0, rloc, len);
+                    prix_stream_fill(sk_loc_p, smode, c_loc + (uint64_t)j0, rloc, len);
                     for (size_t i = 0; i < len; ++i) r_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + rloc[i]);
                     for (size_t i = 0; i < len; ++i) {
                         step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
@@ -11186,15 +11207,15 @@ int prix_step_spline_f2_sim_prg(
                 }
 
                 for (size_t t = 0; t < k_thresh; ++t) {
-                    step_spline_rho_sim_t(&sk0, &sk1, &sk_loc, smode,
+                    step_spline_rho_sim_t(sk0_p, sk1_p, sk_loc_p, smode,
                                           c0 + (uint64_t)n, c1 + (uint64_t)n, c_loc + (uint64_t)n,
                                           is_rank0, 1, &lay, t, rho_k_words, packed_n, j0, len,
                                           r0_w, r1_w, rloc_w, rho_out_w, rho_t, rho_u);
                     uint64_t m_off_t = (uint64_t)(t * n + j0);
-                    prix_stream_fill(&sk0, smode, c0 + m_off_b + m_off_t, u0, len);
-                    prix_stream_fill(&sk1, smode, c1 + m_off_b + m_off_t, u1, len);
+                    prix_stream_fill(sk0_p, smode, c0 + m_off_b + m_off_t, u0, len);
+                    prix_stream_fill(sk1_p, smode, c1 + m_off_b + m_off_t, u1, len);
                     if (is_rank0) {
-                        prix_stream_fill(&sk_loc, smode, c_loc + m_loc_b + m_off_t, mloc, len);
+                        prix_stream_fill(sk_loc_p, smode, c_loc + m_loc_b + m_off_t, mloc, len);
                         for (size_t i = 0; i < len; ++i) {
                             mloc[i] &= 1ULL;
                             m_out[t * n + j0 + i] = (int64_t)((u0[i] - u1[i]) + mloc[i]);
@@ -11202,8 +11223,8 @@ int prix_step_spline_f2_sim_prg(
                     } else {
                         for (size_t i = 0; i < len; ++i) m_out[t * n + j0 + i] = (int64_t)(u0[i] - u1[i]);
                     }
-                    prix_stream_fill(&sk0, smode, c0 + rm_off_b + m_off_t, u0, len);
-                    prix_stream_fill(&sk1, smode, c1 + rm_off_b + m_off_t, u1, len);
+                    prix_stream_fill(sk0_p, smode, c0 + rm_off_b + m_off_t, u0, len);
+                    prix_stream_fill(sk1_p, smode, c1 + rm_off_b + m_off_t, u1, len);
                     if (is_rank0) {
                         for (size_t i = 0; i < len; ++i) {
                             rm_out[t * n + j0 + i] = (int64_t)((u0[i] - u1[i]) - rloc[i] * mloc[i]);
@@ -11243,8 +11264,8 @@ int prix_step_spline_f2_sim_prg(
                     uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
                     for (uint32_t pl = 0; pl < lb; ++pl) {
                         uint64_t boff = cdf_off_b + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
-                        prix_stream_fill(&sk0, smode, c0 + boff, a0_p + (size_t)pl * len, len);
-                        prix_stream_fill(&sk1, smode, c1 + boff, a1_p + (size_t)pl * len, len);
+                        prix_stream_fill(sk0_p, smode, c0 + boff, a0_p + (size_t)pl * len, len);
+                        prix_stream_fill(sk1_p, smode, c1 + boff, a1_p + (size_t)pl * len, len);
                     }
                     step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
                     if (is_rank0) {
@@ -11257,8 +11278,8 @@ int prix_step_spline_f2_sim_prg(
 
                 for (size_t w = 0; w < n_f2w; ++w) {
                     uint64_t foff = f2_off_b + (uint64_t)(w * n + j0);
-                    prix_stream_fill(&sk0, smode, c0 + foff, u0, len);
-                    prix_stream_fill(&sk1, smode, c1 + foff, u1, len);
+                    prix_stream_fill(sk0_p, smode, c0 + foff, u0, len);
+                    prix_stream_fill(sk1_p, smode, c1 + foff, u1, len);
                     int64_t* dst = f2_out + w * n + j0;
                     if (is_rank0) {
                         const uint64_t* f_row = f2_tile + w * len;
@@ -11471,7 +11492,7 @@ int prix_step_spline_2r_dealer_prg(
 }
 
 static inline void step_spline_2r_sim_arith_row(
-    prix_stream_key_t* sk0, prix_stream_key_t* sk1, int smode,
+    const prix_stream_key_t* sk0, const prix_stream_key_t* sk1, int smode,
     uint64_t c0_blk, uint64_t c1_blk, size_t row_idx, size_t n, size_t j0,
     size_t len, int is_rank0, const uint64_t* a_row, uint64_t* u0, uint64_t* u1,
     int64_t* blk_out) {
@@ -11526,6 +11547,9 @@ int prix_step_spline_2r_sim_prg(
     prix_stream_init_key(&sk0, prg_id, s0[0], s0[1]);
     prix_stream_init_key(&sk1, prg_id, s1[0], s1[1]);
     if (is_rank0) prix_stream_init_key(&sk_loc, prg_id, s_loc[0], s_loc[1]);
+    const prix_stream_key_t* sk0_p = &sk0;
+    const prix_stream_key_t* sk1_p = &sk1;
+    const prix_stream_key_t* sk_loc_p = &sk_loc;
 
     const size_t tile_step = (lay.rho_lanes <= 1u)
         ? (size_t)PRIX_SUM_TILE
@@ -11554,10 +11578,10 @@ int prix_step_spline_2r_sim_prg(
                 size_t j0 = (size_t)tt * tile_step;
                 size_t len = (j0 + tile_step <= n) ? tile_step : (n - j0);
 
-                prix_stream_fill(&sk0, smode, c0 + (uint64_t)j0, u0, len);
-                prix_stream_fill(&sk1, smode, c1 + (uint64_t)j0, u1, len);
+                prix_stream_fill(sk0_p, smode, c0 + (uint64_t)j0, u0, len);
+                prix_stream_fill(sk1_p, smode, c1 + (uint64_t)j0, u1, len);
                 if (is_rank0) {
-                    prix_stream_fill(&sk_loc, smode, c_loc + (uint64_t)j0, rloc, len);
+                    prix_stream_fill(sk_loc_p, smode, c_loc + (uint64_t)j0, rloc, len);
                     if (s_in > 0u) {
                         for (size_t i = 0; i < len; ++i) rloc[i] &= rhi_mask;
                     }
@@ -11574,11 +11598,11 @@ int prix_step_spline_2r_sim_prg(
                 }
 
                 if (s_in > 0u) {
-                    prix_stream_fill(&sk0, smode, c0 + extra_off_b + (uint64_t)j0, u0, len);
-                    prix_stream_fill(&sk1, smode, c1 + extra_off_b + (uint64_t)j0, u1, len);
+                    prix_stream_fill(sk0_p, smode, c0 + extra_off_b + (uint64_t)j0, u0, len);
+                    prix_stream_fill(sk1_p, smode, c1 + extra_off_b + (uint64_t)j0, u1, len);
                     if (is_rank0) {
-                        prix_stream_fill(&sk_loc, smode, c_loc + extra_loc_b + (uint64_t)j0, bloc, len);
-                        prix_stream_fill(&sk_loc, smode, c_loc + extra_loc_b + (uint64_t)(n + j0), rlo_loc, len);
+                        prix_stream_fill(sk_loc_p, smode, c_loc + extra_loc_b + (uint64_t)j0, bloc, len);
+                        prix_stream_fill(sk_loc_p, smode, c_loc + extra_loc_b + (uint64_t)(n + j0), rlo_loc, len);
                         for (size_t i = 0; i < len; ++i) {
                             bloc[i] &= 1ULL;
                             rlo_loc[i] &= rlo_in_mask;
@@ -11589,8 +11613,8 @@ int prix_step_spline_2r_sim_prg(
                     } else {
                         for (size_t i = 0; i < len; ++i) rmask_out[j0 + i] = (int64_t)(u0[i] - u1[i]);
                     }
-                    prix_stream_fill(&sk0, smode, c0 + extra_off_b + (uint64_t)(n + j0), u0, len);
-                    prix_stream_fill(&sk1, smode, c1 + extra_off_b + (uint64_t)(n + j0), u1, len);
+                    prix_stream_fill(sk0_p, smode, c0 + extra_off_b + (uint64_t)(n + j0), u0, len);
+                    prix_stream_fill(sk1_p, smode, c1 + extra_off_b + (uint64_t)(n + j0), u1, len);
                     if (is_rank0) {
                         for (size_t i = 0; i < len; ++i) bwrap_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + bloc[i]);
                     } else {
@@ -11602,8 +11626,8 @@ int prix_step_spline_2r_sim_prg(
                     uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
                     for (uint32_t pl = 0; pl < lb; ++pl) {
                         uint64_t boff = blk_off_b + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
-                        prix_stream_fill(&sk0, smode, c0 + boff, a0_p + (size_t)pl * len, len);
-                        prix_stream_fill(&sk1, smode, c1 + boff, a1_p + (size_t)pl * len, len);
+                        prix_stream_fill(sk0_p, smode, c0 + boff, a0_p + (size_t)pl * len, len);
+                        prix_stream_fill(sk1_p, smode, c1 + boff, a1_p + (size_t)pl * len, len);
                     }
                     step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
                     if (is_rank0) {
@@ -11617,20 +11641,20 @@ int prix_step_spline_2r_sim_prg(
                 size_t ar_row = lay.cdf_words;
                 const uint64_t c0b = c0 + blk_off_b;
                 const uint64_t c1b = c1 + blk_off_b;
-                step_spline_2r_sim_arith_row(&sk0, &sk1, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, q_buf, u0, u1, blk_out);
+                step_spline_2r_sim_arith_row(sk0_p, sk1_p, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, q_buf, u0, u1, blk_out);
                 if (is_rank0) {
                     for (size_t i = 0; i < len; ++i) row_buf[i] = neg_r_buf[i] * q_buf[i];
                 }
-                step_spline_2r_sim_arith_row(&sk0, &sk1, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, row_buf, u0, u1, blk_out);
+                step_spline_2r_sim_arith_row(sk0_p, sk1_p, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, row_buf, u0, u1, blk_out);
                 if (k_scales == 3u) {
                     if (is_rank0) {
                         for (size_t i = 0; i < len; ++i) row_buf[i] = bw_v_buf[i] * q_buf[i];
                     }
-                    step_spline_2r_sim_arith_row(&sk0, &sk1, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, row_buf, u0, u1, blk_out);
+                    step_spline_2r_sim_arith_row(sk0_p, sk1_p, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, row_buf, u0, u1, blk_out);
                 }
 
                 for (size_t t = 0; t < k_thresh; ++t) {
-                    step_spline_rho_sim_t(&sk0, &sk1, &sk_loc, smode,
+                    step_spline_rho_sim_t(sk0_p, sk1_p, sk_loc_p, smode,
                                           c0 + rho_off_b, c1 + rho_off_b, c_loc + (uint64_t)n,
                                           is_rank0, 1, &lay, t, rho_k_words, packed_n, j0, len,
                                           r0_w, r1_w, rloc_w, rho_out_w, rho_t, rho_u);
@@ -11651,7 +11675,7 @@ int prix_step_spline_2r_sim_prg(
                                         }
                                     }
                                 }
-                                step_spline_2r_sim_arith_row(&sk0, &sk1, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, row_buf, u0, u1, blk_out);
+                                step_spline_2r_sim_arith_row(sk0_p, sk1_p, smode, c0b, c1b, ar_row++, n, j0, len, is_rank0, row_buf, u0, u1, blk_out);
                             }
                         }
                     }
@@ -12099,12 +12123,12 @@ int prix_f2_embed_xor_dot_u32(const uint64_t* oh_bits, const uint32_t* table,
                               size_t w_v, size_t embed_dim) {
     if (n_tokens == 0 || embed_dim == 0) return 0;
     const size_t expect_wv = (vocab_size + 63u) / 64u;
-    if (!oh_bits || !out || w_v != expect_wv) return -1;
+    if (!out || w_v != expect_wv) return -1;
     if (vocab_size == 0) {
         memset(out, 0, n_tokens * embed_dim * sizeof(uint32_t));
         return 0;
     }
-    if (!table) return -1;
+    if (!oh_bits || !table) return -1;
     enum { D_TILE = 64 };
     const size_t n_tiles = (embed_dim + D_TILE - 1u) / D_TILE;
     const size_t r4_end = vocab_size & ~(size_t)3u;
@@ -12191,12 +12215,12 @@ int prix_f2_embed_xor_dot_u64(const uint64_t* oh_bits, const uint64_t* table,
                               size_t w_v, size_t embed_dim) {
     if (n_tokens == 0 || embed_dim == 0) return 0;
     const size_t expect_wv = (vocab_size + 63u) / 64u;
-    if (!oh_bits || !out || w_v != expect_wv) return -1;
+    if (!out || w_v != expect_wv) return -1;
     if (vocab_size == 0) {
         memset(out, 0, n_tokens * embed_dim * sizeof(uint64_t));
         return 0;
     }
-    if (!table) return -1;
+    if (!oh_bits || !table) return -1;
     enum { D_TILE = 32 };
     const size_t n_tiles = (embed_dim + D_TILE - 1u) / D_TILE;
     const size_t r4_end = vocab_size & ~(size_t)3u;
@@ -12881,7 +12905,6 @@ static void gemm_u64_scalar(const uint64_t* ua, const uint64_t* ub, uint64_t* uo
 int prix_cpu_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
                           size_t B_a, size_t B_b, size_t M, size_t K, size_t N,
                           int isa_override, int max_threads) {
-    if (!a || !b || !out) return -2;
     if (B_a != B_b && B_a != 1 && B_b != 1) return -1;
     if (B_a == 0 || B_b == 0 || M == 0 || N == 0) return 0;
     size_t eff_B = (B_a > B_b) ? B_a : B_b;
@@ -12891,9 +12914,11 @@ int prix_cpu_int64_matmul(const int64_t* a, const int64_t* b, int64_t* out,
         eff_B = 1;
     }
     if (K == 0) {
+        if (!out) return -2;
         memset(out, 0, eff_B * eff_M * N * sizeof(int64_t));
         return 0;
     }
+    if (!a || !b || !out) return -2;
 
     int avail_isa = prix_cpu_matmul_isa();
     int isa = (isa_override == 0) ? avail_isa
@@ -13005,12 +13030,13 @@ static XLA_FFI_Error* prix_cpu_int64_matmul_ffi_dispatch(XLA_FFI_CallFrame* cf, 
     size_t K = (size_t)a->dims[2];
     size_t B_b = (size_t)b->dims[0];
     size_t N = (size_t)b->dims[2];
-    size_t B_out = (B_a > B_b) ? B_a : B_b;
-    if ((size_t)out->dims[0] != B_out) {
+    size_t B_out = (B_a == 0 || B_b == 0) ? 0 : ((B_a > B_b) ? B_a : B_b);
+    if ((B_a != B_b && B_a != 1 && B_b != 1) || (size_t)out->dims[0] != B_out) {
         return prix_ffi_make_error(
             cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
             "prix_cpu_int64_matmul batch dimension mismatch");
     }
+    if (B_out == 0 || M == 0 || N == 0) return NULL;
     int rc = prix_cpu_int64_matmul((const int64_t*)a->data, (const int64_t*)b->data,
                                    (int64_t*)out->data, B_a, B_b, M, K, N, isa_override, 0);
     if (rc != 0) {
@@ -13328,6 +13354,11 @@ XLA_FFI_Error* prix_step_tele_eval_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_tele_eval dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_tele_layout_t lay;
+    if (prix_parse_tele_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)blk_b->dims[0] < (size_t)(2u + lay.table_words)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_tele_eval layout dim mismatch");
+    }
     if (!c_b->data || !blk_b->data || !out->data) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_tele_eval null data");
     }
@@ -13489,6 +13520,7 @@ static XLA_FFI_Error* prix_step_sum_r2_gate_ffi_common(XLA_FFI_CallFrame* cf, in
     if (n == 0) return NULL;
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        lay.kind != 0u ||
         (size_t)s_b->dims[1] != (size_t)lay.M ||
         (size_t)blk_b->dims[0] < (size_t)lay.cdf_words + (size_t)step_sum_arith_words(&lay, 3u, with_neg)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate layout dim mismatch");
@@ -13764,6 +13796,13 @@ XLA_FFI_Error* prix_step_spline_f2_r2_wire_ffi(XLA_FFI_CallFrame* cf) {
             "prix_step_spline_f2_r2_wire dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        lay.kind != 0u || (size_t)s_b->dims[1] != (size_t)lay.M) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_spline_f2_r2_wire layout dim mismatch");
+    }
     if (!c_b->data || !tau_b->data || !s_b->data || !f2_b->data || !out->data) {
         return prix_ffi_make_error(
             cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
@@ -14104,7 +14143,7 @@ static XLA_FFI_Error* prix_f2_embed_xor_dot_ffi_common(XLA_FFI_CallFrame* cf, in
             "prix_f2_embed_xor_dot dimension mismatch");
     }
     if (n_tokens == 0 || embed_dim == 0) return NULL;
-    if (!oh_b->data || !out->data || (vocab_size > 0 && !tb_b->data)) {
+    if (!out->data || (vocab_size > 0 && (!oh_b->data || !tb_b->data))) {
         return prix_ffi_make_error(
             cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
             "prix_f2_embed_xor_dot null buffer data");
@@ -14505,6 +14544,11 @@ XLA_FFI_Error* prix_step_tele_sim_prg_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_tele_sim_prg dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_tele_layout_t lay;
+    if (prix_parse_tele_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)blk_out->dims[0] < (size_t)(2u + lay.table_words)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_tele_sim_prg layout dim mismatch");
+    }
     int is_rank0 = (int)(*(const int64_t*)r0_b->data != 0);
     int prg_id = (int)(*(const int64_t*)prg_b->data);
     if (!r_out->data || !blk_out->data || (is_rank0 && !s_loc->data)) {
@@ -14620,6 +14664,15 @@ XLA_FFI_Error* prix_step_radix4_sim_prg_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_radix4_sim_prg dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        lay.kind != 0u ||
+        (size_t)cdf_out->dims[0] < (size_t)lay.cdf_words ||
+        rho_out->dims[0] != 1 ||
+        (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != (6u * n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_radix4_sim_prg layout dim mismatch");
+    }
     int is_rank0 = (int)(*(const int64_t*)r0_b->data != 0);
     int prg_id = (int)(*(const int64_t*)prg_b->data);
     if (!r_out->data || !rho_out->data || !cdf_out->data || !f2_out->data ||
@@ -14683,6 +14736,9 @@ static XLA_FFI_Error* prix_step_y0_gate_sim_prg_ffi_common(XLA_FFI_CallFrame* cf
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_y0_gate_sim_prg invalid args");
     }
     const int64_t* fl = (const int64_t*)fl_b->data;
+    if (fl[1] < 0 || fl[2] <= 0 || fl[3] < 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_y0_gate_sim_prg invalid flags");
+    }
     int is_rank0 = (int)(fl[0] != 0);
     uint32_t j_bits = (uint32_t)fl[1];
     size_t k_cmp = (size_t)fl[2];
@@ -14694,7 +14750,22 @@ static XLA_FFI_Error* prix_step_y0_gate_sim_prg_ffi_common(XLA_FFI_CallFrame* cf
     }
     size_t n = (size_t)r_out->dims[0];
     size_t lut_sz = (size_t)e_out->dims[1];
+    size_t exp_u = with_x_mask ? 3u : 2u;
+    if ((size_t)e_out->dims[0] != n ||
+        (size_t)u_out->dims[0] != exp_u || (size_t)u_out->dims[1] != n ||
+        (size_t)rho_out->dims[0] != k_cmp || (size_t)blk_out->dims[1] != n ||
+        (expect_sin && ((size_t)rm_out->dims[0] != n || (size_t)bw_out->dims[0] != n))) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_y0_gate_sim_prg dim mismatch");
+    }
     if (n == 0 || lut_sz == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        lay.kind != 0u ||
+        (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes ||
+        (size_t)blk_out->dims[0] < (size_t)(lay.cdf_words + (with_x_mask ? 7u : 5u) + (uint32_t)(3u * k_cmp) * lay.lut_words)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_y0_gate_sim_prg layout dim mismatch");
+    }
     if (!r_out->data || !e_out->data || !u_out->data || !rho_out->data || !blk_out->data ||
         (is_rank0 && !s_loc->data) ||
         (expect_sin && (!rm_out->data || !bw_out->data))) {
@@ -14807,9 +14878,20 @@ XLA_FFI_Error* prix_step_bior2r_borrow_sim_prg_ffi(XLA_FFI_CallFrame* cf) {
     size_t n = (size_t)blk_out->dims[1];
     if (n == 0) return NULL;
     const int64_t* fl = (const int64_t*)fl_b->data;
+    if (fl[1] < 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_bior2r_borrow_sim_prg invalid flags");
+    }
     int is_rank0 = (int)(fl[0] != 0);
     uint32_t j_bits = (uint32_t)fl[1];
     int prg_id = (int)fl[2];
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)blk_out->dims[0] < (size_t)(lay.cdf_words + 3u * lay.lut_words + 3u) ||
+        rho_out->dims[0] != 1 ||
+        (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_bior2r_borrow_sim_prg layout dim mismatch");
+    }
     if (!rho_out->data || !blk_out->data || (is_rank0 && !s_loc->data)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_bior2r_borrow_sim_prg null data");
     }
@@ -14863,10 +14945,21 @@ XLA_FFI_Error* prix_step_sum_split_sim_prg_ffi(XLA_FFI_CallFrame* cf) {
     size_t n = (size_t)blk_out->dims[1];
     if (n == 0) return NULL;
     const int64_t* fl = (const int64_t*)fl_b->data;
+    if (fl[1] < 1) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_split_sim_prg invalid k_masks");
+    }
     int is_rank0 = (int)(fl[0] != 0);
     size_t k_masks = (size_t)fl[1];
     int with_neg = (int)(fl[2] != 0);
     int prg_id = (int)fl[3];
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)blk_out->dims[0] < (size_t)(lay.cdf_words + step_sum_arith_words(&lay, k_masks, with_neg)) ||
+        (size_t)rho_out->dims[0] != k_masks ||
+        (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_split_sim_prg layout dim mismatch");
+    }
     if (!rho_out->data || !blk_out->data || (is_rank0 && !s_loc->data)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_split_sim_prg null data");
     }
@@ -14921,6 +15014,9 @@ XLA_FFI_Error* prix_step_spline_f2_sim_prg_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_f2_sim_prg invalid args");
     }
     const int64_t* fl = (const int64_t*)fl_b->data;
+    if (fl[1] <= 0 || fl[2] <= 0 || fl[3] <= 0 || fl[4] <= 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_f2_sim_prg invalid flags");
+    }
     int is_rank0 = (int)(fl[0] != 0);
     size_t k_t = (size_t)fl[1];
     uint32_t f2_b = (uint32_t)fl[2];
@@ -14936,6 +15032,14 @@ XLA_FFI_Error* prix_step_spline_f2_sim_prg_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_f2_sim_prg dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        lay.kind != 0u ||
+        (size_t)cdf_out->dims[0] < (size_t)lay.cdf_words ||
+        (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_f2_sim_prg layout dim mismatch");
+    }
     if (!r_out->data || !cdf_out->data || !rho_out->data || !f2_out->data ||
         !m_out->data || !rm_out->data || (is_rank0 && !s_loc->data)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_f2_sim_prg null data");
@@ -14989,6 +15093,9 @@ static XLA_FFI_Error* prix_step_spline_2r_sim_prg_ffi_common(XLA_FFI_CallFrame* 
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_2r_sim_prg invalid args");
     }
     const int64_t* fl = (const int64_t*)fl_b->data;
+    if (fl[1] < 0 || fl[2] <= 0 || fl[3] < 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_2r_sim_prg invalid flags");
+    }
     int is_rank0 = (int)(fl[0] != 0);
     uint32_t shift_idx = (uint32_t)fl[1];
     size_t k_t = (size_t)fl[2];
@@ -15009,6 +15116,15 @@ static XLA_FFI_Error* prix_step_spline_2r_sim_prg_ffi_common(XLA_FFI_CallFrame* 
         }
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    const uint32_t k_scales = (s_in > 0u) ? 3u : 2u;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        lay.kind != 0u ||
+        (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes ||
+        (size_t)blk_out->dims[0] < (size_t)(lay.cdf_words + k_scales + (uint32_t)k_t * k_scales * lay.lut_words)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_2r_sim_prg layout dim mismatch");
+    }
     if (!r_out->data || !rho_out->data || !blk_out->data || (is_rank0 && !s_loc->data) ||
         (expect_sin && (!rmask_out->data || !bwrap_out->data))) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_spline_2r_sim_prg null data");

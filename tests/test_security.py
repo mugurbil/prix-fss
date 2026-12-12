@@ -29,6 +29,7 @@ from prix.runtime import csrc_loader
 # Presets checked for the dealer's view.
 DEALER_VIEW_MODES = (
     "sigma",
+    "step",
     "curl",
     "wave",
     "fusefss",

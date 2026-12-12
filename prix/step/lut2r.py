@@ -177,6 +177,10 @@ def _get_bior2r_tables(
         extra_bits = ep_eff + s_raw
         if s_out_cap is not None:
             extra_bits = min(extra_bits, max(0, int(s_out_cap)))
+        if str(getattr(cfg.encoder, "truncation", "")) == "step_tele_2":
+            extra_bits = min(
+                extra_bits, max(0, 24 - int(cfg.encoder.precision_bits))
+            )
         s_out = max(0, extra_bits - ep_eff)
         defer_eff = True
     else:

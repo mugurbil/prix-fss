@@ -108,7 +108,7 @@ METHOD_KEYS = {
             "lut_max_bits",
         ),
         "spline": ("all_pos", "lut_max_bits", "spline_input_bits"),
-        "step_spline_2r": ("all_pos", "lut_max_bits", "spline_input_bits"),
+        "step_spline_2r": ("all_pos", "lut_max_bits", "range_scales"),
         "NR": ("all_pos", "initial", "nr_iters"),
         "spu": ("all_pos", "spu_iters", "spu_max_bits"),
         "fusefss": (
@@ -161,7 +161,7 @@ METHOD_KEYS = {
         ),
         "float_lut": ("mantissa_bits", "float_max_bits"),
         "spline": ("lut_max_bits", "spline_input_bits"),
-        "step_spline_2r": ("lut_max_bits", "spline_input_bits"),
+        "step_spline_2r": ("lut_max_bits", "range_scales"),
         "fusefss": (
             "lut_max_bits",
             "dmpf_intervals",
@@ -195,6 +195,7 @@ METHOD_KEYS = {
         "bior-lut-only": _BIOR,
         "spline_lut-lut-only": _SPLINE_LUT,
         "NR": ("iterations",),
+        "decor": (),
     },
     "erf": {
         "haar": _HAAR,

@@ -888,6 +888,8 @@ def _resolve_spline_defer(fn_name: str) -> tuple[int, bool]:
         raw_sb = getattr(cfg.encoder, "lut_scale_bits", 10)
     s_raw = max(0, int(raw_sb)) if defer else 8
     s_cap = 10 if fn_name == "exp" else min(8, max(0, 41 - 2 * f))
+    if str(getattr(cfg.encoder, "truncation", "")) == "step_tele_2":
+        s_cap = min(s_cap, max(0, 24 - f))
     return min(s_raw, s_cap), defer
 
 
@@ -903,7 +905,6 @@ def step_spline_f2_gate_gen(
     """Round generator: 3-round exact F2-Step Spline Gate."""
     from prix.array import Array
     from prix.array import Ptype
-    from prix.array import _to_base_precision
     from prix.diagnostics.cost_model import _acct_compute
     from prix.diagnostics.cost_model import _MetaShare
     from prix.diagnostics.cost_model import is_symbolic_mode
@@ -911,11 +912,11 @@ def step_spline_f2_gate_gen(
     from prix.step.comparisons import _open_masked_c_symbolic
 
     f = int(cfg.encoder.precision_bits)
-    if int(x.precision) != f:
-        x = _to_base_precision(x)
-        if int(x.precision) < f:
-            x = x.clone()
-            x.encode_(f)
+    if int(x.precision) > f:
+        x = yield from protocols._to_base_precision_gen(x)
+    if int(x.precision) < f:
+        x = x.clone()
+        x.encode_(f)
 
     fcfg = getattr(
         cfg.functions,
@@ -1274,11 +1275,12 @@ def step_spline_2r_gate_gen(
     exact: bool = False,
 ):
     """Round generator: 2-round Ring Step Spline (`prob` or `exact=True`)."""
-    from prix.array import _to_base_precision
-
     f = int(cfg.encoder.precision_bits)
     if exact and int(x.precision) > f:
         x = yield from protocols._to_base_precision_gen(x)
+    if int(x.precision) < f:
+        x = x.clone()
+        x.encode_(f)
 
     s_in = max(0, int(x.precision) - f)
     fcfg = getattr(
@@ -1312,7 +1314,7 @@ def step_spline_2r_gate_gen(
             "step_spline_f2_gate."
         )
     if s_in > 0 and (c_nb + shift_idx > 62 - s_in):
-        x = _to_base_precision(x)
+        x = yield from protocols._to_base_precision_gen(x)
         s_in = max(0, int(x.precision) - f)
 
     w_bound = float(2 ** int(eff_params["input_bits"]))
@@ -1685,21 +1687,15 @@ def step_spline_power_2r_gen(
         )
 
     mcb = int(max_chunk_bits)
-    prev_cb = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
-    if mcb > 0:
-        cfg.mpc.cmp_chunk_bits = mcb
-    try:
-        z = yield from step_comparisons.step_lt_multi_gen(
-            x,
-            tau_c,
-            thresholds_are_raw=True,
-            nbits=c_nb,
-            widen=True,
-            sum_mode=True,
-        )
-    finally:
-        if mcb > 0:
-            cfg.mpc.cmp_chunk_bits = prev_cb
+    z = yield from step_comparisons.step_lt_multi_gen(
+        x,
+        tau_c,
+        thresholds_are_raw=True,
+        nbits=c_nb,
+        widen=True,
+        sum_mode=True,
+        chunk_bits=mcb if mcb > 0 else None,
+    )
 
     if is_symbolic_mode() or isinstance(z.share, _MetaShare):
         _acct_compute(elem_ops=k_thresh * n)

@@ -160,6 +160,7 @@ def _step_setup(
     f2_monos=None,
     sum_mode=None,
     mode: str | None = None,
+    chunk_bits: int | None = None,
 ):
     """Resolve layout, chunk_bits, backend variant, shape, and element count."""
     if comm.get().get_world_size() < 2:
@@ -174,7 +175,12 @@ def _step_setup(
         eff_bits = min(64, int(nbits))
     else:
         eff_bits = min(cfg_bits, int(nbits))
-    chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
+    eff_chunk_bits = (
+        int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
+        if chunk_bits is None
+        else int(chunk_bits)
+    )
+    chunk_bits = eff_chunk_bits
     use_sum = (
         False
         if (sum_mode is None and f2_monos)
@@ -796,6 +802,7 @@ def step_lt_multi(
     widen: bool = False,
     f2_monos=None,
     sum_mode=None,
+    chunk_bits: int | None = None,
 ):
     """Compute stacked `[x < t_0, ..., x < t_{K-1}]` sharing r and CDF."""
     from prix.communicator.lockstep import drive
@@ -809,6 +816,7 @@ def step_lt_multi(
             widen=widen,
             f2_monos=f2_monos,
             sum_mode=sum_mode,
+            chunk_bits=chunk_bits,
         )
     )
 
@@ -821,6 +829,7 @@ def step_lt_multi_gen(
     widen: bool = False,
     f2_monos=None,
     sum_mode=None,
+    chunk_bits: int | None = None,
 ):
     """Round generator for `step_lt_multi` (`prix.communicator.lockstep`).
 
@@ -841,6 +850,7 @@ def step_lt_multi_gen(
         f2_monos=f2_monos,
         sum_mode=sum_mode,
         mode=f"multi_{k}" if k > 0 else "cmp",
+        chunk_bits=chunk_bits,
     )
     if k == 0 or n == 0:
         return Array.from_shares(

@@ -8,6 +8,7 @@
 """Tests for N-party Step Spline Gates (exact 3r F2 and prob 2r Ring)."""
 
 import math
+import os
 
 import jax
 import jax.numpy as jnp
@@ -1390,3 +1391,154 @@ def test_power_2r_and_c_optimizations_and_ablations(monkeypatch):
                 np.testing.assert_array_equal(
                     np.asarray(got2), np.asarray(ref2)
                 )
+
+
+def _trace_step_spline_2r_bundle():
+    x = prix.array(np.zeros((2, 8), dtype=np.float32), src=0)
+    return x.gelu()
+
+
+def _party_step_spline_2r_live(x_np):
+    x = prix.array(x_np, src=0)
+    if prix.cfg.mpc.dealer == "offline":
+        setup = dealer.receive_setup()
+        dealer.bind_setup(setup)
+        pre = dealer.receive()
+        dealer.prepare(pre)
+        with dealer.replay(pre):
+            y = x.gelu()
+    else:
+        y = x.gelu()
+    return np.asarray(y.reconstruct(), dtype=np.float32)
+
+
+def _party_step_spline_2r_files(bdir, x_np):
+    from prix.dealer import bundle_gen
+    from prix.dealer import bundle_replay
+
+    x = prix.array(x_np, src=0)
+    r = comm.get().get_rank()
+    pre = bundle_gen.prepare(bundle_gen.load(f"{bdir}/party{r}_00000.prixpre"))
+    with bundle_replay.replay(pre):
+        y = x.gelu()
+    return np.asarray(y.reconstruct(), dtype=np.float32)
+
+
+def _party_spline2r_regressions():
+    # 1. Softmax with T=128 (sum(exp) can exceed 64) under step_spline_2r
+    logits = np.zeros((2, 128), dtype=np.float32)
+    sm = prix.array(logits, src=0).softmax(dim=-1)
+    sm_plain = np.asarray(sm.reconstruct(), dtype=np.float32)
+
+    # 2. Low-precision input (precision=8 < f=16) in step_spline_2r_gate
+    x_np = np.array([-3.0, -0.5, 0.0, 0.5, 2.5], dtype=np.float32)
+    x_lo = prix.array(x_np, src=0, precision=8)
+    y_lo = step_spline.step_spline_2r_gate(x_lo, "gelu", exact=True)
+    y_lo_plain = np.asarray(y_lo.reconstruct(), dtype=np.float32)
+
+    # 3. gated_act_and_trunc_up must NOT silently downgrade step_spline_2r
+    #    when truncation=="prob" and gate.precision == 2*f.
+    with prix.cfg.temp_override(
+        {
+            "encoder.truncation": "prob",
+            "encoder.matmul_defer_shift": True,
+        }
+    ):
+        g_2f = prix.array(x_np, src=0, precision=32)
+        u_2f = prix.array(x_np, src=0, precision=32)
+        g_out, u_out = gated_act_and_trunc_up(g_2f, u_2f, "silu")
+        g_out_plain = np.asarray(g_out.reconstruct(), dtype=np.float32)
+        u_out_plain = np.asarray(u_out.reconstruct(), dtype=np.float32)
+
+    return sm_plain, y_lo_plain, g_out_plain, u_out_plain
+
+
+class TestStepSplineRegressions:
+    def test_softmax_t128_low_prec_and_gated_exact(self):
+        # Validate METHOD_KEYS allows range_scales for power step_spline_2r
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("step")
+            prix.cfg.validate_overrides(
+                {
+                    "functions.reciprocal.method": "step_spline_2r",
+                    "functions.reciprocal.range_scales": [12, 8, 4, 0],
+                    "functions.inv_sqrt.method": "step_spline_2r",
+                    "functions.inv_sqrt.range_scales": [12, 8, 4, 0],
+                },
+                strict=True,
+            )
+
+        sm_plain, y_lo_plain, g_out_plain, u_out_plain = _run_mode(
+            _party_spline2r_regressions,
+            world_size=2,
+            mode="step",
+            overrides={
+                "functions.exp.method": "step_spline_2r",
+                "functions.gelu.method": "step_spline_2r",
+                "functions.silu.method": "step_spline_2r",
+                "functions.reciprocal.method": "step_spline_2r",
+                "mpc.dealer": "simulated",
+                "mpc.simulated_dealer": True,
+            },
+        )
+        # Uniform 128 logits -> each prob = 1/128, row sum = 1.0 (not 2.0!)
+        np.testing.assert_allclose(sm_plain.sum(axis=-1), 1.0, atol=2e-2)
+        np.testing.assert_allclose(sm_plain, 1.0 / 128.0, atol=1e-3)
+
+        x_np = np.array([-3.0, -0.5, 0.0, 0.5, 2.5], dtype=np.float32)
+        gelu_ref = _ref_eval("gelu", x_np)
+        silu_ref = _ref_eval("silu", x_np)
+        np.testing.assert_allclose(y_lo_plain, gelu_ref, atol=5e-2)
+        np.testing.assert_allclose(g_out_plain, silu_ref, atol=5e-2)
+        np.testing.assert_allclose(u_out_plain, x_np, atol=5e-3)
+
+    def test_step_spline_2r_offline_and_files_dealer(self, tmp_path):
+        from prix.dealer import bundle_gen
+
+        x_np = np.linspace(-3.0, 3.0, 16, dtype=np.float32).reshape(2, 8)
+        gelu_ref = _ref_eval("gelu", x_np)
+        ov = {"functions.gelu.method": "step_spline_2r"}
+
+        # OfflineDealerServer (mpc.dealer="offline")
+        ledger_path = str(tmp_path / "ledger.db")
+        old_ledger = os.environ.get("PRIX_BUNDLE_LEDGER")
+        os.environ["PRIX_BUNDLE_LEDGER"] = ledger_path
+        try:
+            with prix.cfg.temp_override({}):
+                prix.cfg.load_config("step")
+                for k, v in ov.items():
+                    setattr(prix.cfg, k, v)
+                tr = dealer.trace(_trace_step_spline_2r_bundle, world_size=2)
+            y_off = _run_mode(
+                _party_step_spline_2r_live,
+                x_np,
+                world_size=2,
+                mode="step",
+                overrides={**ov, "mpc.dealer": "offline"},
+                dealer=dealer.Job(tr, n=1),
+            )
+        finally:
+            if old_ledger is None:
+                os.environ.pop("PRIX_BUNDLE_LEDGER", None)
+            else:
+                os.environ["PRIX_BUNDLE_LEDGER"] = old_ledger
+        np.testing.assert_allclose(y_off, gelu_ref, atol=3e-2)
+
+        # File-based bundles (mpc.dealer="files")
+        bdir = str(tmp_path / "bundles")
+        with prix.cfg.temp_override({}):
+            prix.cfg.load_config("step")
+            for k, v in ov.items():
+                setattr(prix.cfg, k, v)
+            tr_f = bundle_gen.trace(_trace_step_spline_2r_bundle, world_size=2)
+            setup, bundles = bundle_gen.generate(tr_f, n=1)
+            bundle_gen.write_bundles(setup, bundles, bdir)
+        y_files = _run_mode(
+            _party_step_spline_2r_files,
+            bdir,
+            x_np,
+            world_size=2,
+            mode="step",
+            overrides={**ov, "mpc.dealer": "files"},
+        )
+        np.testing.assert_allclose(y_files, gelu_ref, atol=3e-2)

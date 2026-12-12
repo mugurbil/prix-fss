@@ -1511,8 +1511,12 @@ def _sim_step_bior2r_jit(
                     jnp.int32
                 )
             else:
-                r_hi_s = jax.lax.bitcast_convert_type(r_hi, DATATYPE)
-                rc = jnp.mod(-r_hi_s, jnp.int64(s_sz)).astype(jnp.int32)
+                rem = r_hi % jnp.uint64(s_sz)
+                rc = jnp.where(
+                    rem == jnp.uint64(0),
+                    jnp.uint64(0),
+                    jnp.uint64(s_sz) - rem,
+                ).astype(jnp.int32)
             if s_sz <= 128:
                 d_e = d_e + (lut_arange == rc[:, None]).astype(DATATYPE)
             else:
@@ -1899,8 +1903,12 @@ def _sim_step_y0_gate_jit(
                 jnp.int32
             )
         else:
-            r_hi_s = jax.lax.bitcast_convert_type(r_hi, DATATYPE)
-            rc = jnp.mod(-r_hi_s, jnp.int64(s_sz)).astype(jnp.int32)
+            rem = r_hi % jnp.uint64(s_sz)
+            rc = jnp.where(
+                rem == jnp.uint64(0),
+                jnp.uint64(0),
+                jnp.uint64(s_sz) - rem,
+            ).astype(jnp.int32)
         if s_sz <= 128:
             lut_arange = jnp.arange(s_sz, dtype=jnp.int32)[None, :]
             e_out = d_e + (lut_arange == rc[:, None]).astype(DATATYPE)
@@ -2160,10 +2168,21 @@ def _sim_step_y0_multi_gate_jit(
         ar_n = None if s_sz <= 128 else jnp.arange(n_i)
         e_wins = []
         for k in range(k_wins):
-            r_hi_k = r_u >> jnp.uint64(jd_t[k])
-            rc_k = ((jnp.uint64(0) - r_hi_k) & jnp.uint64(s_sz - 1)).astype(
-                jnp.int32
+            j_k = int(jd_t[k])
+            r_hi_k = (
+                (r_u >> jnp.uint64(j_k)) if j_k < 64 else jnp.zeros_like(r_u)
             )
+            if (s_sz & (s_sz - 1)) == 0:
+                rc_k = ((jnp.uint64(0) - r_hi_k) & jnp.uint64(s_sz - 1)).astype(
+                    jnp.int32
+                )
+            else:
+                rem_k = r_hi_k % jnp.uint64(s_sz)
+                rc_k = jnp.where(
+                    rem_k == jnp.uint64(0),
+                    jnp.uint64(0),
+                    jnp.uint64(s_sz) - rem_k,
+                ).astype(jnp.int32)
             if s_sz <= 128:
                 e_wins.append(
                     d_e[k] + (lut_arange == rc_k[:, None]).astype(DATATYPE)

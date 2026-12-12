@@ -35,8 +35,11 @@ from prix.approximations.registry import get_approximation
 import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics import ringprobe
+from prix.diagnostics.breakdown import cost_scope
 from prix.diagnostics.breakdown import scoped
+from prix.encoder import DATATYPE
 from prix.encoder import replicated_device
+from prix.encoder import to_jax
 import prix.fss as fss
 
 _SCALED_LUT_CACHE: dict = {}
@@ -782,7 +785,12 @@ def _range_ext_reciprocal(self, kind, at_least_one=False):
     """Compute range-extended 1/x from scaled window tables."""
     rcfg = cfg.functions.reciprocal
     f = int(cfg.encoder.precision_bits)
-    scales = sorted(set(int(e) for e in rcfg.range_scales))
+    raw_scales = getattr(rcfg, "range_scales", None)
+    if not raw_scales:
+        raise ValueError(
+            f"range_scales must be set for range-extended 'reciprocal_{kind}'"
+        )
+    scales = sorted(set(int(e) for e in raw_scales))
     x_hi = float(2 ** (int(rcfg.lut_max_bits) - scales[0]))
     x_lo_val = 1.0 if at_least_one else 2.0 ** (-f)
     ge1 = "_ge1" if at_least_one else ""
@@ -810,7 +818,12 @@ def _range_ext_inv_sqrt(self, kind, out_scale: float = 1.0):
     """Compute range-extended 1/sqrt(x) from scaled window tables."""
     icfg = cfg.functions.inv_sqrt
     f = int(cfg.encoder.precision_bits)
-    scales = sorted(set(int(e) for e in icfg.range_scales))
+    raw_scales = getattr(icfg, "range_scales", None)
+    if not raw_scales:
+        raise ValueError(
+            f"range_scales must be set for range-extended 'inv_sqrt_{kind}'"
+        )
+    scales = sorted(set(int(e) for e in raw_scales))
     x_hi = float(2 ** (int(icfg.lut_max_bits) - scales[0]))
     s_cap = (
         max(0, 52 - 2 * f)
@@ -1108,6 +1121,128 @@ def _eix(self):
     return re, im
 
 
+@jax.jit
+def _decor_cossin_comb_jit(u_share, v_share, delta_int, period_mask, scale_f):
+    """Combine public `delta = (x - t) mod 1` with trig-triple shares."""
+    delta_f64 = (
+        jnp.bitwise_and(delta_int, period_mask).astype(jnp.float64) / scale_f
+    )
+    theta = delta_f64 * (2.0 * math.pi)
+    s_enc = jnp.round(jnp.sin(theta) * scale_f).astype(DATATYPE)
+    c_enc = jnp.round(jnp.cos(theta) * scale_f).astype(DATATYPE)
+    u0 = u_share[0]
+    v0 = v_share[0]
+    cos_2f = c_enc * v0 - s_enc * u0
+    sin_2f = s_enc * v0 + c_enc * u0
+    return jnp.stack([cos_2f, sin_2f], axis=0)
+
+
+@jax.jit
+def _decor_cos_comb_jit(u_share, v_share, delta_int, period_mask, scale_f):
+    """Combine public `delta = (x - t) mod 1` into `cos(2*pi*x)` at 2f."""
+    delta_f64 = (
+        jnp.bitwise_and(delta_int, period_mask).astype(jnp.float64) / scale_f
+    )
+    theta = delta_f64 * (2.0 * math.pi)
+    s_enc = jnp.round(jnp.sin(theta) * scale_f).astype(DATATYPE)
+    c_enc = jnp.round(jnp.cos(theta) * scale_f).astype(DATATYPE)
+    return c_enc * v_share[0] - s_enc * u_share[0]
+
+
+@jax.jit
+def _decor_sin_comb_jit(u_share, v_share, delta_int, period_mask, scale_f):
+    """Combine public `delta = (x - t) mod 1` into `sin(2*pi*x)` at 2f."""
+    delta_f64 = (
+        jnp.bitwise_and(delta_int, period_mask).astype(jnp.float64) / scale_f
+    )
+    theta = delta_f64 * (2.0 * math.pi)
+    s_enc = jnp.round(jnp.sin(theta) * scale_f).astype(DATATYPE)
+    c_enc = jnp.round(jnp.cos(theta) * scale_f).astype(DATATYPE)
+    return s_enc * v_share[0] + c_enc * u_share[0]
+
+
+def _decor_cossin(self, *, need_cos: bool = True, need_sin: bool = True):
+    """Evaluate `cos` and/or `sin` via Decor Algorithm 2 (trig triples).
+
+    Scales `x` by `1 / (2*pi)` so the `2*pi` period aligns with `2^f` in the
+    ring, opens `x/(2*pi) - t` masked by a full-ring trig triple with period
+    `1.0` (`period * 2^f = 2^f` divides `2^64`), applies the angle-addition
+    identities locally, and truncates back to `f` fractional bits.
+    """
+    from prix.diagnostics.cost_model import _MetaShare
+    from prix.diagnostics.cost_model import is_symbolic_mode
+
+    f = int(cfg.encoder.precision_bits)
+    x_in = self
+    if x_in.precision == 0:
+        x_in = x_in.clone()
+        if not isinstance(x_in.share, _MetaShare):
+            x_in.share = x_in.share << f
+        x_in.precision = f
+    x = x_in * (1.0 / (2.0 * math.pi))
+    if x.precision != f:
+        if x.precision > f:
+            x = x.trunc_pr(62, x.precision - f)
+        elif not isinstance(x.share, _MetaShare):
+            x = x.clone()
+            x.share = x.share << (f - x.precision)
+        x.precision = f
+
+    t, u, v = prix.get_dealer().generate_trig_triple(
+        x.size(), 1.0, 1, device=x.device
+    )
+
+    if is_symbolic_mode() or isinstance(x.share, _MetaShare):
+        comm.get().all_reduce(x.share - t.share)
+        if need_cos and need_sin:
+            stacked = x.clone()
+            stacked.share = _MetaShare((2,) + x.size(), np.int64)
+            stacked.precision = f
+            if f > 0:
+                stacked.trunc_pr(62, f)
+            cos_out = x.clone()
+            cos_out.share = _MetaShare(x.size(), np.int64)
+            cos_out.precision = f
+            sin_out = x.clone()
+            sin_out.share = _MetaShare(x.size(), np.int64)
+            sin_out.precision = f
+            return cos_out, sin_out
+        out = x.clone()
+        out.share = _MetaShare(x.size(), np.int64)
+        out.precision = f
+        if f > 0:
+            out = out.trunc_pr(62, f)
+        return out
+
+    delta_int = to_jax(
+        comm.get().all_reduce(x.share - t.share),
+        device=x.device,
+        dtype=DATATYPE,
+    ).reshape(x.size())
+    period_mask = jnp.int64((1 << f) - 1)
+    scale_f = jnp.float64(1 << f)
+
+    if need_cos and need_sin:
+        stacked_2f = _decor_cossin_comb_jit(
+            u.share, v.share, delta_int, period_mask, scale_f
+        )
+        stacked = x.clone()
+        stacked.share = stacked_2f
+        stacked.precision = f
+        if f > 0:
+            stacked = stacked.trunc_pr(62, f)
+        return stacked[0], stacked[1]
+
+    comb_fn = _decor_cos_comb_jit if need_cos else _decor_sin_comb_jit
+    out_2f = comb_fn(u.share, v.share, delta_int, period_mask, scale_f)
+    out = x.clone()
+    out.share = out_2f
+    out.precision = f
+    if f > 0:
+        out = out.trunc_pr(62, f)
+    return out
+
+
 @scoped("cossin")
 def cossin(self):
     """Computes cosine and sine of input."""
@@ -1115,6 +1250,8 @@ def cossin(self):
     custom = get_approximation("cossin", method)
     if custom is not None:
         return custom(self)
+    if method == "decor":
+        return _decor_cossin(self, need_cos=True, need_sin=True)
     if method in _LUT_METHODS:
         luts = LookupTables(self.device)
         sgn = self.sign()
@@ -1168,17 +1305,25 @@ def cossin(self):
 
 def cos(self):
     """Computes the cosine of the input."""
-    custom = get_approximation("cos", cfg.functions.trigonometry.method)
+    method = cfg.functions.trigonometry.method
+    custom = get_approximation("cos", method)
     if custom is not None:
         return custom(self)
+    if method == "decor":
+        with cost_scope("cossin"):
+            return _decor_cossin(self, need_cos=True, need_sin=False)
     return cossin(self)[0]
 
 
 def sin(self):
     """Computes the sine of the input."""
-    custom = get_approximation("sin", cfg.functions.trigonometry.method)
+    method = cfg.functions.trigonometry.method
+    custom = get_approximation("sin", method)
     if custom is not None:
         return custom(self)
+    if method == "decor":
+        with cost_scope("cossin"):
+            return _decor_cossin(self, need_cos=False, need_sin=True)
     return cossin(self)[1]
 
 

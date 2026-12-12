@@ -13,7 +13,8 @@
 # range-extended 7x256 windows up to 2^16. Variant step_prob swaps in
 # probabilistic TruncPr (Curl's cutoff-revealing functionality), enables
 # matmul_defer_shift, and evaluates activation / nexp gates via 2-round
-# centered optimal-tangent Y0 gates (step_y0_gate).
+# centered optimal-tangent Y0 gates (step_y0_gate) and multi-window
+# inv_sqrt / reciprocal via 2-round step_y0_multi_gate.
 # Keys are documented in default.yaml, which supplies everything not set here.
 encoder:
   precision_bits: 16

@@ -154,8 +154,8 @@ def analytical_costs(
             n, v, d, k_bits, private_table, use_lift
         )
         base_key_1p = (
-            f2_embed_preproc_bits(n, v, d, k_bits, private_table, use_lift) // 8
-        )
+            f2_embed_preproc_bits(n, v, d, k_bits, private_table, use_lift) + 7
+        ) // 8
     elif method == "arithmetic":
         b_bits, v_pad = embed_pad_bits(v)
         rounds = 2 if private_table else 1

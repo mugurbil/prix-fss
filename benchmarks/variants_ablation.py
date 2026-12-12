@@ -399,7 +399,8 @@ ABLATION_VARIANTS = {
         },
         "step_tele with exact 2-round Step splines on all activations, exp, "
         "reciprocal, and inv_sqrt (compact intervals): 37 rounds on BERT-base "
-        "Layer 6 (matches TruncPr round-for-round, standard security)",
+        "Layer 6 under standard security (1 round above step_prob with "
+        "matmul_defer_shift)",
     ),
     "step_tele_hq": (
         "step",
@@ -423,7 +424,8 @@ ABLATION_VARIANTS = {
         "step under Curl's cutoff-revealing functionality: probabilistic "
         "TruncPr for products, matmul_defer_shift folding linear -> "
         "activation truncation, and 2-round centered optimal-tangent Y0 "
-        "gates (Pi_Trunc^sum exact indexing for non-Y0 LUTs)",
+        "gates (step_y0_gate for activations/exp, step_y0_multi_gate for "
+        "inv_sqrt/reciprocal; Pi_Trunc^sum exact indexing for remaining LUTs)",
     ),
     **{
         f"{_p}_prob": (

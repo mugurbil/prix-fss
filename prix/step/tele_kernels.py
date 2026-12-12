@@ -85,7 +85,7 @@ def resolve_tele_layout(shift: int, max_chunks: int = 16) -> TeleLayout:
         row_pos += (1 << w) - 1
 
     if c_chunks == 1:
-        signs = (1,)
+        signs = (-1,)
         odd_mid_idx = -1
         k_per = 1
         n_u_words = 0
@@ -210,7 +210,7 @@ def dealer_material(r, u_words, lay: TeleLayout):
     if n == 0:
         return jnp.zeros((lay.width, 0), dtype=DATATYPE)
 
-    if lay.c_chunks == 1:
+    if lay.shift == 1:
         r0 = (r_u & jnp.uint64(1)).astype(DATATYPE)
         r_hi_tilde = r_hi + r0
         t_row = -r0
@@ -280,7 +280,7 @@ def dealer_material_np(r: np.ndarray, u_words: np.ndarray, lay: TeleLayout):
     if n == 0:
         return out
 
-    if lay.c_chunks == 1:
+    if lay.shift == 1:
         r0 = (r_u & np.uint64(1)).astype(np.int64)
         with np.errstate(over="ignore"):
             out[0] = r_hi + r0

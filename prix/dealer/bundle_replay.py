@@ -739,14 +739,26 @@ def bind_setup(setup):
                     f"static weight {wid!r}: shape {ent['base'].share.shape} "
                     f"!= {shape}"
                 )
-            b_xor = _staging._unstage_device(b)
+            from prix.distributed.sharding import replicated_device
+            from prix.runtime.device import to_jax
+
+            out_dt = jnp.uint32 if k_i <= 32 else jnp.uint64
+            rep_dev = replicated_device(getattr(ent["base"], "device", None))
+            b_xor = to_jax(
+                _staging._unstage_device(b), device=rep_dev, dtype=out_dt
+            )
             w_src = int(getattr(ent["base"], "_w_src", 0) or 0)
             if c.get_rank() == w_src:
-                e_bits = encode_embed_kbits(ent["base"]._plain_encoded, k_i)
+                e_bits = to_jax(
+                    encode_embed_kbits(ent["base"]._plain_encoded, k_i),
+                    device=rep_dev,
+                    dtype=out_dt,
+                )
                 msg = e_bits ^ b_xor
             else:
                 msg = b_xor
             xor_delta = reveal_packed_row_bits(msg, k_i, out_u32=(k_i <= 32))
+            xor_delta = to_jax(xor_delta, device=rep_dev, dtype=out_dt)
             ent["xor_delta"][k_i] = xor_delta
             ent["xor_e_share"][k_i] = (
                 (xor_delta ^ b_xor) if c.get_rank() == 0 else b_xor

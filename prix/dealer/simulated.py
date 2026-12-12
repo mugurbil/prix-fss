@@ -1343,6 +1343,7 @@ class SimulatedDealer(Dealer):
         use_ffi = (
             prg_id is not None
             and n_i > 0
+            and k_t > 0
             and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
             and ensure_step_sum_prg_ffi()
         )
@@ -1440,6 +1441,10 @@ class SimulatedDealer(Dealer):
         use_ffi = (
             prg_id is not None
             and n_i > 0
+            and k_t > 0
+            and lay.nbits <= 62
+            and sh_i + lay.nbits <= 64
+            and s_in_i < 62
             and sum_kernels._sum_layout_c_compatible(lay, dealer=True)
             and ensure_step_sum_prg_ffi()
         )

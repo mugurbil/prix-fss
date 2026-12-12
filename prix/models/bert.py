@@ -90,6 +90,8 @@ class BertSelfAttention(nn.Module):
                 int(q_lin.precision) > f
                 and int(v_lin.precision) > f
                 and f + int(k_lin.precision) <= 52
+                and not isinstance(q_lin.device, jax.sharding.NamedSharding)
+                and not isinstance(v_lin.device, jax.sharding.NamedSharding)
                 and not (
                     prix.is_grad_enabled()
                     and (q_lin.requires_grad or v_lin.requires_grad)
