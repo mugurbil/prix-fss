@@ -573,11 +573,22 @@ class PipelinedLinearExecutor:
                 w_plain = getattr(w_t, "_plain_encoded", None)
                 if (
                     w_plain is not None
-                    and dev_b is not None
                     and not getattr(dealer, "MASKED_WEIGHTS", False)
                     and not isinstance(w_plain, _MetaShare)
                 ):
-                    w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
+                    stage_dev = (
+                        dev_b
+                        if dev_b is not None
+                        else (
+                            jax.devices()[0]
+                            if jax.default_backend() != "cpu"
+                            else None
+                        )
+                    )
+                    if stage_dev is not None:
+                        w_plain = to_jax(
+                            w_plain, device=stage_dev, dtype=DATATYPE
+                        )
                 a, c = dealer.generate_linear_triple(
                     x_k.size(),
                     w_t.size(),

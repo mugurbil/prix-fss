@@ -60,7 +60,7 @@ def step_bior2r_active(
         return False
     t_i = int(truncation)
     j_depths = (t_i,) if scales is None else tuple(t_i - int(e) for e in scales)
-    if any(j < 0 or j > 63 for j in j_depths):
+    if any(j < 0 or j > 62 for j in j_depths):
         return False
     return True
 
@@ -98,7 +98,10 @@ def _scale_bior2r_tables_jit(
             sh1 = j_k + bias - extra_bits
             dl = l1 - l0
             if sh1 > 0:
-                ds_eff = (dl + jnp.int64(1 << (sh1 - 1))) >> jnp.int64(sh1)
+                if sh1 >= 64:
+                    ds_eff = jnp.zeros_like(dl)
+                else:
+                    ds_eff = (dl + jnp.int64(1 << (sh1 - 1))) >> jnp.int64(sh1)
             elif sh1 == 0:
                 ds_eff = dl
             else:
@@ -115,6 +118,27 @@ def _scale_bior2r_tables_jit(
         else jnp.zeros((0, 4, int(luts_k.shape[-1])), dtype=DATATYPE)
     )
     return c0_all, act_tbls
+
+
+@functools.partial(jax.jit, static_argnames=("j_depths", "s_sz"))
+def _bior2r_c_hi_act_jit(c_lut, j_depths: tuple[int, ...], s_sz: int):
+    """Compute concatenated shifted LUT indices across active windows."""
+    c_lut_u = jax.lax.bitcast_convert_type(c_lut, jnp.uint64)
+    mask = jnp.uint64(s_sz - 1)
+    parts = [
+        ((c_lut_u >> jnp.uint64(j_k)) & mask).astype(DATATYPE)
+        for j_k in j_depths
+    ]
+    return parts[0] if len(parts) == 1 else jnp.concatenate(parts, axis=0)
+
+
+@functools.partial(jax.jit, static_argnames=("n_rows", "n"))
+def _sum_gathered_prefix_jit(gathered_tuple, n_rows: int, n: int):
+    """Sum the first `n_rows * n` int64 elements across party buffers."""
+    acc = gathered_tuple[0][: n_rows * n]
+    for p_arr in gathered_tuple[1:]:
+        acc = acc + p_arr[: n_rows * n]
+    return acc.reshape(n_rows, n)
 
 
 def _get_bior2r_tables(
@@ -300,7 +324,11 @@ def step_bior2r_gen(
 
     if n == 0:
         ys_z = Array.from_shares(
-            jnp.zeros(out_shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros(out_shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=f if not defer_eff else win_prec,
             device=x.device,
             ptype=Ptype.arithmetic,
@@ -308,7 +336,11 @@ def step_bior2r_gen(
         if cmp_thresholds is None:
             return ys_z
         lt_z = Array.from_shares(
-            jnp.zeros((k_cmp,) + shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros((k_cmp,) + shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=0,
             device=x.device,
             ptype=Ptype.arithmetic,
@@ -397,20 +429,17 @@ def step_bior2r_gen(
 
     if need_r2:
         wire_segs = []
-        seg_lens = []
         a0_list = []
         if n_act > 0:
-            e_act = jnp.concatenate(
-                [e_all.share[k] for k in act_indices], axis=0
+            e_act = (
+                e_all.share[act_indices[0]]
+                if n_act == 1
+                else jnp.concatenate(
+                    [e_all.share[k] for k in act_indices], axis=0
+                )
             )
-            c_hi_act = jnp.concatenate(
-                [
-                    (
-                        (c_lut_u >> jnp.uint64(jd[k])) & jnp.uint64(s_sz - 1)
-                    ).astype(DATATYPE)
-                    for k in act_indices
-                ],
-                axis=0,
+            c_hi_act = _bior2r_c_hi_act_jit(
+                c_lut, tuple(jd[k] for k in act_indices), s_sz
             )
             dot4_all = _lut_dot_4_windows(e_act, c_hi_act, act_tbls).reshape(
                 4, n_act, n
@@ -421,7 +450,6 @@ def step_bior2r_gen(
                 )
                 a0_list.append(a0_k)
                 wire_segs.extend([dp_k, dq_k, dr_k])
-                seg_lens.extend([n, n, n])
             for rho_b, bb_b, lay_b in zip(
                 rho_b_list, bb_list, lays_b, strict=True
             ):
@@ -429,15 +457,17 @@ def step_bior2r_gen(
                     c_lut, bb_b.share, rho_b.share, lay_b, is_rank0
                 )
                 wire_segs.append(sw)
-                seg_lens.append((n * sum(lay_b.l_ks) + 63) // 64)
 
         if has_cmp:
-            offsets = jnp.asarray(raw_thr, dtype=DATATYPE)
+            offsets = to_jax(
+                np.asarray(raw_thr, dtype=np.int64),
+                device=replicated_device(x.device),
+                dtype=DATATYPE,
+            )
             sw_c = sum_kernels.sum_multi_masked_sums_wire(
                 c, offsets, cmp_blk.share, cmp_rho.share, lay_cmp, is_rank0
             )
             wire_segs.append(sw_c)
-            seg_lens.append((k_cmp * n * sum(lay_cmp.l_ks) + 63) // 64)
 
         r2_wire = (
             wire_segs[0]
@@ -446,22 +476,18 @@ def step_bior2r_gen(
         )
         gathered = yield comm.get().all_gather(r2_wire, async_op=True)
 
-        seg_pos = 0
+        seg_pos = 3 * n_act * n
         opened_pqr = []
-        for _idx in range(n_act):
-            dps, dqs, drs = [], [], []
-            for p_arr in gathered:
-                dps.append(p_arr[seg_pos : seg_pos + n])
-                dqs.append(p_arr[seg_pos + n : seg_pos + 2 * n])
-                drs.append(p_arr[seg_pos + 2 * n : seg_pos + 3 * n])
-            seg_pos += 3 * n
-            opened_pqr.append(
-                (
-                    functools.reduce(lambda a, b: a + b, dps),
-                    functools.reduce(lambda a, b: a + b, dqs),
-                    functools.reduce(lambda a, b: a + b, drs),
+        if n_act > 0:
+            pqr_sum = _sum_gathered_prefix_jit(tuple(gathered), 3 * n_act, n)
+            for idx in range(n_act):
+                opened_pqr.append(
+                    (
+                        pqr_sum[3 * idx],
+                        pqr_sum[3 * idx + 1],
+                        pqr_sum[3 * idx + 2],
+                    )
                 )
-            )
 
         for idx, (k, lay_b, bb_b) in enumerate(
             zip(act_indices, lays_b, bb_list, strict=True)
@@ -525,7 +551,11 @@ def step_bior2r_gen(
         return ys_arr
     if lt_arr is None:
         lt_arr = Array.from_shares(
-            jnp.zeros((0,) + shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros((0,) + shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=0,
             device=x.device,
             ptype=Ptype.arithmetic,
@@ -703,12 +733,22 @@ def step_y0_gate_active(
 
 
 def step_y0_accepts_precision(
-    fn_name: str, x_prec: int, f: int, fcfg, method: str
+    fn_name: str,
+    x_prec: int,
+    f: int,
+    fcfg,
+    method: str,
+    *,
+    requires_grad: bool = False,
 ) -> bool:
     """Return True if step_y0_gate can directly read a deferred `>f` input."""
+    import prix
     from prix import comparisons
     from prix.approximations.dispatch import _lut_size_bits
     from prix.protocol_registry import get_comparison
+
+    if prix.is_grad_enabled() and requires_grad:
+        return False
 
     if cfg.encoder.truncation != "prob" or cfg.encoder.lut_indexing != "exact":
         return False
@@ -923,14 +963,17 @@ def step_y0_gate(
 
     if n == 0:
         out = Array.from_shares(
-            jnp.zeros(shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros(shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=out_prec if defer else f,
             device=x.device,
             ptype=Ptype.arithmetic,
         )
         return out
 
-    ringprobe.record("cmp", x.share)
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
     dealer = get_dealer()
     r, e_mat, u_mask, cmp_rho, cmp_blk, r_mask, b_wrap = (
@@ -980,6 +1023,7 @@ def step_y0_gate(
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     if s_in == 0:
+        ringprobe.record("cmp", x.share)
         c_f = step_comparisons._open_masked_c(
             x_flat, r.share, open_bits, needs_full_ring=False
         )
@@ -992,6 +1036,7 @@ def step_y0_gate(
         c_f, x_f_sh = _y0_trunc_post_reveal_jit(
             c_open, r.share, b_wrap.share, s_in, is_rank0
         )
+        ringprobe.record("cmp", x_f_sh.reshape(shape))
 
     tbl_2xs = _centered_y0_table(
         fn_name, w_f, s_sz, j_i, f, s_work, one_sided, x.device
@@ -1001,18 +1046,21 @@ def step_y0_gate(
     x_sh, u_segs = _y0_r2_prep_jit(
         a_raw, b_val, c_lo, u_mask.share, x_f_sh, with_x_mask, s_work
     )
-    offsets = jnp.asarray(raw_thr, dtype=DATATYPE)
+    offsets = to_jax(
+        np.asarray(raw_thr, dtype=np.int64),
+        device=replicated_device(x.device),
+        dtype=DATATYPE,
+    )
     sw_c = sum_kernels.sum_multi_masked_sums_wire(
         c_f, offsets, cmp_blk.share, cmp_rho.share, lay_cmp, is_rank0
     )
     gathered = comm.get().all_gather(jnp.concatenate(u_segs + [sw_c], axis=0))
 
-    d_a = functools.reduce(lambda a, b: a + b, [p[0:n] for p in gathered])
-    d_b = functools.reduce(lambda a, b: a + b, [p[n : 2 * n] for p in gathered])
+    u_sum = _sum_gathered_prefix_jit(tuple(gathered), n_u, n)
+    d_a = u_sum[0]
+    d_b = u_sum[1]
     if with_x_mask:
-        d_x = functools.reduce(
-            lambda a, b: a + b, [p[2 * n : 3 * n] for p in gathered]
-        )
+        d_x = u_sum[2]
         seg_pos = 3 * n
     else:
         d_x = c_f

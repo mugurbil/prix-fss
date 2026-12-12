@@ -765,7 +765,7 @@ class OnlineDealerServer:
                 lay_cmp is None
                 or sum_kernels._sum_layout_c_compatible(lay_cmp, dealer=True)
             )
-            and (lib := _get_aes_lib()) is not None
+            and (lib := _get_aes_lib())
         )
 
         if use_c:
@@ -896,7 +896,12 @@ class OnlineDealerServer:
                 r_hi = (
                     (r_u >> np.uint64(j_k)) if j_k < 64 else np.zeros_like(r_u)
                 )
-                rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
+                if (s_sz & (s_sz - 1)) == 0:
+                    rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
+                else:
+                    rc = np.mod(-r_hi.view(np.int64), np.int64(s_sz)).astype(
+                        np.uint64
+                    )
                 e_out[k_idx, np.arange(n_i), rc] = np.uint64(1)
             for key_e, off_e in e_gens:
                 e_out -= stream_np(tag, key_e, off_e, (k_wins, n_i, s_sz))
@@ -1106,7 +1111,7 @@ class OnlineDealerServer:
             and ws >= 2
             and step_c_enabled()
             and sum_kernels._sum_layout_c_compatible(lay_cmp, dealer=True)
-            and (lib := _get_aes_lib()) is not None
+            and (lib := _get_aes_lib())
         )
         if use_c:
             u64_p = ctypes.POINTER(ctypes.c_uint64)
@@ -1263,8 +1268,13 @@ class OnlineDealerServer:
         ]
         e_out = np.zeros((n_i, s_sz), dtype=np.uint64)
         with np.errstate(over="ignore"):
-            r_hi = r_u >> np.uint64(j_i)
-            rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
+            r_hi = (r_u >> np.uint64(j_i)) if j_i < 64 else np.zeros_like(r_u)
+            if (s_sz & (s_sz - 1)) == 0:
+                rc = (np.uint64(0) - r_hi) & np.uint64(s_sz - 1)
+            else:
+                rc = np.mod(-r_hi.view(np.int64), np.int64(s_sz)).astype(
+                    np.uint64
+                )
             e_out[np.arange(n_i), rc] = np.uint64(1)
             for key_e, off_e in e_gens:
                 e_out -= stream_np(tag, key_e, off_e, (n_i, s_sz))

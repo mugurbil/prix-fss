@@ -630,7 +630,7 @@ class SimulatedDealer(Dealer):
                 lay_cmp is None
                 or sum_kernels._sum_layout_c_compatible(lay_cmp, dealer=True)
             )
-            and (lib := _get_aes_lib()) is not None
+            and (lib := _get_aes_lib())
         )
         if use_c:
             u64_p = ctypes.POINTER(ctypes.c_uint64)
@@ -645,18 +645,7 @@ class SimulatedDealer(Dealer):
             c1_b = int(c1)
             cl_b = int(c_loc)
 
-            r_np = np.empty((n_i,), dtype=np.int64)
-            lib.prix_aes128_prg4(
-                slp,
-                ctypes.c_uint64(cl_b),
-                ctypes.c_uint64(c0_b),
-                ctypes.c_uint64(c1_b),
-                s0p,
-                s1p,
-                r_np.ctypes.data_as(i64_p),
-                ctypes.c_size_t(n_i),
-            ) if False else None  # use existing PRG + one_hot helpers below
-            # Draw r cleanly via _dkernels._key_jax -> aes128_ctr_u64
+            # Draw r cleanly via aes128_ctr_u64
             u0_r = np.empty((n_i,), dtype=np.uint64)
             u1_r = np.empty((n_i,), dtype=np.uint64)
             lib.prix_aes128_ctr_u64(
@@ -943,7 +932,7 @@ class SimulatedDealer(Dealer):
             and step_c_enabled()
             and n_i > 0
             and sum_kernels._sum_layout_c_compatible(lay_cmp, dealer=True)
-            and (lib := _get_aes_lib()) is not None
+            and (lib := _get_aes_lib())
         )
         if use_c:
             u64_p = ctypes.POINTER(ctypes.c_uint64)

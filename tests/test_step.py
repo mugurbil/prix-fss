@@ -4957,6 +4957,10 @@ class TestStage3StepProtocols(unittest.TestCase):
             ABLATION_VARIANTS["step_prob"][1],
             {"encoder.truncation": "prob", "encoder.matmul_defer_shift": True},
         )
+        # Regression: small explicit cmp_chunk_bits must not crash F2 layout.
+        lay_small = sum_kernels.resolve_sum_f2_layout(48, chunk_bits=2)
+        self.assertEqual(lay_small.nbits, 48)
+        self.assertLessEqual(sum_kernels.f2_lut_words(lay_small), 4)
 
     def test_step_y0_gate_step_prob_and_security_invariant(self):
         from scipy.special import erf
@@ -4992,6 +4996,28 @@ class TestStage3StepProtocols(unittest.TestCase):
                     0.5 * xa * (1.0 + erf(xa / np.sqrt(2.0))),
                     atol=2e-3,
                 )
+                x_si = np.array(
+                    [-20.0, -3.5, 0.0, 3.5, 15.8, 15.95, 20.0], dtype=np.float64
+                )
+                np.testing.assert_allclose(
+                    res["silu"], x_si / (1.0 + np.exp(-x_si)), atol=5e-3
+                )
+                x_sg = np.array(
+                    [-20.0, -4.0, 0.0, 4.0, 15.7, 15.95, 20.0], dtype=np.float64
+                )
+                np.testing.assert_allclose(
+                    res["sigmoid"], 1.0 / (1.0 + np.exp(-x_sg)), atol=5e-3
+                )
+                x_th = np.array(
+                    [-10.0, -2.0, 0.0, 2.0, 7.85, 7.95, 10.0], dtype=np.float64
+                )
+                np.testing.assert_allclose(
+                    res["tanh"], np.tanh(x_th), atol=5e-3
+                )
+                x_ef = np.array(
+                    [-6.0, -1.5, 0.0, 1.5, 3.92, 3.98, 6.0], dtype=np.float64
+                )
+                np.testing.assert_allclose(res["erf"], erf(x_ef), atol=5e-3)
                 np.testing.assert_allclose(
                     res["nexp"], np.exp(-res["x_ne"]), atol=2e-3
                 )

@@ -375,15 +375,26 @@ def _weight_registry():
     return reg
 
 
-def reset_weight_registry():
-    """Clear the current party's static weight registry."""
+def reset_weight_registry(*, keep_next_id: bool = False):
+    """Clear the current party's static weight registry.
+
+    Pass `keep_next_id=True` when freeing models mid-session so subsequent
+    `register_weight` calls never reuse weight ids cached on an active
+    `OnlineDealerServer`.
+    """
     _WREG.reg = {}
+    if not keep_next_id:
+        _WREG.next_id = 0
 
 
 def register_weight(arr):
     """Assign private parameter `arr` a deterministic weight id."""
     reg = _weight_registry()
-    wid = f"w{len(reg)}"
+    nid = max(int(getattr(_WREG, "next_id", 0)), len(reg))
+    while f"w{nid}" in reg:
+        nid += 1
+    wid = f"w{nid}"
+    _WREG.next_id = nid + 1
     reg[wid] = {"base": arr, "delta": None, "share": None}
     arr._wview = (wid, ())
     return wid

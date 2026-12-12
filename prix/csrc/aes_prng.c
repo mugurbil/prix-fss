@@ -4672,6 +4672,7 @@ static int prix_parse_sum_layout(const int64_t* meta, size_t meta_len, prix_sum_
     if (r2_bits < 1 || rho_words < 1 || rho_words > 32) return -1;
     if (rho_lane_bits != 8 && rho_lane_bits != 16 && rho_lane_bits != 32 && rho_lane_bits != 64) return -1;
     if (rho_lanes != 64 / rho_lane_bits) return -1;
+    if (rho_lanes > 1 && rho_words != 1) return -1;
     if (meta_len != (size_t)(16 + 4 * C + 7 * M + 2 * n_blocks)) return -1;
 
     lay->kind = (uint32_t)kind;
@@ -5006,7 +5007,7 @@ static inline uint32_t step_sum_r1_elem(uint64_t c_u, const uint64_t* cdf_u, siz
         for (uint32_t m = 1; m <= span_k; ++m) wk += eqs[ak + m] << (m - 1u);
         uint32_t sk = (wk + rho_slots[k]) & ((1u << lk) - 1u);
         if (sk_out) sk_out[k] = sk;
-        row_w |= (sk << slot_off);
+        if (!sk_out && slot_off < 32u) row_w |= (sk << slot_off);
         slot_off += lk;
     }
     return row_w;
@@ -5280,39 +5281,50 @@ int prix_unpack_summed_mod(const uint64_t* stacked, size_t ws, size_t n_words,
     if (out_is_u32 && !out_u32) return -1;
     if (!out_is_u32 && !out_i64) return -1;
 
+    const uint32_t* off_p = off_arr;
+    const uint64_t* mask_p = mask_arr;
+    int failed = 0;
+    int* failed_p = &failed;
+
     PRIX_PARALLEL_RANGE_BEGIN(_r_beg, _r_end, (ptrdiff_t)m_rows, m_rows >= 2048u) {
-        for (ptrdiff_t rr = _r_beg; rr < _r_end; ++rr) {
-            size_t row = (size_t)rr;
-            size_t b_idx = row / n_inner;
-            size_t j = row % n_inner;
-            size_t out_base = b_idx * n_slots * n_inner + j;
-            size_t bit_pos = row * (size_t)total_bits;
-            size_t wi = bit_pos >> 6;
-            uint32_t bo = (uint32_t)(bit_pos & 63u);
-            if (ws == 2u) {
-                const uint64_t* s0 = stacked;
-                const uint64_t* s1 = stacked + n_words;
-                uint64_t w0 = s0[wi] >> bo;
-                uint64_t w1 = s1[wi] >> bo;
-                if (bo + total_bits > 64u) {
-                    uint32_t rsh = 64u - bo;
-                    w0 |= s0[wi + 1u] << rsh;
-                    w1 |= s1[wi + 1u] << rsh;
-                }
-                for (size_t k = 0; k < n_slots; ++k) {
-                    uint64_t m = mask_arr[k];
-                    uint32_t sh = off_arr[k];
-                    uint64_t sum = ((w0 >> sh) & m) + ((w1 >> sh) & m);
-                    if (out_is_u32) {
-                        out_u32[out_base + k * n_inner] = (uint32_t)(sum & m);
-                    } else {
-                        out_i64[out_base + k * n_inner] = (int64_t)(sum & m);
+        uint64_t win_buf[16];
+        uint64_t* wins = NULL;
+        if (ws != 2u) {
+            wins = (ws <= 16u) ? win_buf : (uint64_t*)malloc(ws * sizeof(uint64_t));
+            if (!wins) {
+                __atomic_store_n(failed_p, 1, __ATOMIC_RELAXED);
+            }
+        }
+        if (ws == 2u || wins) {
+            for (ptrdiff_t rr = _r_beg; rr < _r_end; ++rr) {
+                size_t row = (size_t)rr;
+                size_t b_idx = row / n_inner;
+                size_t j = row % n_inner;
+                size_t out_base = b_idx * n_slots * n_inner + j;
+                size_t bit_pos = row * (size_t)total_bits;
+                size_t wi = bit_pos >> 6;
+                uint32_t bo = (uint32_t)(bit_pos & 63u);
+                if (ws == 2u) {
+                    const uint64_t* s0 = stacked;
+                    const uint64_t* s1 = stacked + n_words;
+                    uint64_t w0 = s0[wi] >> bo;
+                    uint64_t w1 = s1[wi] >> bo;
+                    if (bo + total_bits > 64u) {
+                        uint32_t rsh = 64u - bo;
+                        w0 |= s0[wi + 1u] << rsh;
+                        w1 |= s1[wi + 1u] << rsh;
                     }
-                }
-            } else {
-                uint64_t win_buf[16];
-                uint64_t* wins = (ws <= 16u) ? win_buf : (uint64_t*)malloc(ws * sizeof(uint64_t));
-                if (wins) {
+                    for (size_t k = 0; k < n_slots; ++k) {
+                        uint64_t m = mask_p[k];
+                        uint32_t sh = off_p[k];
+                        uint64_t sum = ((w0 >> sh) & m) + ((w1 >> sh) & m);
+                        if (out_is_u32) {
+                            out_u32[out_base + k * n_inner] = (uint32_t)(sum & m);
+                        } else {
+                            out_i64[out_base + k * n_inner] = (int64_t)(sum & m);
+                        }
+                    }
+                } else {
                     for (size_t p = 0; p < ws; ++p) {
                         const uint64_t* sp = stacked + p * n_words;
                         uint64_t wp = sp[wi] >> bo;
@@ -5320,8 +5332,8 @@ int prix_unpack_summed_mod(const uint64_t* stacked, size_t ws, size_t n_words,
                         wins[p] = wp;
                     }
                     for (size_t k = 0; k < n_slots; ++k) {
-                        uint64_t m = mask_arr[k];
-                        uint32_t sh = off_arr[k];
+                        uint64_t m = mask_p[k];
+                        uint32_t sh = off_p[k];
                         uint64_t sum = 0ULL;
                         for (size_t p = 0; p < ws; ++p) sum += (wins[p] >> sh) & m;
                         if (out_is_u32) {
@@ -5330,12 +5342,12 @@ int prix_unpack_summed_mod(const uint64_t* stacked, size_t ws, size_t n_words,
                             out_i64[out_base + k * n_inner] = (int64_t)(sum & m);
                         }
                     }
-                    if (wins != win_buf) free(wins);
                 }
             }
         }
+        if (wins && wins != win_buf) free(wins);
     } PRIX_PARALLEL_RANGE_END;
-    return 0;
+    return failed ? -3 : 0;
 }
 
 int prix_step_sum_r2_cmp(const int64_t* c, const void* s_ptr, int s_is_u32,
@@ -5899,6 +5911,9 @@ int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
     if (is_rank0) {
         aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
     }
+    const __m128i* rk0_p = rk0;
+    const __m128i* rk1_p = rk1;
+    const __m128i* rk_loc_p = rk_loc;
 
     const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
     const uint64_t total_ops = (uint64_t)n * (uint64_t)width;
@@ -5926,10 +5941,10 @@ int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
                 size_t j0 = tile * PRIX_SUM_TILE;
                 size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
 
-                aes128_ctr_fill(rk0, use_vaes, c0 + (uint64_t)j0, u0, len);
-                aes128_ctr_fill(rk1, use_vaes, c1 + (uint64_t)j0, u1, len);
+                aes128_ctr_fill(rk0_p, use_vaes, c0 + (uint64_t)j0, u0, len);
+                aes128_ctr_fill(rk1_p, use_vaes, c1 + (uint64_t)j0, u1, len);
                 if (is_rank0) {
-                    aes128_ctr_fill(rk_loc, use_vaes, c_loc + (uint64_t)j0, rloc, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + (uint64_t)j0, rloc, len);
                     for (size_t i = 0; i < len; ++i) r_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + rloc[i]);
                     for (size_t i = 0; i < len; ++i) {
                         step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
@@ -5950,9 +5965,9 @@ int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
                         }
                         for (uint32_t w = 0; w < lay.rho_words; ++w) {
                             uint64_t rw_off = (uint64_t)n + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0);
-                            aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, len);
-                            aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, len);
-                            if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rw_off, rloc_w, len);
+                            aes128_ctr_fill(rk0_p, use_vaes, c0 + rw_off, r0_w, len);
+                            aes128_ctr_fill(rk1_p, use_vaes, c1 + rw_off, r1_w, len);
+                            if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + rw_off, rloc_w, len);
                             for (uint32_t k = 0; k < lay.M; ++k) {
                                 if (lay.rho_slot_w[k] != w) continue;
                                 uint32_t ro = lay.rho_slot_off[k];
@@ -5979,9 +5994,9 @@ int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
                         }
                     } else {
                         uint64_t rw_off = (uint64_t)n + (uint64_t)(t * rho_k_words + pj0);
-                        aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, plen);
-                        aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, plen);
-                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rw_off, rloc_w, plen);
+                        aes128_ctr_fill(rk0_p, use_vaes, c0 + rw_off, r0_w, plen);
+                        aes128_ctr_fill(rk1_p, use_vaes, c1 + rw_off, r1_w, plen);
+                        if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + rw_off, rloc_w, plen);
                         for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
                         for (size_t i = 0; i < len; ++i) {
                             size_t wi = i / (size_t)lay.rho_lanes;
@@ -6013,8 +6028,8 @@ int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
                     uint32_t p_off = lay.block_plane_offsets[b];
                     for (uint32_t pl = 0; pl < lb; ++pl) {
                         uint64_t boff = prefix_n + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
-                        aes128_ctr_fill(rk0, use_vaes, c0 + boff, a0_p + (size_t)pl * len, len);
-                        aes128_ctr_fill(rk1, use_vaes, c1 + boff, a1_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk0_p, use_vaes, c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1_p, use_vaes, c1 + boff, a1_p + (size_t)pl * len, len);
                     }
                     step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
                     if (is_rank0) {
@@ -6033,8 +6048,8 @@ int prix_step_sum_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
                 for (uint32_t ar = 0; ar < arith_w; ++ar) {
                     uint32_t row_idx = lay.cdf_words + ar;
                     uint64_t boff = prefix_n + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
-                    aes128_ctr_fill(rk0, use_vaes, c0 + boff, u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, c1 + boff, u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, c1 + boff, u1, len);
                     int64_t* dst = blk_out + (size_t)row_idx * n + j0;
                     if (is_rank0) {
                         const uint64_t* a_row = arith_tile + (size_t)ar * len;
@@ -6153,6 +6168,9 @@ int prix_one_hot_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
     if (is_rank0) {
         aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
     }
+    const __m128i* rk0_p = rk0;
+    const __m128i* rk1_p = rk1;
+    const __m128i* rk_loc_p = rk_loc;
 
     const size_t rows_per_blk = (lut_sz <= 4096u) ? (4096u / lut_sz) : 1u;
     const size_t n_row_blks = (n_elem + rows_per_blk - 1u) / rows_per_blk;
@@ -6166,10 +6184,10 @@ int prix_one_hot_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
         for (ptrdiff_t bb = _b_beg; bb < _b_end; ++bb) {
             size_t i0 = (size_t)bb * rows_per_blk;
             size_t r_len = (i0 + rows_per_blk <= n_elem) ? rows_per_blk : (n_elem - i0);
-            aes128_ctr_fill(rk0, use_vaes, c0 + (uint64_t)i0, tmp0, r_len);
-            aes128_ctr_fill(rk1, use_vaes, c1 + (uint64_t)i0, tmp1, r_len);
+            aes128_ctr_fill(rk0_p, use_vaes, c0 + (uint64_t)i0, tmp0, r_len);
+            aes128_ctr_fill(rk1_p, use_vaes, c1 + (uint64_t)i0, tmp1, r_len);
             if (is_rank0) {
-                aes128_ctr_fill(rk_loc, use_vaes, c_loc + (uint64_t)i0, rloc, r_len);
+                aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + (uint64_t)i0, rloc, r_len);
                 for (size_t i = 0; i < r_len; ++i) r_out[i0 + i] = (int64_t)((tmp0[i] - tmp1[i]) + rloc[i]);
             } else {
                 for (size_t i = 0; i < r_len; ++i) r_out[i0 + i] = (int64_t)(tmp0[i] - tmp1[i]);
@@ -6178,8 +6196,8 @@ int prix_one_hot_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
             if (lut_sz <= 4096u) {
                 size_t w_len = r_len * lut_sz;
                 uint64_t oh_off = (uint64_t)i0 * (uint64_t)lut_sz;
-                aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off, tmp0, w_len);
-                aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off, tmp1, w_len);
+                aes128_ctr_fill(rk0_p, use_vaes, oh_c0 + oh_off, tmp0, w_len);
+                aes128_ctr_fill(rk1_p, use_vaes, oh_c1 + oh_off, tmp1, w_len);
                 uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
                 for (size_t k = 0; k < w_len; ++k) dst[k] = tmp0[k] - tmp1[k];
                 if (is_rank0) {
@@ -6193,8 +6211,8 @@ int prix_one_hot_sim_aes(const uint64_t* s_loc, uint64_t c_loc,
                 uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
                 for (size_t col = 0; col < lut_sz; col += 4096u) {
                     size_t clen = (col + 4096u <= lut_sz) ? 4096u : (lut_sz - col);
-                    aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off + (uint64_t)col, tmp0, clen);
-                    aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off + (uint64_t)col, tmp1, clen);
+                    aes128_ctr_fill(rk0_p, use_vaes, oh_c0 + oh_off + (uint64_t)col, tmp0, clen);
+                    aes128_ctr_fill(rk1_p, use_vaes, oh_c1 + oh_off + (uint64_t)col, tmp1, clen);
                     for (size_t k = 0; k < clen; ++k) dst[col + k] = tmp0[k] - tmp1[k];
                 }
                 if (is_rank0) {
@@ -6229,6 +6247,8 @@ int prix_step_radix4_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
     if (lay.l_max > 8u || lay.kind != 0u) return -1;
+    uint32_t need_f2_w = (lay.lut_words + lay.M + 63u) / 64u;
+    if (need_f2_w == 0u || need_f2_w > f2_w) return -1;
 
     const size_t n6 = 6u * n;
     const size_t packed_6n = (n6 + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
@@ -6243,6 +6263,7 @@ int prix_step_radix4_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
     }
     __m128i rk_m[11];
     aes128_expand_key(_mm_set_epi64x((long long)m_key[1], (long long)m_key[0]), rk_m);
+    const __m128i* rk_m_p = rk_m;
 
     const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
     int failed = 0;
@@ -6292,7 +6313,7 @@ int prix_step_radix4_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
                 }
                 for (size_t j = 0; j < 6u; ++j) {
                     uint64_t* mj = m6 + j * PRIX_SUM_TILE;
-                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)(j * n + j0), mj, len);
+                    aes128_ctr_fill(rk_m_p, use_vaes, m_off + (uint64_t)(j * n + j0), mj, len);
                     for (size_t i = 0; i < len; ++i) mj[i] &= 1ULL;
                 }
 
@@ -6313,13 +6334,13 @@ int prix_step_radix4_dealer_aes(const uint64_t* keys, const uint64_t* r_offs,
                     }
                 }
                 for (size_t row = 0; row < 21u; ++row) {
-                    int64_t* e_dst = e7_out + row * n + j0;
-                    int64_t* re_dst = re7_out + row * n + j0;
+                    uint64_t* e_dst = (uint64_t*)(e7_out + row * n + j0);
+                    uint64_t* re_dst = (uint64_t*)(re7_out + row * n + j0);
                     for (size_t p = 1; p < ws; ++p) {
                         aes128_ctr_fill(rk[p], use_vaes, e7_offs[p - 1u] + (uint64_t)(row * n + j0), tmp, len);
-                        for (size_t i = 0; i < len; ++i) e_dst[i] -= (int64_t)tmp[i];
+                        for (size_t i = 0; i < len; ++i) e_dst[i] -= tmp[i];
                         aes128_ctr_fill(rk[p], use_vaes, re7_offs[p - 1u] + (uint64_t)(row * n + j0), tmp, len);
-                        for (size_t i = 0; i < len; ++i) re_dst[i] -= (int64_t)tmp[i];
+                        for (size_t i = 0; i < len; ++i) re_dst[i] -= tmp[i];
                     }
                 }
 
@@ -6559,6 +6580,9 @@ int prix_one_hot_shifted_sim_aes(const uint64_t* s_loc, uint64_t r_c_loc,
     if (is_rank0) {
         aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
     }
+    const __m128i* rk0_p = rk0;
+    const __m128i* rk1_p = rk1;
+    const __m128i* rk_loc_p = rk_loc;
 
     const size_t rows_per_blk = (lut_sz <= 4096u) ? (4096u / lut_sz) : 1u;
     const size_t n_row_blks = (n_elem + rows_per_blk - 1u) / rows_per_blk;
@@ -6571,13 +6595,13 @@ int prix_one_hot_shifted_sim_aes(const uint64_t* s_loc, uint64_t r_c_loc,
             size_t i0 = (size_t)bb * rows_per_blk;
             size_t r_len = (i0 + rows_per_blk <= n_elem) ? rows_per_blk : (n_elem - i0);
             if (is_rank0) {
-                aes128_ctr_fill(rk_loc, use_vaes, r_c_loc + (uint64_t)i0, rloc, r_len);
+                aes128_ctr_fill(rk_loc_p, use_vaes, r_c_loc + (uint64_t)i0, rloc, r_len);
             }
             if (lut_sz <= 4096u) {
                 size_t w_len = r_len * lut_sz;
                 uint64_t oh_off = (uint64_t)i0 * (uint64_t)lut_sz;
-                aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off, tmp0, w_len);
-                aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off, tmp1, w_len);
+                aes128_ctr_fill(rk0_p, use_vaes, oh_c0 + oh_off, tmp0, w_len);
+                aes128_ctr_fill(rk1_p, use_vaes, oh_c1 + oh_off, tmp1, w_len);
                 uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
                 for (size_t k = 0; k < w_len; ++k) dst[k] = tmp0[k] - tmp1[k];
                 if (is_rank0) {
@@ -6591,8 +6615,8 @@ int prix_one_hot_shifted_sim_aes(const uint64_t* s_loc, uint64_t r_c_loc,
                 uint64_t* dst = (uint64_t*)(oh_out + i0 * lut_sz);
                 for (size_t col = 0; col < lut_sz; col += 4096u) {
                     size_t clen = (col + 4096u <= lut_sz) ? 4096u : (lut_sz - col);
-                    aes128_ctr_fill(rk0, use_vaes, oh_c0 + oh_off + (uint64_t)col, tmp0, clen);
-                    aes128_ctr_fill(rk1, use_vaes, oh_c1 + oh_off + (uint64_t)col, tmp1, clen);
+                    aes128_ctr_fill(rk0_p, use_vaes, oh_c0 + oh_off + (uint64_t)col, tmp0, clen);
+                    aes128_ctr_fill(rk1_p, use_vaes, oh_c1 + oh_off + (uint64_t)col, tmp1, clen);
                     for (size_t k = 0; k < clen; ++k) dst[col + k] = tmp0[k] - tmp1[k];
                 }
                 if (is_rank0) {
@@ -6837,6 +6861,9 @@ int prix_step_bior2r_borrow_sim_aes(
     if (is_rank0) {
         aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
     }
+    const __m128i* rk0_p = rk0;
+    const __m128i* rk1_p = rk1;
+    const __m128i* rk_loc_p = rk_loc;
 
     const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
     int failed = 0;
@@ -6865,10 +6892,10 @@ int prix_step_bior2r_borrow_sim_aes(
                 size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
 
                 if (is_rank0) {
-                    aes128_ctr_fill(rk_loc, use_vaes, r_c_loc + (uint64_t)j0, rloc, len);
-                    aes128_ctr_fill(rk_loc, use_vaes, u_c_loc + (uint64_t)j0, up, len);
-                    aes128_ctr_fill(rk_loc, use_vaes, u_c_loc + (uint64_t)(n + j0), uq, len);
-                    aes128_ctr_fill(rk_loc, use_vaes, u_c_loc + (uint64_t)(2u * n + j0), ur, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, r_c_loc + (uint64_t)j0, rloc, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, u_c_loc + (uint64_t)j0, up, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, u_c_loc + (uint64_t)(n + j0), uq, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, u_c_loc + (uint64_t)(2u * n + j0), ur, len);
                     for (size_t i = 0; i < len; ++i) {
                         step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
                         for (uint32_t b = 0; b < lay.n_blocks; ++b) {
@@ -6882,9 +6909,9 @@ int prix_step_bior2r_borrow_sim_aes(
                 if (lay.rho_lanes == 1u) {
                     for (uint32_t w = 0; w < lay.rho_words; ++w) {
                         for (size_t i = 0; i < len; ++i) rho_out_w[(size_t)w * len + i] = 0ULL;
-                        aes128_ctr_fill(rk0, use_vaes, rho_c0 + (uint64_t)((size_t)w * packed_n + pj0), r0_w, len);
-                        aes128_ctr_fill(rk1, use_vaes, rho_c1 + (uint64_t)((size_t)w * packed_n + pj0), r1_w, len);
-                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + (uint64_t)((size_t)w * packed_n + pj0), rloc_w, len);
+                        aes128_ctr_fill(rk0_p, use_vaes, rho_c0 + (uint64_t)((size_t)w * packed_n + pj0), r0_w, len);
+                        aes128_ctr_fill(rk1_p, use_vaes, rho_c1 + (uint64_t)((size_t)w * packed_n + pj0), r1_w, len);
+                        if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, rho_c_loc + (uint64_t)((size_t)w * packed_n + pj0), rloc_w, len);
                         for (uint32_t k = 0; k < lay.M; ++k) {
                             if (lay.rho_slot_w[k] != w) continue;
                             uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
@@ -6906,9 +6933,9 @@ int prix_step_bior2r_borrow_sim_aes(
                         memcpy(rho_u + (size_t)w * packed_n + pj0, rho_out_w + (size_t)w * len, len * sizeof(uint64_t));
                     }
                 } else {
-                    aes128_ctr_fill(rk0, use_vaes, rho_c0 + (uint64_t)pj0, r0_w, plen);
-                    aes128_ctr_fill(rk1, use_vaes, rho_c1 + (uint64_t)pj0, r1_w, plen);
-                    if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + (uint64_t)pj0, rloc_w, plen);
+                    aes128_ctr_fill(rk0_p, use_vaes, rho_c0 + (uint64_t)pj0, r0_w, plen);
+                    aes128_ctr_fill(rk1_p, use_vaes, rho_c1 + (uint64_t)pj0, r1_w, plen);
+                    if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, rho_c_loc + (uint64_t)pj0, rloc_w, plen);
                     for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
                     for (size_t i = 0; i < len; ++i) {
                         size_t wi = i / (size_t)lay.rho_lanes;
@@ -6935,8 +6962,8 @@ int prix_step_bior2r_borrow_sim_aes(
                     uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
                     for (uint32_t pl = 0; pl < lb; ++pl) {
                         uint64_t boff = (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
-                        aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, a0_p + (size_t)pl * len, len);
-                        aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, a1_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk0_p, use_vaes, blk_c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1_p, use_vaes, blk_c1 + boff, a1_p + (size_t)pl * len, len);
                     }
                     step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
                     if (is_rank0) {
@@ -6953,8 +6980,8 @@ int prix_step_bior2r_borrow_sim_aes(
                 for (uint32_t ar = 0; ar < arith_w; ++ar) {
                     uint32_t row_idx = lay.cdf_words + ar;
                     uint64_t boff = (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
-                    aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, blk_c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, blk_c1 + boff, u1, len);
                     int64_t* dst = blk_out + (size_t)row_idx * n + j0;
                     if (is_rank0) {
                         const uint64_t* a_row = arith_tile + (size_t)ar * len;
@@ -7004,6 +7031,9 @@ int prix_step_sum_split_sim_aes(
     if (is_rank0) {
         aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
     }
+    const __m128i* rk0_p = rk0;
+    const __m128i* rk1_p = rk1;
+    const __m128i* rk_loc_p = rk_loc;
 
     const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
     int failed = 0;
@@ -7031,7 +7061,7 @@ int prix_step_sum_split_sim_aes(
                 size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
 
                 if (is_rank0) {
-                    aes128_ctr_fill(rk_loc, use_vaes, r_c_loc + (uint64_t)j0, rloc, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, r_c_loc + (uint64_t)j0, rloc, len);
                     for (size_t i = 0; i < len; ++i) {
                         step_sum_build_plane0_elem(rloc[i], &lay, p0_tiles);
                         for (uint32_t b = 0; b < lay.n_blocks; ++b) {
@@ -7049,9 +7079,9 @@ int prix_step_sum_split_sim_aes(
                         }
                         for (uint32_t w = 0; w < lay.rho_words; ++w) {
                             uint64_t rw_off = (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0);
-                            aes128_ctr_fill(rk0, use_vaes, rho_c0 + rw_off, r0_w, len);
-                            aes128_ctr_fill(rk1, use_vaes, rho_c1 + rw_off, r1_w, len);
-                            if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + rw_off, rloc_w, len);
+                            aes128_ctr_fill(rk0_p, use_vaes, rho_c0 + rw_off, r0_w, len);
+                            aes128_ctr_fill(rk1_p, use_vaes, rho_c1 + rw_off, r1_w, len);
+                            if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, rho_c_loc + rw_off, rloc_w, len);
                             for (uint32_t k = 0; k < lay.M; ++k) {
                                 if (lay.rho_slot_w[k] != w) continue;
                                 uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
@@ -7075,9 +7105,9 @@ int prix_step_sum_split_sim_aes(
                         }
                     } else {
                         uint64_t rw_off = (uint64_t)(t * rho_k_words + pj0);
-                        aes128_ctr_fill(rk0, use_vaes, rho_c0 + rw_off, r0_w, plen);
-                        aes128_ctr_fill(rk1, use_vaes, rho_c1 + rw_off, r1_w, plen);
-                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, rho_c_loc + rw_off, rloc_w, plen);
+                        aes128_ctr_fill(rk0_p, use_vaes, rho_c0 + rw_off, r0_w, plen);
+                        aes128_ctr_fill(rk1_p, use_vaes, rho_c1 + rw_off, r1_w, plen);
+                        if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, rho_c_loc + rw_off, rloc_w, plen);
                         for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
                         for (size_t i = 0; i < len; ++i) {
                             size_t wi = i / (size_t)lay.rho_lanes;
@@ -7105,8 +7135,8 @@ int prix_step_sum_split_sim_aes(
                     uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
                     for (uint32_t pl = 0; pl < lb; ++pl) {
                         uint64_t boff = (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
-                        aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, a0_p + (size_t)pl * len, len);
-                        aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, a1_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk0_p, use_vaes, blk_c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1_p, use_vaes, blk_c1 + boff, a1_p + (size_t)pl * len, len);
                     }
                     step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
                     if (is_rank0) {
@@ -7123,8 +7153,8 @@ int prix_step_sum_split_sim_aes(
                 for (uint32_t ar = 0; ar < arith_w; ++ar) {
                     uint32_t row_idx = lay.cdf_words + ar;
                     uint64_t boff = (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
-                    aes128_ctr_fill(rk0, use_vaes, blk_c0 + boff, u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, blk_c1 + boff, u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, blk_c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, blk_c1 + boff, u1, len);
                     int64_t* dst = blk_out + (size_t)row_idx * n + j0;
                     if (is_rank0) {
                         const uint64_t* a_row = arith_tile + (size_t)ar * len;
@@ -7219,12 +7249,15 @@ int prix_step_y0_gate_dealer_aes(
     uint32_t s_in, int with_x_mask, const int64_t* meta, size_t meta_len,
     int64_t* e_out, int64_t* blk_out, int64_t* r_out, int64_t* rmask_out, int64_t* bwrap_out) {
     if (n == 0 || lut_sz == 0) return 0;
-    if (!keys || !u_offs || !rho_offs || !e_offs || !blk_offs || !e_out || !blk_out || ws < 2) return -1;
+    if (!keys || !u_offs || !rho_offs || !e_offs || !blk_offs || !e_out || !blk_out || ws < 2 ||
+        k_cmp == 0 || s_in >= 62u || lut_sz > SIZE_MAX / (PRIX_SUM_TILE * sizeof(uint64_t))) {
+        return -1;
+    }
     if (s_in == 0u && !r_offs) return -1;
     if (s_in > 0u && (!m_key || !r_out_offs || !rmask_offs || !bwrap_offs || !r_out || !rmask_out || !bwrap_out)) return -1;
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
-    if (lay.l_max > 8u) return -1;
+    if (lay.l_max > 8u || lay.kind != 0u) return -1;
 
     const uint32_t n_sc = with_x_mask ? 7u : 5u;
     const uint32_t arith_w = n_sc + (uint32_t)(3u * k_cmp) * lay.lut_words;
@@ -7245,6 +7278,7 @@ int prix_step_y0_gate_dealer_aes(
     }
     __m128i rk_m[11];
     if (s_in > 0u) aes128_expand_key(_mm_set_epi64x((long long)m_key[1], (long long)m_key[0]), rk_m);
+    const __m128i* rk_m_p = rk_m;
 
     const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
     int failed = 0;
@@ -7278,9 +7312,9 @@ int prix_step_y0_gate_dealer_aes(
                         for (size_t i = 0; i < len; ++i) r_buf[i] += tmp[i];
                     }
                 } else {
-                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)j0, r_buf, len);
-                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)(n + j0), b_buf, len);
-                    aes128_ctr_fill(rk_m, use_vaes, m_off + (uint64_t)(2u * n + j0), rlo_in, len);
+                    aes128_ctr_fill(rk_m_p, use_vaes, m_off + (uint64_t)j0, r_buf, len);
+                    aes128_ctr_fill(rk_m_p, use_vaes, m_off + (uint64_t)(n + j0), b_buf, len);
+                    aes128_ctr_fill(rk_m_p, use_vaes, m_off + (uint64_t)(2u * n + j0), rlo_in, len);
                     for (size_t i = 0; i < len; ++i) {
                         r_buf[i] &= rhi_mask;
                         b_buf[i] &= 1ULL;
@@ -7444,12 +7478,15 @@ int prix_step_y0_gate_sim_aes(
     int64_t* r_out, int64_t* e_out, int64_t* u_out, int64_t* rho_out, int64_t* blk_out,
     int64_t* rmask_out, int64_t* bwrap_out) {
     if (n == 0 || lut_sz == 0) return 0;
-    if (!s0 || !s1 || !r_out || !e_out || !u_out || !rho_out || !blk_out) return -1;
+    if (!s0 || !s1 || !r_out || !e_out || !u_out || !rho_out || !blk_out ||
+        k_cmp == 0 || s_in >= 62u || lut_sz > SIZE_MAX / (PRIX_SUM_TILE * sizeof(uint64_t))) {
+        return -1;
+    }
     if (is_rank0 && !s_loc) return -1;
     if (s_in > 0u && (!rmask_out || !bwrap_out)) return -1;
     prix_sum_layout_t lay;
     if (prix_parse_sum_layout(meta, meta_len, &lay) != 0) return -1;
-    if (lay.l_max > 8u) return -1;
+    if (lay.l_max > 8u || lay.kind != 0u) return -1;
 
     const size_t n_u = with_x_mask ? 3u : 2u;
     const uint32_t n_sc = with_x_mask ? 7u : 5u;
@@ -7479,6 +7516,9 @@ int prix_step_y0_gate_sim_aes(
     if (is_rank0) {
         aes128_expand_key(_mm_set_epi64x((long long)s_loc[1], (long long)s_loc[0]), rk_loc);
     }
+    const __m128i* rk0_p = rk0;
+    const __m128i* rk1_p = rk1;
+    const __m128i* rk_loc_p = rk_loc;
 
     const size_t n_tiles = (n + PRIX_SUM_TILE - 1u) / PRIX_SUM_TILE;
     int failed = 0;
@@ -7509,10 +7549,10 @@ int prix_step_y0_gate_sim_aes(
                 size_t j0 = tile * PRIX_SUM_TILE;
                 size_t len = (j0 + PRIX_SUM_TILE <= n) ? PRIX_SUM_TILE : (n - j0);
 
-                aes128_ctr_fill(rk0, use_vaes, c0 + (uint64_t)j0, u0, len);
-                aes128_ctr_fill(rk1, use_vaes, c1 + (uint64_t)j0, u1, len);
+                aes128_ctr_fill(rk0_p, use_vaes, c0 + (uint64_t)j0, u0, len);
+                aes128_ctr_fill(rk1_p, use_vaes, c1 + (uint64_t)j0, u1, len);
                 if (is_rank0) {
-                    aes128_ctr_fill(rk_loc, use_vaes, c_loc + (uint64_t)j0, rloc, len);
+                    aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + (uint64_t)j0, rloc, len);
                     if (s_in > 0u) {
                         for (size_t i = 0; i < len; ++i) rloc[i] &= rhi_mask;
                     }
@@ -7522,11 +7562,11 @@ int prix_step_y0_gate_sim_aes(
                 }
 
                 if (s_in > 0u) {
-                    aes128_ctr_fill(rk0, use_vaes, c0 + extra_off_b + (uint64_t)j0, u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, c1 + extra_off_b + (uint64_t)j0, u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, c0 + extra_off_b + (uint64_t)j0, u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, c1 + extra_off_b + (uint64_t)j0, u1, len);
                     if (is_rank0) {
-                        aes128_ctr_fill(rk_loc, use_vaes, c_loc + extra_loc_b + (uint64_t)j0, bloc, len);
-                        aes128_ctr_fill(rk_loc, use_vaes, c_loc + extra_loc_b + (uint64_t)(n + j0), rlo_loc, len);
+                        aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + extra_loc_b + (uint64_t)j0, bloc, len);
+                        aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + extra_loc_b + (uint64_t)(n + j0), rlo_loc, len);
                         for (size_t i = 0; i < len; ++i) {
                             bloc[i] &= 1ULL;
                             rlo_loc[i] &= rlo_in_mask;
@@ -7536,8 +7576,8 @@ int prix_step_y0_gate_sim_aes(
                     } else {
                         for (size_t i = 0; i < len; ++i) rmask_out[j0 + i] = (int64_t)(u0[i] - u1[i]);
                     }
-                    aes128_ctr_fill(rk0, use_vaes, c0 + extra_off_b + (uint64_t)(n + j0), u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, c1 + extra_off_b + (uint64_t)(n + j0), u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, c0 + extra_off_b + (uint64_t)(n + j0), u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, c1 + extra_off_b + (uint64_t)(n + j0), u1, len);
                     if (is_rank0) {
                         for (size_t i = 0; i < len; ++i) bwrap_out[j0 + i] = (int64_t)((u0[i] - u1[i]) + bloc[i]);
                     } else {
@@ -7547,8 +7587,8 @@ int prix_step_y0_gate_sim_aes(
 
                 // E
                 size_t wlen = len * lut_sz;
-                aes128_ctr_fill(rk0, use_vaes, c0 + e_off_b + (uint64_t)(j0 * lut_sz), oh_0, wlen);
-                aes128_ctr_fill(rk1, use_vaes, c1 + e_off_b + (uint64_t)(j0 * lut_sz), oh_1, wlen);
+                aes128_ctr_fill(rk0_p, use_vaes, c0 + e_off_b + (uint64_t)(j0 * lut_sz), oh_0, wlen);
+                aes128_ctr_fill(rk1_p, use_vaes, c1 + e_off_b + (uint64_t)(j0 * lut_sz), oh_1, wlen);
                 uint64_t* edst = (uint64_t*)(e_out + j0 * lut_sz);
                 for (size_t k = 0; k < wlen; ++k) edst[k] = oh_0[k] - oh_1[k];
                 if (is_rank0) {
@@ -7561,11 +7601,11 @@ int prix_step_y0_gate_sim_aes(
                 // u_mask
                 for (size_t ui = 0; ui < n_u; ++ui) {
                     uint64_t* ud_arr = (ui == 0u) ? ua : ((ui == 1u) ? ub : ux);
-                    aes128_ctr_fill(rk0, use_vaes, c0 + u_off_b + (uint64_t)(ui * n + j0), u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, c1 + u_off_b + (uint64_t)(ui * n + j0), u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, c0 + u_off_b + (uint64_t)(ui * n + j0), u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, c1 + u_off_b + (uint64_t)(ui * n + j0), u1, len);
                     int64_t* udst = u_out + ui * n + j0;
                     if (is_rank0) {
-                        aes128_ctr_fill(rk_loc, use_vaes, c_loc + u_loc_b + (uint64_t)(ui * n + j0), ud_arr, len);
+                        aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + u_loc_b + (uint64_t)(ui * n + j0), ud_arr, len);
                         for (size_t i = 0; i < len; ++i) udst[i] = (int64_t)((u0[i] - u1[i]) + ud_arr[i]);
                     } else {
                         for (size_t i = 0; i < len; ++i) udst[i] = (int64_t)(u0[i] - u1[i]);
@@ -7588,9 +7628,9 @@ int prix_step_y0_gate_sim_aes(
                         }
                         for (uint32_t w = 0; w < lay.rho_words; ++w) {
                             uint64_t rw_off = rho_off_b + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0);
-                            aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, len);
-                            aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, len);
-                            if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rho_loc_b + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0), rloc_w, len);
+                            aes128_ctr_fill(rk0_p, use_vaes, c0 + rw_off, r0_w, len);
+                            aes128_ctr_fill(rk1_p, use_vaes, c1 + rw_off, r1_w, len);
+                            if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + rho_loc_b + (uint64_t)(t * rho_k_words + (size_t)w * packed_n + pj0), rloc_w, len);
                             for (uint32_t k = 0; k < lay.M; ++k) {
                                 if (lay.rho_slot_w[k] != w) continue;
                                 uint32_t ro = lay.rho_slot_off[k], lk = lay.l_ks[k];
@@ -7611,9 +7651,9 @@ int prix_step_y0_gate_sim_aes(
                         }
                     } else {
                         uint64_t rw_off = rho_off_b + (uint64_t)(t * rho_k_words + pj0);
-                        aes128_ctr_fill(rk0, use_vaes, c0 + rw_off, r0_w, plen);
-                        aes128_ctr_fill(rk1, use_vaes, c1 + rw_off, r1_w, plen);
-                        if (is_rank0) aes128_ctr_fill(rk_loc, use_vaes, c_loc + rho_loc_b + (uint64_t)(t * rho_k_words + pj0), rloc_w, plen);
+                        aes128_ctr_fill(rk0_p, use_vaes, c0 + rw_off, r0_w, plen);
+                        aes128_ctr_fill(rk1_p, use_vaes, c1 + rw_off, r1_w, plen);
+                        if (is_rank0) aes128_ctr_fill(rk_loc_p, use_vaes, c_loc + rho_loc_b + (uint64_t)(t * rho_k_words + pj0), rloc_w, plen);
                         for (size_t wi = 0; wi < plen; ++wi) rho_out_w[wi] = 0ULL;
                         for (size_t i = 0; i < len; ++i) {
                             size_t wi = i / (size_t)lay.rho_lanes;
@@ -7641,8 +7681,8 @@ int prix_step_y0_gate_sim_aes(
                     uint32_t lb = lay.block_ls[b], p_off = lay.block_plane_offsets[b];
                     for (uint32_t pl = 0; pl < lb; ++pl) {
                         uint64_t boff = blk_off_b + (uint64_t)(p_off + pl) * (uint64_t)n + (uint64_t)j0;
-                        aes128_ctr_fill(rk0, use_vaes, c0 + boff, a0_p + (size_t)pl * len, len);
-                        aes128_ctr_fill(rk1, use_vaes, c1 + boff, a1_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk0_p, use_vaes, c0 + boff, a0_p + (size_t)pl * len, len);
+                        aes128_ctr_fill(rk1_p, use_vaes, c1 + boff, a1_p + (size_t)pl * len, len);
                     }
                     step_sum_sub_planes_mod2l(a0_p, a0_p, a1_p, len, len, len, len, lb);
                     if (is_rank0) {
@@ -7659,8 +7699,8 @@ int prix_step_y0_gate_sim_aes(
                 for (uint32_t ar = 0; ar < arith_w; ++ar) {
                     uint32_t row_idx = lay.cdf_words + ar;
                     uint64_t boff = blk_off_b + (uint64_t)row_idx * (uint64_t)n + (uint64_t)j0;
-                    aes128_ctr_fill(rk0, use_vaes, c0 + boff, u0, len);
-                    aes128_ctr_fill(rk1, use_vaes, c1 + boff, u1, len);
+                    aes128_ctr_fill(rk0_p, use_vaes, c0 + boff, u0, len);
+                    aes128_ctr_fill(rk1_p, use_vaes, c1 + boff, u1, len);
                     int64_t* dst = blk_out + (size_t)row_idx * n + j0;
                     if (is_rank0) {
                         const uint64_t* a_row = arith_tile + (size_t)ar * len;
@@ -8402,7 +8442,13 @@ static XLA_FFI_Error* prix_step_sum_r1_ffi_common(XLA_FFI_CallFrame* cf, int pac
             "prix_step_sum_r1 invalid buffer ranks/dtypes");
     }
     int is_rank0 = (int)(*(const int64_t*)r0_buf->data != 0);
-    size_t k_thresh = (size_t)*(const int64_t*)k_buf->data;
+    int64_t k_thresh_i64 = *(const int64_t*)k_buf->data;
+    if (k_thresh_i64 < 0) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 negative k_thresh");
+    }
+    size_t k_thresh = (size_t)k_thresh_i64;
     int c_is_stack = (int)(*(const int64_t*)st_buf->data != 0);
     size_t n = c_is_stack ? (c_buf->rank == 2 ? (size_t)c_buf->dims[1] : 0)
                           : (c_buf->rank == 1 ? (size_t)c_buf->dims[0] : 0);
@@ -8413,15 +8459,33 @@ static XLA_FFI_Error* prix_step_sum_r1_ffi_common(XLA_FFI_CallFrame* cf, int pac
             "prix_step_sum_r1 invalid c shape");
     }
     if (n == 0 || k_thresh == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_buf->data, (size_t)meta_buf->dims[0], &lay) != 0) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 invalid layout meta");
+    }
+    const size_t exp_packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    if ((size_t)cdf_buf->dims[0] < (size_t)lay.cdf_words || (size_t)cdf_buf->dims[1] != n ||
+        (size_t)rho_buf->dims[0] < k_thresh || (size_t)rho_buf->dims[1] < (size_t)lay.rho_words ||
+        (size_t)rho_buf->dims[2] < exp_packed_n ||
+        (!c_is_stack && (size_t)off_buf->dims[0] < k_thresh)) {
+        return prix_ffi_make_error(
+            cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
+            "prix_step_sum_r1 buffer dimension mismatch");
+    }
     if (pack_wire) {
-        if (out->rank != 1 || !prix_ffi_is_i64(out->dtype)) {
+        const size_t total_rows = k_thresh * n;
+        const size_t need_words = (total_rows * (size_t)lay.r2_bits + 63u) / 64u;
+        if (out->rank != 1 || !prix_ffi_is_i64(out->dtype) || (size_t)out->dims[0] < need_words) {
             return prix_ffi_make_error(
                 cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
                 "prix_step_sum_r1_wire invalid out buffer");
         }
     } else {
         if (out->rank != 3 || out->dtype != XLA_FFI_DataType_U32 ||
-            (size_t)out->dims[0] != k_thresh || (size_t)out->dims[2] != n) {
+            (size_t)out->dims[0] != k_thresh || (size_t)out->dims[1] != (size_t)lay.M ||
+            (size_t)out->dims[2] != n) {
             return prix_ffi_make_error(
                 cf, XLA_FFI_Error_Code_INVALID_ARGUMENT,
                 "prix_step_sum_r1_raw invalid out buffer");
@@ -8545,14 +8609,29 @@ XLA_FFI_Error* prix_step_sum_r2_cmp_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp dim mismatch");
     }
     if (n == 0) return NULL;
+    int64_t lut_off_i64 = *(const int64_t*)lo_b->data;
+    if (lut_off_i64 < 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp negative lut_offset");
+    }
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp invalid layout");
+    }
     int has_q = (int)(*(const int64_t*)hq_b->data != 0);
+    size_t need_blk = (size_t)lut_off_i64 + (size_t)lay.lut_words;
+    if (lay.kind == 0u && !has_q && (size_t)lay.cdf_words + 1u > need_blk) {
+        need_blk = (size_t)lay.cdf_words + 1u;
+    }
+    if ((size_t)s_b->dims[0] != (size_t)lay.M || (size_t)blk_b->dims[0] < need_blk) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp layout dim mismatch");
+    }
     if (!c_b->data || !s_b->data || !blk_b->data || !out->data || (has_q && (!q_b->data || (size_t)q_b->dims[0] != n))) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp null data");
     }
     int rc = prix_step_sum_r2_cmp(
         (const int64_t*)c_b->data, s_b->data, prix_ffi_s_is_u32(s_b->dtype),
         (const int64_t*)blk_b->data, has_q ? (const int64_t*)q_b->data : NULL, has_q,
-        (uint32_t)*(const int64_t*)lo_b->data, n, (int)(*(const int64_t*)r0_b->data != 0),
+        (uint32_t)lut_off_i64, n, (int)(*(const int64_t*)r0_b->data != 0),
         (const int64_t*)meta_b->data, (size_t)meta_b->dims[0], (int64_t*)out->data);
     if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_cmp failed");
     return NULL;
@@ -8585,6 +8664,12 @@ XLA_FFI_Error* prix_step_sum_r2_ars_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)s_b->dims[0] != (size_t)lay.M ||
+        (size_t)blk_b->dims[0] < (size_t)lay.cdf_words + (size_t)lay.lut_words + 2u) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars layout dim mismatch");
+    }
     if (!c_b->data || !s_b->data || !blk_b->data || !out->data) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_ars null data");
     }
@@ -8629,6 +8714,12 @@ XLA_FFI_Error* prix_step_sum_r2_relu_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)s_b->dims[0] != (size_t)lay.M ||
+        (size_t)blk_b->dims[0] < (size_t)lay.cdf_words + 2u + 2u * (size_t)lay.lut_words) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_relu layout dim mismatch");
+    }
     int has_x = (int)(*(const int64_t*)hx_b->data != 0);
     if (!c_b->data || !s_b->data || !blk_b->data || !r_b->data || !out_z->data || !out_relu->data ||
         (has_x && (!x_b->data || (size_t)x_b->dims[0] != n))) {
@@ -8678,6 +8769,14 @@ XLA_FFI_Error* prix_step_sum_r2_multi_ffi(XLA_FFI_CallFrame* cf) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi dim mismatch");
     }
     if (n == 0 || k_thresh == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi invalid layout");
+    }
+    size_t need_blk = (size_t)lay.cdf_words + ((lay.kind == 0u) ? 1u : 0u) + k_thresh * (size_t)lay.lut_words;
+    if ((size_t)s_b->dims[1] != (size_t)lay.M || (size_t)blk_b->dims[0] < need_blk) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi layout dim mismatch");
+    }
     if (!c_b->data || !s_b->data || !blk_b->data || !out->data || (!c_is_stack && !off_b->data)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_multi null data");
     }
@@ -8727,6 +8826,12 @@ static XLA_FFI_Error* prix_step_sum_r2_gate_ffi_common(XLA_FFI_CallFrame* cf, in
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate dim mismatch");
     }
     if (n == 0) return NULL;
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0 ||
+        (size_t)s_b->dims[1] != (size_t)lay.M ||
+        (size_t)blk_b->dims[0] < (size_t)lay.cdf_words + (size_t)step_sum_arith_words(&lay, 3u, with_neg)) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate layout dim mismatch");
+    }
     if (!c_b->data || !s_b->data || !blk_b->data || !r_b->data || !out_z0->data || !out_chk->data ||
         (with_neg && !out_neg->data)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_r2_gate null data");
@@ -9092,6 +9197,23 @@ XLA_FFI_Error* prix_step_sum_sim_aes_ffi(XLA_FFI_CallFrame* cf) {
     }
     size_t n = (size_t)r_out->dims[0];
     if (n == 0) return NULL;
+    int64_t km_i64 = *(const int64_t*)km_b->data;
+    if (km_i64 < 1) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes invalid k_masks");
+    }
+    size_t k_masks = (size_t)km_i64;
+    int with_neg = (int)(*(const int64_t*)wn_b->data != 0);
+    prix_sum_layout_t lay;
+    if (prix_parse_sum_layout((const int64_t*)meta_b->data, (size_t)meta_b->dims[0], &lay) != 0) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes invalid layout");
+    }
+    size_t exp_packed_n = (n + (size_t)lay.rho_lanes - 1u) / (size_t)lay.rho_lanes;
+    size_t exp_width = (size_t)lay.cdf_words + (size_t)step_sum_arith_words(&lay, k_masks, with_neg);
+    if ((size_t)rho_out->dims[0] != k_masks || (size_t)rho_out->dims[1] != (size_t)lay.rho_words ||
+        (size_t)rho_out->dims[2] != exp_packed_n || (size_t)blk_out->dims[0] != exp_width ||
+        (size_t)blk_out->dims[1] != n) {
+        return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes output dim mismatch");
+    }
     int is_rank0 = (int)(*(const int64_t*)r0_b->data != 0);
     if (!r_out->data || !rho_out->data || !blk_out->data || (is_rank0 && !s_loc->data)) {
         return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes null data");
@@ -9100,7 +9222,7 @@ XLA_FFI_Error* prix_step_sum_sim_aes_ffi(XLA_FFI_CallFrame* cf) {
         (const uint64_t*)s_loc->data, *(const uint64_t*)c_loc->data,
         (const uint64_t*)s0->data, *(const uint64_t*)c0->data,
         (const uint64_t*)s1->data, *(const uint64_t*)c1->data,
-        is_rank0, n, (size_t)*(const int64_t*)km_b->data, (int)(*(const int64_t*)wn_b->data != 0),
+        is_rank0, n, k_masks, with_neg,
         (const int64_t*)meta_b->data, (size_t)meta_b->dims[0],
         (int64_t*)r_out->data, (int64_t*)rho_out->data, (int64_t*)blk_out->data);
     if (rc != 0) return prix_ffi_make_error(cf, XLA_FFI_Error_Code_INVALID_ARGUMENT, "prix_step_sum_sim_aes failed");

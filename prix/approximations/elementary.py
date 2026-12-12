@@ -36,7 +36,35 @@ import prix.communicator as comm
 from prix.config import cfg
 from prix.diagnostics import ringprobe
 from prix.diagnostics.breakdown import scoped
+from prix.encoder import replicated_device
 import prix.fss as fss
+
+_SCALED_LUT_CACHE: dict = {}
+
+
+@jax.jit
+def _scale_lut_table_jit(tbl, out_s):
+    """Scale an int64 LUT tensor on-device without D2H/H2D syncs."""
+    scaled = jnp.rint(tbl.astype(jnp.float64) * out_s)
+    return jnp.clip(
+        scaled, jnp.float64(-(2**62)), jnp.float64(2**62 - 1)
+    ).astype(jnp.int64)
+
+
+def _get_scaled_lut_table(tbl, out_s: float, device):
+    """Return cached on-device `round(tbl * out_s)` preserving object id."""
+    if out_s == 1.0:
+        return tbl
+    dev_key = replicated_device(device)
+    key = (id(tbl), out_s, dev_key)
+    cached = _SCALED_LUT_CACHE.get(key)
+    if cached is not None and cached[0] is tbl:
+        return cached[1]
+    scaled = _scale_lut_table_jit(tbl, np.float64(out_s))
+    if len(_SCALED_LUT_CACHE) >= 128:
+        _SCALED_LUT_CACHE.clear()
+    _SCALED_LUT_CACHE[key] = (tbl, scaled)
+    return scaled
 
 
 def norm_prescale(x, bits):
@@ -620,16 +648,13 @@ def _range_ext_eval_windows(
     out_s = float(out_scale)
 
     def _scale_tbl(tbl):
-        if out_s == 1.0:
-            return tbl
-        arr_np = LookupTables._to_int64_np(
-            np.asarray(tbl, dtype=np.float64) * out_s
-        )
-        return LookupTables._to_jax_lut(arr_np, device=x.device)
+        return _get_scaled_lut_table(tbl, out_s, x.device)
 
     if len(scales) == 1 and not saturate:
         e = scales[0]
         tbl = _scale_tbl(luts.get_lut(f"{prefix}{e}", x.device))
+        if evaluate is _eval_bior_lut:
+            return evaluate(_shl(x, e), tbl, truncation, s_out_cap=s_out_cap)
         return evaluate(_shl(x, e), tbl, truncation)
 
     tables = _scale_tbl(

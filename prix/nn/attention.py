@@ -103,7 +103,7 @@ class MultiheadAttention(Module):
         key = query if key is None else key
         value = key if value is None else value
         b, t, _ = query.shape
-        if same_qkv and self.num_kv_heads == self.num_heads:
+        if same_qkv:
             q_lin, k_lin, v_lin = coalesced_linear(
                 query, (self.q_proj, self.k_proj, self.v_proj)
             )

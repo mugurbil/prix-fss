@@ -598,6 +598,7 @@ def _run_tp_infer(tp_list, args, env_rec, model_name=None, spec=None):
             )
         tp_runs[str(tp)] = rec
         del model, x_sh
+        prix.dealer.reset_weight_registry(keep_next_id=True)
         gc.collect()
         jax.clear_caches()
 

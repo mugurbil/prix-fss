@@ -294,11 +294,20 @@ def _beaver_protocol(op, x, y, *args, **kwargs):
             w_plain = getattr(y, "_plain_encoded", None)
             if (
                 w_plain is not None
-                and dev_b is not None
                 and not getattr(dealer, "MASKED_WEIGHTS", False)
                 and not isinstance(w_plain, _MetaShare)
             ):
-                w_plain = to_jax(w_plain, device=dev_b, dtype=DATATYPE)
+                stage_dev = (
+                    dev_b
+                    if dev_b is not None
+                    else (
+                        jax.devices()[0]
+                        if jax.default_backend() != "cpu"
+                        else None
+                    )
+                )
+                if stage_dev is not None:
+                    w_plain = to_jax(w_plain, device=stage_dev, dtype=DATATYPE)
             a, c = dealer.generate_linear_triple(
                 x.size(),
                 y.size(),
@@ -494,9 +503,6 @@ def bit_mul_gen(x, b):
     from prix.diagnostics.cost_model import is_symbolic_mode
 
     if not _can_bit_mul(x, b):
-        if isinstance(x.share, _MetaShare) or isinstance(b.share, _MetaShare):
-            # Symbolic fallback mirrors standard Beaver when precondition fails.
-            return x * b
         return x * b
 
     shape = x.size()
@@ -592,11 +598,18 @@ def _square_and_mul_untruncated(x, w):
         w_plain = getattr(w, "_plain_encoded", None)
         if (
             w_plain is not None
-            and w.device is not None
             and not getattr(dealer, "MASKED_WEIGHTS", False)
             and not isinstance(w_plain, _MetaShare)
         ):
-            w_plain = to_jax(w_plain, device=w.device, dtype=DATATYPE)
+            stage_dev = (
+                w.device
+                if w.device is not None
+                else (
+                    jax.devices()[0] if jax.default_backend() != "cpu" else None
+                )
+            )
+            if stage_dev is not None:
+                w_plain = to_jax(w_plain, device=stage_dev, dtype=DATATYPE)
         r, r2, c_w = dealer.generate_square_and_linear_mul(
             x.size(),
             w.size(),
@@ -1154,10 +1167,17 @@ def _sigma_ars_gen(x, m: int, round_nearest: bool = True):
     from prix.fss.truncation import _sigma_ars_eval_jit
     from prix.fss.truncation import _sigma_r1_mask_jit
 
+    ringprobe.record("trunc_prob", x.share)
     f_i = int(m)
     n_i = int(x.nelement())
     if f_i <= 0 or n_i == 0:
         return x
+    max_f = 61 if round_nearest else 62
+    if f_i > max_f:
+        raise ValueError(
+            f"sigma_ars_trunc requires truncation <= {max_f} "
+            f"(round_nearest={round_nearest}), got {f_i}"
+        )
     dealer = get_dealer()
     if is_symbolic_mode():
         dealer.generate_sigma_tr_key(

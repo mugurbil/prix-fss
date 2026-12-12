@@ -359,7 +359,16 @@ def linear_residual_layernorm(linear, x, residual, norm):
 
     f = int(cfg.encoder.precision_bits)
     d = int(linear.out_features)
-    if f <= 0 or x.dim() < 2 or int(x.nelement()) == 0 or d <= 1:
+    norm_shape = getattr(norm, "shape", None)
+    if (
+        f <= 0
+        or x.dim() < 2
+        or int(x.nelement()) == 0
+        or d <= 1
+        or norm_shape is None
+        or len(norm_shape) != 1
+        or int(norm_shape[0]) != d
+    ):
         return _fallback()
     y_shape = tuple(x.shape[:-1]) + (d,)
     if tuple(residual.shape) != y_shape:
@@ -401,6 +410,11 @@ def linear_residual_layernorm(linear, x, residual, norm):
         if k_odd < 8 or shift_y + p2 + k_odd > 61:
             return _fallback()
         c_odd = int(round((1 << k_odd) / float(d_odd)))
+        if (
+            c_odd <= 0
+            or abs(c_odd * d_odd - (1 << k_odd)) / float(1 << k_odd) > 5e-3
+        ):
+            return _fallback()
     shift_m = shift_y + p2 + k_odd
 
     sym = is_symbolic_mode() or isinstance(x.share, _MetaShare)

@@ -11,13 +11,13 @@ encoder:
   truncation: "step_ars_sum" # interactive truncation & product rescaling: prob (probabilistic TruncPr [CdH10, EGK+20], 1 round, Curl cutoff-revealing F_TruncPr) | sigma_ars / sigma_ars_floor (2-party FSS ARS, 1 round, deterministic round-half-up / exact floor, standard security) | step_ars_sum / step_ars_sum_floor (N-party 2-round weighted-sum Step-ARS, deterministic round-half-up / exact floor, standard security, 104.5 B storage at m=16) | step_ars / step_ars_floor (N-party 2-round ring-monomial Step-ARS, 128 B storage at m=16) | step_ars_3r / step_ars_3r_floor (N-party 3-round F2+daBit Step-ARS, 72 B storage at m=16)
   lut_indexing: "exact"      # LUT input -> bin index (>> j) before lookup: exact | prob | wave | sigma
   haar_sampling: "left"      # 0th-order (Haar/DPF) tables: left = f(x_k) (SIGMA) | mean = bin average (PyWT Haar coefficient, Curl) | mid = f(x_k + h/2); override per function with functions.<fn>.haar_sampling
-  lut_scale_bits: null       # Wave first-order LUTs (spline_lut / bior): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
-  lut_defer_shift: False     # Wave first-order LUTs (spline_lut / bior): return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
+  lut_scale_bits: null       # First-order LUTs (Wave spline_lut / bior, step step_bior2r, step_prob step_y0_gate): extra output scale s <= j (slope rounded at 2^(f+s-j), output at 2^(f+s)); null = j; 0 = Wave paper tables (no final shift)
+  lut_defer_shift: False     # First-order LUTs (Wave spline_lut / bior, step step_bior2r, step_prob step_y0_gate): return the output at precision f+s and fold the >> s into the next product's truncation (2 rounds)
   spline_scale_bits: 14      # spline gates with deferred shift: extra output bits s (output at 2^(f+s)); null = gate's natural scale - f
   spline_defer_shift: False  # spline activation and exp gates: return output at precision f+s and fold >> s into the next product's truncation (1 round, 8 B/elem)
   power_defer_shift: False   # spline power gates (reciprocal, inv_sqrt): keep s extra output bits for the next product (still 2 rounds; widens that product's truncation)
   spline_selector: "vdcf"    # spline gates' piece selection: vdcf = one vector DCF with mask-monomial payload (1 round) | grotto = one DPF with Grotto prefix parities + sign-corrected product (+1 round; preset grotto, ablation spline_grotto)
-  matmul_defer_shift: False  # truncation: "prob" only: matmul/conv outputs stay at 2f; a spline gate or FuseFSS DMPF gate reads them directly (shifting the opened 2f value locally: cutoff-revealing), every other consumer truncates once
+  matmul_defer_shift: False  # truncation: "prob" only: matmul/conv outputs stay at 2f; a spline gate, FuseFSS DMPF gate, or step_prob step_y0_gate reads them directly (shifting the opened 2f value locally: cutoff-revealing), every other consumer truncates once
 functions:
   max:
     method: "tree"

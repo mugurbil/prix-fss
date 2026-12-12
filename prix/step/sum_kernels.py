@@ -583,23 +583,20 @@ def _resolve_sum_f2_layout_cached(nbits: int, chunk_bits: int) -> SumLayout:
     if chunk_bits > 0:
         n_full, rem = divmod(span, chunk_bits)
         chunks = (chunk_bits,) * n_full + ((rem,) if rem else ())
-        found = None
-        for cap in (64, 128, 256):
-            found = _best_f2_blocks_for_chunks(chunks, cap)
+        if len(chunks) <= 14:
+            found = None
+            for cap in (64, 128, 256):
+                found = _best_f2_blocks_for_chunks(chunks, cap)
+                if found is not None:
+                    break
             if found is not None:
-                break
-        if found is None:
-            raise ValueError(
-                f"No valid F2 block partition for nbits={nbits}, "
-                f"chunk_bits={chunk_bits}"
-            )
-        return _make_sum_layout("ltz", int(nbits), chunks, found[0])
+                return _make_sum_layout("ltz", int(nbits), chunks, found[0])
 
     for cap in (64, 128, 256):
         best_chunks = None
         best_blocks = None
         best_key = None
-        for c_chunks in range(1, min(span, 24) + 1):
+        for c_chunks in range(1, min(span, 14) + 1):
             w_lo, rem = divmod(span, c_chunks)
             chunks = (w_lo,) * (c_chunks - rem) + (w_lo + 1,) * rem
             if max(chunks) > 24:
