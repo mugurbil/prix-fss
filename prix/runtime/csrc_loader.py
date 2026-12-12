@@ -814,6 +814,9 @@ def ensure_step_sum_ffi() -> bool:
                 "prix_step_sum_r2_multi",
                 "prix_step_sum_r2_gate2",
                 "prix_step_sum_r2_gate3",
+                "prix_step_bior2r_finish",
+                "prix_step_y0_finish",
+                "prix_step_f2_xor_bits_packed",
             ):
                 sym = getattr(lib, f"{name}_ffi")
                 addr = ctypes.cast(sym, ctypes.c_void_p).value

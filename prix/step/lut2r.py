@@ -268,6 +268,49 @@ def _bior2r_finish_win_jit(
     return a0 - d_p * r_lo - u_pr + d_q * b - d_r * br + bv
 
 
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def _bior2r_finish_win_ffi(
+    a0,
+    d_p,
+    d_q,
+    d_r,
+    s_borrow,
+    borrow_blk,
+    lay: sum_kernels.SumLayout,
+    is_rank0: bool,
+):
+    """Assemble Round-2 `step_bior2r` share via C/OpenMP XLA CPU FFI."""
+    n = a0.shape[0]
+    meta = jnp.asarray(sum_kernels._sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_bior2r_finish",
+        jax.ShapeDtypeStruct((n,), DATATYPE),
+        vmap_method="sequential",
+    )(a0, d_p, d_q, d_r, s_borrow, borrow_blk, jnp.int64(is_rank0), meta)
+
+
+def _bior2r_finish_win(
+    a0,
+    d_p,
+    d_q,
+    d_r,
+    s_borrow,
+    borrow_blk,
+    lay: sum_kernels.SumLayout,
+    is_rank0: bool,
+):
+    """Dispatch `step_bior2r` Round-2 assembly to C/OpenMP FFI or JAX JIT."""
+    if a0.shape[0] == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    if sum_kernels._step_sum_ffi_ok(lay):
+        return _bior2r_finish_win_ffi(
+            a0, d_p, d_q, d_r, s_borrow, borrow_blk, lay, is_rank0
+        )
+    return _bior2r_finish_win_jit(
+        a0, d_p, d_q, d_r, s_borrow, borrow_blk, lay, is_rank0
+    )
+
+
 def step_bior2r_gen(
     x,
     luts,
@@ -477,17 +520,13 @@ def step_bior2r_gen(
         gathered = yield comm.get().all_gather(r2_wire, async_op=True)
 
         seg_pos = 3 * n_act * n
-        opened_pqr = []
-        if n_act > 0:
-            pqr_sum = _sum_gathered_prefix_jit(tuple(gathered), 3 * n_act, n)
-            for idx in range(n_act):
-                opened_pqr.append(
-                    (
-                        pqr_sum[3 * idx],
-                        pqr_sum[3 * idx + 1],
-                        pqr_sum[3 * idx + 2],
-                    )
-                )
+        opened_pqr = (
+            _sum_gathered_prefix_jit(tuple(gathered), 3 * n_act, n).reshape(
+                (n_act, 3, n)
+            )
+            if n_act > 0
+            else None
+        )
 
         for idx, (k, lay_b, bb_b) in enumerate(
             zip(act_indices, lays_b, bb_list, strict=True)
@@ -500,12 +539,11 @@ def step_bior2r_gen(
                 lay_b.l_ks,
             )
             seg_pos += wb
-            dp_k, dq_k, dr_k = opened_pqr[idx]
-            win_results[k] = _bior2r_finish_win_jit(
+            win_results[k] = _bior2r_finish_win(
                 a0_list[idx],
-                dp_k,
-                dq_k,
-                dr_k,
+                opened_pqr[idx, 0],
+                opened_pqr[idx, 1],
+                opened_pqr[idx, 2],
                 sb,
                 bb_b.share,
                 lay_b,
@@ -913,6 +951,107 @@ def _y0_finish_jit(
     )
 
 
+@functools.partial(
+    jax.jit,
+    static_argnames=(
+        "lay_cmp",
+        "is_rank0",
+        "one_sided",
+        "with_x_mask",
+        "left_neg_one",
+        "out_prec",
+    ),
+)
+def _y0_finish_ffi(
+    c_f,
+    offsets,
+    d_a,
+    d_b,
+    d_x,
+    x_sh,
+    s_cmp,
+    cmp_blk,
+    lay_cmp: sum_kernels.SumLayout,
+    is_rank0: bool,
+    one_sided: bool,
+    with_x_mask: bool,
+    left_neg_one: bool,
+    out_prec: int,
+):
+    """Assemble `step_y0_gate` Round-2 output share via C/OpenMP FFI."""
+    n = c_f.shape[0]
+    flags = jnp.asarray(
+        [
+            int(is_rank0),
+            int(one_sided),
+            int(with_x_mask),
+            int(left_neg_one),
+            int(out_prec),
+        ],
+        dtype=DATATYPE,
+    )
+    meta = jnp.asarray(sum_kernels._sum_layout_meta_np(lay_cmp))
+    return jax.ffi.ffi_call(
+        "prix_step_y0_finish",
+        jax.ShapeDtypeStruct((n,), DATATYPE),
+        vmap_method="sequential",
+    )(c_f, offsets, d_a, d_b, d_x, x_sh, s_cmp, cmp_blk, flags, meta)
+
+
+def _y0_finish(
+    c_f,
+    offsets,
+    d_a,
+    d_b,
+    d_x,
+    x_sh,
+    s_cmp,
+    cmp_blk,
+    lay_cmp: sum_kernels.SumLayout,
+    is_rank0: bool,
+    one_sided: bool,
+    with_x_mask: bool,
+    left_neg_one: bool,
+    out_prec: int,
+):
+    """Dispatch `step_y0_gate` Round-2 assembly to C/OpenMP FFI or JAX JIT."""
+    if c_f.shape[0] == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    if sum_kernels._step_sum_ffi_ok(lay_cmp):
+        return _y0_finish_ffi(
+            c_f,
+            offsets,
+            d_a,
+            d_b,
+            d_x,
+            x_sh,
+            s_cmp,
+            cmp_blk,
+            lay_cmp,
+            is_rank0,
+            one_sided,
+            with_x_mask,
+            left_neg_one,
+            out_prec,
+        )
+    return _y0_finish_jit(
+        c_f,
+        offsets,
+        d_a,
+        d_b,
+        d_x,
+        x_sh,
+        s_cmp,
+        cmp_blk,
+        lay_cmp,
+        is_rank0,
+        one_sided,
+        with_x_mask,
+        left_neg_one,
+        out_prec,
+    )
+
+
 def step_y0_gate(
     x,
     fn_name: str,
@@ -1056,15 +1195,11 @@ def step_y0_gate(
     )
     gathered = comm.get().all_gather(jnp.concatenate(u_segs + [sw_c], axis=0))
 
-    u_sum = _sum_gathered_prefix_jit(tuple(gathered), n_u, n)
-    d_a = u_sum[0]
-    d_b = u_sum[1]
-    if with_x_mask:
-        d_x = u_sum[2]
-        seg_pos = 3 * n
-    else:
-        d_x = c_f
-        seg_pos = 2 * n
+    seg_pos = n_u * n
+    opened_u = _sum_gathered_prefix_jit(tuple(gathered), n_u, n)
+    d_a = opened_u[0]
+    d_b = opened_u[1]
+    d_x = opened_u[2] if with_x_mask else c_f
 
     s_cmp = unpack_summed_mod_from_packed(
         [p[seg_pos : seg_pos + wc] for p in gathered],
@@ -1072,7 +1207,7 @@ def step_y0_gate(
         (k_cmp, n),
         lay_cmp.l_ks,
     )
-    out_flat = _y0_finish_jit(
+    out_flat = _y0_finish(
         c_f,
         offsets,
         d_a,

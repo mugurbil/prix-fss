@@ -1154,7 +1154,7 @@ def dealer_f2_lut_words_from_slots(r_u, m_bit_u64, rho_slots_k, lay: SumLayout):
 
 
 @functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
-def sum_f2_output_xor_bits_packed(
+def _sum_f2_output_xor_bits_packed_jit(
     c6, s6, f2_lut6_i64, lay: SumLayout, is_rank0: bool
 ):
     """Evaluate 6 F2 LUT comparisons and bit-pack `6 * n` XOR shares."""
@@ -1192,6 +1192,36 @@ def sum_f2_output_xor_bits_packed(
     if rem != 0:
         flat = jnp.pad(flat, (0, 64 - rem))
     return _pack_bits_1d_jit(flat)
+
+
+@functools.partial(jax.jit, static_argnames=("lay", "is_rank0"))
+def _sum_f2_output_xor_bits_packed_ffi(
+    c6, s6, f2_lut6_i64, lay: SumLayout, is_rank0: bool
+):
+    """Evaluate 6 F2 LUT comparisons and bit-pack `6 * n` XOR shares (FFI)."""
+    n = c6.shape[1]
+    n_words = (6 * n + 63) // 64
+    meta = jnp.asarray(_sum_layout_meta_np(lay))
+    return jax.ffi.ffi_call(
+        "prix_step_f2_xor_bits_packed",
+        jax.ShapeDtypeStruct((n_words,), DATATYPE),
+        vmap_method="sequential",
+    )(c6, s6, f2_lut6_i64, jnp.int64(is_rank0), meta)
+
+
+def sum_f2_output_xor_bits_packed(
+    c6, s6, f2_lut6_i64, lay: SumLayout, is_rank0: bool
+):
+    """Evaluate 6 F2 LUT comparisons and bit-pack `6 * n` XOR shares."""
+    if c6.shape[1] == 0:
+        return jnp.zeros((0,), dtype=DATATYPE)
+    if _step_sum_ffi_ok(lay):
+        return _sum_f2_output_xor_bits_packed_ffi(
+            c6, s6, f2_lut6_i64, lay, is_rank0
+        )
+    return _sum_f2_output_xor_bits_packed_jit(
+        c6, s6, f2_lut6_i64, lay, is_rank0
+    )
 
 
 def _build_lut_rows(rho_k_u64, lk: int, theta_k: int, is_eq: bool, scale=None):
