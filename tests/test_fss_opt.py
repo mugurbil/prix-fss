@@ -2512,6 +2512,8 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                     )
                 )
                 trunc._fss_eval_lanes = lambda: 32
+                trunc._dcf_gen_arith_xla_jit._cache.clear()
+                trunc._sigma_ars_eval_xla_jit._cache.clear()
                 try:
                     cw_t, vcw_t, gcw_t = trunc.dcf_gen_arith_jit(
                         r_lo, k0, k1, f
@@ -2523,6 +2525,8 @@ class TestLayerNormSoftmaxAttentionOpts(unittest.TestCase):
                     )
                 finally:
                     trunc._fss_eval_lanes = orig_lanes
+                    trunc._dcf_gen_arith_xla_jit._cache.clear()
+                    trunc._sigma_ars_eval_xla_jit._cache.clear()
                 np.testing.assert_array_equal(
                     np.asarray(cw_t), np.asarray(cw_u)
                 )

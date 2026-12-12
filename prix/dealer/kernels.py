@@ -1424,9 +1424,13 @@ def _sim_step_bior2r_jit(
         ).reshape(n, s_sz)
         if is_rank0:
             r_hi = (r_u >> jnp.uint64(j_k)) if j_k < 64 else jnp.zeros_like(r_u)
-            rc = ((jnp.uint64(0) - r_hi) & jnp.uint64(s_sz - 1)).astype(
-                jnp.int32
-            )
+            if (s_sz & (s_sz - 1)) == 0:
+                rc = ((jnp.uint64(0) - r_hi) & jnp.uint64(s_sz - 1)).astype(
+                    jnp.int32
+                )
+            else:
+                r_hi_s = jax.lax.bitcast_convert_type(r_hi, DATATYPE)
+                rc = jnp.mod(-r_hi_s, jnp.int64(s_sz)).astype(jnp.int32)
             if s_sz <= 128:
                 d_e = d_e + (lut_arange == rc[:, None]).astype(DATATYPE)
             else:
@@ -1734,8 +1738,14 @@ def _sim_step_y0_gate_jit(
         n_i * s_sz,
     ).reshape(n_i, s_sz)
     if is_rank0:
-        r_hi = r_u >> jnp.uint64(j_i)
-        rc = ((jnp.uint64(0) - r_hi) & jnp.uint64(s_sz - 1)).astype(jnp.int32)
+        r_hi = (r_u >> jnp.uint64(j_i)) if j_i < 64 else jnp.zeros_like(r_u)
+        if (s_sz & (s_sz - 1)) == 0:
+            rc = ((jnp.uint64(0) - r_hi) & jnp.uint64(s_sz - 1)).astype(
+                jnp.int32
+            )
+        else:
+            r_hi_s = jax.lax.bitcast_convert_type(r_hi, DATATYPE)
+            rc = jnp.mod(-r_hi_s, jnp.int64(s_sz)).astype(jnp.int32)
         if s_sz <= 128:
             lut_arange = jnp.arange(s_sz, dtype=jnp.int32)[None, :]
             e_out = d_e + (lut_arange == rc[:, None]).astype(DATATYPE)

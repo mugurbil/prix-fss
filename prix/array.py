@@ -1493,6 +1493,7 @@ def _gate_reads_deferred(name, x, rest_args=(), kwargs=None):
             int(cfg.encoder.precision_bits),
             fcfg,
             fcfg.method,
+            requires_grad=bool(x.requires_grad),
         )
     if (
         fcfg.method not in ("spline", "fusefss")

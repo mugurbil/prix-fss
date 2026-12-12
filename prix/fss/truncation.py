@@ -247,30 +247,37 @@ def _dcf_gen_arith_xla_jit(
         full_steps = n // tile_n
         rem = n % tile_n
 
+        i32_0 = jnp.int32(0)
+
         def step_fn(k, acc_tup):
             c_b, vc_b, g_b = acc_tup
             off = k * jnp.int32(tile_n)
             at = jax.lax.dynamic_slice(a_flat, (off,), (tile_n,))
-            k0t = jax.lax.dynamic_slice(k0_flat, (0, off), (2, tile_n))
-            k1t = jax.lax.dynamic_slice(k1_flat, (0, off), (2, tile_n))
+            k0t = jax.lax.dynamic_slice(k0_flat, (i32_0, off), (2, tile_n))
+            k1t = jax.lax.dynamic_slice(k1_flat, (i32_0, off), (2, tile_n))
             ct, vct, gt = _gen_tile(at, k0t, k1t)
-            c_b = jax.lax.dynamic_update_slice(c_b, ct, (0, 0, off))
-            vc_b = jax.lax.dynamic_update_slice(vc_b, vct, (0, off))
-            g_b = jax.lax.dynamic_update_slice(g_b, gt, (0, off))
+            c_b = jax.lax.dynamic_update_slice(c_b, ct, (i32_0, i32_0, off))
+            vc_b = jax.lax.dynamic_update_slice(vc_b, vct, (i32_0, off))
+            g_b = jax.lax.dynamic_update_slice(g_b, gt, (i32_0, off))
             return c_b, vc_b, g_b
 
         if full_steps > 0:
             cw_f, vcw_f, g_f = jax.lax.fori_loop(
-                0, full_steps, step_fn, (cw_f, vcw_f, g_f)
+                i32_0, jnp.int32(full_steps), step_fn, (cw_f, vcw_f, g_f)
             )
         if rem > 0:
             tail_off = full_steps * tile_n
+            tail_off32 = jnp.int32(tail_off)
             ct, vct, gt = _gen_tile(
                 a_flat[tail_off:], k0_flat[:, tail_off:], k1_flat[:, tail_off:]
             )
-            cw_f = jax.lax.dynamic_update_slice(cw_f, ct, (0, 0, tail_off))
-            vcw_f = jax.lax.dynamic_update_slice(vcw_f, vct, (0, tail_off))
-            g_f = jax.lax.dynamic_update_slice(g_f, gt, (0, tail_off))
+            cw_f = jax.lax.dynamic_update_slice(
+                cw_f, ct, (i32_0, i32_0, tail_off32)
+            )
+            vcw_f = jax.lax.dynamic_update_slice(
+                vcw_f, vct, (i32_0, tail_off32)
+            )
+            g_f = jax.lax.dynamic_update_slice(g_f, gt, (i32_0, tail_off32))
 
     return (
         cw_f.reshape((buf_lvls, 2) + rest),
@@ -401,9 +408,13 @@ def _dcf_eval_arith_xla_impl(
         nb_ge64 = nb_u64 >= jnp.uint64(64)
     if trunc_mode == 2:
         nb_i64 = jnp.asarray(nb, dtype=DATATYPE)
+        nb_lt64 = nb_i64 < jnp.int64(64)
+        nb_le_gap = nb_i64 <= jnp.int64(_ARS_GAP_BITS)
         sh_gap_shift = jnp.clip(jnp.int64(64) - nb_i64, 0, 63)
-        gap_const = jnp.int64(1) << jnp.clip(
-            jnp.int64(_ARS_GAP_BITS) - nb_i64, 0, 62
+        gap_const = jnp.where(
+            nb_le_gap,
+            jnp.int64(1) << jnp.clip(jnp.int64(_ARS_GAP_BITS) - nb_i64, 0, 62),
+            jnp.int64(0),
         )
 
     def _eval_tile(x_u_t, s_t, g_t, rhi_t, msb_t, slice_off, tlen: int):
@@ -445,10 +456,10 @@ def _dcf_eval_arith_xla_impl(
                 v_cw = vcw_flat[i]
             else:
                 cw_lo = jax.lax.dynamic_slice(
-                    cw_flat, (i, 0, slice_off), (1, 1, tlen)
+                    cw_flat, (i, jnp.int32(0), slice_off), (1, 1, tlen)
                 )[0, 0]
                 cw_hi = jax.lax.dynamic_slice(
-                    cw_flat, (i, 1, slice_off), (1, 1, tlen)
+                    cw_flat, (i, jnp.int32(1), slice_off), (1, 1, tlen)
                 )[0, 0]
                 v_cw = jax.lax.dynamic_slice(
                     vcw_flat, (i, slice_off), (1, tlen)
@@ -494,10 +505,12 @@ def _dcf_eval_arith_xla_impl(
         if trunc_mode == 1:
             return tr
 
-        not_msb_mask = ((x_u_t >> jnp.uint64(63)) - jnp.uint64(1)).astype(
-            DATATYPE
+        not_msb_mask = jax.lax.bitcast_convert_type(
+            (x_u_t >> jnp.uint64(63)) - jnp.uint64(1), DATATYPE
         )
-        wrap_term = (msb_t & not_msb_mask) << sh_gap_shift
+        wrap_term = jnp.where(
+            nb_lt64, (msb_t & not_msb_mask) << sh_gap_shift, jnp.int64(0)
+        )
         out_t = tr + wrap_term
         return jnp.where(pid_is_0, out_t - gap_const, out_t)
 
@@ -510,13 +523,14 @@ def _dcf_eval_arith_xla_impl(
         out_flat = jnp.zeros((n,), dtype=DATATYPE)
         full_steps = n // tile_n
         rem = n % tile_n
+        i32_0 = jnp.int32(0)
 
         def tile_step(k, o_buf):
             off = k * jnp.int32(tile_n)
             xt = jax.lax.dynamic_slice(x_u_flat, (off,), (tile_n,))
-            st = jax.lax.dynamic_slice(s_flat, (0, off), (2, tile_n))
+            st = jax.lax.dynamic_slice(s_flat, (i32_0, off), (2, tile_n))
             gt = jax.lax.dynamic_slice(
-                gcw_flat, (0, off), (_DCF_ARITH_N_LEAVES, tile_n)
+                gcw_flat, (i32_0, off), (_DCF_ARITH_N_LEAVES, tile_n)
             )
             rht = (
                 jax.lax.dynamic_slice(rhi_flat, (off,), (tile_n,))
@@ -532,19 +546,22 @@ def _dcf_eval_arith_xla_impl(
             return jax.lax.dynamic_update_slice(o_buf, yt, (off,))
 
         if full_steps > 0:
-            out_flat = jax.lax.fori_loop(0, full_steps, tile_step, out_flat)
+            out_flat = jax.lax.fori_loop(
+                i32_0, jnp.int32(full_steps), tile_step, out_flat
+            )
         if rem > 0:
             tail_off = full_steps * tile_n
+            tail_off32 = jnp.int32(tail_off)
             yt = _eval_tile(
                 x_u_flat[tail_off:],
                 s_flat[:, tail_off:],
                 gcw_flat[:, tail_off:],
                 rhi_flat[tail_off:] if trunc_mode >= 1 else None,
                 msb_flat[tail_off:] if trunc_mode == 2 else None,
-                jnp.int32(tail_off),
+                tail_off32,
                 rem,
             )
-            out_flat = jax.lax.dynamic_update_slice(out_flat, yt, (tail_off,))
+            out_flat = jax.lax.dynamic_update_slice(out_flat, yt, (tail_off32,))
 
     return out_flat.reshape(orig_shape)
 
@@ -974,6 +991,12 @@ def _sigma_ars_eval_jit(
     MSB(r) because x + 2^62 lies in [0, 2^63) (the input gap). Subtracting
     2^(62-f) gives floor(x / 2^f).
     """
+    if int(f) <= 0:
+        return (
+            (x_hat - r_hi_sh - jnp.int64(1 << _ARS_GAP_BITS))
+            if int(party_id) == 0
+            else -r_hi_sh
+        )
     if _use_aes_fss():
         return _sigma_ars_eval_aes_jit(
             x_hat,

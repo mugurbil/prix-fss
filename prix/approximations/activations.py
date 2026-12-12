@@ -252,6 +252,9 @@ def _two_sided_gate(
             both = protocols.bit_mul(vals_arr, sels_arr)
             return both[0] + both[1]
 
+        below, inside = lt[0], lt[1]
+        if lift_bits > 0 and prix.is_grad_enabled() and x.requires_grad:
+            return x * (1 - inside) + lut * (inside - below)
         x_eff = x
         if lift_bits > 0 and not isinstance(x.share, _MetaShare):
             x_eff = Array.from_shares(
@@ -259,7 +262,6 @@ def _two_sided_gate(
                 precision=lut.precision,
                 device=x.device,
             )
-        below, inside = lt[0], lt[1]
         both = prix.stack([x_eff, lut]) * prix.stack(
             [1 - inside, inside - below]
         )

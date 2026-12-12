@@ -68,7 +68,7 @@ def step_bior2r_active(
     if extra_p > 0 and any(j < 0 for j in base_jd):
         return False
     j_depths = tuple(j + extra_p for j in base_jd)
-    if any(j < 0 or j > 63 for j in j_depths):
+    if any(j < 0 or j > 62 for j in j_depths):
         return False
     return True
 
@@ -106,7 +106,10 @@ def _scale_bior2r_tables_jit(
             sh1 = j_k + bias - extra_bits
             dl = l1 - l0
             if sh1 > 0:
-                ds_eff = (dl + jnp.int64(1 << (sh1 - 1))) >> jnp.int64(sh1)
+                if sh1 >= 64:
+                    ds_eff = jnp.zeros_like(dl)
+                else:
+                    ds_eff = (dl + jnp.int64(1 << (sh1 - 1))) >> jnp.int64(sh1)
             elif sh1 == 0:
                 ds_eff = dl
             else:
@@ -642,7 +645,11 @@ def step_bior2r_gen(
 
     if n == 0:
         ys_z = Array.from_shares(
-            jnp.zeros(out_shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros(out_shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=f if not defer_eff else win_prec,
             device=x.device,
             ptype=Ptype.arithmetic,
@@ -650,7 +657,11 @@ def step_bior2r_gen(
         if cmp_thresholds is None:
             return ys_z
         lt_z = Array.from_shares(
-            jnp.zeros((k_cmp,) + shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros((k_cmp,) + shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=0,
             device=x.device,
             ptype=Ptype.arithmetic,
@@ -806,7 +817,11 @@ def step_bior2r_gen(
         return ys_arr
     if lt_arr is None:
         lt_arr = Array.from_shares(
-            jnp.zeros((0,) + shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros((0,) + shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=0,
             device=x.device,
             ptype=Ptype.arithmetic,
@@ -984,12 +999,22 @@ def step_y0_gate_active(
 
 
 def step_y0_accepts_precision(
-    fn_name: str, x_prec: int, f: int, fcfg, method: str
+    fn_name: str,
+    x_prec: int,
+    f: int,
+    fcfg,
+    method: str,
+    *,
+    requires_grad: bool = False,
 ) -> bool:
     """Return True if step_y0_gate can directly read a deferred `>f` input."""
+    import prix
     from prix import comparisons
     from prix.approximations.dispatch import _lut_size_bits
     from prix.protocol_registry import get_comparison
+
+    if prix.is_grad_enabled() and requires_grad:
+        return False
 
     if cfg.encoder.truncation != "prob" or cfg.encoder.lut_indexing != "exact":
         return False
@@ -1503,13 +1528,16 @@ def step_y0_gate_gen(
 
     if n == 0:
         return Array.from_shares(
-            jnp.zeros(shape, dtype=DATATYPE),
+            to_jax(
+                jnp.zeros(shape, dtype=DATATYPE),
+                device=x.device,
+                dtype=DATATYPE,
+            ),
             precision=out_prec if defer else f,
             device=x.device,
             ptype=Ptype.arithmetic,
         )
 
-    ringprobe.record("cmp", x.share)
     chunk_bits = int(getattr(cfg.mpc, "cmp_chunk_bits", 0))
     dealer = get_dealer()
     r, e_mat, u_mask, cmp_rho, cmp_blk, r_mask, b_wrap = (
@@ -1564,6 +1592,7 @@ def step_y0_gate_gen(
     is_rank0 = comm.get().get_rank() == 0
     x_flat = to_jax(x.share, dtype=DATATYPE).reshape(-1)
     if s_in == 0:
+        ringprobe.record("cmp", x.share)
         c_open = yield step_comparisons._open_masked_c(
             x_flat, r.share, open_bits, needs_full_ring=False, async_op=True
         )
@@ -1576,6 +1605,11 @@ def step_y0_gate_gen(
         )
         r_arg = r.share
         bw_arg = b_wrap.share
+        if ringprobe.enabled():
+            _, x_f_probe = _y0_trunc_post_reveal_jit(
+                c_open, r.share, b_wrap.share, s_in, is_rank0
+            )
+            ringprobe.record("cmp", x_f_probe.reshape(shape))
 
     tbl_2xs = _centered_y0_table(
         fn_name, w_f, s_sz, j_i, f, s_work, one_sided, x.device

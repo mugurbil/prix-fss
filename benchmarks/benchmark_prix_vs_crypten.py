@@ -555,6 +555,17 @@ def _make_hashable(obj):
             return tuple(sorted(items))
         except TypeError:
             return tuple(sorted(items, key=repr))
+    if isinstance(obj, np.ndarray):
+        return ("ndarray", obj.shape, str(obj.dtype), obj.tobytes())
+    if type(obj).__name__ == "Tensor" and hasattr(obj, "detach"):
+        arr = obj.detach().cpu().numpy()
+        return (
+            "tensor",
+            arr.shape,
+            str(obj.dtype),
+            str(obj.device),
+            arr.tobytes(),
+        )
     return obj
 
 
@@ -590,19 +601,28 @@ def _clone_tuple(obj, device=None):
     """Clone cached TupleProvider outputs so in-place ops never mutate cache."""
     import torch
 
-    if isinstance(obj, (tuple, list)):
+    if isinstance(obj, list):
+        return [_clone_tuple(x, device=device) for x in obj]
+    if isinstance(obj, tuple):
         return tuple(_clone_tuple(x, device=device) for x in obj)
+    if isinstance(obj, dict):
+        return {k: _clone_tuple(v, device=device) for k, v in obj.items()}
     cloned = obj.clone() if hasattr(obj, "clone") else obj
     if device is not None and hasattr(cloned, "to"):
         dev_obj = (
             device if isinstance(device, torch.device) else torch.device(device)
         )
         cur_dev = getattr(cloned, "device", None)
-        if cur_dev is not None and (
-            cur_dev.type != dev_obj.type
-            or (dev_obj.index is not None and cur_dev.index != dev_obj.index)
-        ):
-            cloned = cloned.to(dev_obj)
+        if cur_dev is not None:
+            cur_obj = (
+                cur_dev
+                if isinstance(cur_dev, torch.device)
+                else torch.device(cur_dev)
+            )
+            if cur_obj.type != dev_obj.type or (
+                dev_obj.index is not None and cur_obj.index != dev_obj.index
+            ):
+                cloned = cloned.to(dev_obj)
     return cloned
 
 

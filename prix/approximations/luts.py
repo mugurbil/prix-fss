@@ -902,7 +902,8 @@ class LookupTables:
             scale_e = float(2**e)
 
             def _fn_e(x):
-                val = scale_e * np.reciprocal(x)
+                with np.errstate(divide="ignore", invalid="ignore"):
+                    val = scale_e * np.reciprocal(x)
                 return np.minimum(val, 1.0) if ge1 else val
 
             if kind == "bior":

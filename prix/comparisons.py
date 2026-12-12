@@ -228,7 +228,7 @@ def max_cmp_bits(x):
     from prix.diagnostics import ringprobe
 
     ringprobe.record_range("softmax.max", x, -(2.0**b), 2.0**b)
-    return b + int(x.precision) + 4
+    return max(b, 8) + int(x.precision) + 4
 
 
 def ltz_and_abs_lt(x, width, return_neg_part: bool = False):

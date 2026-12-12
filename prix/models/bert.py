@@ -80,7 +80,11 @@ class BertSelfAttention(nn.Module):
         q_lin, k_lin, v_lin = nn.coalesced_linear(
             emb, (self.query, self.key, self.value)
         )
-        if isinstance(q_lin, prix.Array) and isinstance(v_lin, prix.Array):
+        if (
+            isinstance(q_lin, prix.Array)
+            and isinstance(k_lin, prix.Array)
+            and isinstance(v_lin, prix.Array)
+        ):
             f = int(prix.cfg.encoder.precision_bits)
             if (
                 int(q_lin.precision) > f
